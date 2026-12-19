@@ -915,8 +915,15 @@ final class LeaderElectionContext {
     /// `KVStoreNotification.ValuePut<LeaderKey>` listener — the FSM never gets stuck waiting
     /// for a notification that already fired (or never will).
     public Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier() {
-        return () -> currentLeaderFromKvSupplier.get()
-                                                .filter(committed -> isEligible(committed.leader()));
+        return () -> committedLeaderFromKv().filter(committed -> isEligible(committed.leader()));
+    }
+
+    /// The committed record as the KV-Store holds it, NOT filtered by eligibility ([#currentLeaderFromKvSupplier] filters
+    /// it for the states that adopt a cluster commit with no roster check of their own). `Passive`'s pull reads this one:
+    /// the one roster check of `observeCommittedLeader` decides there, so no second filter hides which line enforces it
+    /// (C-RV-LE-1, amendment 3).
+    public Option<LeaderCommitted> committedLeaderFromKv() {
+        return currentLeaderFromKvSupplier.get();
     }
 
     public boolean hasEverHadLeader() {

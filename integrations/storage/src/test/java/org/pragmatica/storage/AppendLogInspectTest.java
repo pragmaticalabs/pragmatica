@@ -46,7 +46,7 @@ class AppendLogInspectTest {
     /// An opener that cannot look says so; the caller must not read that as an empty log.
     @Test
     void opener_withoutInspect_refusesRatherThanReportingEmpty() {
-        AppendLog.Opener openOnly = name -> AppendLog.open(root.resolve(name + ".wal"));
+        AppendLog.Opener openOnly = (name, _) -> AppendLog.open(root.resolve(name + ".wal"));
 
         assertThat(openOnly.inspect("restarted/0").isFailure()).isTrue();
     }

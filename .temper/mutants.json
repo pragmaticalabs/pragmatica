@@ -1,23 +1,50 @@
 {
- "mutants": [
-  {
-   "id": "m1-revert-rule-i-fn-field-apply",
-   "file": "core/src/test/java/org/pragmatica/lang/CauseClientTextScanner.java",
-   "old_text": "            sites += fnApplySites(entry.getKey(), text, fields, index, hits);",
-   "new_text": "            sites += 0;",
-   "expect": [
-    "CauseClientTextGuardTest#scanner_flagsACauseMessageHandedToACausesFnField_control",
-    "CauseClientTextGuardTest#scanner_flagsThrowableTextHandedToACausesFnField_control"
-   ]
-  },
-  {
-   "id": "m2-revert-f2-config-facade-fix",
-   "file": "aether/slice-api/src/main/java/org/pragmatica/aether/slice/ConfigProviderFacade.java",
-   "old_text": "MALFORMED_VALUE.apply(cause.clientMessage(),",
-   "new_text": "MALFORMED_VALUE.apply(cause.message(),",
-   "expect": [
-    "FixedClientTextSliceApiTest#malformedValueRefusal_clientTextDerivesFromTheReaderCausesClientText"
-   ]
-  }
- ]
+  "mutants": [
+    {
+      "id": "m1-stream-partition-failstopped-client-text",
+      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamError.java",
+      "old_text": "cause.clientMessage());",
+      "new_text": "cause.message());",
+      "expect": [
+        "FixedClientTextStreamTest#heldCause_clientTextDerivesFromTheHeldClientText"
+      ]
+    },
+    {
+      "id": "m2-swim-transport-failure-client-text",
+      "file": "integrations/swim/src/main/java/org/pragmatica/swim/SwimError.java",
+      "old_text": "return \"SWIM transport failure\";",
+      "new_text": "return message();",
+      "expect": [
+        "FixedClientTextSwimTest#fixedClientText_neverCarriesThrowableText"
+      ]
+    },
+    {
+      "id": "m3-spm-sync-directory-site",
+      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamPartitionManager.java",
+      "old_text": "return DirectorySyncFailed.directorySyncFailed(String.valueOf(e.getMessage())).result();",
+      "new_text": "return org.pragmatica.lang.utils.Causes.cause(\"directory fsync failed: \" + e.getMessage()).result();",
+      "expect": [
+        "FixedClientTextStreamTest#syncDirectory_failureClientTextNeverCarriesThePath"
+      ]
+    },
+    {
+      "id": "m1-revert-rule-i-fn-field-apply",
+      "file": "core/src/test/java/org/pragmatica/lang/CauseClientTextScanner.java",
+      "old_text": "            sites += fnApplySites(entry.getKey(), text, fields, index, hits);",
+      "new_text": "            sites += 0;",
+      "expect": [
+        "CauseClientTextGuardTest#scanner_flagsACauseMessageHandedToACausesFnField_control",
+        "CauseClientTextGuardTest#scanner_flagsThrowableTextHandedToACausesFnField_control"
+      ]
+    },
+    {
+      "id": "m2-revert-f2-config-facade-fix",
+      "file": "aether/slice-api/src/main/java/org/pragmatica/aether/slice/ConfigProviderFacade.java",
+      "old_text": "MALFORMED_VALUE.apply(cause.clientMessage(),",
+      "new_text": "MALFORMED_VALUE.apply(cause.message(),",
+      "expect": [
+        "FixedClientTextSliceApiTest#malformedValueRefusal_clientTextDerivesFromTheReaderCausesClientText"
+      ]
+    }
+  ]
 }

@@ -6,9 +6,11 @@ package org.pragmatica.dht.holder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,13 +19,16 @@ import org.pragmatica.dht.holder.HolderError.BlockMissing;
 import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
 import org.pragmatica.dht.holder.HolderError.StoreCalledOnTierExecutor;
 import org.pragmatica.dht.holder.HolderError.StoreFailed;
+import org.pragmatica.dht.holder.HolderError.StoreNotQuiesced;
 import org.pragmatica.dht.holder.HolderError.TierListRefused;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.Anchor;
 import org.pragmatica.storage.AnchorName;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
@@ -33,6 +38,7 @@ import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.pragmatica.dht.holder.FakeTier.fakeTier;
 import static org.pragmatica.dht.holder.HolderFixtures.block;
 import static org.pragmatica.dht.holder.HolderFixtures.bytes;
@@ -144,7 +150,7 @@ class GlobalBlockStoreTest {
             Locale.setDefault(saved);
         }
 
-        assertThat(Files.exists(dir.resolve("journal").resolve("p007.stamps"))).isTrue();
+        assertThat(Files.exists(dir.resolve("journal").resolve("p007.0.stamps"))).isTrue();
     }
 
     // --- plan D9: no nested DHT tier (dht.md:195). DhtStorageTier lives in aether/aether-storage, which integrations/dht
@@ -229,6 +235,16 @@ class GlobalBlockStoreTest {
 
             return inner.putAnchor(name, version, value);
         }
+
+        @Override
+        public Promise<Option<Anchor>> latestAnchor(AnchorName name) {
+            return inner.latestAnchor(name);
+        }
+
+        @Override
+        public Promise<Unit> pruneAnchors(AnchorName name, long below, int scanLimit) {
+            return inner.pruneAnchors(name, below, scanLimit);
+        }
     }
 
     // --- C-D9-PORT-1 (1): a timeout is not a failure
@@ -247,8 +263,11 @@ class GlobalBlockStoreTest {
         assertThat(store.stampOf(X)).as("the journal never listed the block").isEqualTo(Option.none());
     }
 
+    /// C-D9B-UNLINK (i): the DROP is forced before the unlink (#4188); an unlink that answers after the timeout may still
+    /// remove a later re-put of the block, so the drop is an unknown outcome (the holder awaits replay), with the DROP
+    /// durable.
     @Test
-    void drop_isOutcomeUnknown_whenTheTierAnswersAfterTheTimeout() {
+    void drop_isOutcomeUnknown_whenTheUnlinkAnswersAfterTheTimeout_andTheDropIsInTheJournal() {
         var late = Promise.<Unit> promise();
         var tier = fakeTier();
         var store = storeOver(tier);
@@ -257,6 +276,19 @@ class GlobalBlockStoreTest {
         tier.whenDelete(_ -> late);
 
         assertThat(refusal(store.drop(X))).isInstanceOf(OutcomeUnknown.class);
+        assertThat(storeOver(tier).stampOf(X)).as("the DROP is in the journal").isEqualTo(Option.none());
+    }
+
+    @Test
+    void drop_isOutcomeUnknown_whenTheDropRecordForceFails() {
+        var failing = new AtomicInteger();
+        var tier = fakeTier();
+        var store = storeOver(tier, channel -> failingAfterFirst(failing, channel));
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+
+        assertThat(refusal(store.drop(X))).isInstanceOf(OutcomeUnknown.class);
+        assertThat(succeeded(tier.holds(X).await())).as("no unlink before the record is forced").isTrue();
     }
 
     // --- C-D9-PORT-1 (2): a failure of a non-atomic operation is not "nothing committed"
@@ -307,28 +339,152 @@ class GlobalBlockStoreTest {
         assertThat(succeeded(tier.holds(X).await())).isFalse();
     }
 
+    /// Journal-first (#4188): a failed unlink after the forced DROP leaves an orphan file, never a failed call.
     @Test
-    void drop_isFailedAndChangesNothing_whenTheTierDeleteFails() {
+    void drop_succeedsAndLeavesAnOrphan_whenTheUnlinkFails() {
         var tier = fakeTier();
         var store = storeOver(tier);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
-        tier.whenDelete(_ -> Causes.cause("unlink failed").promise());
+        tier.whenDelete(_ -> new FileError.DeleteFailed(Path.of("x"), "unlink failed").promise());
 
-        assertThat(refusal(store.drop(X))).isInstanceOf(StoreFailed.class);
-        assertThat(store.stampOf(X)).isEqualTo(some(gs(1)));
-        assertThat(succeeded(tier.holds(X).await())).isTrue();
+        succeeded(store.drop(X));
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(succeeded(tier.holds(X).await())).as("the orphan file").isTrue();
+        assertThat(refusal(storeOver(tier).read(X))).isInstanceOf(BlockMissing.class);
     }
 
+    /// F1 (v4193d): the size read before the unlink failed, so the unlink was never issued; on the list, an orphan.
     @Test
-    void read_isFailed_whenTheTierReadFails() {
+    void drop_succeedsAndLeavesAnOrphan_whenTheSizeBeforeTheUnlinkFails() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenDelete(_ -> new FileError.SizeFailed(Path.of("x"), "stat failed").promise());
+
+        succeeded(store.drop(X));
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(succeeded(tier.holds(X).await())).as("the orphan file").isTrue();
+    }
+
+    /// F1 (v4193d p5), the real tier: an unlink the disk refuses (a read-only block directory) is `FileError.DeleteFailed`,
+    /// on the list, so the drop succeeds, the entry is gone and the file stays as an orphan. Skipped where the directory
+    /// mode does not stop the unlink (a privileged user).
+    @Test
+    void drop_onTheRealDiskTier_whoseUnlinkIsRefused_succeedsAndLeavesAnOrphan() throws Exception {
+        var disk = disk();
+        var store = onDisk(disk);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        var parent = blockDirectoryUnder(dir.resolve("disk"), X);
+
+        assertThat(Files.isRegularFile(parent.resolve(X.hexString()))).as("the tier's documented layout").isTrue();
+
+        Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("r-xr-xr-x"));
+        Result<Unit> dropped;
+        try {
+            assumeFalse(Files.isWritable(parent), "the block directory is still writable (privileged user)");
+            dropped = store.drop(X);
+        } finally {
+            Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+
+        succeeded(dropped);
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(succeeded(disk.exists(X).await())).as("the orphan file").isTrue();
+    }
+
+    /// LocalDiskTier's documented layout: `{basePath}/{hex[0:2]}/{hex[2:4]}/{fullHex}`.
+    private static Path blockDirectoryUnder(Path root, BlockId id) {
+        return root.resolve(id.hexString().substring(0, 2))
+                   .resolve(id.hexString().substring(2, 4));
+    }
+
+    /// C-D9B-UNLINK.am2: the real tier's read failure is on the tier contract's list (a read has no effect).
+    @Test
+    void read_isFailed_whenTheTierReportsAReadError() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenGet(_ -> new FileError.ReadFailed(Path.of("x"), "read failed").promise());
+
+        assertThat(refusal(store.read(X))).isInstanceOf(StoreFailed.class);
+    }
+
+    /// C-D9B-UNLINK.am2: a read failure the tier contract does not list is unknown, like every unlisted failure.
+    @Test
+    void read_isOutcomeUnknown_whenTheReadFailsOutsideTheList() {
         var tier = fakeTier();
         var store = storeOver(tier);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
         tier.whenGet(_ -> Causes.cause("read failed").promise());
 
-        assertThat(refusal(store.read(X))).isInstanceOf(StoreFailed.class);
+        assertThat(refusal(store.read(X))).isInstanceOf(OutcomeUnknown.class);
+    }
+
+    /// C-D9B-UNLINK.am2: an interrupted unlink wait never answered, so a drop whose unlink is interrupted is unknown.
+    @Test
+    void drop_isOutcomeUnknown_whenTheUnlinkWaitIsInterrupted() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenDelete(_ -> interruptedThen(Promise.promise()));
+
+        var dropped = store.drop(X);
+
+        Thread.interrupted();
+        assertThat(refusal(dropped)).isInstanceOf(OutcomeUnknown.class);
+    }
+
+    private static Promise<Unit> interruptedThen(Promise<Unit> pending) {
+        Thread.currentThread().interrupt();
+
+        return pending;
+    }
+
+    /// F2 (v4193d p4): a tier call that throws on the calling thread, instead of returning a failed promise, is an unknown
+    /// outcome, never a throw to the caller; its in-flight marker is released, so a later quiesce succeeds.
+    @Test
+    void put_whoseTierCallThrowsSynchronously_isOutcomeUnknown_andTheStoreStillQuiesces() {
+        var tier = fakeTier().whenPut(GlobalBlockStoreTest::thrownOnTheCallingThread);
+        var store = storeOver(tier);
+
+        assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(OutcomeUnknown.class);
+        succeeded(store.quiesced());
+    }
+
+    private static Promise<Unit> thrownOnTheCallingThread(BlockId id, byte[] payload) {
+        throw new IllegalStateException("thrown before a promise for " + id);
+    }
+
+    /// NIT-1 (FINAL): a tier call is registered BEFORE it is issued, so a quiesce that runs while the call is being issued
+    /// (here from inside the tier's own call, with no holder monitor) never reports the store quiesced.
+    @Test
+    void quiesce_whileATierCallIsBeingIssued_isNotQuiesced() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+        var seen = new AtomicReference<Result<Unit>>();
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenDelete(id -> quiescedWhileIssuing(store, seen, tier, id));
+
+        succeeded(store.drop(X));
+
+        assertThat(seen.get()).as("the tier call ran").isNotNull();
+        assertThat(refusal(seen.get())).as("quiesced while a call was being issued").isInstanceOf(StoreNotQuiesced.class);
+    }
+
+    private static Promise<Unit> quiescedWhileIssuing(GlobalBlockStore store,
+                                                      AtomicReference<Result<Unit>> seen,
+                                                      FakeTier tier,
+                                                      BlockId id) {
+        seen.set(store.quiesced());
+
+        return tier.applyDelete(id);
     }
 
     @Test

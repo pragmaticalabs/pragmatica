@@ -15,6 +15,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.TxDraft;
 import org.pragmatica.aether.deployment.membership.committed.DrainOutcome;
 import org.pragmatica.aether.deployment.membership.committed.Effect;
+import org.pragmatica.aether.deployment.membership.committed.FenceRecord;
 import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.MembershipState;
 import org.pragmatica.aether.deployment.membership.committed.NodeLifecycle;
@@ -24,19 +25,24 @@ import org.pragmatica.aether.deployment.membership.committed.RingId;
 import org.pragmatica.aether.deployment.membership.committed.Transition;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.RingStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.RingStateValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
+import org.pragmatica.aether.slice.kvstore.DrainCause;
 import org.pragmatica.aether.slice.kvstore.DrainOutcome.AtRisk;
 import org.pragmatica.aether.slice.kvstore.DrainOutcome.NoneNeverJoined;
 import org.pragmatica.aether.slice.kvstore.DrainOutcome.NoneUnplannedFailure;
 import org.pragmatica.aether.slice.kvstore.DrainOutcome.SafeHalt;
 import org.pragmatica.aether.slice.kvstore.DrainSpec;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
+import org.pragmatica.aether.slice.kvstore.RingFence;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.CommunityId;
+import org.pragmatica.dht.api.RingId.Global;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -53,12 +59,23 @@ import static org.pragmatica.lang.Option.some;
 
 
 /// The membership slice of the cluster model (lane L5a): the leader-side [MembershipState] the membership step reads, and
-/// the committed `NodeRecordKey` values it was projected from.
+/// the committed `NodeRecordKey` and `RingStateKey` values it was projected from.
 ///
 /// - `committed`: every committed node record, stored VERBATIM as the KV holds it. A transaction's CAS `expected` is read
 ///   from here and never re-derived from a [NodeRecord]: the applier compares by exact equality, so a re-encoded value
 ///   could differ in a field membership does not own and refuse every write.
-/// - `state`: `state.records` is the projection of `committed` ([#toRecord]); every other field is the step's own.
+/// - `committedRings`: every committed `RingStateKey` value (A-6), verbatim, for the same reason. Core KV holds only
+///   [#GLOBAL_RING_STATE] (C-L5B-5).
+/// - `state`: `state.records` is the projection of `committed` ([#toRecord]); `state.nextDrainSeq` and
+///   `state.ringFenceHolder` are the projection of `committedRings` (`lastDrainSeq + 1` and the fence), never carried from
+///   the previous in-process state, so a new leader resumes from what the KV holds; every other field is the step's own.
+///   `state.ringEpoch` is NOT committed: GLOBAL's epoch is `GlobalRingAuthority`'s alone (C-L5B-3 am.1), so the in-process
+///   GLOBAL `ringEpoch` is not authoritative and nothing reads it outside the step.
+///
+/// **Per-ring state (A-6).** A step that changes a ring's `(nextDrainSeq - 1, fence)` writes that ring's `RingStateKey` as a
+/// CAS on the committed value, in the SAME transaction as its record writes ([#drafts]); the value carries no `ringEpoch`.
+/// The leader reads the key at activation: the slice is rebuilt from the committed rows, and [#activationHolds] gives the
+/// hold of every ring whose committed fence is set.
 ///
 /// **The boundary pair.** [#toRecord] projects a wire value to the membership record; [#toValue] encodes a membership record
 /// back over the committed value it replaces. The step owns only phase, record epoch, boot token, drain outcome and
@@ -71,11 +88,17 @@ import static org.pragmatica.lang.Option.some;
 /// encoded as projects back to the step's record on every field the step reads ([#READ_FIELDS]). Otherwise the step emits
 /// no transaction and the slice is unchanged, the same treatment as an unprojectable record. It is enforced once, on the
 /// path every `RecordUpdate` takes ([#recordMutation]). It refuses every ring other than [#GLOBAL_RING] (a core record is in the global ring by spec), and
-/// until lane L5b it refuses a `drainSeq` the carried wire drain does not hold.
-public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue> committed) {
+/// a `drainSeq` outside `DRAINING` (the wire drain is none on every other phase).
+public record MembershipSlice(MembershipState state,
+                              Map<NodeId, NodeRecordValue> committed,
+                              Map<RingStateKey, RingStateValue> committedRings) {
     /// The ring of every core record: a record whose `communityId` is none is in the global ring (a core record carries no
     /// `communityId` by spec, membership.md:200-201, :220; worker records get their own codec in Wave 4).
     static final RingId GLOBAL_RING = RingId.ringId(1);
+    /// The one `RingStateKey` core KV holds: [#GLOBAL_RING]'s (C-L5B-3, C-L5B-5).
+    static final RingStateKey GLOBAL_RING_STATE = RingStateKey.ringStateKey(Global.global());
+
+    private static final org.pragmatica.aether.slice.kvstore.NodePhase WIRE_DRAINING = wirePhase(NodePhase.DRAINING);
 
     private static final Cause UNKNOWN_PHASE = Causes.cause("A node record in phase UNKNOWN has no membership projection");
 
@@ -83,8 +106,12 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
 
     private static final Fn1<Cause, String> COMMUNITY_RING = Causes.forOneValue("A node record of community %s has no membership projection: a core record carries no communityId (membership.md:200-201, :220)");
 
-    /// The reason an `AT_RISK` outcome is written with when the record it replaces holds no reason. No L5a transition
-    /// writes `AT_RISK`; lane L5b replaces this with the drain's own reason.
+    private static final Cause NO_DRAIN = Causes.cause("A DRAINING node record with no drain has no membership projection: its place in the ring's drain order is unknown");
+
+    private static final Fn1<Cause, RingId> NO_CORE_RING_STATE = Causes.forOneValue("Ring %s has no RingStateKey in core KV: core KV holds only the GLOBAL ring's (C-L5B-5)");
+
+    /// The reason an `AT_RISK` outcome is written with when the record it replaces holds no drain to name: unreachable from
+    /// the step, which writes `AT_RISK` only on the exit of a `DRAINING` record (whose projection requires a drain).
     static final String UNRECORDED_REASON = "unrecorded";
 
     /// The [NodeRecord] fields the membership step reads, each of which a record write must carry (LOSSLESS WRITE). The
@@ -100,10 +127,13 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
 
     public MembershipSlice {
         committed = Map.copyOf(committed);
+        committedRings = Map.copyOf(committedRings);
     }
 
-    public static MembershipSlice membershipSlice(MembershipState state, Map<NodeId, NodeRecordValue> committed) {
-        return new MembershipSlice(state, committed);
+    public static MembershipSlice membershipSlice(MembershipState state,
+                                                  Map<NodeId, NodeRecordValue> committed,
+                                                  Map<RingStateKey, RingStateValue> committedRings) {
+        return new MembershipSlice(state, committed, committedRings);
     }
 
     /// The slice of a model with no committed record and no leader.
@@ -118,6 +148,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                                                0L,
                                                                Map.of(),
                                                                Set.of()),
+                               Map.of(),
                                Map.of());
     }
 
@@ -126,12 +157,29 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
         return Option.option(committed.get(node));
     }
 
+    /// The committed value of the ring state under `key`, verbatim.
+    public Option<RingStateValue> committedRing(RingStateKey key) {
+        return Option.option(committedRings.get(key));
+    }
+
+    /// The activation hold (A-6, INV-L1): per ring whose COMMITTED fence is set, the earliest time its next head may be
+    /// promoted, one full push-lease window after `activationMs` (the new leader cannot know how much of the window passed
+    /// under the previous tenure). A ring with no committed fence is not held. Pure: lane L7 schedules the
+    /// `LeaseWindowElapsed` it produces.
+    public Map<RingId, Long> activationHolds(long activationMs, long pushLeaseWindowMs) {
+        return fences(committedRings).keySet()
+                     .stream()
+                     .collect(Collectors.toUnmodifiableMap(ring -> ring,
+                                                           _ -> activationMs + pushLeaseWindowMs));
+    }
+
     /// The slice after the committed leader became `leader`: the step's `leader` and `leaderTerm` (the view sequence; the
     /// term has no reader in the step beyond `LeaderFailover`'s increment).
     MembershipSlice withLeader(Option<LeaderValue> leader) {
         return leader.map(value -> membershipSlice(state.withLeader(value.leader(),
                                                                     value.viewSequence()),
-                                                   committed))
+                                                   committed,
+                                                   committedRings))
                      .or(this);
     }
 
@@ -152,7 +200,9 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     /// Runs one membership input through the step and queues the step's transaction. Not armed in production until lane
     /// L7 wires the node sender (ruling C-L5A-1): nothing calls it from a handler yet.
     static ClusterModel onInput(ClusterModel m, Ctx ctx, Input input) {
-        var stepped = m.membership.step(input, ctx.nowMs());
+        var stepped = m.membership.step(input,
+                                        ctx.nowMs(),
+                                        ctx.settings().timing());
 
         m.membership = stepped.slice();
         stepped.drafts().forEach(draft -> Outbox.direct(m, draft));
@@ -161,13 +211,15 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     }
 
     /// One step of [NodeLifecycle] over `state`. An input naming an unprojectable node changes nothing. The next slice
-    /// keeps `state.records` the projection of `committed`: a record the step wrote is in the slice only once it commits
-    /// and its put comes back, so the next CAS expects what the KV holds.
-    Stepped step(Input input, long nowMs) {
+    /// keeps `state.records` the projection of `committed` and the per-ring state the projection of `committedRings`: a
+    /// record or ring state the step wrote is in the slice only once it commits and its put comes back, so the next CAS
+    /// expects what the KV holds.
+    Stepped step(Input input, long nowMs, Timing timing) {
         return subjectOf(input).filter(this::isUnprojectable)
                         .map(_ -> unchanged())
                         .or(() -> stepped(NodeLifecycle.step(state, input),
-                                          nowMs));
+                                          nowMs,
+                                          timing));
     }
 
     /// A step that wrote nothing and changed nothing: an input naming an unprojectable node, or a lossy record write.
@@ -175,23 +227,33 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
         return Stepped.stepped(this, List.of());
     }
 
-    private Stepped stepped(Transition transition, long nowMs) {
-        return drafts(transition.effects(),
-                      nowMs).map(drafts -> committing(transition, drafts))
+    private Stepped stepped(Transition transition, long nowMs, Timing timing) {
+        return drafts(transition, nowMs, timing).map(drafts -> committing(transition, drafts))
                      .or(this::unchanged);
     }
 
     private Stepped committing(Transition transition, List<TxDraft> drafts) {
-        return Stepped.stepped(projectedFrom(transition.state(), committed), drafts);
+        return Stepped.stepped(projectedFrom(transition.state(), committed, committedRings), drafts);
     }
 
-    /// The ONE transaction of a step's effects (no transaction when no effect writes): the step is the unit, never the
-    /// effect. None when a record write is lossy (LOSSLESS WRITE): then the step writes nothing at all.
-    Option<List<TxDraft>> drafts(List<Effect> effects, long nowMs) {
-        return mutationsOf(effects, nowMs).map(MembershipSlice::draftsOver);
+    /// The ONE transaction of a step (no transaction when the step writes nothing): its effects' record writes and the
+    /// `RingStateKey` write of every ring whose state it changed, together, so the record and the ring state that orders it
+    /// commit or fail as one (A-6: the same KV batch). The step is the unit, never the effect. None when a record write is
+    /// lossy (LOSSLESS WRITE) or a changed ring has no core `RingStateKey`: then the step writes nothing at all.
+    Option<List<TxDraft>> drafts(Transition transition, long nowMs, Timing timing) {
+        return Option.all(mutationsOf(transition.effects(),
+                                      nowMs,
+                                      timing.drainTimeout()),
+                          ringStateMutations(transition.state()))
+                     .map(MembershipSlice::draftsOver);
     }
 
-    private static List<TxDraft> draftsOver(List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
+    private static List<TxDraft> draftsOver(List<KVCommand.Mutation<AetherKey, AetherValue>> records,
+                                            List<KVCommand.Mutation<AetherKey, AetherValue>> rings) {
+        return draftsOf(Stream.concat(records.stream(), rings.stream()).toList());
+    }
+
+    private static List<TxDraft> draftsOf(List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
         return Stream.of(mutations)
                      .filter(writes -> !writes.isEmpty())
                      .map(MembershipSlice::draftOver)
@@ -204,14 +266,20 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                              mutations);
     }
 
-    private Option<List<KVCommand.Mutation<AetherKey, AetherValue>>> mutationsOf(List<Effect> effects, long nowMs) {
-        return Option.allOf(effects.stream().flatMap(effect -> mutationsOf(effect, nowMs)).toList());
+    private Option<List<KVCommand.Mutation<AetherKey, AetherValue>>> mutationsOf(List<Effect> effects,
+                                                                                 long nowMs,
+                                                                                 long drainTimeoutMs) {
+        return Option.allOf(effects.stream().flatMap(effect -> mutationsOf(effect, nowMs, drainTimeoutMs)).toList());
     }
 
-    private Stream<Option<KVCommand.Mutation<AetherKey, AetherValue>>> mutationsOf(Effect effect, long nowMs) {
+    private Stream<Option<KVCommand.Mutation<AetherKey, AetherValue>>> mutationsOf(Effect effect,
+                                                                                   long nowMs,
+                                                                                   long drainTimeoutMs) {
         return switch (effect) {
-            case Effect.RecordUpdate update -> Stream.of(recordMutation(update, nowMs));
-            // Lane L5b: the ring view commit.
+            case Effect.RecordUpdate update -> Stream.of(recordMutation(update, nowMs, drainTimeoutMs));
+            // The ring view's committed part is the RingStateKey row, written by ringStateMutations from the post-step state
+            // (it also covers the post-lease promotion, which emits no RingViewUpdate). GLOBAL's views and epoch are
+            // GlobalRingAuthority's (C-L5B-3 am.1): nothing else of the view is committed here.
             case Effect.RingViewUpdate _ -> Stream.empty();
             // Lane L9: the QuorumHeartbeatKey commit.
             case Effect.Heartbeat _ -> Stream.empty();
@@ -219,19 +287,25 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
             case Effect.RemoveNodeLease _ -> Stream.empty();
             // Lane L10: the owned-effect clear, atomic with the record.
             case Effect.ClearOwnedEffects _ -> Stream.empty();
-            // Lane L5b: the DrainCommand to the ring's commanded head.
+            // Lane L6b: the DrainCommand to the ring's commanded head (the node drain wiring, which reads the GLOBAL epoch
+            // it carries from GlobalRingAuthority, C-L5B-3 am.2). Nothing produces it while the step is unarmed.
             case Effect.DrainCommand _ -> Stream.empty();
-            // Lane L5b: the FenceRequest that starts the deposed head's push-lease window.
+            // The fence it announces is committed as RingStateKey.fence by ringStateMutations; the message that starts the
+            // deposed head's push-lease window is lane L7's (its end, LeaseWindowElapsed, is a production producer).
             case Effect.FenceRequest _ -> Stream.empty();
         };
     }
 
     /// `node`'s record CAS: `expected` is the committed value verbatim (none when the node has no record), `replacement`
     /// the step's record written over it. None when the write is lossy: this is the one place LOSSLESS WRITE is enforced.
-    private Option<KVCommand.Mutation<AetherKey, AetherValue>> recordMutation(Effect.RecordUpdate update, long nowMs) {
+    private Option<KVCommand.Mutation<AetherKey, AetherValue>> recordMutation(Effect.RecordUpdate update,
+                                                                              long nowMs,
+                                                                              long drainTimeoutMs) {
         var prior = committed(update.node());
 
-        return losslessValue(update.record(), prior, nowMs).map(value -> recordCas(update.node(), prior, value));
+        return losslessValue(update.record(), prior, nowMs, drainTimeoutMs).map(value -> recordCas(update.node(),
+                                                                                                   prior,
+                                                                                                   value));
     }
 
     private static KVCommand.Mutation<AetherKey, AetherValue> recordCas(NodeId node,
@@ -242,13 +316,92 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                         some(value));
     }
 
+    /// The `RingStateKey` CAS of every ring whose `(nextDrainSeq - 1, fence)` in `next` differs from its committed value
+    /// (an absent value is `(0, none)`); none when a changed ring has no core `RingStateKey` (C-L5B-5).
+    private Option<List<KVCommand.Mutation<AetherKey, AetherValue>>> ringStateMutations(MembershipState next) {
+        return Result.allOf(ringsOf(next).map(ring -> ringStateMutation(next, ring)))
+                     .map(MembershipSlice::present)
+                     .option();
+    }
+
+    /// Every ring `next` holds a counter or a fence for.
+    private static Stream<RingId> ringsOf(MembershipState next) {
+        return Stream.concat(next.nextDrainSeq().keySet().stream(),
+                             next.ringFenceHolder().keySet().stream())
+                     .distinct();
+    }
+
+    private static List<KVCommand.Mutation<AetherKey, AetherValue>> present(List<Option<KVCommand.Mutation<AetherKey, AetherValue>>> writes) {
+        return writes.stream()
+                     .flatMap(Option::stream)
+                     .toList();
+    }
+
+    private Result<Option<KVCommand.Mutation<AetherKey, AetherValue>>> ringStateMutation(MembershipState next,
+                                                                                         RingId ring) {
+        var lastDrainSeq = next.nextDrainSeqOf(ring) - 1;
+        var fence = next.fenceOf(ring).map(MembershipSlice::ringFence);
+
+        return ringStateKeyOf(ring).flatMap(key -> ringStateWrite(key, committedRing(key), lastDrainSeq, fence));
+    }
+
+    /// The core `RingStateKey` of `ring`: core KV holds only [#GLOBAL_RING_STATE] (C-L5B-5).
+    private static Result<RingStateKey> ringStateKeyOf(RingId ring) {
+        return ring.equals(GLOBAL_RING)
+               ? Result.success(GLOBAL_RING_STATE)
+               : NO_CORE_RING_STATE.apply(ring).result();
+    }
+
+    /// The ONE builder of a `RingStateKey` write (v4187a (a)): the value is built through the factory with the ring of the
+    /// key it is written under, never a `ringEpoch` (C-L5B-3 am.1), and the CAS expects `expected`, the committed value
+    /// verbatim. None when the committed value already holds `(lastDrainSeq, fence)`; a failure for a ring the factory
+    /// refuses (every community ring, C-L5B-5).
+    static Result<Option<KVCommand.Mutation<AetherKey, AetherValue>>> ringStateWrite(RingStateKey key,
+                                                                                     Option<RingStateValue> expected,
+                                                                                     long lastDrainSeq,
+                                                                                     Option<RingFence> fence) {
+        return holds(expected, lastDrainSeq, fence)
+               ? Result.success(none())
+               : RingStateValue.ringStateValue(key.ringId(),
+                                               none(),
+                                               lastDrainSeq,
+                                               fence)
+                               .map(value -> some(ringStateCas(key, expected, value)));
+    }
+
+    private static boolean holds(Option<RingStateValue> committed, long lastDrainSeq, Option<RingFence> fence) {
+        return committed.map(value -> value.lastDrainSeq() == lastDrainSeq && value.fence()
+                                                                                   .equals(fence))
+                        .or(() -> lastDrainSeq == 0 && fence.isEmpty());
+    }
+
+    private static KVCommand.Mutation<AetherKey, AetherValue> ringStateCas(RingStateKey key,
+                                                                           Option<RingStateValue> expected,
+                                                                           RingStateValue value) {
+        return new KVCommand.Mutation<>(key, expected.map(AetherValue.class::cast), some(value));
+    }
+
+    private static RingFence ringFence(FenceRecord fence) {
+        return RingFence.ringFence(fence.node(),
+                                   BootToken.bootToken(fence.boot()),
+                                   fence.drainSeq());
+    }
+
+    private static FenceRecord fenceRecord(RingFence fence) {
+        return FenceRecord.fenceRecord(fence.nodeId(),
+                                       fence.bootToken().value(),
+                                       fence.drainSeq());
+    }
+
     private boolean isUnprojectable(NodeId node) {
         return committed.containsKey(node) && !state.records()
                                                     .containsKey(node);
     }
 
-    /// The node an input names; `Failover` and `HeartbeatTick` name none (a failover to an unprojectable node is refused
-    /// by the step itself: it is not a committed voter).
+    /// The node an input names. `Failover`, `ElectReplacement` and `HeartbeatTick` name none (a failover to an unprojectable
+    /// node is refused by the step itself: it is not a committed voter). `LeaseWindowElapsed` names none: it acts on its
+    /// ring, and its node is the deposed head the fence identifies, so skipping it for that node would hold the ring's
+    /// fence for ever.
     private static Option<NodeId> subjectOf(Input input) {
         return switch (input) {
             case Input.AdmitStatic admit -> some(admit.node());
@@ -258,15 +411,14 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
             case Input.PeerDead dead -> some(dead.node());
             case Input.Failover _ -> none();
             case Input.HeartbeatTick _ -> none();
-            // Lane L5b: the drain inputs, routed by the drain wiring.
-            case Input.RequestDrain _ -> none();
-            case Input.StartReplacementDrain _ -> none();
-            case Input.CancelQueuedDrain _ -> none();
-            case Input.DrainReport _ -> none();
-            case Input.DrainHeadTimeout _ -> none();
+            case Input.RequestDrain request -> some(request.node());
+            case Input.StartReplacementDrain replace -> some(replace.node());
+            case Input.CancelQueuedDrain cancel -> some(cancel.node());
+            case Input.DrainReport report -> some(report.from());
+            case Input.DrainHeadTimeout timeout -> some(timeout.node());
             case Input.LeaseWindowElapsed _ -> none();
-            case Input.QueuedDrainFail _ -> none();
-            case Input.ReplicaReadyReport _ -> none();
+            case Input.QueuedDrainFail fail -> some(fail.node());
+            case Input.ReplicaReadyReport ready -> some(ready.from());
             case Input.ElectReplacement _ -> none();
         };
     }
@@ -279,7 +431,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
 
         next.put(node, value);
 
-        return projectedFrom(state, next);
+        return projectedFrom(state, next, committedRings);
     }
 
     /// The slice after `node`'s record was removed from the KV. Membership never removes a record (A-2); the slice still
@@ -289,21 +441,65 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
 
         next.remove(node);
 
-        return projectedFrom(state, next);
+        return projectedFrom(state, next, committedRings);
     }
 
-    private static MembershipSlice projectedFrom(MembershipState state, Map<NodeId, NodeRecordValue> committed) {
+    /// The slice after the ring state under `key` committed as `value`: kept verbatim, the per-ring state projected again.
+    MembershipSlice withCommittedRing(RingStateKey key, RingStateValue value) {
+        var next = new HashMap<>(committedRings);
+
+        next.put(key, value);
+
+        return projectedFrom(state, committed, next);
+    }
+
+    /// The slice after the ring state under `key` was removed from the KV (membership never removes it; the slice mirrors
+    /// what the KV holds).
+    MembershipSlice withoutCommittedRing(RingStateKey key) {
+        var next = new HashMap<>(committedRings);
+
+        next.remove(key);
+
+        return projectedFrom(state, committed, next);
+    }
+
+    /// `state` over the committed rows: `records` from `committed`, `nextDrainSeq` and `ringFenceHolder` from
+    /// `committedRings` (A-6: never from the previous in-process state); every other field is the step's own.
+    private static MembershipSlice projectedFrom(MembershipState state,
+                                                 Map<NodeId, NodeRecordValue> committed,
+                                                 Map<RingStateKey, RingStateValue> committedRings) {
         return membershipSlice(MembershipState.membershipState(projection(committed),
                                                                state.deadLives(),
                                                                state.leader(),
                                                                state.leaderTerm(),
                                                                state.commanded(),
-                                                               state.ringFenceHolder(),
+                                                               fences(committedRings),
                                                                state.ringEpoch(),
                                                                state.committedSlot(),
-                                                               state.nextDrainSeq(),
+                                                               nextDrainSeqs(committedRings),
                                                                state.replicaReported()),
-                               committed);
+                               committed,
+                               committedRings);
+    }
+
+    /// `nextDrainSeq` of the rings core KV holds: GLOBAL's `lastDrainSeq + 1`; no entry (the model's `Init`, 1) with no
+    /// committed value.
+    private static Map<RingId, Long> nextDrainSeqs(Map<RingStateKey, RingStateValue> committedRings) {
+        return globalRing(committedRings).map(value -> Map.of(GLOBAL_RING,
+                                                              value.lastDrainSeq() + 1))
+                         .or(Map.of());
+    }
+
+    /// `ringFenceHolder` of the rings core KV holds: GLOBAL's committed fence; no entry (`NoFence`) without one.
+    private static Map<RingId, FenceRecord> fences(Map<RingStateKey, RingStateValue> committedRings) {
+        return globalRing(committedRings).flatMap(RingStateValue::fence)
+                         .map(fence -> Map.of(GLOBAL_RING,
+                                              fenceRecord(fence)))
+                         .or(Map.of());
+    }
+
+    private static Option<RingStateValue> globalRing(Map<RingStateKey, RingStateValue> committedRings) {
+        return Option.option(committedRings.get(GLOBAL_RING_STATE));
     }
 
     /// `state.records` as the projection of `committed`: an unprojectable value has no entry.
@@ -322,22 +518,25 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
 
     // -- the boundary pair -----------------------------------------------------------------------------------------
     /// The membership record a committed value projects to (field table: brief w1l5a1b P3). `term` has no wire field and
-    /// no reader in the membership step, so it projects to 0; `drainSeq` is the drain's or 0 with no drain; `atRiskLives`
-    /// is `{boot}` exactly when the outcome is `NONE_UNPLANNED_FAILURE` or `AT_RISK`.
+    /// no reader in the membership step, so it projects to 0; `drainSeq` is the drain's in `DRAINING` (a `DRAINING` value
+    /// with no drain is unprojectable) and 0 in every other phase (the model zeroes it on every exit from `DRAINING`);
+    /// `atRiskLives` is `{boot}` exactly when the outcome is `NONE_UNPLANNED_FAILURE` or `AT_RISK`.
     static Result<NodeRecord> toRecord(NodeRecordValue value) {
         return Result.all(phaseOf(value.phase()),
                           bootOf(value),
-                          ringOf(value))
-                     .map((phase, boot, ring) -> projected(value, phase, boot, ring));
+                          ringOf(value),
+                          drainSeqOf(value))
+                     .map((phase, boot, ring, drainSeq) -> projected(value, phase, boot, ring, drainSeq));
     }
 
     /// The committed value `record` is written as, over `prior` (none for a fresh record). The step's fields come from
     /// `record`; each is written as the prior's own wire value when that value projects to the same field, so a reason or
     /// an absent token survives unchanged. Every other field is carried from `prior`; a fresh record is a `CORE` record with
     /// every option none and no reap attempt. `phaseEnteredAtMs` is `nowMs` when the phase changes and carried otherwise.
-    /// The step's writes reach the KV only through [#losslessValue], which refuses a value this encoding cannot hold; the
-    /// partner [#toRecord] refuses a value with no projection in the same way (unprojectable).
-    static NodeRecordValue toValue(NodeRecord record, Option<NodeRecordValue> prior, long nowMs) {
+    /// `drain` is the step's too ([#drainOf]): present exactly in `DRAINING`. The step's writes reach the KV only through
+    /// [#losslessValue], which refuses a value this encoding cannot hold; the partner [#toRecord] refuses a value with no
+    /// projection in the same way (unprojectable).
+    static NodeRecordValue toValue(NodeRecord record, Option<NodeRecordValue> prior, long nowMs, long drainTimeoutMs) {
         return nodeRecordValue(record.ep(),
                                wirePhase(record.phase()),
                                prior.map(NodeRecordValue::role).or(NodeRecordRole.CORE),
@@ -345,7 +544,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                prior.flatMap(NodeRecordValue::storageId),
                                prior.flatMap(NodeRecordValue::placement),
                                bootTokenOf(record, prior),
-                               prior.flatMap(NodeRecordValue::drain),
+                               drainOf(record, prior, nowMs, drainTimeoutMs),
                                drainOutcomeOf(record, prior),
                                record.replacedBy(),
                                phaseEnteredAt(record, prior, nowMs),
@@ -355,8 +554,11 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
 
     /// The value `record` is written as over `prior`, when it projects back to `record` on every [#READ_FIELDS] field;
     /// none when the wire cannot hold one of them (an unprojectable value holds none).
-    private static Option<NodeRecordValue> losslessValue(NodeRecord record, Option<NodeRecordValue> prior, long nowMs) {
-        return some(toValue(record, prior, nowMs)).filter(value -> projectsBackTo(value, record));
+    private static Option<NodeRecordValue> losslessValue(NodeRecord record,
+                                                         Option<NodeRecordValue> prior,
+                                                         long nowMs,
+                                                         long drainTimeoutMs) {
+        return some(toValue(record, prior, nowMs, drainTimeoutMs)).filter(value -> projectsBackTo(value, record));
     }
 
     private static boolean projectsBackTo(NodeRecordValue value, NodeRecord record) {
@@ -369,7 +571,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                                            .equals(field.apply(record)));
     }
 
-    private static NodeRecord projected(NodeRecordValue value, NodePhase phase, long boot, RingId ring) {
+    private static NodeRecord projected(NodeRecordValue value, NodePhase phase, long boot, RingId ring, long drainSeq) {
         var outcome = outcomeOf(value.drainOutcome());
 
         return NodeRecord.nodeRecord(phase,
@@ -377,7 +579,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                      0L,
                                      boot,
                                      ring,
-                                     value.drain().map(DrainSpec::drainSeq).or(0L),
+                                     drainSeq,
                                      outcome,
                                      value.replacedBy(),
                                      atRiskLives(outcome, boot));
@@ -427,6 +629,15 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                               : Result.success(0L));
     }
 
+    /// The drain's `drainSeq` in `DRAINING`, unprojectable without a drain; 0 in every other phase, whatever the wire holds.
+    private static Result<Long> drainSeqOf(NodeRecordValue value) {
+        return value.phase() == WIRE_DRAINING
+               ? value.drain()
+                      .map(DrainSpec::drainSeq)
+                      .toResult(NO_DRAIN)
+               : Result.success(0L);
+    }
+
     private static Result<RingId> ringOf(NodeRecordValue value) {
         return value.communityId()
                     .map(CommunityId::value)
@@ -449,14 +660,60 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
         };
     }
 
-    private static Option<org.pragmatica.aether.slice.kvstore.DrainOutcome> wireOutcome(DrainOutcome outcome) {
+    /// The wire outcome of `outcome`; an `AT_RISK` carries the reason of the drain it ends ([#atRiskReason]).
+    private static Option<org.pragmatica.aether.slice.kvstore.DrainOutcome> wireOutcome(DrainOutcome outcome,
+                                                                                        Option<NodeRecordValue> prior) {
         return switch (outcome) {
             case NONE -> none();
             case NONE_NEVER_JOINED -> some(noneNeverJoined());
             case NONE_UNPLANNED_FAILURE -> some(noneUnplannedFailure());
             case SAFE_HALT -> some(safeHalt());
-            case AT_RISK -> some(atRisk(UNRECORDED_REASON));
+            case AT_RISK -> some(atRisk(prior.flatMap(NodeRecordValue::drain).map(MembershipSlice::atRiskReason).or(UNRECORDED_REASON)));
         };
+    }
+
+    /// The `AT_RISK` reason of the drain a record leaves: its cause and its place in the ring's drain order. The step does
+    /// not tell a head timeout from a confirmed head crash or an `AT_RISK` report (all three end the drain `AT_RISK`), so
+    /// the reason names the drain, not the event (marked guess: the spec's `HEAD_CRASHED | DRAIN_TIMEOUT` needs an input
+    /// that carries the event).
+    private static String atRiskReason(DrainSpec drain) {
+        return drain.cause() + " drain, drainSeq " + drain.drainSeq();
+    }
+
+    /// The drain a `DRAINING` record is under; none in every other phase (the model zeroes `drainSeq` on every exit from
+    /// `DRAINING`). The prior's drain is kept verbatim when the write leaves it unchanged (same `DRAINING` phase, epoch and
+    /// `drainSeq`); otherwise a new one whose deadline is `nowMs + drain_timeout`: every `DRAINING` write is an entry or a
+    /// promotion to the ring's head, and the head's `drain_timeout` starts or resets with each (membership.md `RequestDrain`
+    /// row). A queued non-head's deadline is not judged: only the head times out, and its promotion resets it.
+    private static Option<DrainSpec> drainOf(NodeRecord record,
+                                             Option<NodeRecordValue> prior,
+                                             long nowMs,
+                                             long drainTimeoutMs) {
+        return record.phase() == NodePhase.DRAINING
+               ? some(prior.filter(value -> isSameDrain(value, record))
+                           .flatMap(NodeRecordValue::drain)
+                           .or(() -> freshDrain(record, nowMs + drainTimeoutMs)))
+               : none();
+    }
+
+    private static boolean isSameDrain(NodeRecordValue value, NodeRecord record) {
+        return value.phase() == WIRE_DRAINING
+               && value.recordEpoch() == record.ep()
+               && value.drain()
+                       .map(DrainSpec::drainSeq)
+                       .equals(some(record.drainSeq()));
+    }
+
+    /// A core drain: in the GLOBAL ring (every core record is), `REPLACE` when the record names its replacement and
+    /// `COMMANDED` otherwise (`LeaderStartReplacementDrain` requires `replacedBy`, `LeaderRequestDrain` its absence; marked
+    /// guess: a core `MOVEMENT` drain is Wave 4's).
+    private static DrainSpec freshDrain(NodeRecord record, long deadlineMs) {
+        return DrainSpec.drainSpec(Global.global(),
+                                   record.drainSeq(),
+                                   deadlineMs,
+                                   record.replacedBy().isPresent()
+                                   ? DrainCause.REPLACE
+                                   : DrainCause.COMMANDED);
     }
 
     private static Option<BootToken> bootTokenOf(NodeRecord record, Option<NodeRecordValue> prior) {
@@ -471,7 +728,8 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                                                                            Option<NodeRecordValue> prior) {
         return prior.filter(value -> outcomeOf(value.drainOutcome()) == record.drainOutcome())
                     .map(NodeRecordValue::drainOutcome)
-                    .or(() -> wireOutcome(record.drainOutcome()));
+                    .or(() -> wireOutcome(record.drainOutcome(),
+                                          prior));
     }
 
     private static long phaseEnteredAt(NodeRecord record, Option<NodeRecordValue> prior, long nowMs) {

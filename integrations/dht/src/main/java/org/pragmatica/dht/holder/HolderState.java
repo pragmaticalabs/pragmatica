@@ -28,10 +28,18 @@ import static org.pragmatica.lang.Option.option;
 /// (ring version, `currGcStamp`, write view), the live blocks and their stamps, the tombstones, the applied delete prefix
 /// with the stamps of this incarnation's applied deletes, the peers' reported prefixes, the GC floor and the highest
 /// collected delete stamp. Immutable: [GlobalHolder] replaces it whole, once per atomic region, after the region's
-/// block store effects succeeded.
+/// block store effects succeeded. Replay ([HolderReplay]) builds it through the same transitions, one per journal record.
 ///
 /// Every `with*` transition copies the map it changes, O(size). That is the price of an all-or-nothing region over a
 /// plain record; the D9 durable store owns the representation at scale.
+///
+/// **Bounded growth (C-D9B-2 G7).** [#withView] prunes the peer prefixes to the new write view plus this holder, and
+/// [#withCollected] rebases the delete stamps at the floor: `delLogStamps` holds the stamps of this incarnation's deletes
+/// after the collection floor only ([#delLogBase] is the index the list starts after). Neither grows with the
+/// incarnation's total. Safe by DP:451 and DP:377 (C-D9B-DP480): the guard at DP:480 reads only write-view entries and
+/// repair (DP:449) takes a max, so a pruned entry is read by no guard, and a re-added peer starts at NO_PREFIX, which
+/// only delays a collection until it reports. A stamp at or below the floor is already folded into
+/// `collectedGcStamp`, and was below `currGcStamp` when collected, which only rises.
 public record HolderState(RingView view,
                           Map<BlockId, GcStamp> live,
                           Map<BlockId, Tombstone> tombstones,
@@ -110,19 +118,65 @@ public record HolderState(RingView view,
 
     /// Whether applying `delete` drops the block's live copy: it is live at a stamp not above the delete's (DP:418).
     public boolean coveredBy(Delete delete) {
-        return liveStamp(delete.blockId()).filter(stored -> stored.compareTo(delete.gcStamp()) <= 0)
+        return liveStamp(delete.blockId()).filter(StateRecord.Delete.delete(delete)::covers)
                         .isPresent();
     }
 
-    HolderState withView(RingView newView) {
+    /// The holder adopts `newView`; the peer prefixes of nodes outside its write view, other than `self`, are dropped
+    /// (G7).
+    HolderState withView(NodeId self, RingView newView) {
         return holderState(newView,
                            live,
                            tombstones,
                            appliedDelPrefix,
                            delLogStamps,
-                           peerPrefixes,
+                           peerPrefixes.entrySet()
+                                       .stream()
+                                       .filter(entry -> retainedUnder(newView,
+                                                                      self,
+                                                                      entry.getKey()))
+                                       .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)),
                            gcFloor,
                            collectedGcStamp);
+    }
+
+    private static boolean retainedUnder(RingView view, NodeId self, NodeId node) {
+        return node.equals(self) || view.writeView()
+                                        .contains(node);
+    }
+
+    /// The delete index `delLogStamps` starts after: the floor's index when the floor is in the applied incarnation,
+    /// otherwise 0 (a new incarnation's log starts empty).
+    long delLogBase() {
+        return gcFloor.authInc() == appliedDelPrefix.authInc()
+               ? gcFloor.delIdx()
+               : 0;
+    }
+
+    /// The stamps of this incarnation's deletes after the floor, up to `target`'s index.
+    List<GcStamp> delStampsUpTo(DelSeq target) {
+        return delLogStamps.subList(0, (int)(target.delIdx() - delLogBase()));
+    }
+
+    /// The state as a generation's snapshot (C-D9B-2 G6): a PUT per live block with its stamp, a TOMB per active
+    /// tombstone, a DSTAMP per uncollected delete stamp in index order, a PEER per retained peer prefix. The anchor holds
+    /// the rest ([PartitionCheckpointAnchor]); [HolderReplay] rebuilds the state from both, the inverse of this.
+    List<StateRecord> snapshot() {
+        return Stream.of(live.entrySet()
+                             .stream()
+                             .<StateRecord> map(entry -> StateRecord.Put.put(entry.getKey(),
+                                                                             entry.getValue())),
+                         tombstones.entrySet()
+                                   .stream()
+                                   .<StateRecord> map(entry -> StateRecord.Tomb.tomb(entry.getKey(),
+                                                                                     entry.getValue())),
+                         delLogStamps.stream().<StateRecord> map(StateRecord.DelStamp::delStamp),
+                         peerPrefixes.entrySet()
+                                     .stream()
+                                     .<StateRecord> map(entry -> StateRecord.Peer.peer(entry.getKey(),
+                                                                                       entry.getValue())))
+                     .flatMap(records -> records)
+                     .toList();
     }
 
     HolderState withLive(BlockId blockId, GcStamp stamp) {
@@ -132,6 +186,19 @@ public record HolderState(RingView view,
     HolderState withLive(Map<BlockId, GcStamp> added) {
         return holderState(view,
                            merged(live, added),
+                           tombstones,
+                           appliedDelPrefix,
+                           delLogStamps,
+                           peerPrefixes,
+                           gcFloor,
+                           collectedGcStamp);
+    }
+
+    /// The block is no longer live: the replay of a DROP, which only the repair undo writes, for a block its region had
+    /// just stored and never committed live.
+    HolderState withDropped(BlockId blockId) {
+        return holderState(view,
+                           without(live, blockId),
                            tombstones,
                            appliedDelPrefix,
                            delLogStamps,
@@ -183,23 +250,26 @@ public record HolderState(RingView view,
     }
 
     /// DP:485-491: the floor moves to `target`, the collected stamp rises to the highest delete stamp up to it, and every
-    /// tombstone at or below `target` is dropped. Live blocks are not touched.
+    /// tombstone at or below `target` is dropped. Live blocks are not touched. The delete stamps up to `target` are folded
+    /// into the collected stamp and dropped: the log is rebased at the new floor (G7).
     HolderState withCollected(DelSeq target) {
+        var folded = delStampsUpTo(target).size();
+
         return holderState(view,
                            live,
                            tombstonesAbove(target),
                            appliedDelPrefix,
-                           delLogStamps,
+                           delLogStamps.subList(folded, delLogStamps.size()),
                            peerPrefixes,
                            target,
                            collectedAfter(target));
     }
 
-    /// The highest of the collected stamp and the delete stamps up to `target`'s index (DP:482-487).
+    /// The highest of the collected stamp and the delete stamps up to `target`'s index (DP:482-487). Stamps at or below
+    /// the floor are already in the collected stamp.
     Option<GcStamp> collectedAfter(DelSeq target) {
         return Option.from(Stream.concat(collectedGcStamp.stream(),
-                                         delLogStamps.subList(0,
-                                                              (int) target.delIdx()).stream())
+                                         delStampsUpTo(target).stream())
                                  .max(GcStamp::compareTo));
     }
 
