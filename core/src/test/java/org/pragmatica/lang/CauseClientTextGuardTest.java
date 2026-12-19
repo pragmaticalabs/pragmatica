@@ -594,13 +594,19 @@ class CauseClientTextGuardTest {
 
     @Test
     void scanner_judgesOnlyTheHelperParameterThatReachesACause_control() {
-        assertThat(formsOf("""
+        var source = """
             final class Use {
                 static Cause failed(String code, String reason) { LOG.info(reason); return Causes.cause(code); }
                 static Cause one(Exception e) { return failed("x", e.getMessage()); }
                 static Cause two(Exception e) { return failed(e.getMessage(), "y"); }
             }
-            """)).containsExactly("S");
+            """;
+        var twoLine = HEADER.lines().count() + 1 + source.lines().takeWhile(line -> !line.contains("Cause two(")).count();
+        var hits = CauseClientTextScanner.scan(Map.of("demo/src/main/java/demo/Source.java", HEADER + source)).hits();
+
+        // `one` hands Throwable text to the parameter that only reaches a log (no hit); `two` hands it to the one that reaches the cause (the hit)
+        assertThat(hits).hasSize(1);
+        assertThat(hits.getFirst().evidence()).startsWith(twoLine + ": failed");
     }
 
     @Test
@@ -787,8 +793,6 @@ class CauseClientTextGuardTest {
                  "OPERATOR-LOCAL: aether CLI docker port probe; the failure prints on the operator's own terminal, no server returns it");
         rows.put("aether/pg-tools/pg-parser/src/main/java/org/pragmatica/aether/pg/parser/PostgresGrammar.java",
                  "OPERATOR-LOCAL: PostgreSQL grammar loaded by the build-time codegen tool; the failure reaches the build log, no server returns it");
-        rows.put("aether/aether-config/src/main/java/org/pragmatica/aether/config/ConfigLoader.java#invalidConfig: e.getMessage()",
-                 "OPERATOR-LOCAL: the node start-up and the aether CLI read the operator's own config file; the parse failure goes to the start-up log or the console, no server returns it");
         rows.put("aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/BootstrapPhaseDeploy.java#classifyStartFailure: cause.message()",
                  "OPERATOR-LOCAL: aether CLI cluster bootstrap; the SSH start failure is classified and printed on the operator's own terminal, no server returns it");
         rows.put("jbct/jbct-maven-plugin/src/main/java/org/pragmatica/jbct/maven/PackageSlicesMojo.java#thrown.getMessage()",
