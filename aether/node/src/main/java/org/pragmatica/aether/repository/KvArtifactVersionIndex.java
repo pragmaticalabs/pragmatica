@@ -19,11 +19,13 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactContentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactVersionsKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactContentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactVersionsValue;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -115,6 +117,15 @@ public final class KvArtifactVersionIndex implements ArtifactVersionIndex {
     public Promise<Boolean> isArchived(Artifact artifact) {
         return Promise.success(committed(ArtifactBase.artifactBase(artifact)).isArchived(artifact.version()
                                                                                                  .withQualifier()));
+    }
+
+    /// The local committed pointer, like every read of this index.
+    @Override
+    public Promise<Option<ArtifactPointerValue>> pointer(ArtifactFile file) {
+        return ArtifactVersionIndex.pointerKey(file)
+                                   .map(key -> store.get(key)
+                                                    .filter(ArtifactPointerValue.class::isInstance)
+                                                    .map(ArtifactPointerValue.class::cast));
     }
 
     private Promise<Unit> submit(Artifact artifact, ArtifactVersionsValue value) {

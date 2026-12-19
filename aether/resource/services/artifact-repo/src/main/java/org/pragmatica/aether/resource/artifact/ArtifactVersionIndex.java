@@ -11,8 +11,11 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.ArtifactId;
 import org.pragmatica.aether.artifact.GroupId;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactContentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactVersionsValue;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -40,6 +43,17 @@ public interface ArtifactVersionIndex {
     /// Whether the artifact's version is flagged archived. In a cluster this is the consensus-committed flag, the
     /// authority a resolve obeys even when the DHT archive marker cannot be read from the replicas that answer.
     Promise<Boolean> isArchived(Artifact artifact);
+    /// The pointer committed for the file's manifest block (DHT Wave 1 D7), none while no manifest of the file is rooted. A file name or
+    /// version the pointer key cannot carry fails ([ArtifactPointerKey#artifactPointerKey]).
+    Promise<Option<ArtifactPointerValue>> pointer(ArtifactFile file);
+
+    /// The pointer key of a file: named exactly as its [org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactContentKey].
+    static Promise<ArtifactPointerKey> pointerKey(ArtifactFile file) {
+        return ArtifactPointerKey.artifactPointerKey(ArtifactBase.artifactBase(file.artifact()),
+                                                     file.artifact().version().withQualifier(),
+                                                     file.fileName())
+                                 .async();
+    }
 
     /// A process-local index with the cluster index's merge semantics. For single-process use and tests; a
     /// cluster node wires the consensus-backed one.
@@ -51,6 +65,7 @@ public interface ArtifactVersionIndex {
     static ArtifactVersionIndex inMemory(int maxLive) {
         var sets = new ConcurrentHashMap<ArtifactBase, ArtifactVersionsValue>();
         var bindings = new ConcurrentHashMap<String, ArtifactContentValue>();
+        var pointers = new ConcurrentHashMap<ArtifactPointerKey, ArtifactPointerValue>();
 
         return new ArtifactVersionIndex() {
             @Override
@@ -98,6 +113,11 @@ public interface ArtifactVersionIndex {
                 return Promise.success(sets.getOrDefault(ArtifactBase.artifactBase(artifact),
                                                          ArtifactVersionsValue.empty())
                                            .isArchived(artifact.version().withQualifier()));
+            }
+
+            @Override
+            public Promise<Option<ArtifactPointerValue>> pointer(ArtifactFile file) {
+                return pointerKey(file).map(key -> Option.option(pointers.get(key)));
             }
         };
     }

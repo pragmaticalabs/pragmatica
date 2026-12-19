@@ -13,6 +13,7 @@ import org.pragmatica.aether.resource.artifact.ArtifactStore.ArchivePolicy;
 import org.pragmatica.aether.resource.artifact.ArtifactStore.ArtifactStoreError;
 import org.pragmatica.aether.resource.artifact.ArtifactStore.DeployResult;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactContentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue;
 import org.pragmatica.dht.DHTError;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -95,6 +96,11 @@ class ArtifactStoreWriteOnceTest {
         @Override
         public Promise<Boolean> isArchived(Artifact artifact) {
             return delegate.isArchived(artifact);
+        }
+
+        @Override
+        public Promise<Option<ArtifactPointerValue>> pointer(ArtifactFile file) {
+            return delegate.pointer(file);
         }
     }
 
