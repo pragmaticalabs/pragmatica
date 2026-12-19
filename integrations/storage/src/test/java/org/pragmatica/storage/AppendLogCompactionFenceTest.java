@@ -1,6 +1,7 @@
 package org.pragmatica.storage;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -10,8 +11,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.storage.AppendLog.WalError.CutRaced;
+import org.pragmatica.storage.AppendLog.WalError.FailStopped;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,26 +50,57 @@ class AppendLogCompactionFenceTest {
                   .as("the old file is still the log, at its old layout")
                   .containsExactly(150L, 151L, 152L, 153L, 154L, 155L, 156L, 157L, 158L, 159L);
         wal.close();
+        assertThat(replayed(AppendLog.open(dir.resolve("p.wal")).unwrap()))
+                  .as("(c): a restart recovers every acknowledged record, the failed rename having kept the old file whole")
+                  .hasSize(RECORDS + 1)
+                  .startsWith(0L)
+                  .endsWith((long) RECORDS);
     }
 
     /// Item 1, reopen: the log path is a directory when the reopen runs, so it fails and fail-stops the instance (by design,
-    /// AppendLog#reopenAfterCompaction: no zombie). Fail-stop refuses the next append, so what is asserted is what the design
-    /// allows: the generation is even and advanced, so a read answers what the file says and not CutRaced for good.
+    /// AppendLog#reopenAfterCompaction: no zombie). The contract after it (C-A2B-FENCE item 1, amended): (a) the generation is even,
+    /// so no reader spins; (b) every later append and read answers the typed fail-stop error at once; (c) a restart recovers every
+    /// acknowledged record: the rename is atomic, so the file that comes back is the whole compacted one.
     @Test
-    void aCompactionThatFailsAtTheReopen_endsTheGenerationEven_andReadsAreNotRefusedForGood() {
+    @Timeout(60)
+    void aCompactionThatFailsAtTheReopen_endsTheGenerationEven_refusesAppendsAndReads_andARestartRecoversTheRecords() {
         var wal = sealedLog();
         var before = wal.cutGeneration();
         var step = new AtomicInteger();
+        var log = dir.resolve("p.wal");
+        var aside = dir.resolve("p.wal.aside");
 
-        wal.swapWindowProbe(() -> onStep(step, 2, () -> replaceTheLogWithADirectory(dir.resolve("p.wal"))));
+        wal.swapWindowProbe(() -> onStep(step, 2, () -> replaceTheLogWithADirectory(log, aside)));
         wal.truncate(SEALED).onSuccess(_ -> fail("control: the reopen fails, so the compaction fails"));
         assertThat(step.get()).as("control: the probe ran between the rename and the reopen, the swap stopped there").isEqualTo(2);
         assertThat(wal.failStopped()).as("control: a failed reopen fail-stops the instance").isTrue();
-        assertThat(wal.cutGeneration() % 2).as("a failed compaction is over, fail-stop or not").isZero();
+        assertThat(wal.cutGeneration() % 2).as("(a) a failed compaction is over, fail-stop or not").isZero();
         assertThat(wal.cutGeneration()).isEqualTo(before + 2);
-        wal.readRange(READ_FROM, 10, 0L, AppendLog.NO_HELD_BOUND)
-           .onFailure(cause -> assertThat(cause).as("the read is answered by the file, not refused by a stuck fence")
-                                                .isNotInstanceOf(CutRaced.class));
+        wal.append(RECORDS, new byte[PAYLOAD], RECORDS)
+           .await()
+           .onSuccess(_ -> fail("(b) an append to a fail-stopped log was accepted"))
+           .onFailure(cause -> assertThat(cause).as("(b) the append").isInstanceOf(FailStopped.class));
+        assertFailStopped(wal.readRange(READ_FROM, 10, 0L, AppendLog.NO_HELD_BOUND));
+        wal.close();
+        restoreTheLog(log, aside);
+        assertThat(replayed(AppendLog.open(log).unwrap()))
+                  .as("(c): every acknowledged record above the sealed prefix survives the restart")
+                  .hasSize(RECORDS - (int) SEALED - 1)
+                  .startsWith(SEALED + 1)
+                  .endsWith((long) RECORDS - 1);
+    }
+
+    /// (b) with a whole file: a fail-stopped log refuses a read although its file is intact and would answer it.
+    @Test
+    @Timeout(60)
+    void aFailStoppedLog_refusesReads_thoughItsFileIsWhole() throws Exception {
+        var wal = AppendLog.open(dir.resolve("q.wal")).unwrap();
+
+        wal.append(0, new byte[PAYLOAD], 0).await().onFailure(c -> fail(c.message()));
+        assertThat(wal.readRange(0, 10, 0L, AppendLog.NO_HELD_BOUND).isSuccess()).as("control: a healthy log is read").isTrue();
+        failStopByClosingTheChannel(wal);
+        assertThat(wal.failStopped()).as("control: the I/O failure fail-stops the log").isTrue();
+        assertFailStopped(wal.readRange(0, 10, 0L, AppendLog.NO_HELD_BOUND));
         wal.close();
     }
 
@@ -125,13 +159,48 @@ class AppendLogCompactionFenceTest {
         }
     }
 
-    private static void replaceTheLogWithADirectory(Path log) {
+    private static void replaceTheLogWithADirectory(Path log, Path aside) {
         try {
-            Files.delete(log);
+            Files.move(log, aside);
             Files.createDirectory(log);
         } catch (IOException e) {
             fail(e);
         }
+    }
+
+    private static void restoreTheLog(Path log, Path aside) {
+        try {
+            Files.delete(log);
+            Files.move(aside, log);
+        } catch (IOException e) {
+            fail(e);
+        }
+    }
+
+    private static void failStopByClosingTheChannel(AppendLog wal) throws Exception {
+        channelOf(wal).close();
+        wal.write(1, new byte[1], 1L);
+    }
+
+    private static FileChannel channelOf(AppendLog wal) throws Exception {
+        var field = AppendLog.class.getDeclaredField("channel");
+
+        field.setAccessible(true);
+        return (FileChannel) field.get(wal);
+    }
+
+    private static List<Long> replayed(AppendLog wal) {
+        var offsets = new ArrayList<Long>();
+
+        wal.replay(-1L, record -> offsets.add(record.offset())).onFailure(c -> fail(c.message()));
+        wal.close();
+
+        return offsets;
+    }
+
+    private static void assertFailStopped(Result<AppendLog.RangePage> read) {
+        read.onSuccess(page -> fail("(b) a read of a fail-stopped log returned " + offsets(page)))
+            .onFailure(cause -> assertThat(cause).as("(b) the read").isInstanceOf(FailStopped.class));
     }
 
     private static void assertCutRaced(Result<AppendLog.RangePage> read) {
