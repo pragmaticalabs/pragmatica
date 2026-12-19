@@ -1894,13 +1894,12 @@ public interface AetherNode extends ManageableNode {
                                        .map(this::armPeriodicTasks)
                                        // #858: check/write each DHT-tier instance's encryption marker
                                        // here — AFTER startClusterAsync() resolves (cluster formation
-                                       // complete, dhtClient can route). Was boot-time, inside the
-                                       // constructor path (createAll → createOne), where it always blocked
-                                       // the full 30 s DHT_MARKER_TIMEOUT because the DHTClient handed to
-                                       // the constructor cannot route yet (#858).
+                                       // complete). D6: the marker is Core KV state, read only once the
+                                       // read precondition holds (EncryptionMarkerKv#readable).
                                        //
                                        // #1052: AFTER armPeriodicTasks, not before. The check now retries
-                                       // for as long as the DHT cannot answer (a ring still converging),
+                                       // for as long as the marker cannot be read or written (restore
+                                       // pending, a replica not ready, a round timing out),
                                        // and LeaderManager picks the lowest id of the sorted topology, so
                                        // a replacement still retrying can already be leader. Holding the
                                        // periodic work behind the check would switch off that leader's
@@ -1923,8 +1922,11 @@ public interface AetherNode extends ManageableNode {
             /// iterates whatever [StorageFactory.StorageSetup#dhtMarkerCheck] entries are present, no
             /// hardcoded instance list — so an instance that starts carrying a DHT tier later (#783:
             /// `content` routed through `createAll`) is covered automatically without touching this
-            /// method. No `dhtClient` (no DHT-backed instance in this config) short-circuits to
-            /// `Promise.UNIT` — nothing to check.
+            /// method. No DHT-backed instance means no check: nothing to verify.
+            ///
+            /// D6 (C-D6-1, C-D6-1.am1): the marker is Core KV state. A core node reads it after the restore
+            /// decision is terminal (`[backup]` on) and a Noop barrier applied here; a worker after its replica
+            /// reports ready (`isPassiveClientReady`, re-polled per attempt) and the restore decision is terminal.
             ///
             /// #1052: retries until each check completes or definitively refuses; `periodicTasks`'
             /// cancellation is the loop's stop signal, so a stopped node stops retrying. In practice
@@ -1935,12 +1937,18 @@ public interface AetherNode extends ManageableNode {
             /// `abortStart`, a test's tear-down).
             ///
             /// #1170: a refusal also takes back the disk markers `createAll` committed for this boot
-            /// (`StorageFactory#admitDhtMarkers`), so backing out to `encrypted = false` is bootable.
+            /// (`StorageFactory#admitKvMarkers`), so backing out to `encrypted = false` is bootable.
             private Promise<Unit> verifyDhtMarkers() {
-                return dhtClient.map(client -> StorageFactory.admitDhtMarkers(client,
-                                                                              storageSetups,
-                                                                              periodicTasks::isCancelled))
-                                .or(Promise.UNIT);
+                return StorageFactory.admitKvMarkers(configuredWorker(config)
+                                                     ? EncryptionMarkerKv.workerMarkerKv(kvStore,
+                                                                                         clusterNode::apply,
+                                                                                         clusterNode::isPassiveClientReady,
+                                                                                         enabledBackup(config).isPresent())
+                                                     : EncryptionMarkerKv.coreMarkerKv(kvStore,
+                                                                                       clusterNode::apply,
+                                                                                       enabledBackup(config).isPresent()),
+                                                     storageSetups,
+                                                     periodicTasks::isCancelled);
             }
 
             private KvBackupService.Replica backupReplica() {

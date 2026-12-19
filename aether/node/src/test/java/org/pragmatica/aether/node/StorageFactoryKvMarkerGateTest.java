@@ -162,7 +162,7 @@ class StorageFactoryKvMarkerGateTest {
     @Test
     @Timeout(value = 60, unit = SECONDS)
     void verifyKvMarker_writesEncryptedMarker_whenNodeHasKeyring() {
-        var check = new StorageFactory.DhtMarkerCheck(INSTANCE,
+        var check = new StorageFactory.EncryptionMarkerCheck(INSTANCE,
                                                       PREFIX,
                                                       Option.some(keyring()),
                                                       Promise.promise(),
@@ -176,7 +176,7 @@ class StorageFactoryKvMarkerGateTest {
                                                                                  EncryptionMarkerValue.encryptionMarkerValue(true)));
     }
 
-    private Promise<Unit> verify(EncryptionMarkerKv kv, StorageFactory.DhtMarkerCheck check) {
+    private Promise<Unit> verify(EncryptionMarkerKv kv, StorageFactory.EncryptionMarkerCheck check) {
         return StorageFactory.verifyKvMarker(kv, check, ATTEMPT_TIMEOUT, FAST_BACKOFF, stopped::get);
     }
 
@@ -202,15 +202,15 @@ class StorageFactoryKvMarkerGateTest {
                           .isSuccess()).isTrue();
     }
 
-    private static StorageFactory.DhtMarkerCheck keylessCheck() {
-        return new StorageFactory.DhtMarkerCheck(INSTANCE,
+    private static StorageFactory.EncryptionMarkerCheck keylessCheck() {
+        return new StorageFactory.EncryptionMarkerCheck(INSTANCE,
                                                  PREFIX,
                                                  Option.none(),
                                                  Promise.promise(),
                                                  DegradeReporter.degradeReporter("test"));
     }
 
-    private static void assertRefused(Promise<Unit> outcome, StorageFactory.DhtMarkerCheck check) {
+    private static void assertRefused(Promise<Unit> outcome, StorageFactory.EncryptionMarkerCheck check) {
         outcome.await(SETTLE_BOUND)
                .onSuccess(_ -> fail("a marker present in Core KV with no keyring must refuse the node"))
                .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
