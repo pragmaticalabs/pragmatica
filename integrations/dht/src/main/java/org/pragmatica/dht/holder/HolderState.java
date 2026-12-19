@@ -28,7 +28,7 @@ import static org.pragmatica.lang.Option.option;
 /// (ring version, `currGcStamp`, write view), the live blocks and their stamps, the tombstones, the applied delete prefix
 /// with the stamps of this incarnation's applied deletes, the peers' reported prefixes, the GC floor and the highest
 /// collected delete stamp. Immutable: [GlobalHolder] replaces it whole, once per atomic region, after the region's
-/// block store effects succeeded.
+/// block store effects succeeded. Replay ([HolderReplay]) builds it through the same transitions, one per journal record.
 ///
 /// Every `with*` transition copies the map it changes, O(size). That is the price of an all-or-nothing region over a
 /// plain record; the D9 durable store owns the representation at scale.
@@ -110,7 +110,7 @@ public record HolderState(RingView view,
 
     /// Whether applying `delete` drops the block's live copy: it is live at a stamp not above the delete's (DP:418).
     public boolean coveredBy(Delete delete) {
-        return liveStamp(delete.blockId()).filter(stored -> stored.compareTo(delete.gcStamp()) <= 0)
+        return liveStamp(delete.blockId()).filter(StateRecord.Delete.delete(delete)::covers)
                         .isPresent();
     }
 
@@ -132,6 +132,19 @@ public record HolderState(RingView view,
     HolderState withLive(Map<BlockId, GcStamp> added) {
         return holderState(view,
                            merged(live, added),
+                           tombstones,
+                           appliedDelPrefix,
+                           delLogStamps,
+                           peerPrefixes,
+                           gcFloor,
+                           collectedGcStamp);
+    }
+
+    /// The block is no longer live: the replay of a DROP, which only the repair undo writes, for a block its region had
+    /// just stored and never committed live.
+    HolderState withDropped(BlockId blockId) {
+        return holderState(view,
+                           without(live, blockId),
                            tombstones,
                            appliedDelPrefix,
                            delLogStamps,

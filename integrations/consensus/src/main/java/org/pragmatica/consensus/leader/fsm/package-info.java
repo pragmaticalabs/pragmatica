@@ -174,7 +174,7 @@
 /// KvTakes == kv # NoRec /\ ~OlderThanAdopted(KvRec)
 ///
 /// \* observeCommittedLeader's gate (#3581): a real commit not older than the adopted one (isOlderThanAdopted), and
-/// \* the leader in the membership (admittedToView reads leaderInRoster: the applied roster R, C-RV-LE-1), on the push
+/// \* the leader in the membership (observeCommittedLeader's one eligibility check reads the applied roster R, C-RV-LE-1), on the push
 /// \* and the pull alike.
 /// AdmitsIn(R, r, path, v) == /\ r[2] > 0
 ///                            /\ ~OlderThanAdopted(r)

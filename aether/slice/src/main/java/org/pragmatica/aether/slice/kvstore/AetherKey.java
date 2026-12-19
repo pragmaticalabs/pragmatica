@@ -20,6 +20,7 @@ import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.CommunityId;
+import org.pragmatica.dht.api.GlobalRing;
 import org.pragmatica.dht.api.RingId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
@@ -167,6 +168,148 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         @Override
         public boolean isBackedUp() {
             return false;
+        }
+    }
+
+    /// The active garbage-collection sweep of the global ring (DHT Wave 1 D3), whose value is [AetherValue.GlobalGcSweepValue]. Cluster state and
+    /// backed up (the default): a sweep stamp lost to a restore would let a post-restore sweep run with no memory of the one in flight. A
+    /// [LeaderAuthorizedKey] (single authority, OD-13(a)): a bare `Put` is dropped, so only a leader transaction writes it, and a restore applies it
+    /// through one.
+    record GlobalGcSweepKey() implements ClusterStateKey, LeaderAuthorizedKey {
+        private static final String KEY = "global-gc-sweep";
+
+        @SuppressWarnings("JBCT-VO-02")
+        public static final GlobalGcSweepKey SINGLETON = new GlobalGcSweepKey();
+
+        @Override
+        public String asString() {
+            return KEY;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        @SuppressWarnings("JBCT-VO-02")
+        public static GlobalGcSweepKey globalGcSweepKey() {
+            return SINGLETON;
+        }
+
+        public static Result<GlobalGcSweepKey> globalGcSweepKey(String key) {
+            if (!KEY.equals(key)) {
+                return GLOBAL_GC_SWEEP_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            return success(SINGLETON);
+        }
+    }
+
+    /// The delete log of one partition of the global ring (DHT Wave 1 D3), whose value is [AetherValue.GlobalDeleteLogValue]. Cluster state and
+    /// backed up (the default): D-I5's lossy-restore exemption presumes the log survives a restore. A [LeaderAuthorizedKey] (single authority,
+    /// OD-13(a)), written by a leader transaction only, restore included. The factory refuses a partition outside
+    /// `0..GlobalRing.PARTITION_COUNT - 1` (C-D3-DLK-1): a log the sweep never visits would leak the blocks of every delete recorded in it.
+    record GlobalDeleteLogKey(int partition) implements ClusterStateKey, LeaderAuthorizedKey {
+        private static final String PREFIX = "global-delete-log/";
+
+        @Override
+        public String asString() {
+            return PREFIX + partition;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        public static Result<GlobalDeleteLogKey> globalDeleteLogKey(int partition) {
+            return Verify.ensure(partition,
+                                 Verify.Is::between,
+                                 0,
+                                 GlobalRing.PARTITION_COUNT - 1,
+                                 _ -> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR.apply(PREFIX + partition))
+                         .map(GlobalDeleteLogKey::new);
+        }
+
+        public static Result<GlobalDeleteLogKey> globalDeleteLogKey(String key) {
+            if (!key.startsWith(PREFIX)) {
+                return GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            return Number.parseInt(key.substring(PREFIX.length()))
+                         .mapError(_ -> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR.apply(key))
+                         .flatMap(partition -> globalDeleteLogKey(partition));
+        }
+    }
+
+    /// The encryption marker of one storage namespace (DHT Wave 1 D3), whose value is [AetherValue.EncryptionMarkerValue]. Cluster state and
+    /// backed up (the default): the marker is write-once and must survive a cold restart.
+    record EncryptionMarkerKey(String namespace) implements ClusterStateKey {
+        private static final String PREFIX = "encryption-marker/";
+
+        @Override
+        public String asString() {
+            return PREFIX + namespace;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        public static Result<EncryptionMarkerKey> forNamespace(String namespace) {
+            return Verify.ensure(namespace, Verify.Is::notBlank, ENCRYPTION_MARKER_KEY_FORMAT_ERROR).map(EncryptionMarkerKey::new);
+        }
+
+        public static Result<EncryptionMarkerKey> encryptionMarkerKey(String key) {
+            return key.startsWith(PREFIX)
+                   ? forNamespace(key.substring(PREFIX.length())).mapError(_ -> ENCRYPTION_MARKER_KEY_FORMAT_ERROR.apply(key))
+                   : ENCRYPTION_MARKER_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
+    /// The pointer to the block manifest of ONE bound file of one coordinate (DHT Wave 1 D3, U2; ruling C-D3-PTR-1), whose value is
+    /// [AetherValue.ArtifactPointerValue]: one pointer per file, named exactly as the [ArtifactContentKey] it points from. Cluster state and backed up
+    /// (the default), unlike the binding: a restored pointer is what keeps its manifest and blocks alive through the post-restore sweep.
+    record ArtifactPointerKey(ArtifactBase artifactBase, String version, String file) implements ClusterStateKey {
+        private static final String PREFIX = "artifact-pointer/";
+
+        @Override
+        public String asString() {
+            return PREFIX + artifactBase.asString() + "/" + version + "/" + file;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        /// A pointer key, or a refusal of a version or file the canonical string could not carry: every constructible key round-trips through
+        /// [#asString()] and the parser, because one key that did not would make `BackupEntryCodec.encode` refuse the whole backup. A version
+        /// holding `/` is cut short by the parser, a blank version or file names nothing. A file may hold `/` and `:`, a version may hold `:`.
+        public static Result<ArtifactPointerKey> artifactPointerKey(ArtifactBase artifactBase,
+                                                                    String version,
+                                                                    String file) {
+            var cause = ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(PREFIX + artifactBase.asString()
+                                                               + "/" + version
+                                                               + "/" + file);
+
+            return Result.all(Verify.ensure(version, Verify.Is::notBlank, cause),
+                              Verify.ensure(version, Verify.Is::notContains, "/", cause),
+                              Verify.ensure(file, Verify.Is::notBlank, cause))
+                         .map((_, _, _) -> new ArtifactPointerKey(artifactBase, version, file));
+        }
+
+        public static Result<ArtifactPointerKey> artifactPointerKey(String key) {
+            if (!key.startsWith(PREFIX)) {
+                return ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            var parts = key.substring(PREFIX.length()).split("/", 3);
+
+            return parts.length != 3
+                   ? ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(key).result()
+                   : ArtifactBase.artifactBase(parts[0]).flatMap(base -> artifactPointerKey(base, parts[1], parts[2]));
         }
     }
 
@@ -1776,6 +1919,14 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> SLICE_TARGET_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid slice-target key format: %s");
 
     Fn1<Cause, String> ARTIFACT_CONTENT_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid artifact-content key format: %s");
+
+    Fn1<Cause, String> ARTIFACT_POINTER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid artifact-pointer key format: %s");
+
+    Fn1<Cause, String> GLOBAL_GC_SWEEP_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid global-gc-sweep key format: %s");
+
+    Fn1<Cause, String> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid global-delete-log key format: %s");
+
+    Fn1<Cause, String> ENCRYPTION_MARKER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid encryption-marker key format: %s");
 
     Fn1<Cause, String> ARTIFACT_VERSIONS_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid artifact-versions key format: %s");
 

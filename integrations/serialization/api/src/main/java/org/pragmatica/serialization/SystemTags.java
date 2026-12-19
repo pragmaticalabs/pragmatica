@@ -958,6 +958,11 @@ public interface SystemTags {
         pin(table, 3251, "org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue");
         pin(table, 3252, "org.pragmatica.aether.slice.kvstore.DeleteLogEntry.DeleteEvent");
         pin(table, 3253, "org.pragmatica.aether.slice.kvstore.DeleteLogEntry.IncarnationClose");
+        // DHT Wave 1 D3: Core KV keys (GC sweep stamp, delete log, encryption marker, artifact pointer), inside the same dht-w1 reservation 3240..3299
+        pin(table, 3260, "org.pragmatica.aether.slice.kvstore.AetherKey.GlobalGcSweepKey");
+        pin(table, 3261, "org.pragmatica.aether.slice.kvstore.AetherKey.GlobalDeleteLogKey");
+        pin(table, 3262, "org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey");
+        pin(table, 3263, "org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey");
         // streams W1 lane T: the identity value types of the streams redesign (spec 3.1). Inside the 3170..3239 streams-w1
         // reservation of wire-tag-ranges.txt (C-DHT-1 Q10); `ReadOrigin` itself is a sealed interface and carries no tag, its three variants do.
         pin(table, 3170, "org.pragmatica.aether.slice.stream.StreamUid");
@@ -967,6 +972,22 @@ public interface SystemTags {
         pin(table, 3174, "org.pragmatica.aether.slice.stream.ReadOrigin.At");
         pin(table, 3175, "org.pragmatica.aether.slice.stream.ConsumerGroupId");
         pin(table, 3176, "org.pragmatica.aether.slice.stream.CommandId");
+        // streams W1 lane V: the stream control-plane values and their helper records and enums (spec 3.2), nested in AetherValue.Streams. Inside the 3170..3239 streams-w1 reservation.
+        pin(table, 3177, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamNameIndexValue");
+        pin(table, 3178, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamDefValue");
+        pin(table, 3179, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue");
+        pin(table, 3180, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CursorValue");
+        pin(table, 3181, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.ConsumerGroupValue");
+        pin(table, 3182, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.EntityCheckpointValue");
+        pin(table, 3183, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamHolderValue");
+        pin(table, 3184, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy");
+        pin(table, 3185, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart");
+        pin(table, 3186, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.FenceTarget");
+        pin(table, 3187, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupAssignment");
+        pin(table, 3188, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamLifecycleState");
+        pin(table, 3189, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator");
+        pin(table, 3190, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupKind");
+        pin(table, 3191, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CheckpointBlockId");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 
