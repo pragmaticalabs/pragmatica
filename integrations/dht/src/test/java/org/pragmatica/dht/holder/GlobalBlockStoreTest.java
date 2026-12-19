@@ -28,6 +28,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.Anchor;
 import org.pragmatica.storage.AnchorName;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
@@ -149,7 +150,7 @@ class GlobalBlockStoreTest {
             Locale.setDefault(saved);
         }
 
-        assertThat(Files.exists(dir.resolve("journal").resolve("p007.stamps"))).isTrue();
+        assertThat(Files.exists(dir.resolve("journal").resolve("p007.0.stamps"))).isTrue();
     }
 
     // --- plan D9: no nested DHT tier (dht.md:195). DhtStorageTier lives in aether/aether-storage, which integrations/dht
@@ -233,6 +234,16 @@ class GlobalBlockStoreTest {
             anchors.incrementAndGet();
 
             return inner.putAnchor(name, version, value);
+        }
+
+        @Override
+        public Promise<Option<Anchor>> latestAnchor(AnchorName name) {
+            return inner.latestAnchor(name);
+        }
+
+        @Override
+        public Promise<Unit> pruneAnchors(AnchorName name, long below, int scanLimit) {
+            return inner.pruneAnchors(name, below, scanLimit);
         }
     }
 

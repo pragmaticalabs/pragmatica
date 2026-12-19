@@ -22,6 +22,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.AnchorName;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
 import org.pragmatica.storage.MemoryTier;
@@ -86,6 +87,11 @@ public final class GlobalBlockStore implements BlockStore {
     private static final String UNLINK = "unlink";
     private static final String QUIESCE = "quiesce";
     private static final String JOURNAL = "journal ";
+    /// The tail floor of the compaction trigger (C-D9B-MECH G10). A marked guess: 4096 records of at most ~60 B each keep
+    /// a tail replay well under a second while compacting a small partition rarely; no measurement chose it.
+    static final long COMPACTION_TAIL_FLOOR = 4096;
+    /// Anchor versions and generation files kept: the newest and 7 forensic copies (dht.md section 5, G9).
+    static final long RETAINED_VERSIONS = 8;
 
     /// THE tier contract's list (C-D9B-UNLINK.am2): per tier operation, the failures after which the tier provably changed
     /// nothing on the disk. It is the classifier's only known branch; every failure not on it is unknown. The classes are the
@@ -153,6 +159,15 @@ public final class GlobalBlockStore implements BlockStore {
                                                      Path journalDirectory,
                                                      StorageTier disk,
                                                      TimeSpan callTimeout,
+                                                     StampJournal.Forcer forcer,
+                                                     long tailFloor) {
+        return globalBlockStore(partition, journalDirectory, disk, callTimeout, forcer);
+    }
+
+    static Result<GlobalBlockStore> globalBlockStore(Partition partition,
+                                                     Path journalDirectory,
+                                                     StorageTier disk,
+                                                     TimeSpan callTimeout,
                                                      StampJournal.Forcer forcer) {
         return StampJournal.open(journalDirectory.resolve(journalName(partition)),
                                  forcer)
@@ -178,7 +193,7 @@ public final class GlobalBlockStore implements BlockStore {
             case StateRecord.Bump bump -> stamps.put(bump.blockId(), bump.stamp());
             case StateRecord.Drop drop -> stamps.remove(drop.blockId());
             case StateRecord.Delete delete -> option(stamps.get(delete.blockId())).filter(delete::covers).onPresent(_ -> stamps.remove(delete.blockId()));
-            case StateRecord.IncarnationClose _, StateRecord.Collect _, StateRecord.View _, StateRecord.Peer _ -> {}
+            case StateRecord.IncarnationClose _, StateRecord.Collect _, StateRecord.View _, StateRecord.Peer _, StateRecord.Tomb _, StateRecord.DelStamp _ -> {}
         }
 
         return Unit.unit();
@@ -186,7 +201,7 @@ public final class GlobalBlockStore implements BlockStore {
 
     /// A durable name: `Locale.ROOT` keeps a restart under another default locale (non-ASCII digits) on the same file.
     private static String journalName(Partition partition) {
-        return String.format(Locale.ROOT, "p%03d.stamps", partition.value());
+        return generationName(partition, 0);
     }
 
     /// The first tier outside the allowlist refuses the whole list, as one [HolderError.TierListRefused].
@@ -280,6 +295,41 @@ public final class GlobalBlockStore implements BlockStore {
     @Override
     public List<StateRecord> replayed() {
         return journal.replayed();
+    }
+
+    @Override
+    public Option<Checkpoint> checkpoint() {
+        return Option.none();
+    }
+
+    @Override
+    public boolean compactionDue() {
+        return false;
+    }
+
+    @Override
+    public Result<Unit> compacted(HolderState state) {
+        return unitResult();
+    }
+
+    /// The generation appends go to.
+    long generation() {
+        return 0;
+    }
+
+    /// C-D9B-MECH G10: compact when the tail exceeds `max(tailFloor, 2 x snapshotRecords)`.
+    static boolean compactionDue(long tailRecords, long snapshotRecords, long tailFloor) {
+        return false;
+    }
+
+    /// The journal file of generation `generation` of `partition`.
+    static String generationName(Partition partition, long generation) {
+        return String.format(Locale.ROOT, "p%03d.%d.stamps", partition.value(), generation);
+    }
+
+    /// The name of `partition`'s checkpoint anchor.
+    static AnchorName anchorName(Partition partition) {
+        return AnchorName.anchorName(String.format(Locale.ROOT, "dht/global/p%03d/ckpt", partition.value())).unwrap();
     }
 
     @Override

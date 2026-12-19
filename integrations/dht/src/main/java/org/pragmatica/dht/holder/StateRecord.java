@@ -90,4 +90,24 @@ public sealed interface StateRecord {
             return new Peer(node, prefix);
         }
     }
+
+    /// The active tombstone of block `blockId`: written only into a generation's snapshot by compaction (C-D9B-2 G6),
+    /// never appended after it.
+    record Tomb(BlockId blockId, Tombstone tombstone) implements StateRecord {
+        public static Tomb tomb(BlockId blockId, Tombstone tombstone) {
+            return new Tomb(blockId, tombstone);
+        }
+
+        public static Tomb tomb(BlockId blockId, DelSeq delSeq, GcStamp gcStamp) {
+            return tomb(blockId, Tombstone.tombstone(delSeq, gcStamp));
+        }
+    }
+
+    /// The stamp of one uncollected delete of the current incarnation, in index order after the collection floor: written
+    /// only into a generation's snapshot by compaction (C-D9B-2 G6, G7), never appended after it.
+    record DelStamp(GcStamp stamp) implements StateRecord {
+        public static DelStamp delStamp(GcStamp stamp) {
+            return new DelStamp(stamp);
+        }
+    }
 }

@@ -9,12 +9,14 @@ import java.util.Set;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.RingView;
 import org.pragmatica.dht.api.RingViewStore;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.storage.BlockId;
 
 import static org.pragmatica.dht.holder.HolderError.BlockFileMissing.blockFileMissing;
+import static org.pragmatica.dht.holder.HolderError.CheckpointDamaged.checkpointDamaged;
 import static org.pragmatica.dht.holder.HolderError.General.JOURNAL_WITHOUT_VIEW;
 import static org.pragmatica.lang.Result.success;
 import static org.pragmatica.lang.Result.unitResult;
@@ -37,6 +39,8 @@ import static org.pragmatica.lang.Result.unitResult;
 /// returns (G11), and all records share one order (G1), so a crash loses at most an unacknowledged suffix and the fold
 /// is the state after a prefix of the committed regions (map F5).
 final class HolderReplay {
+    private static final Cause SNAPSHOT_RECORD_IN_TAIL = checkpointDamaged("the journal tail", "a snapshot-only record follows the snapshot");
+
     private HolderReplay() {}
 
     /// The replayed state and the D-I9 fence rebuilt with it.
@@ -114,6 +118,7 @@ final class HolderReplay {
             case StateRecord.Collect collect -> success(current.withState(state.withCollected(collect.target())));
             case StateRecord.View view -> current.views().applyView(view.view()).map(state::withView).map(current::withState);
             case StateRecord.Peer peer -> success(current.withState(state.withPeerPrefix(peer.node(), peer.prefix())));
+            case StateRecord.Tomb _, StateRecord.DelStamp _ -> SNAPSHOT_RECORD_IN_TAIL.result();
         };
     }
 

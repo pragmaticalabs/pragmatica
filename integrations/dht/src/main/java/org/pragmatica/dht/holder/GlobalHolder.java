@@ -674,6 +674,21 @@ public final class GlobalHolder {
         public Result<Unit> quiesced() {
             return delegate.quiesced();
         }
+
+        @Override
+        public Option<Checkpoint> checkpoint() {
+            return delegate.checkpoint();
+        }
+
+        @Override
+        public boolean compactionDue() {
+            return delegate.compactionDue();
+        }
+
+        @Override
+        public Result<Unit> compacted(HolderState current) {
+            return watched(delegate.compacted(current));
+        }
     }
 
     private <T> Result<T> watched(Result<T> result) {
