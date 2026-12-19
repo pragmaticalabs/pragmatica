@@ -893,7 +893,7 @@ final class CtmTenureWorld implements AutoCloseable {
         return clearOutcomeOf(node);
     }
 
-    /// Chains G4-G6 (#4138, am1 floor): the REST-facing answer of the clear whose label read is pending under tenure e when the tenure is replaced and the
+    /// Chains G4-G5 (#4138, am1 floor): the REST-facing answer of the clear whose label read is pending under tenure e when the tenure is replaced and the
     /// read then answers. A failed answer is returned as its cause; any other answer as a stand-in cause saying so.
     Cause clearAnswerAfterReplacementDuringLabelRead(NodeId node) {
         var labels = scriptPendingListing(node);
@@ -915,25 +915,29 @@ final class CtmTenureWorld implements AutoCloseable {
                                         () -> status.fail(Causes.cause("test status read failure")));
     }
 
-    /// Chains G4-G6 (#4138, am1 floor): as above, for the clear whose delete of the mark is pending.
-    Cause clearAnswerAfterReplacementDuringMarkDelete(NodeId node) {
+    /// Chain G6 (#4138, am2 clarification): the whole answer of the clear whose delete of the mark committed under e+1 after the tenure was replaced.
+    /// Every durable effect ran before the delete, so the answer is a success.
+    Result<Unit> clearWholeAnswerAfterReplacementDuringMarkDelete(NodeId node) {
         var delete = scriptPendingCommit();
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
 
         ctm.setHierarchyStateWriter(recordingWriter());
         lendMark(node);
 
-        return answerOfTheReplacedClear(node, () -> commitsOf(mark) >= 1, () -> delete.succeed(Unit.unit()));
+        return wholeAnswerOfTheReplacedClear(node, () -> commitsOf(mark) >= 1, () -> delete.succeed(Unit.unit()));
     }
 
     private Cause answerOfTheReplacedClear(NodeId node, Callable<Boolean> issued, Runnable answer) {
+        return wholeAnswerOfTheReplacedClear(node, issued, answer).fold(cause -> cause, _ -> Causes.cause("the clear answered with success"));
+    }
+
+    private Result<Unit> wholeAnswerOfTheReplacedClear(NodeId node, Callable<Boolean> issued, Runnable answer) {
         var clear = clearIssuedAndTenureReplaced(node, issued);
 
         answer.run();
         awaitAnswered(clear);
 
-        return clear.await()
-                    .fold(cause -> cause, _ -> Causes.cause("the clear answered with success"));
+        return clear.await();
     }
 
     private Promise<Unit> clearIssuedAndTenureReplaced(NodeId node, Callable<Boolean> issued) {

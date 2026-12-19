@@ -385,12 +385,12 @@ class CtmTenureInterleavingTest {
     }
 
     @Test
-    void chainG6_tenureReplacedWhileClearMarkDeletePending_clearAnswersATypedRefusal() {
-        var answer = world.clearAnswerAfterReplacementDuringMarkDelete(PEER_D);
+    void chainG6_tenureReplacedWhileClearMarkDeletePending_clearAnswersSuccess() {
+        var answer = world.clearWholeAnswerAfterReplacementDuringMarkDelete(PEER_D);
 
-        assertThat(answer).as("the mark delete of the operator's clear was issued under e and committed under e+1; the REST-facing answer must be a typed refusal "
-                             + "stating what was done and what was not (it maps to a conflict), not a plain cause (a 500)")
-                          .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
+        assertThat(answer.isSuccess()).as("every durable effect of the clear ran before its mark delete, which committed under e+1; the answer is a success "
+                                         + "(a typed refusal is only for a drop before the delete: G4, G5), not " + answer)
+                                      .isTrue();
     }
 
     @Test
