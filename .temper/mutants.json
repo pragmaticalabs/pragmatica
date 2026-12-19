@@ -1,13 +1,1 @@
-{
-  "mutants": [
-    {
-      "id": "v1-judge-every-string-parameter",
-      "file": "core/src/test/java/org/pragmatica/lang/CauseClientTextScanner.java",
-      "old_text": "if (parameter.matches() && reachesClientText(file, method, parameter.group(1), fields, index)) {",
-      "new_text": "if (parameter.matches()) {",
-      "expect": [
-        "CauseClientTextGuardTest#scanner_judgesOnlyTheHelperParameterThatReachesACause_control"
-      ]
-    }
-  ]
-}
+{"mutants":[{"id":"m1","file":"aether/node/src/main/java/org/pragmatica/aether/node/AetherNode.java","old_text":"return stopClaimed.compareAndSet(false, true)","new_text":"return stopClaimed.getAndSet(true) || true","expect":["AetherNodeStopJoinTest#stop_secondCallBackToBack_joinsTheStopInFlight"]}]}
