@@ -34,6 +34,8 @@ class PartitionSpellingTest {
     private static final Partition HIGHEST = Partition.partition(Partition.MAX_PARTITIONS - 1).unwrap();
     private static final Partition SEVEN = Partition.partition(7).unwrap();
     private static final long NEVER = Long.MAX_VALUE / 4;
+    /// Later generations only: read as partition 7's, with no anchor, they would make the open refuse as damage.
+    private static final Set<String> STRAYS = Set.of("p0007.1.stamps", "p7.1.stamps", "p0007.2.stamps", "p07.3.stamps");
 
     @TempDir
     Path dir;
@@ -84,7 +86,7 @@ class PartitionSpellingTest {
         var journal = Files.createDirectories(dir.resolve("journal"));
         var content = Files.readAllBytes(source.resolve(GlobalBlockStore.generationName(SEVEN, 0)));
 
-        for (var stray : Set.of("p0007.0.stamps", "p7.0.stamps", "p0007.1.stamps", "p7.1.stamps")) {
+        for (var stray : STRAYS) {
             Files.write(journal.resolve(stray), content);
         }
 
@@ -94,7 +96,7 @@ class PartitionSpellingTest {
         assertThat(store.checkpoint().isEmpty()).isTrue();
         assertThat(store.generation()).isZero();
 
-        for (var stray : Set.of("p0007.0.stamps", "p7.0.stamps", "p0007.1.stamps", "p7.1.stamps")) {
+        for (var stray : STRAYS) {
             assertThat(journal.resolve(stray)).as("%s is never deleted", stray).exists();
         }
     }
