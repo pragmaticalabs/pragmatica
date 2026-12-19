@@ -1,33 +1,31 @@
 {
- "mutants": [
-  {
-   "id": "m1-max-over-all-responses",
-   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/engine/SyncCoordinator.java",
-   "old_text": "return fetchOrAdmit(view, response, donor(confirmingSet, response.confirmer()));",
-   "new_text": "return fetchOrAdmit(view, response, donor(Stream.concat(view.syncResps().stream().map(MetaResponse::confirmer), Stream.of(response.confirmer())).toList(), response.confirmer()));",
-   "expect": [
-    "SyncCoordinatorTest#onSyncMetaResponse_differentRosterAtHigherPhase_neverBecomesTheDonorPhase",
-    "SyncCoordinatorTest#onSyncMetaResponse_differentRosterAboveFrontier_donorComesFromTheConfirmingSet"
-   ]
-  },
-  {
-   "id": "m2-quorum-for-newer-epoch",
-   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/engine/SyncCoordinator.java",
-   "old_text": "if (response.epoch() > view.epoch()) {",
-   "new_text": "if (response.epoch() > view.epoch() && distinctSenders(confirmingSet(view, response)) >= response.configuration().roster().quorum()) {",
-   "expect": [
-    "SyncCoordinatorTest#onSyncMetaResponse_newerEpochFromMemberWithNothingRecorded_isAdoptedAlone"
-   ]
-  },
-  {
-   "id": "m3-self-without-roster-check",
-   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/engine/SyncCoordinator.java",
-   "old_text": "return view.epoch() == configuration.epoch() && view.seatedIn(configuration.roster());",
-   "new_text": "return view.epoch() == configuration.epoch();",
-   "expect": [
-    "SyncCoordinatorTest#onSyncMetaResponse_selfOutsideResponseRoster_isNotCounted",
-    "SyncCoordinatorTest#onSyncMetaResponse_selfOutsideInstalledRoster_isNotCounted"
-   ]
-  }
- ]
+  "mutants": [
+    {
+      "id": "m1-stream-partition-failstopped-client-text",
+      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamError.java",
+      "old_text": "cause.clientMessage());",
+      "new_text": "cause.message());",
+      "expect": [
+        "FixedClientTextStreamTest#heldCause_clientTextDerivesFromTheHeldClientText"
+      ]
+    },
+    {
+      "id": "m2-swim-transport-failure-client-text",
+      "file": "integrations/swim/src/main/java/org/pragmatica/swim/SwimError.java",
+      "old_text": "return \"SWIM transport failure\";",
+      "new_text": "return message();",
+      "expect": [
+        "FixedClientTextSwimTest#fixedClientText_neverCarriesThrowableText"
+      ]
+    },
+    {
+      "id": "m3-spm-sync-directory-site",
+      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamPartitionManager.java",
+      "old_text": "return DirectorySyncFailed.directorySyncFailed(String.valueOf(e.getMessage())).result();",
+      "new_text": "return org.pragmatica.lang.utils.Causes.cause(\"directory fsync failed: \" + e.getMessage()).result();",
+      "expect": [
+        "FixedClientTextStreamTest#syncDirectory_failureClientTextNeverCarriesThePath"
+      ]
+    }
+  ]
 }
