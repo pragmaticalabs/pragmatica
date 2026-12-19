@@ -9,6 +9,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.CoreError;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.Result;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.TierLevel;
@@ -32,6 +34,7 @@ import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.beforeC
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.failingDeleteRef;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.instanceOf;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.memoryInstance;
+import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.neverSettling;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.oneRecordBlockBytes;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.storage;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.storageOver;
@@ -172,6 +175,26 @@ class MemoryPartitionStorageTest {
 
             assertThat(failureOf(storage.append(epoch(1, 1), 1L, payloadOf(3, PAYLOAD_BYTES))))
                 .isInstanceOf(PartitionStorageError.Closed.class);
+        }
+    }
+
+    @Nested
+    class Settling {
+        @Test
+        void putRefThatNeverSettles_failsWithTimeoutOnceTheBoundPasses() {
+            var bound = TimeSpan.timeSpan(200).millis();
+            var storage = MemoryPartitionStorage.memoryPartitionStorage(neverSettling(memoryInstance(), "putRef"),
+                                                                        UID,
+                                                                        PARTITION,
+                                                                        ROOMY,
+                                                                        ONE_RECORD_CHUNK,
+                                                                        bound)
+                                                .unwrap();
+
+            storage.append(epoch(1, 1), 1L, payloadOf(0, PAYLOAD_BYTES)).unwrap();
+
+            assertThat(failureOf(storage.append(epoch(1, 1), 2L, payloadOf(1, PAYLOAD_BYTES))))
+                .isInstanceOf(CoreError.Timeout.class);
         }
     }
 

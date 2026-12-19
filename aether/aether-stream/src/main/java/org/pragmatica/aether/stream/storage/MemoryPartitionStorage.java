@@ -72,6 +72,7 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     private final int partition;
     private final long maxBytes;
     private final int chunkBytes;
+    private final TimeSpan settleBound;
     private final ReentrantLock writeLock = new ReentrantLock();
     /// The open chunk: touched under `writeLock` only.
     private final List<StoredRecord> chunk = new ArrayList<>();
@@ -83,12 +84,14 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                                    int partition,
                                    long maxBytes,
                                    int chunkBytes,
+                                   TimeSpan settleBound,
                                    Log log) {
         this.instance = instance;
         this.streamUid = streamUid;
         this.partition = partition;
         this.maxBytes = maxBytes;
         this.chunkBytes = chunkBytes;
+        this.settleBound = settleBound;
         this.log = log;
     }
 
@@ -106,6 +109,16 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                                                                  int partition,
                                                                  long maxBytes,
                                                                  int chunkBytes) {
+        return memoryPartitionStorage(instance, streamUid, partition, maxBytes, chunkBytes, SETTLE_BOUND);
+    }
+
+    /// The seam of the settle-bound test: a shorter `settleBound` makes an instance that never settles observable.
+    static Result<MemoryPartitionStorage> memoryPartitionStorage(StorageInstance instance,
+                                                                 StreamUid streamUid,
+                                                                 int partition,
+                                                                 long maxBytes,
+                                                                 int chunkBytes,
+                                                                 TimeSpan settleBound) {
         return memoryOnly(instance).flatMap(_ -> Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_BELOW_ZERO))
                          .flatMap(_ -> Verify.ensure(maxBytes, Verify.Is::positive, BYTE_CAP_NOT_POSITIVE))
                          .flatMap(_ -> Verify.ensure(chunkBytes, Verify.Is::positive, CHUNK_BYTES_NOT_POSITIVE))
@@ -115,6 +128,7 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                                                                   partition,
                                                                   maxBytes,
                                                                   chunkBytes,
+                                                                  settleBound,
                                                                   empty));
     }
 
@@ -325,8 +339,8 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     /// Blocking is correct here: [PartitionStorage#append] answers `Result`, and a memory instance settles `putRef` and
     /// `deleteRef` at once. The bound turns a tier that does not settle into a typed failure.
     @TerminalOperation
-    private static <T> Result<T> settle(Promise<T> promise) {
-        return promise.await(SETTLE_BOUND);
+    private <T> Result<T> settle(Promise<T> promise) {
+        return promise.await(settleBound);
     }
 
     // --- Truncate and close ---
@@ -433,6 +447,14 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                                                     this::decoded));
     }
 
+    private Promise<List<StoredRecord>> releasedBlock(long fromOffset) {
+        var current = log;
+
+        return current.closed()
+               ? closed(StreamNames.uidText(streamUid), partition).promise()
+               : cursorExpired(fromOffset, current.low()).promise();
+    }
+
     private Promise<List<StoredRecord>> decoded(byte[] bytes) {
         return StreamBlockCodec.decode(bytes)
                                .map(StreamBlock::records)
@@ -447,14 +469,6 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     }
 
     private static boolean allMemory(StorageInstance instance) {
-    private Promise<List<StoredRecord>> releasedBlock(long fromOffset) {
-        var current = log;
-
-        return current.closed()
-               ? closed(StreamNames.uidText(streamUid), partition).promise()
-               : cursorExpired(fromOffset, current.low()).promise();
-    }
-
         var tiers = instance.tierInfo();
 
         return ! tiers.isEmpty() && tiers.stream()

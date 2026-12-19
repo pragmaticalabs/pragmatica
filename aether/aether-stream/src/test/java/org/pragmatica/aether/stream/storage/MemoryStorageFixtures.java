@@ -10,6 +10,7 @@ import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.StorageInstance;
@@ -76,6 +77,11 @@ final class MemoryStorageFixtures {
                            hook.run();
                            return delegate(real, called, args);
                        });
+    }
+
+    /// An instance whose `method` answers a promise that never settles and everything else delegates to `real`.
+    static StorageInstance neverSettling(StorageInstance real, String method) {
+        return proxyOf(real, method, (_, _) -> Promise.promise());
     }
 
     /// An instance whose `deleteRef` fails and everything else delegates to `real`.
