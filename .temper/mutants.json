@@ -1,35 +1,31 @@
 {
- "mutants": [
-  {
-   "id": "qa-qk-roster-only",
-   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/engine/SyncCoordinator.java",
-   "old_text": ".equals(response.configuration()))",
-   "new_text": ".roster().equals(response.configuration().roster()))",
-   "expect": [
-    "SyncCoordinatorTest#onSyncMetaResponse_recordedResponseOfAnotherEpoch_doesNotCount",
-    "SyncCoordinatorTest#onSyncMetaResponse_recordedResponseOfAnotherIncarnation_doesNotCount",
-    "SyncCoordinatorTest#onSyncMetaResponse_everyGuardCombination_takesExactlyTheOneRowWhoseGuardHolds"
-   ]
-  },
-  {
-   "id": "qb-duplicate-sender-counted",
-   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/engine/SyncCoordinator.java",
-   "old_text": ".distinct()",
-   "new_text": ".sequential()",
-   "expect": [
-    "SyncCoordinatorTest#onSyncMetaResponse_sameResponseDeliveredTwice_isRecordedNotAdmitted",
-    "SyncCoordinatorTest#onSyncMetaResponse_everyGuardCombination_takesExactlyTheOneRowWhoseGuardHolds"
-   ]
-  },
-  {
-   "id": "qc-threshold-installed-roster",
-   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/engine/SyncCoordinator.java",
-   "old_text": "if (distinctSenders(confirmingSet) < response.configuration().roster().quorum()) {",
-   "new_text": "if (distinctSenders(confirmingSet) < view.voters().roster().quorum()) {",
-   "expect": [
-    "SyncCoordinatorTest#onSyncMetaResponse_largerRosterAtSameEpoch_needsItsOwnQuorum",
-    "SyncCoordinatorTest#onSyncMetaResponse_everyGuardCombination_takesExactlyTheOneRowWhoseGuardHolds"
-   ]
-  }
- ]
+  "mutants": [
+    {
+      "id": "m1-stream-partition-failstopped-client-text",
+      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamError.java",
+      "old_text": "cause.clientMessage());",
+      "new_text": "cause.message());",
+      "expect": [
+        "FixedClientTextStreamTest#heldCause_clientTextDerivesFromTheHeldClientText"
+      ]
+    },
+    {
+      "id": "m2-swim-transport-failure-client-text",
+      "file": "integrations/swim/src/main/java/org/pragmatica/swim/SwimError.java",
+      "old_text": "return \"SWIM transport failure\";",
+      "new_text": "return message();",
+      "expect": [
+        "FixedClientTextSwimTest#fixedClientText_neverCarriesThrowableText"
+      ]
+    },
+    {
+      "id": "m3-spm-sync-directory-site",
+      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamPartitionManager.java",
+      "old_text": "return DirectorySyncFailed.directorySyncFailed(String.valueOf(e.getMessage())).result();",
+      "new_text": "return org.pragmatica.lang.utils.Causes.cause(\"directory fsync failed: \" + e.getMessage()).result();",
+      "expect": [
+        "FixedClientTextStreamTest#syncDirectory_failureClientTextNeverCarriesThePath"
+      ]
+    }
+  ]
 }
