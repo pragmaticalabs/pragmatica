@@ -9,6 +9,7 @@ import org.pragmatica.dht.api.RingView;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
+
 /// The commit point of one partition's journal generation (dht.md section 5; C-D9B-2 G2, G6, G8, G9): anchor
 /// `"dht/global/p<NNN>/ckpt"`, version = `generation`. It holds the holder's scalars and view, and how long the snapshot
 /// at the head of generation file `p<NNN>.<generation>.stamps` is: exactly `snapshotRecords` records ending at byte
@@ -69,9 +70,8 @@ record PartitionCheckpointAnchor(long generation,
     /// The anchor stored as version `version` with value `value`; refused when the value does not decode or names another
     /// generation than its version (a value copied onto another version's key).
     static Result<PartitionCheckpointAnchor> decoded(long version, byte[] value) {
-        return JournalCodec.anchor(value)
-                           .filter(HolderError.CheckpointDamaged.checkpointDamaged("anchor version " + version,
-                                                                                   "the value names another generation"),
-                                   anchor -> anchor.generation() == version);
+        return JournalCodec.anchor(value).filter(HolderError.CheckpointDamaged.checkpointDamaged("anchor version " + version,
+                                                                                                 "the value names another generation"),
+                                                 anchor -> anchor.generation() == version);
     }
 }

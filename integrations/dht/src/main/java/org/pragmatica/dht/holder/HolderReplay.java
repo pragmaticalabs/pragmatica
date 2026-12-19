@@ -39,7 +39,8 @@ import static org.pragmatica.lang.Result.unitResult;
 /// returns (G11), and all records share one order (G1), so a crash loses at most an unacknowledged suffix and the fold
 /// is the state after a prefix of the committed regions (map F5).
 final class HolderReplay {
-    private static final Cause SNAPSHOT_RECORD_IN_TAIL = checkpointDamaged("the journal tail", "a snapshot-only record follows the snapshot");
+    private static final Cause SNAPSHOT_RECORD_IN_TAIL = checkpointDamaged("the journal tail",
+                                                                           "a snapshot-only record follows the snapshot");
 
     private HolderReplay() {}
 
