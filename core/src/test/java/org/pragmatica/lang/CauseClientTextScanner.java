@@ -40,7 +40,7 @@ import org.pragmatica.testlogging.SourceWalk;
 /// from `Causes.forXValues(template)`, to a call of a same-file method whose String parameter lands in a Cause's text, and, in
 /// a `message()` body, to a same-file helper that formats Throwable text. A second hop is not followed.
 ///
-/// /// The scan works on source text only: comments and string/character literals are blanked first, types are found by
+/// The scan works on source text only: comments and string/character literals are blanked first, types are found by
 /// keyword and brace matching, and supertypes are resolved by simple name. A simple name that several types share is
 /// treated as compliant when any of them is, so the scan can miss a violation behind a shared name; it never invents one.
 final class CauseClientTextScanner {
