@@ -4,11 +4,13 @@ import java.util.Arrays;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.resource.artifact.ArtifactTestFixture.CHUNK;
 import static org.pragmatica.aether.resource.artifact.ArtifactTestFixture.artifactTestFixture;
 import static org.pragmatica.aether.resource.artifact.ArtifactTestFixture.blockKey;
+import static org.pragmatica.aether.resource.artifact.ArtifactTestFixture.failureMessage;
 import static org.pragmatica.aether.resource.artifact.ArtifactTestFixture.failureName;
 import static org.pragmatica.aether.resource.artifact.ArtifactTestFixture.pattern;
 
@@ -19,16 +21,14 @@ import static org.pragmatica.aether.resource.artifact.ArtifactTestFixture.patter
 class ArtifactStoreRepairTest {
     private final ArtifactTestFixture af = artifactTestFixture();
 
-    private void droppedBlockThenIdenticalRePut() {
+    private Result<ArtifactStore.DeployResult> droppedBlockThenIdenticalRePut() {
         af.deployOk(af.store1, af.v1, af.bytesA).unwrap();
         assertThat(af.blocksHeld()).as("PRECONDITION block written by first deploy").isTrue();
         assertThat(af.store2.metadata(af.v1).await().unwrap().isPresent()).as("PRECONDITION store 2 sees meta").isTrue();
         af.dropBlocks(0, 1, 2);
         assertThat(af.blocksHeld()).as("PRECONDITION block dropped from every replica").isFalse();
 
-        var again = af.store1.deploy(af.v1, af.bytesA).await();
-
-        assertThat(again.isSuccess()).as("PRECONDITION identical re-PUT accepted: " + again).isTrue();
+        return af.store1.deploy(af.v1, af.bytesA).await();
     }
 
     private void droppedChunkThenDeployOfAnotherCoordinateWithTheSameFirstChunk() {
@@ -45,19 +45,30 @@ class ArtifactStoreRepairTest {
 
     @Test
     void T1_tripwire_identicalRePutDoesNotReassertTheBlock() {
-        droppedBlockThenIdenticalRePut();
+        var again = droppedBlockThenIdenticalRePut();
 
         var resolved = af.store2.resolve(af.v1).await();
 
+        assertThat(failureName(again))
+            .as("T1 TRIPWIRE (rc6 behaviour: the re-PUT does not write the block back; since D7 it reads the pointer's manifest first and is"
+                + " refused with a typed ResolveFailed, C-D7U2-1.am3, so no pointer is committed over the missing block). PR-2 flips it: delete"
+                + " this test, enable T1_real; the write-back must cover the manifest block, not only chunks. Got: " + again)
+            .isEqualTo("ResolveFailed");
         assertThat(failureName(resolved))
-            .as("T1 TRIPWIRE (rc6 behaviour: the re-PUT skips the block write). PR-2 flips it: delete this test, enable T1_real. Got: " + resolved)
-            .isEqualTo("CorruptedArtifact");
+            .as("T1 TRIPWIRE the resolve after the refused re-PUT is a typed ResolveFailed (C-D7U2-1.am3). Got: " + resolved)
+            .isEqualTo("ResolveFailed");
+        assertThat(failureMessage(resolved))
+            .as("T1 TRIPWIRE the ResolveFailed names the pointer's missing manifest block (C-D7U2-1.am3). Got: " + resolved)
+            .contains("manifest block")
+            .contains("named by the pointer is missing");
     }
 
     @Disabled("PR-2 (writeShared): enable when the identical re-PUT writes the block back")
     @Test
     void T1_real_identicalRePutReassertsTheBlock() {
-        droppedBlockThenIdenticalRePut();
+        var again = droppedBlockThenIdenticalRePut();
+
+        assertThat(again.isSuccess()).as("T1 identical re-PUT accepted: " + again).isTrue();
 
         var resolved = af.store2.resolve(af.v1).await();
 
