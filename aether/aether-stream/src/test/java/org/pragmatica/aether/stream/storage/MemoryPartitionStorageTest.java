@@ -9,6 +9,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.CoreError;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.Result;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.TierLevel;
@@ -32,6 +34,7 @@ import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.beforeC
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.failingDeleteRef;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.instanceOf;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.memoryInstance;
+import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.neverSettling;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.oneRecordBlockBytes;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.storage;
 import static org.pragmatica.aether.stream.storage.MemoryStorageFixtures.storageOver;
@@ -108,6 +111,32 @@ class MemoryPartitionStorageTest {
         }
 
         @Test
+        void readCaughtByClose_getsClosed_notCursorExpired() throws InterruptedException {
+            var inside = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var blocking = beforeCall(memoryInstance(),
+                                      "get",
+                                      () -> {
+                                          inside.countDown();
+                                          await(release);
+                                      });
+            var storage = storageOver(blocking, ROOMY, ONE_RECORD_CHUNK);
+
+            appendRecords(storage, 3);
+
+            var read = new AtomicReference<Result<ReadSlice>>();
+            var reader = new Thread(() -> read.set(storage.read(0, 10, 1_000).await()));
+
+            reader.start();
+            await(inside);
+            storage.close();
+            release.countDown();
+            reader.join();
+
+            assertThat(failureOf(read.get())).isInstanceOf(PartitionStorageError.Closed.class);
+        }
+
+        @Test
         void everyMemberAnswersClosed_afterClose() {
             var storage = storage(ROOMY, ONE_RECORD_CHUNK);
 
@@ -146,6 +175,26 @@ class MemoryPartitionStorageTest {
 
             assertThat(failureOf(storage.append(epoch(1, 1), 1L, payloadOf(3, PAYLOAD_BYTES))))
                 .isInstanceOf(PartitionStorageError.Closed.class);
+        }
+    }
+
+    @Nested
+    class Settling {
+        @Test
+        void putRefThatNeverSettles_failsWithTimeoutOnceTheBoundPasses() {
+            var bound = TimeSpan.timeSpan(200).millis();
+            var storage = MemoryPartitionStorage.memoryPartitionStorage(neverSettling(memoryInstance(), "putRef"),
+                                                                        UID,
+                                                                        PARTITION,
+                                                                        ROOMY,
+                                                                        ONE_RECORD_CHUNK,
+                                                                        bound)
+                                                .unwrap();
+
+            storage.append(epoch(1, 1), 1L, payloadOf(0, PAYLOAD_BYTES)).unwrap();
+
+            assertThat(failureOf(storage.append(epoch(1, 1), 2L, payloadOf(1, PAYLOAD_BYTES))))
+                .isInstanceOf(CoreError.Timeout.class);
         }
     }
 
