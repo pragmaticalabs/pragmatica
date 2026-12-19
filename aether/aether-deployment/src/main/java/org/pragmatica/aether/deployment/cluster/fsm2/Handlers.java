@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.RingStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
@@ -33,6 +34,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.FsmWarningValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.RingStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
@@ -147,6 +149,8 @@ public sealed interface Handlers {
             case FsmWarningKey k when value instanceof FsmWarningValue v -> Warnings.onPut(m, ctx, k, v);
             // Lane L5a: a committed membership record only updates the slice; nothing reacts to it until L7 arms the step.
             case NodeRecordKey k when value instanceof NodeRecordValue v -> Indexer.indexNodeRecord(m, k.nodeId(), v);
+            // Lane L5b2: a committed per-ring state (A-6) only updates the slice, like the node record.
+            case RingStateKey k when value instanceof RingStateValue v -> Indexer.indexRingState(m, k, v);
             default -> Judgments.onPut(m, ctx, key, value);
         };
     }
@@ -173,6 +177,7 @@ public sealed interface Handlers {
             case DirectiveReceiptKey k -> Reconcile.request(Indexer.removeReceipt(m, k.nodeId()),
                                                             ctx);
             case NodeRecordKey k -> Indexer.removeNodeRecord(m, k.nodeId());
+            case RingStateKey k -> Indexer.removeRingState(m, k);
             default -> Judgments.onRemove(m, ctx, key);
         };
     }

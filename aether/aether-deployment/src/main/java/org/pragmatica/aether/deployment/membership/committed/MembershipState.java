@@ -32,8 +32,9 @@ import static org.pragmatica.lang.Option.some;
 ///   state space only; the code has no such limit.
 /// - `replicaReported`: the NodeIds whose `replicaReported[n]` is TRUE.
 ///
-/// `ringFenceHolder`, `nextDrainSeq` and `ringEpoch` are leader-only state the model keeps across a leader change; where
-/// a different leader process reads them from is OPEN Q-L5B-2 (lane L5b), not this type's concern.
+/// `ringFenceHolder`, `nextDrainSeq` and `ringEpoch` are leader-only state the model keeps across a leader change. A new
+/// leader process reads the first two from the committed `RingStateKey` (A-6, Q-L5B-2): `MembershipSlice` projects them
+/// from it. GLOBAL's `ringEpoch` is `GlobalRingAuthority`'s (C-L5B-3 am.1), so the one held here is not committed.
 public record MembershipState(Map<NodeId, NodeRecord> records,
                               Set<Life> deadLives,
                               Option<NodeId> leader,

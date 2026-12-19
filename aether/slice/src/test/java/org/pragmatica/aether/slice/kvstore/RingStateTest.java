@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// Membership Wave 1, lane L5b1 (A-6): the per-ring state key and its value. The enforcer of C-L5B-3 am.1 (1)-(2) is pinned here:
 /// [RingStateValue#ringStateValue] refuses a GLOBAL state that carries a `ringEpoch` (`GlobalRingAuthority` is the one writer of GLOBAL
-/// ring epochs) and accepts one without; a community state carries its epoch.
+/// ring epochs) and accepts one without; it refuses every community ring, which core KV never holds (C-L5B-5).
 class RingStateTest {
     private static final RingId GLOBAL = RingId.Global.global();
     private static final RingId COMMUNITY = RingId.Community.community(CommunityId.communityId("eu-west"));
@@ -105,18 +105,25 @@ class RingStateTest {
                       .onSuccess(value -> assertThat(value.fence()).isEqualTo(Option.some(FENCE)));
     }
 
+    /// C-L5B-5: community `c`'s ring state lives in governor `c`'s star-commit log (Wave 4), never core KV. Failing input: a core write of
+    /// `RingStateKey(Community c)`, with or without an epoch, is refused by the factory.
     @Test
-    void ringStateValue_communityWithRingEpoch_succeeds() {
-        RingStateValue.ringStateValue(COMMUNITY, Option.some(7L), 2L, Option.none())
-                      .onFailureRun(Assertions::fail)
-                      .onSuccess(value -> assertThat(value.ringEpoch()).isEqualTo(Option.some(7L)))
-                      .onSuccess(value -> assertThat(value.fence().isEmpty()).isTrue());
+    void ringStateValue_communityWithRingEpoch_isRefused() {
+        RingStateValue.ringStateValue(COMMUNITY,
+                                      Option.some(7L),
+                                      2L,
+                                      Option.none())
+                      .onSuccess(value -> Assertions.fail("community ring state accepted in core KV: " + value))
+                      .onFailure(cause -> assertThat(cause).isEqualTo(RingStateValue.COMMUNITY_RING_REFUSED));
     }
 
     @Test
     void ringStateValue_communityWithoutRingEpoch_isRefused() {
-        RingStateValue.ringStateValue(COMMUNITY, Option.none(), 2L, Option.none())
-                      .onSuccess(value -> Assertions.fail("community ring state accepted no ringEpoch: " + value))
-                      .onFailure(cause -> assertThat(cause).isEqualTo(RingStateValue.COMMUNITY_RING_EPOCH_MISSING));
+        RingStateValue.ringStateValue(COMMUNITY,
+                                      Option.none(),
+                                      2L,
+                                      Option.some(FENCE))
+                      .onSuccess(value -> Assertions.fail("community ring state accepted in core KV: " + value))
+                      .onFailure(cause -> assertThat(cause).isEqualTo(RingStateValue.COMMUNITY_RING_REFUSED));
     }
 }

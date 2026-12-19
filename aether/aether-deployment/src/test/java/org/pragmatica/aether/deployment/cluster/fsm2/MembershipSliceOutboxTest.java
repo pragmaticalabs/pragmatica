@@ -15,6 +15,7 @@ import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.deployment.membership.committed.Effect;
 import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
+import org.pragmatica.aether.deployment.membership.committed.Transition;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -65,12 +66,14 @@ class MembershipSliceOutboxTest {
     @Test
     void step_withKRecordUpdates_submitsExactlyOneLeaderTransaction() {
         var m = model(slice(admitted(41L)));
-        var effects = List.<Effect>of(Effect.RecordUpdate.recordUpdate(N, record(1L)),
-                                      Effect.RemoveNodeLease.removeNodeLease(N),
-                                      Effect.RecordUpdate.recordUpdate(N2, record(2L)),
-                                      Effect.Heartbeat.heartbeat(1L, Set.of(SELF)),
-                                      Effect.RecordUpdate.recordUpdate(N3, record(3L)));
-        var drafts = m.membership.drafts(effects, NOW);
+        var effects = List.<Effect> of(Effect.RecordUpdate.recordUpdate(N, record(1L)),
+                                       Effect.RemoveNodeLease.removeNodeLease(N),
+                                       Effect.RecordUpdate.recordUpdate(N2, record(2L)),
+                                       Effect.Heartbeat.heartbeat(1L, Set.of(SELF)),
+                                       Effect.RecordUpdate.recordUpdate(N3, record(3L)));
+        var drafts = m.membership.drafts(Transition.transition(m.membership.state(), effects),
+                                         NOW,
+                                         Timing.DEFAULT);
 
         assertThat(drafts.isPresent()).isTrue();
         drafts.or(List.of())
@@ -155,7 +158,7 @@ class MembershipSliceOutboxTest {
                                                             0,
                                                             none());
         var slice = slice(unprojectable);
-        var stepped = slice.step(Input.AdmitStatic.admitStatic(N, 42L, MembershipSlice.GLOBAL_RING), NOW);
+        var stepped = slice.step(Input.AdmitStatic.admitStatic(N, 42L, MembershipSlice.GLOBAL_RING), NOW, Timing.DEFAULT);
 
         assertThat(slice.state()
                         .leaderReady()).isTrue();

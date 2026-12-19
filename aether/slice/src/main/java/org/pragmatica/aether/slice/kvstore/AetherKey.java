@@ -2512,7 +2512,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     /// them in memory. Runtime state, so a backup never carries it: like [NodeRecordKey] (ruling C-L2-1) it describes running lives, the
     /// fence names a process life and the counters fence drains of the running cluster. A [LeaderAuthorizedKey]: a bare `Put` is dropped,
     /// so only a leader transaction writes it (its one writer is `MembershipSlice`, in the same KV batch as the node record write that
-    /// changes it). One core row per ring; nothing writes or reads it yet (lane L5b2).
+    /// changes it). Core KV holds only the GLOBAL row (C-L5B-5); `MembershipSlice` writes it (lane L5b2), unarmed until lane L7.
     record RingStateKey(RingId ringId) implements RuntimeKey, LeaderAuthorizedKey {
         private static final String PREFIX = "ring-state/";
         private static final String GLOBAL_RING = "global";
