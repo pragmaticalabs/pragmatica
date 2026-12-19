@@ -100,8 +100,8 @@ class PartitionCheckpointAnchorTest {
         System.arraycopy(value, 0, longer, 0, value.length);
         System.arraycopy(value, 0, shorter, 0, shorter.length);
 
-        assertThat(PartitionCheckpointAnchor.decoded(3, longer).isFailure()).as("trailing bytes").isTrue();
-        assertThat(PartitionCheckpointAnchor.decoded(3, shorter).isFailure()).as("truncated").isTrue();
+        assertThat(refusal(PartitionCheckpointAnchor.decoded(3, longer))).as("trailing bytes").isInstanceOf(CheckpointDamaged.class);
+        assertThat(refusal(PartitionCheckpointAnchor.decoded(3, shorter))).as("truncated").isInstanceOf(CheckpointDamaged.class);
         assertThat(refusal(PartitionCheckpointAnchor.decoded(4, value))).as("another generation")
                                                                        .isInstanceOf(CheckpointDamaged.class);
     }

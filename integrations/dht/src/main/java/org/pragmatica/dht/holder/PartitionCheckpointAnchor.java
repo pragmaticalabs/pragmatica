@@ -70,8 +70,11 @@ record PartitionCheckpointAnchor(long generation,
     /// The anchor stored as version `version` with value `value`; refused when the value does not decode or names another
     /// generation than its version (a value copied onto another version's key).
     static Result<PartitionCheckpointAnchor> decoded(long version, byte[] value) {
-        return JournalCodec.anchor(value).filter(HolderError.CheckpointDamaged.checkpointDamaged("anchor version " + version,
-                                                                                                 "the value names another generation"),
-                                                 anchor -> anchor.generation() == version);
+        return JournalCodec.anchor(value)
+                           .mapError(cause -> HolderError.CheckpointDamaged.checkpointDamaged("anchor version " + version,
+                                                                                              "undecodable: " + cause.message()))
+                           .filter(HolderError.CheckpointDamaged.checkpointDamaged("anchor version " + version,
+                                                                                   "the value names another generation"),
+                                   anchor -> anchor.generation() == version);
     }
 }

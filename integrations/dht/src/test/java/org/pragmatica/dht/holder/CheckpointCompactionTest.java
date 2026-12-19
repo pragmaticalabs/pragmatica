@@ -11,6 +11,8 @@ import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -20,6 +22,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.Partition;
 import org.pragmatica.dht.holder.HolderError.CheckpointDamaged;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -152,6 +155,43 @@ class CheckpointCompactionTest {
 
         assertThat(boot(live.tier()).unwrap().state()).isEqualTo(before);
         assertThat(Files.exists(gen(1))).as("an uncommitted generation is deleted at boot").isFalse();
+    }
+
+    /// Map section 3, step order: the anchor is the commit point only if the snapshot it names was forced first. The
+    /// forcer records the size of every channel it forces; the anchor write records what was forced by then.
+    @Test
+    void anchorIsWrittenOnlyAfterItsSnapshotWasForced() throws IOException {
+        var forcedSizes = new CopyOnWriteArrayList<Long>();
+        var forcedAtAnchor = new AtomicReference<List<Long>>(List.of());
+        StampJournal.Forcer recording = channel -> Result.lift(Causes::fromThrowable, channel::size)
+                                                         .onSuccess(forcedSizes::add)
+                                                         .flatMap(_ -> StampJournal.forcing().apply(channel));
+        var tier = fakeTier();
+        var store = GlobalBlockStore.globalBlockStore(PARTITION, journalDir(), tier, CALL_TIMEOUT, recording, NEVER).unwrap();
+        var holder = GlobalHolder.globalHolder(A, view(1, 3, ABC), store).unwrap();
+
+        populate(holder);
+        tier.whenPutAnchor((name, version, value) -> recordedThenStored(tier, forcedAtAnchor, forcedSizes, name, version, value));
+
+        succeeded(store.compacted(holder.state()));
+
+        var anchor = newestAnchor(tier);
+
+        assertThat(Files.size(gen(0))).as("generation 0 is not the size of the snapshot").isNotEqualTo(anchor.snapshotEnd());
+        assertThat(forcedAtAnchor.get()).as("the snapshot of %d bytes was forced before its anchor", anchor.snapshotEnd())
+                                        .contains(anchor.snapshotEnd());
+    }
+
+    /// What was forced when the anchor write began, then the write.
+    private static Promise<Unit> recordedThenStored(FakeTier tier,
+                                                    AtomicReference<List<Long>> forcedAtAnchor,
+                                                    List<Long> forcedSizes,
+                                                    AnchorName name,
+                                                    long version,
+                                                    byte[] value) {
+        forcedAtAnchor.set(List.copyOf(forcedSizes));
+
+        return tier.storeAnchor(name, version, value);
     }
 
     @Test

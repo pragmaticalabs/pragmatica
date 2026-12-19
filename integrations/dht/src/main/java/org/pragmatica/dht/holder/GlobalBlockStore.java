@@ -256,11 +256,14 @@ public final class GlobalBlockStore implements BlockStore {
                          .flatMap(GlobalBlockStore::opened);
     }
 
-    /// The newest anchor and the generation files decide what is opened (the replay decision table, map section 3).
+    /// The newest anchor and the generation files decide what is opened (the replay decision table, map section 3). In
+    /// sequence, so a refusal reaches the caller as its own cause, never folded into a composite.
     private static Result<GlobalBlockStore> opened(Site site) {
-        return Result.all(newestAnchor(site), generationsOf(site)).flatMap((anchor, generations) -> openedAt(site,
-                                                                                                             anchor,
-                                                                                                             generations));
+        return newestAnchor(site).flatMap(anchor -> openedWith(site, anchor));
+    }
+
+    private static Result<GlobalBlockStore> openedWith(Site site, Option<PartitionCheckpointAnchor> anchor) {
+        return generationsOf(site).flatMap(generations -> openedAt(site, anchor, generations));
     }
 
     /// G9: only the newest version is read. One the tier cannot read back, or that does not decode, is damage; an older
