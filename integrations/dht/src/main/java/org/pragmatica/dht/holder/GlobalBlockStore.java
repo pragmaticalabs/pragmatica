@@ -19,7 +19,9 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileError;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
 import org.pragmatica.storage.MemoryTier;
@@ -85,25 +87,34 @@ public final class GlobalBlockStore implements BlockStore {
     private static final String QUIESCE = "quiesce";
     private static final String JOURNAL = "journal ";
 
-    /// THE tier contract's list (C-D9B-UNLINK.am2): per tier operation, the failures the tier documents as all-or-nothing,
-    /// so the call changed nothing. It is the classifier's only known branch; every failure not on it is unknown. Evidence
-    /// in `LocalDiskTier` (read-only, Q5):
+    /// THE tier contract's list (C-D9B-UNLINK.am2): per tier operation, the failures after which the tier provably changed
+    /// nothing on the disk. It is the classifier's only known branch; every failure not on it is unknown. The classes are the
+    /// ones `LocalDiskTier` really returns (v4193d F1): its lifts map only a THROWN exception (to `StorageError.WriteError` or
+    /// `ReadError`, which no path of it throws), while a `Result` failure passes through `Promise::resolved` unmapped, as the
+    /// `FileOps` type. Evidence (read-only, Q5):
     ///
     /// - `put`: [StorageError.TierFull], refused by the capacity reservation before any byte is written (LocalDiskTier
     ///   `put` :227-230, `refuseFull` :252-264). Every other put failure may follow the rename that published the block.
-    /// - `unlink`: [StorageError.WriteError], the lifted failure of `deleteBlock` (`delete` :292-295, `deleteBlock`
-    ///   :658-666), whose one effect is the unlink itself: the file was not removed, so the record leaves an orphan.
-    /// - `read`: [StorageError.ReadError], the lifted failure of a read (`get` :216-224, `readBlockDefault` :585-591); a
-    ///   read has no effect.
+    /// - `unlink` (`delete` :292-295 runs `deleteBlock` :658-666, `FileOps.size(path).flatMap(_ -> FileOps.delete(path))`):
+    ///   - [FileError.SizeFailed] (FileOps :350-353, `Files.size`, a stat): the size read fails first, so `FileOps.delete`
+    ///     never runs; the call removed nothing.
+    ///   - [FileError.DeleteFailed] (FileOps :339-346, `Files.delete`): the one disk effect of the call is that delete's
+    ///     final unlink (or rmdir) system call, which either removes the entry or fails and throws, so a throw means the call
+    ///     removed nothing. Nothing runs after it but the in-memory used-bytes count (:665, on success only).
+    ///
+    ///   Either may come back for a file that is already gone (`NoSuchFileException`, another remover first), but this call
+    ///   did not remove it and, settled, removes nothing later; the record already says the block is gone.
+    /// - `read`: [FileError.ReadFailed] (`get` :216-224, `readFailure` :594-598); a read has no effect.
     /// - `exists`: nothing; it never fails (`exists` :297-300).
     ///
     /// StorageFull joins the `put` entry with D9b-2 (A3).
     private static final Map<String, Set<Class<? extends Cause>>> KNOWN_FAILURES = Map.of(PUT,
                                                                                           Set.of(StorageError.TierFull.class),
                                                                                           UNLINK,
-                                                                                          Set.of(StorageError.WriteError.class),
+                                                                                          Set.of(FileError.SizeFailed.class,
+                                                                                                 FileError.DeleteFailed.class),
                                                                                           READ,
-                                                                                          Set.of(StorageError.ReadError.class));
+                                                                                          Set.of(FileError.ReadFailed.class));
 
     private final StorageTier disk;
     private final StampJournal journal;
@@ -309,8 +320,16 @@ public final class GlobalBlockStore implements BlockStore {
     private <T> Promise<T> issued(Fn0<Promise<T>> call) {
         var settled = registered(Promise.<Unit> promise());
 
-        return call.apply()
-                   .onResultRun(() -> settled.succeed(unit()));
+        return issuedOrThrown(call).onResultRun(() -> settled.succeed(unit()));
+    }
+
+    /// F2 (v4193d): a tier call that throws on the calling thread, instead of returning a failed promise, becomes a failed
+    /// promise here, so its marker is released like any settled call's, and [#classified] judges the thrown cause, which no
+    /// tier lists, unknown (C-D9B-UNLINK.am2): the holder awaits replay, the caller never sees the throw. Nothing is absorbed.
+    private static <T> Promise<T> issuedOrThrown(Fn0<Promise<T>> call) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> call.apply())
+                     .fold(Cause::<T> promise, promise -> promise);
     }
 
     private Promise<Unit> registered(Promise<Unit> settled) {
