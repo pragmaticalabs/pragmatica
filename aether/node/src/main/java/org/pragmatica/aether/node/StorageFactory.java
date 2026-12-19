@@ -1797,15 +1797,42 @@ public final class StorageFactory {
                                                  EncryptionMarkerCheck check,
                                                  EncryptionMarkerKey key,
                                                  org.pragmatica.lang.io.TimeSpan timeout) {
+        return kv.observing()
+               ? observeKvMarker(kv, check, key)
+               : check.effectiveKeyring()
+                      .fold(() -> refuseIfMarkedWithoutKeyring(kv,
+                                                               key,
+                                                               check.instanceName(),
+                                                               timeout),
+                            _ -> writeKvMarker(kv,
+                                               key,
+                                               check.instanceName(),
+                                               timeout));
+    }
+
+    /// C-D6-1.am3 (as narrowed by .am5 for #4216): an observer's attempt reads only ([EncryptionMarkerKv#observedMarker]:
+    /// restore decided, then the frontier) and submits nothing. Without a keyring it opens on an absent marker and refuses
+    /// an encrypted one through the same [#refuseIfEncrypted] as the voter path (terminal, fail-stop per am4); with a
+    /// keyring it opens only on an encrypted marker and otherwise stays gated, retryable, since it cannot write one. A
+    /// promoted observer takes the voter branch on its next attempt.
+    private static Promise<Unit> observeKvMarker(EncryptionMarkerKv kv, EncryptionMarkerCheck check, EncryptionMarkerKey key) {
+        return kv.observedMarker(key)
+                 .flatMap(marker -> admitObservedMarker(marker, check))
+                 .async();
+    }
+
+    private static Result<Unit> admitObservedMarker(Option<EncryptionMarkerValue> marker, EncryptionMarkerCheck check) {
         return check.effectiveKeyring()
-                    .fold(() -> refuseIfMarkedWithoutKeyring(kv,
-                                                             key,
-                                                             check.instanceName(),
-                                                             timeout),
-                          _ -> writeKvMarker(kv,
-                                             key,
-                                             check.instanceName(),
-                                             timeout));
+                    .fold(() -> refuseIfEncrypted(marker,
+                                                  check.instanceName()),
+                          _ -> requireEncryptedMark(marker));
+    }
+
+    /// Guess (no writer of `EncryptionMarkerValue(false)` exists): a keyring observer treats a plaintext marker as absent.
+    private static Result<Unit> requireEncryptedMark(Option<EncryptionMarkerValue> marker) {
+        return marker.filter(EncryptionMarkerValue::encrypted)
+                     .toResult(new EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark())
+                     .mapToUnit();
     }
 
     /// #858: fans [#verifyKvMarker] across every check in `checks` -- launched once, post-formation, by
@@ -1948,7 +1975,8 @@ public final class StorageFactory {
                : cause;
     }
 
-    /// D6 (C-D6-1, C-D6-1.am1): the ONE enforcer of "an encrypted namespace never opens without its keyring". Mirrors
+    /// D6 (C-D6-1, C-D6-1.am1): the ONE enforcer of "an encrypted namespace never opens without its keyring" on the voter
+    /// and worker branches; the observer branch ([#observeKvMarker], C-D6-1.am3) applies the same [#refuseIfEncrypted]. Mirrors
     /// [EncryptingStorageTier#refuseIfEncryptedWithoutKeyring] for local disk. It reads the marker only after
     /// [EncryptionMarkerKv#readable] holds (restore decision terminal with `[backup]` on, then the Noop barrier on a core
     /// node, or replica readiness on a worker), so neither a cold restore still in progress nor a marker committed just

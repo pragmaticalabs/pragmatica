@@ -34,6 +34,13 @@ import org.pragmatica.lang.Unit;
 ///   requires the replica to have applied up to the source's frontier, and a worker's `apply` is a forwarded submission
 ///   whose round-trip would not order the worker's own replica.
 ///
+/// An OBSERVER core node (C-D6-1.am3, engine `isObserving()`, re-polled per attempt) is read only, never a writer: it
+/// issues no barrier and never calls [#mark]. [#observedMarker] waits for the restore decision, then for the frontier
+/// (`!isPendingCatchUp()`: locally applied phase at or past the highest phase any peer has referenced, which is at or past
+/// the frontier when the check started, since both only advance while the engine is not stopped), then reads, then
+/// re-checks that the engine still observes: the only reset of that frontier (engine stop) leaves Observing first, so a
+/// read taken over a reset frontier never counts.
+///
 /// Either precondition that is not met answers a non-terminal cause, so the check's retry loop polls it while the tier
 /// stays gated and the node stays not-ready.
 public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
@@ -68,12 +75,26 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
                                                          .async());
     }
 
+    /// Whether this core node's engine observes now (C-D6-1.am3); a worker never does. Chooses the branch of one attempt.
+    public boolean observing() {
+        return observing.getAsBoolean();
+    }
+
+    /// The observer's read (C-D6-1.am3): restore decided, then the frontier, then the marker, then still observing.
+    /// Submits nothing. Every unmet precondition is a non-terminal [MarkerReadPending].
+    public Result<Option<EncryptionMarkerValue>> observedMarker(EncryptionMarkerKey key) {
+        return restoreDecided().flatMap(_ -> frontierReached())
+                               .map(_ -> marker(key))
+                               .flatMap(this::stillObserving);
+    }
+
     /// The marker as this node's KV holds it now; meaningful only after [#readable] succeeded.
     public Option<EncryptionMarkerValue> marker(EncryptionMarkerKey key) {
         return kvStore.getTyped(key, EncryptionMarkerValue.class);
     }
 
-    /// Commits `value` under `key` through consensus. On a backup-enabled cluster a write before the restore decision is
+    /// Commits `value` under `key` through consensus. Never reached on an observer, which only reads ([#observedMarker]):
+    /// an observer cannot decide a marker. On a backup-enabled cluster a write before the restore decision is
     /// refused [RestoreGate.RestorePending], which is retryable.
     public Promise<Unit> mark(EncryptionMarkerKey key, EncryptionMarkerValue value) {
         return applier.apply(List.of(new KVCommand.Put<AetherKey, AetherValue>(key, value)))
@@ -84,6 +105,18 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
         return backupEnabled && !RestoreGate.isOpen(kvStore)
                ? new MarkerReadPending.RestoreDecisionPending().result()
                : Result.unitResult();
+    }
+
+    private Result<Unit> frontierReached() {
+        return pendingCatchUp.getAsBoolean()
+               ? new MarkerReadPending.FrontierPending().result()
+               : Result.unitResult();
+    }
+
+    private Result<Option<EncryptionMarkerValue>> stillObserving(Option<EncryptionMarkerValue> marker) {
+        return observing.getAsBoolean()
+               ? Result.success(marker)
+               : new MarkerReadPending.ObservationEnded().result();
     }
 
     private static Result<Unit> replicaReadyNow(BooleanSupplier ready) {
@@ -104,6 +137,31 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
             @Override
             public String message() {
                 return "encryption-marker read deferred: the cluster's backup restore decision has not committed yet";
+            }
+        }
+
+        /// An observer has not applied up to the cluster frontier yet (C-D6-1.am3): a marker committed earlier may be in flight.
+        record FrontierPending() implements MarkerReadPending {
+            @Override
+            public String message() {
+                return "encryption-marker read deferred: this observer has not applied up to the cluster's committed frontier";
+            }
+        }
+
+        /// The engine left Observing during the observer's read (promotion or stop, C-D6-1.am3): the read is discarded; a
+        /// promoted node takes the voter branch on its next attempt, a stopping one abandons the check.
+        record ObservationEnded() implements MarkerReadPending {
+            @Override
+            public String message() {
+                return "encryption-marker read discarded: this node stopped observing during the read";
+            }
+        }
+
+        /// A keyring observer read no encrypted marker (C-D6-1.am3): it cannot write one, so it waits for a voter's.
+        record AwaitingVoterMark() implements MarkerReadPending {
+            @Override
+            public String message() {
+                return "encryption-marker check deferred: an observer with a keyring cannot write the marker; waiting for a voter's";
             }
         }
 
