@@ -372,7 +372,7 @@ framed `AEC1...` bytes as if they were plaintext content on every read. Recovery
 to a fresh, unmarked directory or DHT namespace (`#831`). This marker/refusal pair covers the
 per-instance disk/DHT path above and, since `#849`, both sides of the built-in `streams` segment
 tiers: the `stream-segments` DHT namespace carries the same Core KV marker, written and checked on
-the same post-formation admission as every `<name>-blocks` namespace, and refuses the same way.
+the same post-formation admission as every `<name>-blocks` namespace, and refuses the same way. The Core KV marker survives a whole-cluster restart only through `[backup]`: without it the consensus log is in memory only, so a cluster restarted from nothing no longer knows its DHT namespaces were encrypted and this refusal does not fire for them. When the refusal comes from the Core KV marker the key id is not recorded, and the message asks for the original keyring instead of naming a key id.
 **A refused boot leaves no disk marker behind (`#852`).** Storage construction is two-phase: the
 guards of every configured instance *and* of the built-in `streams` segment tiers all run first, and
 only when all of them pass are the `.encryption-enabled` disk markers written. So a boot refused by
