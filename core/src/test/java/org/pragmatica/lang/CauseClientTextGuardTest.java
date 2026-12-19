@@ -419,7 +419,7 @@ class CauseClientTextGuardTest {
             record Broken(Throwable cause) implements Cause {
                 public String message() { return "x: " + cause.getMessage(); }
             }
-            """)).containsExactly("T");
+            """)).containsExactly("H", "T");
     }
 
     @Test
@@ -428,10 +428,12 @@ class CauseClientTextGuardTest {
             record Broken(Cause origin, Throwable cause) implements Cause.Wrapped {
                 public String message() { return "x: " + cause.getLocalizedMessage(); }
             }
-            """)).containsExactly("T");
+            """)).containsExactly("H", "T");
     }
 
     // ---- scanner controls: H-form (#4081), a type that carries a Throwable
+
+    // The T-form controls below that declare a `Throwable` component without the marker are H-form hits as well: they expect ["H", "T"].
 
     @Test
     void scanner_flagsAThrowableComponentWithoutTheMarker_control() {
@@ -690,7 +692,7 @@ class CauseClientTextGuardTest {
                 public String message() { return "x: " + id + cause.fold(() -> "", Broken::format); }
                 private static String format(Throwable c) { return " - " + c.getMessage(); }
             }
-            """)).containsExactly("T");
+            """)).containsExactly("H", "T");
     }
 
     @Test
@@ -700,7 +702,7 @@ class CauseClientTextGuardTest {
                 public String message() { return "x: " + detail(cause); }
                 private static String detail(Throwable c) { return c.getLocalizedMessage(); }
             }
-            """)).containsExactly("T");
+            """)).containsExactly("H", "T");
     }
 
     @Test
