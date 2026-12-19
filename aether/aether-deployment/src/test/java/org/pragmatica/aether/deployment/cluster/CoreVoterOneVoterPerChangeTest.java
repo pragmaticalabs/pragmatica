@@ -42,6 +42,7 @@ class CoreVoterOneVoterPerChangeTest {
     private static final NodeId D = new NodeId("d");
     private static final NodeId E = new NodeId("e");
     private static final NodeId F = new NodeId("f");
+    private static final NodeId G = new NodeId("g");
     private static final int TICK_CAP = 10;
 
     /// One command as the engine saw it: the roster installed when it was issued and the target it carried.
@@ -75,16 +76,23 @@ class CoreVoterOneVoterPerChangeTest {
         final AtomicReference<Option<VoterConfiguration>> settled;
         final List<Issued> issued = new ArrayList<>();
         final CoreVoterReconciler reconciler;
+        final Set<NodeId> committedDead;
         boolean autoSettle = true;
         boolean enforceOneVoter = false;
 
         World(NodeId self, List<NodeId> roster, int desired, Set<NodeId> ready, Set<NodeId> failed, Map<NodeId, NodeId> swaps) {
-            this(self, roster, desired, ready, failed, () -> swaps, Set::of);
+            this(self, roster, desired, ready, failed, Set.of(), () -> swaps, Set::of);
         }
 
         /// The pairings as production reads them: through the replacement index the planner's records are mirrored into.
         World(NodeId self, List<NodeId> roster, int desired, Set<NodeId> ready, Set<NodeId> failed, NodeReplacementIndex index) {
-            this(self, roster, desired, ready, failed, index::voterSwaps, index::replacedOriginals);
+            this(self, roster, desired, ready, failed, Set.of(), index::voterSwaps, index::replacedOriginals);
+        }
+
+        /// `committedDead` are voters whose death membership has committed (O-1219-R). Production's `failed` holds every one
+        /// of them too (a membership Dead verdict is evidence of failure), so the world adds them to `failed` as well.
+        World(NodeId self, List<NodeId> roster, int desired, Set<NodeId> ready, Set<NodeId> failed, Set<NodeId> committedDead) {
+            this(self, roster, desired, ready, failed, committedDead, Map::of, Set::of);
         }
 
         private World(NodeId self,
@@ -92,10 +100,12 @@ class CoreVoterOneVoterPerChangeTest {
                       int desired,
                       Set<NodeId> ready,
                       Set<NodeId> failed,
+                      Set<NodeId> committedDead,
                       Supplier<Map<NodeId, NodeId>> swaps,
                       Supplier<Set<NodeId>> replacedOriginals) {
             installed = new AtomicReference<>(new VoterConfiguration(0, new ClusterConfig(roster)));
             settled = new AtomicReference<>(Option.some(installed.get()));
+            this.committedDead = committedDead;
             reconciler = CoreVoterReconciler.coreVoterReconciler(self,
                                                                  () -> installed.get().contains(self),
                                                                  () -> Option.some(installed.get()),
@@ -104,7 +114,7 @@ class CoreVoterOneVoterPerChangeTest {
                                                                  () -> ready,
                                                                  swaps,
                                                                  replacedOriginals,
-                                                                 () -> failed,
+                                                                 () -> union(failed, committedDead),
                                                                  this::engine);
         }
 
@@ -157,6 +167,20 @@ class CoreVoterOneVoterPerChangeTest {
 
     private static String ids(Set<NodeId> nodes) {
         return nodes.stream().map(NodeId::id).sorted().collect(Collectors.joining(",", "{", "}"));
+    }
+
+    private static Set<NodeId> union(Set<NodeId> left, Set<NodeId> right) {
+        var all = new HashSet<>(left);
+
+        all.addAll(right);
+        return Set.copyOf(all);
+    }
+
+    /// O-1219-R: no command adds a voter while a voter whose death membership has committed still holds a seat.
+    private static void assertNoAddWhileACommittedDeadVoterHoldsASeat(World world) {
+        assertThat(world.issued).as("adds while a committed-dead voter holds a seat: %s", world.shapes())
+                                .noneMatch(command -> command.installedThen().members().stream().anyMatch(world.committedDead::contains)
+                                                      && !command.installedThen().members().containsAll(command.target()));
     }
 
     private static void assertOneVoterPerChange(World world) {
@@ -259,6 +283,88 @@ class CoreVoterOneVoterPerChangeTest {
         assertThat(world.issued.get(1).installedThen().members()).as("the remove is issued on the roster that already holds d")
                                                                  .containsExactlyInAnyOrder(A, B, C, D);
         assertThat(world.issued.get(1).target()).containsExactlyInAnyOrder(A, B, D);
+    }
+
+    // ---- O-1219-R (owner 2026-12-19), C-RAB-R1: a committed-dead voter is removed before its replacement is added -----------
+
+    /// The note's N=3 case: {a,b,c}, c committed dead, d ready. The first command removes c (2 voters, both alive, quorum 2);
+    /// only then is d added. The roster never counts a catching-up voter in a quorum the live voters cannot reach.
+    @Test
+    void removeFirst_deadVoterAtThree_withAReadyReplacement_removesThenAdds() {
+        var world = new World(A, List.of(A, B, C), 3, Set.of(A, B, D), Set.of(), Set.of(C)).drive();
+
+        assertNoAddWhileACommittedDeadVoterHoldsASeat(world);
+        assertThat(world.shapes()).as("O-1219-R: remove c, then add d").containsExactly("e0->{a,b}", "e1->{a,b,d}");
+        assertOneVoterPerChange(world);
+    }
+
+    /// N=5 with c and d committed dead, f and g ready: both removals come before any add, one voter per command, ending at 5.
+    @Test
+    void removeFirst_twoDeadVotersAtFive_withReadyReplacements_removesBothBeforeAnyAdd() {
+        var world = new World(A, List.of(A, B, C, D, E), 5, Set.of(A, B, E, F, G), Set.of(), Set.of(C, D)).drive();
+
+        assertNoAddWhileACommittedDeadVoterHoldsASeat(world);
+        assertThat(world.shapes()).as("O-1219-R: two removals, then two adds")
+                                  .containsExactly("e0->{a,b,d,e}", "e1->{a,b,e}", "e2->{a,b,e,f}", "e3->{a,b,e,f,g}");
+        assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, E, F, G);
+        assertOneVoterPerChange(world);
+    }
+
+    /// C-RAB-R1 (2): N=5 with c and d committed dead and no spare core: both are removed without a replacement, ending at
+    /// the floor of 3 voters, all alive.
+    @Test
+    void removeFirst_twoDeadVotersAtFive_withoutACandidate_shrinksToThree() {
+        var world = new World(A, List.of(A, B, C, D, E), 5, Set.of(A, B, E), Set.of(), Set.of(C, D)).drive();
+
+        assertThat(world.shapes()).as("C-RAB-R1 (2): two removals, no add").containsExactly("e0->{a,b,d,e}", "e1->{a,b,e}");
+        assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, E);
+        assertOneVoterPerChange(world);
+    }
+
+    /// C-RAB-R1 (2), the floor: N=3 with c committed dead and no candidate. Removing c would leave 2 voters below the floor
+    /// of 3 with no replacement, so c keeps its seat and nothing is issued.
+    @Test
+    void removeFirst_deadVoterAtThree_withoutACandidate_isNotShrunkBelowTheFloor() {
+        var world = new World(A, List.of(A, B, C), 3, Set.of(A, B), Set.of(), Set.of(C)).drive();
+
+        assertThat(world.shapes()).as("C-RAB-R1 (2): no shrink below the floor").isEmpty();
+        assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, C);
+    }
+
+    /// C-RAB-R1 clarification: d is admitted but not caught up, so it is not in the ready set (production: READY means
+    /// local ConsensusActive, NodeReportedState). c is not removed below the floor. Readiness is checked AT the remove: once
+    /// d catches up, c is removed and then d is added.
+    @Test
+    void removeFirst_deadVoterAtThree_replacementAdmittedButNotCaughtUp_removesNothingUntilItIsReady() {
+        var ready = new HashSet<>(Set.of(A, B));
+        var world = new World(A, List.of(A, B, C), 3, ready, Set.of(), Set.of(C)).drive();
+
+        assertThat(world.shapes()).as("C-RAB-R1 clarification: no remove while d is not caught up").isEmpty();
+
+        ready.add(D);
+        world.drive();
+
+        assertNoAddWhileACommittedDeadVoterHoldsASeat(world);
+        assertThat(world.shapes()).as("caught up: remove c, then add d").containsExactly("e0->{a,b}", "e1->{a,b,d}");
+    }
+
+    /// C-RAB-R1 (2): a voter only suspected (observed not READY, stuck SYNCING, a local timeout: all land in `failed`) with no
+    /// committed death is not removed first; it keeps the add-first heal.
+    @Test
+    void suspectedVoter_withoutACommittedDeath_staysAddFirst() {
+        var world = new World(A, List.of(A, B, C), 3, Set.of(A, B, D), Set.of(C), Set.of()).drive();
+
+        assertThat(world.shapes()).as("suspicion is not death: add d, then remove c").containsExactly("e0->{a,b,c,d}", "e1->{a,b,d}");
+        assertOneVoterPerChange(world);
+    }
+
+    /// Control: a Departing voter (membership Departing is in `failed`) is live, not committed dead: add-first.
+    @Test
+    void departingVoter_staysAddFirst() {
+        var world = new World(A, List.of(A, B, C, D, E), 5, Set.of(A, B, D, E, F), Set.of(C), Set.of()).drive();
+
+        assertThat(world.shapes()).as("a live leaver: add f, then remove c").containsExactly("e0->{a,b,c,d,e,f}", "e1->{a,b,d,e,f}");
+        assertOneVoterPerChange(world);
     }
 
     // ---- F3 growth: {a,b,c} -> five ---------------------------------------------------------------------------------------
