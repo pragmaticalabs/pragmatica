@@ -27,15 +27,23 @@ import org.pragmatica.lang.Option;
 /// A pure, immutable model of the local live count. A peer is counted only while its latest received
 /// beat is above the beat at which it was last expired, so a delayed beat of an expired peer never
 /// re-counts it. Self is counted only while non-STOPPED and seated in the roster. Quorum and roster come
-/// from the installed [VoterConfiguration] alone (row 89); a new epoch is a new monitor.
+/// from the installed [VoterConfiguration] alone (row 89).
+///
+/// A configuration change goes through [#reconfigured], never a new monitor: `qseq` is strictly increasing
+/// for the engine's life, across epochs, so no signal after the change falls under the FSM's
+/// `qseq > lastQuorumSeq` guard, and a peer seated in both rosters keeps its beats, so its later timeout
+/// still yields `Lost` (C-RAB-RC-1.am1).
 ///
 /// Time is an input: the caller feeds beats ([#beatReceived]) and per-peer timeouts ([#peerTimedOut]); the
-/// monitor reads no clock, sends no beat and owns no timer. Every input returns the successor monitor and
-/// the signal it caused, if any: a signal is emitted only when the quorum verdict changes, with a strictly
-/// monotone `qseq`.
+/// monitor reads no clock, sends no beat and owns no timer. The `quorum_loss_timeout` delay before a
+/// below-quorum count is reported is the caller's: it decides when to feed the timeout. Every input returns
+/// the successor monitor and the signal it caused, if any: a signal is emitted only when the quorum verdict
+/// changes, with a strictly monotone `qseq`.
 ///
 /// The initial verdict is read from the initial count (self only), without a signal and with `qseq` 0: a
-/// roster of more than one voter starts below quorum until peers are heard.
+/// roster of more than one voter starts below quorum until peers are heard, and a one-voter roster starts
+/// active at `qseq` 0 and never emits. The FSM is therefore seeded from [#quorumActive] and [#qseq] at
+/// install, never from the model's all-live Init.
 public final class ConsensusQuorumMonitor {
     private static final long NO_BEAT = 0L;
 
@@ -67,9 +75,18 @@ public final class ConsensusQuorumMonitor {
         return seeded(new ConsensusQuorumMonitor(configuration.roster(), self, true, Map.of(), Map.of(), 0, false));
     }
 
-    /// STUB (tests first): a configuration change stands in as a fresh monitor of the new configuration.
+    /// A configuration change: the successor keeps `qseq`, the verdict, self's state and the beats of voters
+    /// seated in both rosters, drops the beats of the others, then settles against the new roster's quorum.
     public Transition reconfigured(VoterConfiguration configuration) {
-        return Transition.transition(consensusQuorumMonitor(configuration, self), Option.none());
+        var next = configuration.roster();
+
+        return settle(new ConsensusQuorumMonitor(next,
+                                                 self,
+                                                 selfRunning,
+                                                 seatedIn(latestBeat, next),
+                                                 seatedIn(expiredBeat, next),
+                                                 qseq,
+                                                 quorumActive));
     }
 
     /// A beat from a peer: counted only when it is above the latest beat received from that sender (and so
@@ -197,6 +214,13 @@ public final class ConsensusQuorumMonitor {
         return Stream.concat(source.entrySet().stream().filter(entry -> !entry.getKey()
                                                                               .equals(key)),
                              Stream.of(Map.entry(key, value)))
+                     .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    private static Map<VoterId, Long> seatedIn(Map<VoterId, Long> source, Roster roster) {
+        return source.entrySet()
+                     .stream()
+                     .filter(entry -> roster.contains(entry.getKey()))
                      .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
