@@ -2,6 +2,7 @@ package org.pragmatica.storage;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -88,9 +89,12 @@ class AppendLogCompactionFenceTest {
            .onFailure(cause -> assertThat(cause).as("(b) the append").isInstanceOf(FailStopped.class));
         restoreTheLog(log, aside);
         assertServedOrFailStopped(wal.readRange(READ_FROM, 10, (READ_FROM - SEALED - 1) * FRAME, AppendLog.NO_HELD_BOUND),
+                                  READ_FROM,
                                   "a moved record, at its position in the compacted file");
-        assertServedOrFailStopped(wal.readRange(SEALED + 1, 10, 0L, AppendLog.NO_HELD_BOUND), "the first survivor");
-        assertServedOrFailStopped(wal.readRange(0, RECORDS, 0L, AppendLog.NO_HELD_BOUND), "a read from below the truncation point");
+        assertServedOrFailStopped(wal.readRange(SEALED + 1, 10, 0L, AppendLog.NO_HELD_BOUND), SEALED + 1, "the first survivor");
+        assertServedOrFailStopped(wal.readRange(0, RECORDS, 0L, AppendLog.NO_HELD_BOUND),
+                                  SEALED + 1,
+                                  "a read from below the truncation point starts at the first survivor");
         wal.readRange(READ_FROM, 10, READ_FROM * FRAME, AppendLog.NO_HELD_BOUND)
            .onSuccess(page -> assertAcknowledgedAt(page, READ_FROM));  // a position of the old layout: an error is fine, a wrong page is not
         wal.close();
@@ -99,6 +103,23 @@ class AppendLogCompactionFenceTest {
                   .hasSize(RECORDS - (int) SEALED - 1)
                   .startsWith(SEALED + 1)
                   .endsWith((long) RECORDS - 1);
+    }
+
+    /// (b) with a whole file: an instance read of a fail-stopped log answers the typed fail-stop error (as an append does), although
+    /// its file is intact and would answer it: a fail-stopped log is refused reads, so a half-swapped or desynchronized file is never served.
+    @Test
+    @Timeout(60)
+    void aFailStoppedLog_refusesReads_thoughItsFileIsWhole() throws Exception {
+        var wal = AppendLog.open(dir.resolve("q.wal")).unwrap();
+
+        wal.append(0, payloadOf(0), 0).await().onFailure(c -> fail(c.message()));
+        assertThat(wal.readRange(0, 10, 0L, AppendLog.NO_HELD_BOUND).isSuccess()).as("control: a healthy log is read").isTrue();
+        failStopByClosingTheChannel(wal);
+        assertThat(wal.failStopped()).as("control: the I/O failure fail-stops the log").isTrue();
+        wal.readRange(0, 10, 0L, AppendLog.NO_HELD_BOUND)
+           .onSuccess(page -> fail("(b) a read of a fail-stopped log returned " + offsets(page)))
+           .onFailure(cause -> assertThat(cause).as("(b) the read").isInstanceOf(FailStopped.class));
+        wal.close();
     }
 
     /// Item 2: a reader that samples the generation, and one that STARTS a read, at each of the three swap steps sees the fence up:
@@ -180,6 +201,18 @@ class AppendLogCompactionFenceTest {
         return record.offset();
     }
 
+    private static void failStopByClosingTheChannel(AppendLog wal) throws Exception {
+        channelOf(wal).close();
+        wal.write(1, payloadOf(1), 1L);
+    }
+
+    private static FileChannel channelOf(AppendLog wal) throws Exception {
+        var field = AppendLog.class.getDeclaredField("channel");
+
+        field.setAccessible(true);
+        return (FileChannel) field.get(wal);
+    }
+
     private static List<Long> replayed(AppendLog wal) {
         var offsets = new ArrayList<Long>();
 
@@ -209,12 +242,14 @@ class AppendLogCompactionFenceTest {
         assertAcknowledged(page);
     }
 
-    private static void assertServedOrFailStopped(Result<AppendLog.RangePage> read, String what) {
-        read.onSuccess(page -> assertServed(page, what))
+    private static void assertServedOrFailStopped(Result<AppendLog.RangePage> read, long first, String what) {
+        read.onSuccess(page -> assertServed(page, first, what))
             .onFailure(cause -> assertThat(cause).as("(b) %s: the typed fail-stop error or the records", what).isInstanceOf(FailStopped.class));
     }
 
-    private static void assertServed(AppendLog.RangePage page, String what) {
+    /// Not an empty page and not a shifted one: it starts exactly at `first`, the offset a correct read of this log answers first.
+    private static void assertServed(AppendLog.RangePage page, long first, String what) {
+        assertThat(offsets(page)).as("(b) %s: a served page is not empty and starts at its first offset", what).isNotEmpty().startsWith(first);
         assertAcknowledged(page);
         assertThat(offsets(page)).as("(b) %s: nothing at or below the truncation point is live", what).allMatch(o -> o > SEALED);
     }
