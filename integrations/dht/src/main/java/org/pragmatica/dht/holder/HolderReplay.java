@@ -5,6 +5,8 @@ package org.pragmatica.dht.holder;
 
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.RingView;
@@ -22,9 +24,14 @@ import static org.pragmatica.lang.Result.success;
 import static org.pragmatica.lang.Result.unitResult;
 
 
-/// Boot and restart replay of one partition's holder (D9b map section 2, steps 4-6, without the anchor, which is
-/// D9b-2's): the holder state is re-derived from the journal a [BlockStore] was opened over, and from nothing else.
+/// Boot and restart replay of one partition's holder (D9b map section 2, steps 4-6): the holder state is re-derived from
+/// the checkpoint and journal a [BlockStore] was opened over, and from nothing else.
 ///
+/// 0. With a checkpoint (C-D9B-2 G2, G6), the state starts from the anchor and its generation's snapshot, the inverse of
+///    [HolderState#snapshot]: the anchor's view through a fresh D-I9 fence, the snapshot's PUT, TOMB, DSTAMP and PEER
+///    records into the maps and the delete-stamp list, the anchor's prefix, floor and collected stamp as they are. Any
+///    other kind inside the snapshot is [HolderError.CheckpointDamaged]. The records after the snapshot then fold as in
+///    step 2, and an empty tail is the checkpoint's state. Steps 1 and 2 below are the path without a checkpoint.
 /// 1. The first record is the genesis VIEW. An empty journal at boot gets one: the constructor's view, applied through
 ///    the D-I9 fence and appended forced. A non-empty journal's views win over the constructor's (G5); an empty journal
 ///    at restart is refused ([HolderError.General#JOURNAL_WITHOUT_VIEW]), because the state would come from memory.
@@ -42,6 +49,9 @@ final class HolderReplay {
     private static final Cause SNAPSHOT_RECORD_IN_TAIL = checkpointDamaged("the journal tail",
                                                                            "a snapshot-only record follows the snapshot");
 
+    private static final Cause NON_SNAPSHOT_RECORD = checkpointDamaged("the generation snapshot",
+                                                                       "it holds a record no snapshot is written with");
+
     private HolderReplay() {}
 
     /// The replayed state and the D-I9 fence rebuilt with it.
@@ -55,12 +65,72 @@ final class HolderReplay {
         }
     }
 
-    /// The state `store`'s journal holds for holder `self`, every live block reached; `genesis` starts an empty journal.
+    /// The state `store`'s checkpoint and journal hold for holder `self`, every live block reached; `genesis` starts an
+    /// empty journal without a checkpoint.
     static Result<Replayed> replayed(NodeId self, Option<RingView> genesis, BlockStore store) {
+        return store.checkpoint()
+                    .fold(() -> journaled(self, genesis, store),
+                          checkpoint -> checkpointed(self, checkpoint, store));
+    }
+
+    private static Result<Replayed> journaled(NodeId self, Option<RingView> genesis, BlockStore store) {
         return store.replayed()
                     .isEmpty()
                ? started(genesis, store)
                : folded(self, store.replayed()).flatMap(replayed -> reached(replayed, store));
+    }
+
+    private static Result<Replayed> checkpointed(NodeId self, BlockStore.Checkpoint checkpoint, BlockStore store) {
+        return restored(checkpoint).flatMap(start -> foldedAfter(self,
+                                                                 start,
+                                                                 store.replayed()))
+                       .flatMap(replayed -> reached(replayed, store));
+    }
+
+    /// The anchor's view through a fresh fence, then the state the anchor and the snapshot hold.
+    private static Result<Replayed> restored(BlockStore.Checkpoint checkpoint) {
+        var views = RingViewStore.ringViewStore();
+
+        return views.applyView(checkpoint.anchor().view())
+                    .flatMap(view -> snapshotState(checkpoint, view))
+                    .map(state -> Replayed.replayed(state, views));
+    }
+
+    private static Result<HolderState> snapshotState(BlockStore.Checkpoint checkpoint, RingView view) {
+        return checkpoint.snapshot()
+                         .stream()
+                         .allMatch(HolderReplay::snapshotKind)
+               ? success(stateOf(checkpoint.anchor(), view, checkpoint.snapshot()))
+               : NON_SNAPSHOT_RECORD.result();
+    }
+
+    private static boolean snapshotKind(StateRecord record) {
+        return record instanceof StateRecord.Put || record instanceof StateRecord.Tomb || record instanceof StateRecord.DelStamp || record instanceof StateRecord.Peer;
+    }
+
+    /// A key written twice keeps its later record; a snapshot is written with each key once ([HolderState#snapshot]).
+    private static HolderState stateOf(PartitionCheckpointAnchor anchor, RingView view, List<StateRecord> snapshot) {
+        return HolderState.holderState(view,
+                                       ofKind(snapshot, StateRecord.Put.class).collect(Collectors.toMap(StateRecord.Put::blockId,
+                                                                                                        StateRecord.Put::stamp,
+                                                                                                        (_, later) -> later)),
+                                       ofKind(snapshot, StateRecord.Tomb.class).collect(Collectors.toMap(StateRecord.Tomb::blockId,
+                                                                                                         StateRecord.Tomb::tombstone,
+                                                                                                         (_, later) -> later)),
+                                       anchor.appliedDelPrefix(),
+                                       ofKind(snapshot, StateRecord.DelStamp.class).map(StateRecord.DelStamp::stamp)
+                                             .toList(),
+                                       ofKind(snapshot, StateRecord.Peer.class).collect(Collectors.toMap(StateRecord.Peer::node,
+                                                                                                         StateRecord.Peer::prefix,
+                                                                                                         (_, later) -> later)),
+                                       anchor.gcFloor(),
+                                       anchor.collectedGcStamp());
+    }
+
+    private static <T extends StateRecord> Stream<T> ofKind(List<StateRecord> records, Class<T> kind) {
+        return records.stream()
+                      .filter(kind::isInstance)
+                      .map(kind::cast);
     }
 
     private static Result<Replayed> started(Option<RingView> genesis, BlockStore store) {
@@ -117,7 +187,8 @@ final class HolderReplay {
             case StateRecord.IncarnationClose close -> success(current.withState(state.withIncarnation(self,
                                                                                                        close.nextInc())));
             case StateRecord.Collect collect -> success(current.withState(state.withCollected(collect.target())));
-            case StateRecord.View view -> current.views().applyView(view.view()).map(state::withView).map(current::withState);
+            case StateRecord.View view -> current.views().applyView(view.view()).map(adopted -> state.withView(self,
+                                                                                                               adopted)).map(current::withState);
             case StateRecord.Peer peer -> success(current.withState(state.withPeerPrefix(peer.node(), peer.prefix())));
             case StateRecord.Tomb _, StateRecord.DelStamp _ -> SNAPSHOT_RECORD_IN_TAIL.result();
         };

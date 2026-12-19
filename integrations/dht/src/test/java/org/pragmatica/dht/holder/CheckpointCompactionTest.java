@@ -67,7 +67,7 @@ class CheckpointCompactionTest {
     }
 
     private static AnchorName ckpt() {
-        return GlobalBlockStore.anchorName(PARTITION);
+        return GlobalBlockStore.anchorName(PARTITION).unwrap();
     }
 
     private Result<GlobalBlockStore> open(FakeTier tier, long tailFloor) {

@@ -363,7 +363,7 @@ public final class GlobalHolder {
     }
 
     private RingView adoptView(RingView view) {
-        commit(state.withView(view));
+        commit(state.withView(self, view));
 
         return view;
     }
@@ -544,10 +544,10 @@ public final class GlobalHolder {
                                            .compareTo(target) >= 0);
     }
 
+    /// Stamps at or below the floor were below `currGcStamp` when collected and it only rises (G7), so only the stamps
+    /// after the floor are asked.
     private boolean sweptBeforeCurrent(DelSeq target) {
-        return state.delLogStamps()
-                    .subList(0,
-                             (int) target.delIdx())
+        return state.delStampsUpTo(target)
                     .stream()
                     .allMatch(stamp -> stamp.compareTo(state.currGcStamp()) < 0);
     }
@@ -702,8 +702,23 @@ public final class GlobalHolder {
     }
 
     /// One atomic region under this holder's monitor; recorded as `action` when `fired` says the model takes it as a step.
+    /// A region that succeeded is followed, under the same monitor, by a compaction when the store says one is due
+    /// (C-D9B-MECH G10: checked after each forced append, so after each region).
     private synchronized <R> Result<R> region(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
-        return inRegion(action, body, fired);
+        return inRegion(action, body, fired).onSuccess(_ -> compactWhenDue());
+    }
+
+    /// FER after the region (map section 3): the region forced its records before it returned, so its result is honest
+    /// whatever the compaction does, and the compaction's failure is absorbed here. Every compaction failure is
+    /// [HolderError.OutcomeUnknown] ([GlobalBlockStore#compacted]), so the seam ([WatchedStore]) has already taken the
+    /// holder to AWAITING_REPLAY, and the replay resolves the generation from the newest anchor. Pinned by
+    /// `CheckpointCompactionTest` (an anchor write of unknown outcome keeps the triggering put and awaits replay).
+    private Unit compactWhenDue() {
+        return liveness == Liveness.UP && store.compactionDue()
+               ? store.compacted(state)
+                      .fold(_ -> unit(),
+                            _ -> unit())
+               : unit();
     }
 
     private <R> Result<R> inRegion(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {

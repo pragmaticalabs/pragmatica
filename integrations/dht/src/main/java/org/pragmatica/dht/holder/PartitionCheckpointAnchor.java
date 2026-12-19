@@ -11,7 +11,7 @@ import org.pragmatica.lang.Result;
 
 
 /// The commit point of one partition's journal generation (dht.md section 5; C-D9B-2 G2, G6, G8, G9): anchor
-/// `"dht/global/p<NNN>/ckpt"`, version = `generation`. It holds the holder's scalars and view, and how long the snapshot
+/// `"dht/global/p<NNN>.ckpt"` (G2 names `dht/global/p<NNN>/ckpt`, which the frozen `AnchorName` refuses), version = `generation`. It holds the holder's scalars and view, and how long the snapshot
 /// at the head of generation file `p<NNN>.<generation>.stamps` is: exactly `snapshotRecords` records ending at byte
 /// `snapshotEnd`. The snapshot holds the live blocks with their stamps, the active tombstones, the uncollected delete
 /// stamps and the retained peer prefixes; the records after `snapshotEnd` are the generation's tail. `collectedGcStamp`
