@@ -134,8 +134,14 @@ class EngineFsmTotalityTest {
 
     @Test
     void theAlphabetIsTheNineteenPermittedEvents() {
-        assertThat(EngineEvent.ALPHABET).hasSize(19)
-                  .containsExactlyInAnyOrder(EngineEvent.class.getPermittedSubclasses());
+        var permitted = Arrays.stream(EngineEvent.class.getPermittedSubclasses())
+                              .map(Class::getName)
+                              .toList();
+
+        assertThat(EngineEvent.ALPHABET.stream()
+                                       .map(Class::getName)
+                                       .toList()).hasSize(19)
+                                                 .containsExactlyInAnyOrderElementsOf(permitted);
         assertThat(EngineState.values()).hasSize(5);
     }
 
