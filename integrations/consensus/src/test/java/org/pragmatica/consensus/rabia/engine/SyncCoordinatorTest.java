@@ -247,13 +247,13 @@ class SyncCoordinatorTest {
     // Input 6: over a small domain of every guard input, exactly one row's guard holds and the decision is that row.
     @Test
     void onSyncMetaResponse_everyGuardCombination_takesExactlyTheOneRowWhoseGuardHolds() {
-        // Pool: plain A1/B1 entries, a repeated sender (S2 twice in A1 at 6 and r's S2), another epoch (A0), a 7-seat roster (C1).
+        // Pool: plain A1/B1 entries, a repeated sender (S2 twice in A1 at 6 and r's S2), another epoch (A0, from a sender other than r's), a 7-seat roster (C1).
         var pool = List.of(response(S3, A1, 4),
                            response(S4, A1, 7),
                            response(S4, B1, 7),
                            response(S5, B1, 4),
                            response(S2, A1, 6),
-                           response(S2, A0, 5),
+                           response(S3, A0, 5),
                            response(S5, C1, 4));
         var checked = 0;
 
