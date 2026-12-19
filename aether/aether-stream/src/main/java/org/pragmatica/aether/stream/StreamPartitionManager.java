@@ -3578,7 +3578,9 @@ public final class StreamPartitionManager implements AutoCloseable {
     }
 
     /// C-4110-1 (#4110): [#ownerRoleHolds] as a snapshot, the epoch an action taken under the gate carries. When the checks
-    /// apply it is the `ownerEpoch` of the record [#activatedRecord] read and judged, never a second read; when they are
+    /// apply it is the `ownerEpoch` of the record [#activatedRecord] read for the presence and remote-owner checks, never a second read
+    /// for the epoch; activation is judged on [OwnerActivation]'s own read until PR 2 (#4110 follow-up) collapses it, and the
+    /// carried epoch is never newer than the one activation was judged on. When they are
     /// bypassed no record is read, and the epoch source is read once. Empty when the gate refuses.
     private Option<Epoch> ownerRoleEpoch(String streamName, int partition, int confirmationFactor) {
         if (ownerChecksBypassed(confirmationFactor)) {
@@ -3595,7 +3597,9 @@ public final class StreamPartitionManager implements AutoCloseable {
     }
 
     /// The committed owner record, read once, when it names this node activated: no remote committed owner and the activation
-    /// holds. The record returned is the one judged.
+    /// holds. The record returned is the one the presence and remote-owner checks read; activation is judged on
+    /// [OwnerActivation]'s own read until PR 2 (#4110 follow-up) collapses it, so the epoch it carries is never newer than
+    /// the one activation was judged on.
     private Option<StreamPartitionOwnershipValue> activatedRecord(String streamName, int partition) {
         return ownershipRecords.committed(streamName, partition)
                                .filter(_ -> ownerWriteAdmission.remoteCommittedOwner(streamName, partition)
