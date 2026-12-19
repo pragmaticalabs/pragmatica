@@ -10,6 +10,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
 import org.pragmatica.consensus.NodeId;
@@ -34,7 +35,10 @@ import org.pragmatica.storage.BlockId;
 /// - fewer than 4 bytes left: torn;
 /// - a length out of range: its end cannot be found, so it is torn only when every byte from it to the end of the file is
 ///   zero (a tail the file system extended but never wrote) and that tail is within [#MAX_FRAME]; otherwise damage;
-/// - a frame running past the end of the file: torn;
+/// - a frame running past the end of the file: torn only when its start is within [#MAX_FRAME] of the end and no whole,
+///   CRC-valid frame starts anywhere after its start; otherwise damage (B2: a corrupt length in the middle runs past the
+///   end too, but the frames written after it are still there, and the search finds them). The search tries every
+///   offset of a tail of at most [#MAX_FRAME] bytes; a CRC32 match by chance at one offset has odds of 2^-32;
 /// - a complete frame whose CRC fails: torn only when it ends exactly at the end of the file; otherwise damage (F-1);
 /// - a frame whose CRC holds but whose body does not decode: damage (it was written whole, so no crash explains it).
 ///
@@ -235,12 +239,35 @@ final class JournalCodec {
         var end = offset + LENGTH_BYTES + length + CRC_BYTES;
 
         if (end > content.length) {
-            return FrameRead.Invalid.invalid(true);
+            return FrameRead.Invalid.invalid(remaining <= MAX_FRAME && !wholeFrameFrom(content, offset + 1));
         }
 
-        return crcOf(content, offset, LENGTH_BYTES + length) == Integer.toUnsignedLong(ByteBuffer.wrap(content).getInt(end - CRC_BYTES))
+        return crcHolds(content, offset, length, end)
                ? decoded(content, offset + LENGTH_BYTES, length, end)
                : FrameRead.Invalid.invalid(end == content.length);
+    }
+
+    private static boolean crcHolds(byte[] content, int offset, int length, int end) {
+        return crcOf(content, offset, LENGTH_BYTES + length) == Integer.toUnsignedLong(ByteBuffer.wrap(content).getInt(end - CRC_BYTES));
+    }
+
+    /// Whether a whole, CRC-valid frame starts at any offset from `from` to the end of `content` (B2).
+    private static boolean wholeFrameFrom(byte[] content, int from) {
+        return IntStream.range(from, content.length).anyMatch(start -> wholeFrameAt(content, start));
+    }
+
+    private static boolean wholeFrameAt(byte[] content, int start) {
+        if (content.length - start < LENGTH_BYTES + 1 + CRC_BYTES) {
+            return false;
+        }
+
+        var length = ByteBuffer.wrap(content).getInt(start);
+        var end = (long) start + LENGTH_BYTES + length + CRC_BYTES;
+
+        return length >= 1
+               && length <= MAX_BODY
+               && end <= content.length
+               && crcHolds(content, start, length, (int) end);
     }
 
     private static boolean zeroFrom(byte[] content, int offset) {
