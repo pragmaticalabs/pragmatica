@@ -9,6 +9,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
+
 /// The bounded I/O executor the storage layer owns for log recovery ([AppendLog#openAsync], streams A2, d-05): at most
 /// [#CONCURRENCY] recoveries run at once, each on its own platform thread; any more wait in an unbounded FIFO queue and none is
 /// refused. Recovery reads the log, may cut a torn tail and forces files, so it blocks; running it here keeps that off the
@@ -18,6 +19,7 @@ final class RecoveryPool {
     /// concurrent streams keep a local volume's queue busy at a node restart; more interleave the reads and contend on the forces.
     /// Settled by timing the open of many logs at 2, 4 and 8 on the target volume.
     static final int CONCURRENCY = 4;
+
     static volatile Runnable recoveryProbe = () -> {};  // test seam: runs on the pool thread before each recovery
 
     private static final ThreadPoolExecutor POOL = pool();
@@ -30,7 +32,8 @@ final class RecoveryPool {
     static <T> Promise<T> recover(Supplier<Result<T>> recovery) {
         var recovered = Promise.<T> promise();
 
-        return Result.lift(Causes::fromThrowable, () -> POOL.execute(() -> resolveWith(recovered, recovery)))
+        return Result.lift(Causes::fromThrowable,
+                           () -> POOL.execute(() -> resolveWith(recovered, recovery)))
                      .fold(recovered::fail, _ -> recovered)
                      .continueOn();
     }
