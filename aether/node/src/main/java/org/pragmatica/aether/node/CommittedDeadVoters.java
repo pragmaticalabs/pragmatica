@@ -37,7 +37,7 @@ import org.pragmatica.lang.Option;
 public sealed interface CommittedDeadVoters {
     /// The reader over `store`'s committed drain ledger, vetoed by `membership`; both are read afresh on every call.
     public static Supplier<Set<NodeId>> committedDeadVoters(KVStore<AetherKey, AetherValue> store,
-                                                           Supplier<Option<MembershipFsm>> membership) {
+                                                            Supplier<Option<MembershipFsm>> membership) {
         return () -> deadTargets(store.getTyped(DrainLedgerKey.INSTANCE, DrainLedger.class), membership.get());
     }
 
