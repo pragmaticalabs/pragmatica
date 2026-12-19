@@ -21,14 +21,14 @@ import static org.pragmatica.lang.Unit.unit;
 /// #4197, C-STR-Q10: the guard's floors per write class, the ledger of in-flight writes, the startup refusal of a band
 /// too small for one seal, and the pressure signal.
 class AhseDiskGuardTest {
-    private static final long BLOCK = 1_000;
+    static final long BLOCK = 1_000;
     private static final long ANCHOR = 100;
-    private static final long HARD_FLOOR = 10_000;
-    private static final long CRITICAL = HARD_FLOOR + BLOCK + ANCHOR;
+    static final long HARD_FLOOR = 10_000;
+    static final long CRITICAL = HARD_FLOOR + BLOCK + ANCHOR;
     private static final long LOW = 50_000;
 
     /// A volume whose usable space the test sets, and a clock the test moves.
-    private static final class Volume {
+    static final class Volume {
         final AtomicLong usable = new AtomicLong();
         final AtomicLong nanos = new AtomicLong();
         final List<AhseDiskGuard.Pressure> signals = Collections.synchronizedList(new ArrayList<>());
