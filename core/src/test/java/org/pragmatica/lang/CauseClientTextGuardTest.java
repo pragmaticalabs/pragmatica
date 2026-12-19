@@ -791,7 +791,7 @@ class CauseClientTextGuardTest {
                  "OPERATOR-LOCAL: the node start-up and the aether CLI read the operator's own config file; the parse failure goes to the start-up log or the console, no server returns it");
         rows.put("aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/BootstrapPhaseDeploy.java#classifyStartFailure: cause.message()",
                  "OPERATOR-LOCAL: aether CLI cluster bootstrap; the SSH start failure is classified and printed on the operator's own terminal, no server returns it");
-        rows.put("jbct/jbct-maven-plugin/src/main/java/org/pragmatica/jbct/maven/PackageSlicesMojo.java#sliceJarUnreadable: thrown.getMessage()",
+        rows.put("jbct/jbct-maven-plugin/src/main/java/org/pragmatica/jbct/maven/PackageSlicesMojo.java#thrown.getMessage()",
                  "OPERATOR-LOCAL: jbct Maven plugin; an unreadable dependency jar is reported in the developer's build log, the module has no server");
         rows.put(node + "api/AlertForwarder.java",
                  "OPERATOR-LOCAL: outbound alert webhook transport failure; the text goes to the operator log and the forward promise, which no client response carries");
@@ -843,10 +843,14 @@ class CauseClientTextGuardTest {
     void everySiteRow_isStillAHitAndStatesAReason() throws IOException {
         var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
 
-        SITE_ROWS.forEach((row, reason) -> {
-            assertThat(reason).as(row).hasSizeGreaterThan(40).matches(REASON_PREFIX);
-            assertThat(result.hits()).as("row " + row + " no longer matches a hit: remove it")
-                                     .anyMatch(hit -> matchesRow(row, hit));
-        });
+        SITE_ROWS.forEach((row, reason) -> assertThat(reason).as(row).hasSizeGreaterThan(40).matches(REASON_PREFIX));
+
+        var stale = SITE_ROWS.keySet()
+                             .stream()
+                             .filter(row -> result.hits().stream().noneMatch(hit -> matchesRow(row, hit)))
+                             .toList();
+
+        assertThat(stale).as("rows that no longer match a hit: remove them")
+                         .isEmpty();
     }
 }
