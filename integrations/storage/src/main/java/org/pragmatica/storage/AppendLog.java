@@ -640,8 +640,18 @@ public final class AppendLog implements AutoCloseable {
     /// new layout.
     /// A read that overlaps no cut answers exactly what the static read answers for the same arguments, with the promise
     /// `max(heldBound, promisedHead())` (C-A2-5-X3): the caller's bound can be below what this live log has appended, and a file
-    /// that ends below that is damage, never a short answer.
+    /// that ends below that is damage, never a short answer. A fail-stopped log answers its stored fail-stop cause at once, as a write does.
     public Result<RangePage> readRange(long fromOffset, int maxRecords, long startPosition, long heldBound) {
+        return syncFailure.fold(() -> readUnlessFailStopped(fromOffset, maxRecords, startPosition, heldBound),
+                                Cause::result);
+    }
+
+    /// A fail-stopped log is refused the read like the write: its file may be half-swapped (a failed compaction reopen) or behind a page
+    /// cache the failed fsync desynchronized, and a reopen (restart) is what recovers it.
+    private Result<RangePage> readUnlessFailStopped(long fromOffset,
+                                                    int maxRecords,
+                                                    long startPosition,
+                                                    long heldBound) {
         var before = cutGeneration.get();
 
         return cutInProgress(before)
