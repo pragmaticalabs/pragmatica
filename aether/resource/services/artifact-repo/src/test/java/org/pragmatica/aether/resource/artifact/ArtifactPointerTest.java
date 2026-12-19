@@ -68,6 +68,9 @@ import static org.pragmatica.lang.utils.Causes.cause;
 /// - Ruling C-D7U2-1.am2 Q-A: the pointer merges grow-only, so a late identical pointer Put after the archive keeps `archivedAt`.
 /// - Ruling C-D7U2-1.am2 Q-B: a version is archived when its index flag is set OR any pointer of it carries `archivedAt`; a new file
 ///   whose pointer commits after the archive committed reads as archived.
+/// - Ruling C-D7U2-1.am3: a committed pointer whose manifest block is missing resolves as `ResolveFailed`, never as absent.
+/// - Ruling C-D7U2-1.am4 F1: am3 holds for archive too; F3: the version listing obeys the one Q-B predicate, so a version whose
+///   pointer alone carries `archivedAt` (flag unset, as after a restore) is not listed.
 class ArtifactPointerTest {
     private static final int CHUNK = 64 * 1024;
 
@@ -194,6 +197,65 @@ class ArtifactPointerTest {
         assertThat(failureOf(store.get().resolve(pom))).as("the new file reads as archived")
                                                        .isInstanceOf(ArtifactStoreError.Archived.class);
         assertThat(store.get().exists(pom).await().unwrap()).as("an archived file does not exist for readers").isFalse();
+    }
+
+    @Test
+    void resolve_whenThePointersManifestBlockIsMissing_failsResolveFailed() {
+        var storage = storageOver(tier);
+        var store = storeOver(storage);
+
+        store.deploy(jar, jarBytes).await().unwrap();
+        loseManifestOf(storage, jar);
+
+        assertThat(index.pointer(jar).await().unwrap().toOptional()).as("PRECONDITION the pointer is still committed").isPresent();
+        assertThat(failureOf(store.resolve(jar))).as("a pointer whose manifest is missing is a lost block, never absent")
+                                                 .isInstanceOf(ArtifactStoreError.ResolveFailed.class);
+    }
+
+    @Test
+    void archive_whenThePointersManifestBlockIsMissing_failsResolveFailed() {
+        var storage = storageOver(tier);
+        var store = storeOver(storage);
+
+        store.deploy(jar, jarBytes).await().unwrap();
+        loseManifestOf(storage, jar);
+
+        assertThat(failureOf(store.archive(v1))).as("archive over a lost manifest fails, never reads the version as absent")
+                                                .isInstanceOf(ArtifactStoreError.ResolveFailed.class);
+        assertThat(archivedAt(jar).toOptional()).as("the failed archive stamps no pointer").isEmpty();
+    }
+
+    @Test
+    void versions_whenOnlyAPointerCarriesArchivedAt_omitsTheVersion() {
+        var store = storeOver(storageOver(tier));
+
+        store.deploy(jar, jarBytes).await().unwrap();
+
+        var live = index.pointer(jar).await().unwrap().unwrap();
+
+        assertThat(store.versions(v1.groupId(), v1.artifactId()).await().unwrap()).as("PRECONDITION the deployed version is listed")
+                                                                                 .contains(v1.version());
+
+        index.commitPointers(v1,
+                             Map.of(jar.fileName(),
+                                    ArtifactPointerValue.artifactPointerValue(live.manifestBlockId(), Option.some(1_000_000L))))
+             .await()
+             .unwrap();
+
+        assertThat(index.isArchived(v1).await().unwrap()).as("PRECONDITION the versions-index flag is unset, as after a restore")
+                                                         .isFalse();
+        assertThat(store.versions(v1.groupId(), v1.artifactId()).await().unwrap()).as("a pointer's archivedAt archives the version for"
+                                                                                     + " the listing too")
+                                                                                 .doesNotContain(v1.version());
+    }
+
+    /// Deletes the manifest block the file's committed pointer names, so the manifest get finds nothing.
+    private void loseManifestOf(StorageInstance storage, ArtifactFile file) {
+        var manifest = manifestId(index.pointer(file).await().unwrap().unwrap());
+
+        tier.delete(manifest).await().unwrap();
+
+        assertThat(storage.get(manifest).await().unwrap().toOptional()).as("PRECONDITION the manifest block is gone").isEmpty();
     }
 
     private Option<Long> archivedAt(ArtifactFile file) {
