@@ -319,10 +319,11 @@ public final class GlobalBlockStore implements BlockStore {
                : Option.none();
     }
 
-    /// Canonical generation numbers only (no leading zero, at most 18 digits, so the parse never overflows): a file named
-    /// otherwise is no generation and is never read or deleted.
+    /// The partition's own spelling ([#partitionSegment]) and canonical generation numbers only (no leading zero, at most
+    /// 18 digits, so the parse never overflows): a file named otherwise (`p0007.0.stamps` or `p7.0.stamps` for partition 7)
+    /// is no generation of this partition and is never read or deleted.
     private static Pattern generationPattern(Partition partition) {
-        return Pattern.compile(String.format(Locale.ROOT, "p%03d\\.(0|[1-9][0-9]{0,17})\\.stamps", partition.value()));
+        return Pattern.compile(Pattern.quote(partitionSegment(partition)) + "\\.(0|[1-9][0-9]{0,17})\\.stamps");
     }
 
     private static Result<GlobalBlockStore> openedAt(Site site,
@@ -652,16 +653,23 @@ public final class GlobalBlockStore implements BlockStore {
         return tailRecords > Math.max(tailFloor, 2 * snapshotRecords);
     }
 
-    /// The journal file of generation `generation` of `partition`. A durable name: `Locale.ROOT` keeps a restart under
-    /// another default locale (non-ASCII digits) on the same file.
-    static String generationName(Partition partition, long generation) {
-        return String.format(Locale.ROOT, "p%03d.%d.stamps", partition.value(), generation);
+    /// THE spelling of a partition in every durable name (D9a's shipped `p%03d`): at least 3 digits, `p000` to `p999`, then
+    /// `p1000` to `p1023`, so each partition has exactly one spelling. `Locale.ROOT` keeps a restart under another default
+    /// locale (non-ASCII digits) on the same names. No parser exists: names are only ever formatted from a partition, and
+    /// the generation listing matches this exact spelling ([#generationPattern]).
+    static String partitionSegment(Partition partition) {
+        return String.format(Locale.ROOT, "p%03d", partition.value());
     }
 
-    /// The name of `partition`'s checkpoint anchor. G2 names it `dht/global/p<NNN>/ckpt`, four segments, which the frozen
-    /// [AnchorName] refuses (at most 3); the partition joins the last segment instead (spec question to mgr-dht2, pending).
+    /// The journal file of generation `generation` of `partition`.
+    static String generationName(Partition partition, long generation) {
+        return partitionSegment(partition) + "." + Long.toString(generation) + ".stamps";
+    }
+
+    /// The name of `partition`'s checkpoint anchor, `dht/global/p<NNN>.ckpt` (dht.md section 5, the anchor-name ruling: the
+    /// frozen [AnchorName] holds at most 3 segments, so the partition joins the last one).
     static Result<AnchorName> anchorName(Partition partition) {
-        return AnchorName.anchorName(String.format(Locale.ROOT, "dht/global/p%03d.ckpt", partition.value()));
+        return AnchorName.anchorName("dht/global/" + partitionSegment(partition) + ".ckpt");
     }
 
     @Override
