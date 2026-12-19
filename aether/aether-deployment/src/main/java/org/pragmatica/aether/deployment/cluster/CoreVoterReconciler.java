@@ -41,7 +41,9 @@ import org.pragmatica.lang.io.TimeSpan;
 /// leader's own swap, a planned move, a voter only suspected: observed not READY, stuck SYNCING, Departing) stays
 /// add-then-remove: the add first, the remove only once the add's epoch is installed and settled. C-RAB-R1 (2): a
 /// committed-dead voter is removed even with no replacement, but never below the configured minimum voter count
-/// (`voterFloor`) unless a replacement is ready (admitted and caught up) when the remove is issued.
+/// (`voterFloor`) unless a replacement is ready (admitted and caught up) when the remove is issued. `committedDead` also
+/// keeps a node out of `ready`, so it must hold only a death membership still holds (C-RAB-R1.am5): a refuted voter
+/// re-admitted under the same NodeId is neither removed nor barred; the node assembly's reader carries that veto.
 ///
 /// #1543: a committed replacement pairing (original → replacement) whose phase authorizes the swap lets a ready
 /// replacement displace its original — the replacement added, then the original removed — once the roster is otherwise
