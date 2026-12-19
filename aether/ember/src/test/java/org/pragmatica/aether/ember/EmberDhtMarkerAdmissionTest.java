@@ -153,6 +153,13 @@ class EmberDhtMarkerAdmissionTest {
                           .nodeFailures()
                           .values()).as("C-D6-1.am4: the start failure carries the refusal text")
                                     .anyMatch(text -> text.contains(ARTIFACTS));
+        // C-D6-1.am4 (tearDown race): the failure is recorded BEFORE abortStart's stops run, so returning here lets
+        // tearDown's cluster.stop() re-stop nodes abortStart is still stopping, and a second AetherNode.stop() on a
+        // stopping node resolves only after 10 s (pragmatica #4229, reported, not fixed here). The registry is emptied
+        // only once those stops settled (#913 contract), so waiting for it leaves tearDown nothing to re-stop.
+        awaitTrue("C-D6-1.am4: abortStart's stops settle (the registry is empty)",
+                  () -> cluster.allNodes()
+                               .isEmpty());
     }
 
     // --- helpers ---
