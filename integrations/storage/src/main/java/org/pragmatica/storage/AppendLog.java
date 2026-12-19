@@ -239,6 +239,7 @@ public final class AppendLog implements AutoCloseable {
     private final AtomicLong cutGeneration = new AtomicLong();
     private volatile Supplier<Result<Unit>> readWindowProbe = Result::unitResult;  // test seam: runs between an instance read's scan and its generation compare
     private volatile Supplier<Result<Unit>> promiseWindowProbe = Result::unitResult;  // test seam: runs between an instance read's promise and its file open
+    private volatile Supplier<Result<Unit>> swapWindowProbe = Result::unitResult;  // test seam: runs three times in a compaction swap: before the rename, between the rename and the reopen, after the reopen
     private final TornTailSink sink;
 
     private AppendLog(Path file,
@@ -773,6 +774,11 @@ public final class AppendLog implements AutoCloseable {
     @Contract
     void promiseWindowProbe(Supplier<Result<Unit>> probe) {
         promiseWindowProbe = probe;
+    }
+
+    @Contract
+    void swapWindowProbe(Supplier<Result<Unit>> probe) {
+        swapWindowProbe = probe;
     }
 
     /// The byte length of the leading run of records with `offset <= keepThrough`, and the last offset in it. Runs under `writeLock`.
@@ -1720,8 +1726,11 @@ public final class AppendLog implements AutoCloseable {
     /// rebuild, back to an index that names no frame of the wrong file; the compaction still fails with the rename's cause).
     private Result<Unit> swapIn(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
         return writeTempSynced(survivors).onSuccess(_ -> tailIndex.rebuild(layout))
+                              .flatMap(_ -> swapWindowProbe.get())
                               .flatMap(_ -> renameTempOverFile().onFailure(_ -> tailIndex.clear()))
-                              .flatMap(_ -> reopenAfterCompaction(survivors.length, uptoOffset));
+                              .flatMap(_ -> swapWindowProbe.get())
+                              .flatMap(_ -> reopenAfterCompaction(survivors.length, uptoOffset))
+                              .flatMap(_ -> swapWindowProbe.get());
     }
 
     private Result<Unit> writeTempSynced(byte[] survivors) {
