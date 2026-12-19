@@ -7,7 +7,16 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 import java.util.List;
 import java.util.Set;
 
+import org.pragmatica.aether.deployment.membership.committed.DrainOutcome;
+import org.pragmatica.aether.deployment.membership.committed.Effect;
 import org.pragmatica.aether.deployment.membership.committed.Input;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
+import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
+import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
+import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.RequestClass;
+import org.pragmatica.aether.deployment.membership.committed.RingId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -59,6 +68,43 @@ class MembershipSliceHeartbeatTest {
         assertThat(mutations(stepped)).containsExactly(heartbeatPut(some(committed), 58L));
     }
 
+    /// C-L9-2 must-fail 1: a NEW leader's in-process `committedSlot` is 0 while the committed heartbeat holds slot k. Its first
+    /// heartbeat must be k+1, and a node that last accepted slot k and halted on `QuorumTimeout` silent ticks serves on it.
+    /// Mutation m1 (the projection drops the committed value) emits slot 1: not above k, so the node stays halted.
+    @Test
+    void newLeaderFirstHeartbeat_afterACommittedSlot_advancesIt_andAHaltedNodeServesOnIt() {
+        var committed = heartbeat(57L);
+        var newLeader = leaderSlice().withCommittedHeartbeat(committed);
+        var monitor = QuorumServingMonitor.quorumServingMonitor(activeNode());
+
+        monitor.onDelivered(committed);
+        silentTicks(monitor);
+        assertThat(monitor.serves(RequestClass.ORDINARY)).isFalse();
+        var stepped = newLeader.step(Input.HeartbeatTick.heartbeatTick(), NOW, Timing.DEFAULT);
+
+        assertThat(mutations(stepped)).containsExactly(heartbeatPut(some(committed), 58L));
+        assertThat(newLeader.state().committedSlot()).isEqualTo(57L);
+        monitor.onDelivered(heartbeat(58L));
+        assertThat(monitor.serves(RequestClass.ORDINARY)).isTrue();
+    }
+
+    /// The same projection from the other side of the failover: the in-process slot of a leader that never emitted is 0,
+    /// and the committed value alone lifts it, whichever order the slice learned the leader and the heartbeat in.
+    @Test
+    void newLeaderFirstHeartbeat_whateverTheOrderOfLeaderAndCommittedHeartbeat_emitsTheNextSlot() {
+        var committed = heartbeat(57L);
+        var heartbeatFirst = leaderSlice().withCommittedHeartbeat(committed);
+        var leaderLast = baseSlice().withCommittedHeartbeat(committed).withLeader(some(LEADER));
+
+        assertThat(mutations(leaderLast.step(Input.HeartbeatTick.heartbeatTick(),
+                                             NOW,
+                                             Timing.DEFAULT))).isEqualTo(mutations(heartbeatFirst.step(Input.HeartbeatTick.heartbeatTick(),
+                                                                                                       NOW,
+                                                                                                       Timing.DEFAULT)))
+                  .containsExactly(heartbeatPut(some(committed),
+                                                58L));
+    }
+
     @Test
     void heartbeatTick_withoutALeaderReady_commitsNothing() {
         var notReady = MembershipSlice.emptySlice()
@@ -74,18 +120,45 @@ class MembershipSliceHeartbeatTest {
 
     /// The voters a heartbeat is issued over are the committed voters only: an ADMITTED joiner casts no ballot.
     private static MembershipSlice leaderSlice() {
-        var slice = MembershipSlice.emptySlice()
-                                   .withCommitted(SELF,
-                                                  value(NodePhase.ACTIVE, 7L))
-                                   .withCommitted(N,
-                                                  value(NodePhase.ACTIVE, 8L))
-                                   .withCommitted(JOINER,
-                                                  value(NodePhase.ADMITTED, 9L))
-                                   .withLeader(some(LEADER));
+        var slice = baseSlice().withLeader(some(LEADER));
 
         assertThat(slice.state().leaderReady()).isTrue();
 
         return slice;
+    }
+
+    private static MembershipSlice baseSlice() {
+        return MembershipSlice.emptySlice()
+                              .withCommitted(SELF,
+                                             value(NodePhase.ACTIVE, 7L))
+                              .withCommitted(N,
+                                             value(NodePhase.ACTIVE, 8L))
+                              .withCommitted(JOINER,
+                                             value(NodePhase.ADMITTED, 9L));
+    }
+
+    /// `SELF` ACTIVE in ring 0: the node side of the monitor, no heartbeat observed.
+    private static NodeSide activeNode() {
+        var record = NodeRecord.nodeRecord(NodePhase.ACTIVE,
+                                           2,
+                                           1,
+                                           7L,
+                                           RingId.ringId(0),
+                                           0,
+                                           DrainOutcome.NONE,
+                                           none(),
+                                           Set.of());
+
+        return NodeRecordApplier.applyRecord(NodeSide.nodeSide(SELF, RingId.ringId(0)),
+                                             Effect.RecordUpdate.recordUpdate(SELF, record));
+    }
+
+    private static void silentTicks(QuorumServingMonitor monitor) {
+        var timeout = QuorumTimeout.quorumTimeout(3).unwrap();
+
+        for (var i = 0; i < timeout.ticks(); i++) {
+            monitor.onTick(timeout);
+        }
     }
 
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> mutations(MembershipSlice.Stepped stepped) {
