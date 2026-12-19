@@ -3240,23 +3240,24 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// A `-1` commits nothing, so the partition log is told nothing for it.
     @Contract
     private void announceMark(String streamName, int partition, long mark) {
-        if (placementRoleSupplier.roleFor(streamName, partition) == Role.OWNER && ownerRoleHolds(streamName,
-                                                                                                 partition,
-                                                                                                 confirmationFactorFor(streamName))) {
-            sendMark(streamName, partition, mark);
+        if (placementRoleSupplier.roleFor(streamName, partition) == Role.OWNER) {
+            ownerRoleEpoch(streamName, partition, confirmationFactorFor(streamName)).onPresent(epoch -> sendMark(streamName,
+                                                                                                                 partition,
+                                                                                                                 mark,
+                                                                                                                 epoch));
         }
     }
 
+    /// C-4110-1 (#4110): the mark is announced under `ownerEpoch`, the epoch of the ONE owner record the gate read
+    /// ([#ownerRoleEpoch]); nothing here reads the epoch again, so a record replaced after the gate cannot lend its newer epoch
+    /// to a mark gated under the older one (#3325).
     @Contract
-    private void sendMark(String streamName, int partition, long mark) {
+    private void sendMark(String streamName, int partition, long mark, Epoch ownerEpoch) {
         if (mark >= 0) {
             partitionLogEvents.committed(streamName, partition, mark);
         }
 
-        replicationManager.announceCommitted(streamName,
-                                             partition,
-                                             mark,
-                                             ownerEpochSource.currentOwnerEpoch(streamName, partition));
+        replicationManager.announceCommitted(streamName, partition, mark, ownerEpoch);
     }
 
     /// #2087: repeat the visible position of every partition this node owns, on the owner's tick. A replica that missed
@@ -3573,20 +3574,33 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// skips only the node lease. A half-wired manager fails closed (an unwired lease is never valid, an unwired record source
     /// holds none).
     private boolean ownerRoleHolds(String streamName, int partition, int confirmationFactor) {
-        return ownerChecksBypassed(confirmationFactor) || ownerLease.valid() && namesThisNodeActivated(streamName,
-                                                                                                       partition);
+        return ownerChecksBypassed(confirmationFactor) || ownerLease.valid() && activatedRecord(streamName, partition).isPresent();
+    }
+
+    /// C-4110-1 (#4110): [#ownerRoleHolds] as a snapshot, the epoch an action taken under the gate carries. When the checks
+    /// apply it is the `ownerEpoch` of the record [#activatedRecord] read and judged, never a second read; when they are
+    /// bypassed no record is read, and the epoch source is read once. Empty when the gate refuses.
+    private Option<Epoch> ownerRoleEpoch(String streamName, int partition, int confirmationFactor) {
+        if (ownerChecksBypassed(confirmationFactor)) {
+            return some(ownerEpochSource.currentOwnerEpoch(streamName, partition));
+        }
+
+        return ownerLease.valid()
+               ? activatedRecord(streamName, partition).map(StreamPartitionOwnershipValue::ownerEpoch)
+               : Option.none();
     }
 
     private boolean ownerChecksBypassed(int confirmationFactor) {
         return confirmationFactor < 2 || ownerLease == OwnerLease.UNWIRED && ownershipRecords == OwnerActivation.OwnershipRecordSource.UNWIRED;
     }
 
-    private boolean namesThisNodeActivated(String streamName, int partition) {
+    /// The committed owner record, read once, when it names this node activated: no remote committed owner and the activation
+    /// holds. The record returned is the one judged.
+    private Option<StreamPartitionOwnershipValue> activatedRecord(String streamName, int partition) {
         return ownershipRecords.committed(streamName, partition)
-                               .isPresent()
-               && ownerWriteAdmission.remoteCommittedOwner(streamName, partition)
-                                     .isEmpty()
-               && ownerActivated.isActivated(streamName, partition);
+                               .filter(_ -> ownerWriteAdmission.remoteCommittedOwner(streamName, partition)
+                                                               .isEmpty())
+                               .filter(_ -> ownerActivated.isActivated(streamName, partition));
     }
 
     private long peerAcknowledgedThrough(String streamName, int partition) {
