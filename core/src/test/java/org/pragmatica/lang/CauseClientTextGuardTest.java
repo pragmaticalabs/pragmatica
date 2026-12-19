@@ -593,7 +593,7 @@ class CauseClientTextGuardTest {
     }
 
     @Test
-    void scanner_passesThrowableTextHandedToAHelperParameterThatNeverReachesACause_control() {
+    void scanner_judgesOnlyTheHelperParameterThatReachesACause_control() {
         assertThat(formsOf("""
             final class Use {
                 static Cause failed(String code, String reason) { LOG.info(reason); return Causes.cause(code); }
@@ -710,6 +710,7 @@ class CauseClientTextGuardTest {
         assertThat(result.constructionSiteCount()).as("construction sites of Cause types").isGreaterThan(1_500);
         assertThat(result.causeCallCount()).as("Causes.cause(..) calls").isGreaterThan(400);
         assertThat(result.writerFileCount()).as("files in client-response packages").isGreaterThan(150);
+        assertThat(result.oneHopSiteCount()).as("Fn field applications and helper calls judged one hop out").isGreaterThan(100);
     }
 
     @Test

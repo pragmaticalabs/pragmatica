@@ -36,7 +36,11 @@ import org.pragmatica.testlogging.SourceWalk;
 ///   A type whose one-argument constructor defaults its client text to that argument (`this(detail, detail)`) is judged on its
 ///   one-argument sites whatever client text it declares: the site hands the client the very text it passes.
 ///
-/// The scan works on source text only: comments and string/character literals are blanked first, types are found by
+/// One hop is followed where the text is not passed to a Cause directly (#4081): to the `.apply(..)` of a field or local built
+/// from `Causes.forXValues(template)`, to a call of a same-file method whose String parameter lands in a Cause's text, and, in
+/// a `message()` body, to a same-file helper that formats Throwable text. A second hop is not followed.
+///
+/// /// The scan works on source text only: comments and string/character literals are blanked first, types are found by
 /// keyword and brace matching, and supertypes are resolved by simple name. A simple name that several types share is
 /// treated as compliant when any of them is, so the scan can miss a violation behind a shared name; it never invents one.
 final class CauseClientTextScanner {
@@ -62,6 +66,10 @@ final class CauseClientTextScanner {
     private static final Pattern FACTORY_SITE = Pattern.compile("\\b((?:[\\w$]+\\s*\\.\\s*)*[\\w$]+)\\s*\\.\\s*FACTORY\\s*\\.\\s*apply\\s*\\(");
     private static final Pattern STATIC_SITE = Pattern.compile("\\b((?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*\\.\\s*([a-z][\\w$]*)\\s*\\(");
     private static final Pattern STATIC_ANY_SITE = Pattern.compile("\\b((?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*\\.\\s*[a-z][\\w$]*\\s*\\(");
+    private static final Pattern FN_FACTORY_FIELD = Pattern.compile("(?<![\\w$.])([\\w$]+)\\s*=\\s*Causes\\s*\\.\\s*for(?:One|Two|Three)Values\\s*\\(");
+    private static final Pattern METHOD_DECLARATION = Pattern.compile("(?<![\\w$.])([A-Za-z_$][\\w$]*)\\s*\\(([^()]*)\\)\\s*(?:throws[^{;]*)?\\{");
+    private static final Pattern STRING_PARAMETER = Pattern.compile("^(?:@[\\w$.]+\\s+)*(?:final\\s+)?String\\s+([\\w$]+)$");
+    private static final Set<String> NOT_A_METHOD_HEAD = Set.of("if", "for", "while", "switch", "catch", "synchronized", "try", "do", "else", "return", "throw", "new", "case", "yield", "assert", "record", "class", "interface", "enum");
     private static final Pattern PACKAGE = Pattern.compile("\\bpackage\\s+([\\w.\\s]+?)\\s*;");
     private static final Pattern IMPORT = Pattern.compile("\\bimport\\s+(?:static\\s+)?([\\w.\\s*]+?)\\s*;");
     private static final Pattern PERMITS = Pattern.compile("\\bpermits\\b.*", Pattern.DOTALL);
@@ -86,7 +94,7 @@ final class CauseClientTextScanner {
     record Hit(String qualifiedName, String file, String form, String evidence) {}
 
     /// The result of one scan: the violations and the numbers that show the scan reached something.
-    record Result(List<Hit> hits, int typeCount, int causeTypeCount, int messageBodyCount, int constructionSiteCount, int causeCallCount, int writerFileCount) {}
+    record Result(List<Hit> hits, int typeCount, int causeTypeCount, int messageBodyCount, int constructionSiteCount, int causeCallCount, int writerFileCount, int oneHopSiteCount) {}
 
     /// Every `.java` file under `root` that is main source (a `src/main/java` path), keyed by path relative to `root`.
     static Map<String, String> readMainSources(Path root) throws IOException {
@@ -115,6 +123,7 @@ final class CauseClientTextScanner {
         var causeTypes = types.stream().filter(index::isCause).toList();
         var hits = new ArrayList<Hit>();
         var messageBodies = 0;
+        var throwableHelpers = new HashMap<String, Set<String>>();
 
         for (var type : causeTypes) {
             messageBodies += type.messageBodies().size();
@@ -124,15 +133,16 @@ final class CauseClientTextScanner {
             }
 
             if (!index.declaresClientText(type)) {
-                hits.addAll(throwableForm(type));
+                hits.addAll(throwableForm(type, throwableHelpers.computeIfAbsent(type.file(), file -> throwableHelpers(stripped.get(file)))));
             }
         }
 
         var sites = bForm(stripped, index, hits);
         var causeCalls = causeCallForm(stripped, hits);
         var writerFiles = writerForm(stripped, index, hits);
+        var oneHopSites = oneHopForm(stripped, index, hits);
 
-        return new Result(deduplicate(hits), types.size(), causeTypes.size(), messageBodies, sites, causeCalls, writerFiles);
+        return new Result(deduplicate(hits), types.size(), causeTypes.size(), messageBodies, sites, causeCalls, writerFiles, oneHopSites);
     }
 
     private static List<Hit> deduplicate(List<Hit> hits) {
@@ -159,10 +169,14 @@ final class CauseClientTextScanner {
 
     // ---- throwable form (throwable text): a Cause type whose message() formats Throwable text and declares no client text
 
-    private static List<Hit> throwableForm(TypeDecl type) {
+    // One hop (#4081): a call to, or a reference of, a same-file helper whose body formats Throwable text counts as throwable text.
+
+    private static List<Hit> throwableForm(TypeDecl type, Set<String> helpers) {
+        var helperUse = helperUse(helpers);
+
         return type.messageBodies()
                    .stream()
-                   .filter(body -> THROWABLE_TEXT.matcher(body).find())
+                   .filter(body -> THROWABLE_TEXT.matcher(body).find() || helperUse.matcher(body).find())
                    .map(body -> new Hit(type.qualifiedName(), type.file(), "T", squeeze(body)))
                    .toList();
     }
@@ -188,6 +202,236 @@ final class CauseClientTextScanner {
         }
 
         return calls;
+    }
+
+    // ---- one-hop form (#4081): text that reaches a Cause's client text through a Fn field or a helper parameter. The blind spot of
+    // the cause-call form is a call that is not itself a Cause construction but is one hop from it; three were seen (a
+    // `Causes.forTwoValues` field applied to a held cause's message(), the same with a field applied to Throwable text, and a
+    // helper whose String parameter becomes a Cause's text). The chain is followed ONE hop only: a parameter forwarded to a second
+    // helper, a Fn field declared in another file, or a helper reached through an interface is out of reach, by design.
+
+    /// A String parameter of a method in `file` that lands in the text slot of a Cause built in the method's body.
+    private record Intake(String method, int arity, int position) {}
+
+    private record MethodDecl(String name, int start, List<String> parameters, String body) {}
+
+    private static int oneHopForm(Map<String, String> stripped, Index index, List<Hit> hits) {
+        var sites = 0;
+
+        for (var entry : stripped.entrySet()) {
+            var text = entry.getValue();
+            var methods = methodDeclarations(text);
+            var fields = fnFactoryFields(text);
+
+            sites += fnApplySites(entry.getKey(), text, fields, index, hits);
+            sites += helperSites(entry.getKey(), text, methods, fields, index, hits);
+        }
+
+        return sites;
+    }
+
+    /// The names of the fields and locals initialised from a `Causes.forXValues(template)` factory (the template only: that factory's
+    /// client text IS its formatted text). The typed factories (a cause factory as second argument) are left to their cause type.
+    private static Set<String> fnFactoryFields(String text) {
+        var names = new TreeSet<String>();
+        var matcher = FN_FACTORY_FIELD.matcher(text);
+
+        while (matcher.find()) {
+            if (isSingleArgument(balancedParentheses(text, matcher.end() - 1))) {
+                names.add(matcher.group(1));
+            }
+        }
+
+        return names;
+    }
+
+    private static Pattern fnApplyPattern(Set<String> names) {
+        return Pattern.compile("(?<![\\w$])(?:" + String.join("|", names.stream().map(Pattern::quote).toList()) + ")\\s*\\.\\s*apply\\s*\\(");
+    }
+
+    private static int fnApplySites(String file, String text, Set<String> fields, Index index, List<Hit> hits) {
+        if (fields.isEmpty()) {
+            return 0;
+        }
+
+        var matcher = fnApplyPattern(fields).matcher(text);
+        var sites = 0;
+
+        while (matcher.find()) {
+            sites++;
+            addOneHopHit(file, text, lineOf(text, matcher.start()) + ": " + squeeze(matcher.group().replaceAll("\\s*\\(\\s*$", "")), balancedParentheses(text, matcher.end() - 1), index, hits);
+        }
+
+        return sites;
+    }
+
+    private static int helperSites(String file, String text, List<MethodDecl> methods, Set<String> fields, Index index, List<Hit> hits) {
+        var declarations = new TreeSet<Integer>();
+        var sites = 0;
+
+        methods.forEach(method -> declarations.add(method.start()));
+
+        for (var intake : intakes(file, methods, fields, index)) {
+            var matcher = Pattern.compile("(?<![\\w$])" + Pattern.quote(intake.method()) + "\\s*\\(").matcher(text);
+
+            while (matcher.find()) {
+                var arguments = splitArguments(balancedParentheses(text, matcher.end() - 1));
+
+                if (!declarations.contains(matcher.start()) && arguments.size() == intake.arity()) {
+                    sites++;
+                    addOneHopHit(file, text, lineOf(text, matcher.start()) + ": " + intake.method(), arguments.get(intake.position()), index, hits);
+                }
+            }
+        }
+
+        return sites;
+    }
+
+    private static List<Intake> intakes(String file, List<MethodDecl> methods, Set<String> fields, Index index) {
+        var intakes = new ArrayList<Intake>();
+
+        for (var method : methods) {
+            for (var position = 0; position < method.parameters().size(); position++) {
+                var parameter = STRING_PARAMETER.matcher(method.parameters().get(position).trim());
+
+                if (parameter.matches() && reachesClientText(file, method.body(), parameter.group(1), fields, index)) {
+                    intakes.add(new Intake(method.name(), method.parameters().size(), position));
+                }
+            }
+        }
+
+        return intakes;
+    }
+
+    /// True when `parameter` appears in the arguments of a Cause construction in `body`: `Causes.cause(..)`, a `forXValues` field's
+    /// `apply(..)`, or a construction site of a Cause type that does not decide its own client text for that site.
+    private static boolean reachesClientText(String file, String body, String parameter, Set<String> fields, Index index) {
+        var use = Pattern.compile("(?<![\\w$.])" + Pattern.quote(parameter) + "(?![\\w$])");
+
+        return takes(CAUSE_CALL, body, use)
+               || !fields.isEmpty() && takes(fnApplyPattern(fields), body, use)
+               || takesAtSite(file, body, use, NEW_SITE, 1, -1, index)
+               || takesAtSite(file, body, use, FACTORY_SITE, 1, -1, index)
+               || takesAtSite(file, body, use, STATIC_SITE, 1, 2, index);
+    }
+
+    private static boolean takes(Pattern call, String body, Pattern use) {
+        var matcher = call.matcher(body);
+
+        while (matcher.find()) {
+            if (use.matcher(balancedParentheses(body, matcher.end() - 1)).find()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static boolean takesAtSite(String file, String body, Pattern use, Pattern pattern, int typeGroup, int factoryGroup, Index index) {
+        var matcher = pattern.matcher(body);
+
+        while (matcher.find()) {
+            var path = typePath(matcher.group(typeGroup));
+            var simple = path.substring(path.lastIndexOf('.') + 1);
+
+            if (isTypeNamedFactory(matcher, simple, factoryGroup)) {
+                var resolved = index.resolveSite(path, file);
+                var arguments = balancedParentheses(body, matcher.end() - 1);
+
+                if (!resolved.isEmpty() && use.matcher(arguments).find() && !resolved.stream().allMatch(type -> coversSite(type, arguments, index))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static void addOneHopHit(String file, String text, String evidence, String argument, Index index, List<Hit> hits) {
+        if (THROWABLE_TEXT.matcher(argument).find() || EMBED_TEXT.matcher(withoutValueEmbeds(argument, text, file, index)).find()) {
+            hits.add(new Hit(file, file, "S", evidence + ": " + squeeze(argument)));
+        }
+    }
+
+    /// The names of the methods in `text` whose body formats Throwable text; `message` itself is the Cause's own, not a helper.
+    private static Set<String> throwableHelpers(String text) {
+        var names = new TreeSet<String>();
+
+        methodDeclarations(text).stream()
+                                .filter(method -> THROWABLE_TEXT.matcher(method.body()).find())
+                                .forEach(method -> names.add(method.name()));
+        names.remove("message");
+        names.remove("clientMessage");
+        return names;
+    }
+
+    private static Pattern helperUse(Set<String> helpers) {
+        var names = String.join("|", helpers.stream().map(Pattern::quote).toList());
+
+        return helpers.isEmpty()
+               ? Pattern.compile("(?!)")
+               : Pattern.compile("(?<![\\w$.])(?:" + names + ")\\s*\\(|::\\s*(?:" + names + ")\\b");
+    }
+
+    /// Every method or constructor declaration in `text` with its parameters and body. A declaration is a name and a parameter list
+    /// followed by a body, whose preceding token is a type (so `if (..) {`, `new T(..) {` and `record R(..) {` are not).
+    private static List<MethodDecl> methodDeclarations(String text) {
+        var found = new ArrayList<MethodDecl>();
+        var matcher = METHOD_DECLARATION.matcher(text);
+
+        while (matcher.find()) {
+            if (!NOT_A_METHOD_HEAD.contains(matcher.group(1)) && followsAType(text, matcher.start(1))) {
+                var open = matcher.end() - 1;
+                var body = text.substring(open + 1, matchingBrace(text, open, text.length()));
+
+                found.add(new MethodDecl(matcher.group(1), matcher.start(1), matcher.group(2).isBlank() ? List.of() : splitTopLevel(matcher.group(2)), body));
+            }
+        }
+
+        return found;
+    }
+
+    /// True when the token before `at` is a return type or a modifier: an identifier, a generic close or an array close, and not a keyword.
+    private static boolean followsAType(String text, int at) {
+        var end = at;
+
+        while (end > 0 && Character.isWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+
+        if (end == 0 || !(Character.isJavaIdentifierPart(text.charAt(end - 1)) || text.charAt(end - 1) == '>' || text.charAt(end - 1) == ']')) {
+            return false;
+        }
+
+        var start = end;
+
+        while (start > 0 && Character.isJavaIdentifierPart(text.charAt(start - 1))) {
+            start--;
+        }
+
+        return !NOT_A_METHOD_HEAD.contains(text.substring(start, end));
+    }
+
+    /// The arguments of a call, split at commas outside any bracket (a lambda's `->` and a nested call's commas do not split).
+    private static List<String> splitArguments(String arguments) {
+        var pieces = new ArrayList<String>();
+        var depth = 0;
+        var start = 0;
+
+        for (var i = 0; i < arguments.length(); i++) {
+            var c = arguments.charAt(i);
+
+            depth += "([{".indexOf(c) >= 0 ? 1 : ")]}".indexOf(c) >= 0 ? -1 : 0;
+
+            if (c == ',' && depth == 0) {
+                pieces.add(arguments.substring(start, i));
+                start = i + 1;
+            }
+        }
+
+        pieces.add(arguments.substring(start));
+
+        return pieces;
     }
 
     // ---- writer form (throwable text): a class in a client-response package reads a Cause's message(), or Throwable text, outside a log call
