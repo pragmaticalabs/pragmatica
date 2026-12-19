@@ -177,16 +177,64 @@ public final class GlobalHolder {
 
     /// Adopt `view` as this holder's ring view (DP:336-351): only a view of this holder's ring, accepted by the D-I9
     /// view fence in `(authInc, ringEpoch, gcEpoch)` order ([RingViewStore#applyView], the model's guard DP:340).
+    ///
+    /// ```tla DhtDataPlane:HolderApplyRingView
+    /// \* SIDE: holder | Apply strictly monotone RingView (D3-N2: NEVER skips unapplied earlier-inc deletes!)
+    /// HolderApplyRingView(h) ==
+    ///     /\ hUp[h]
+    ///     /\ \E m \in msgs :
+    ///         /\ m.type = "RingView"
+    ///         /\ (m.ringVer > hRingVer[h] \/ (m.ringVer = hRingVer[h] /\ m.gcStamp > hCurrGcStamp[h]))
+    ///         /\ LET newInc == m.ringVer \div 10 IN
+    ///            /\ hRingVer'     = [hRingVer EXCEPT ![h] = m.ringVer]
+    ///            /\ hCurrGcStamp' = [hCurrGcStamp EXCEPT ![h] = m.gcStamp]
+    ///            /\ hWriteView'   = [hWriteView EXCEPT ![h] = m.writeView]
+    ///            /\ IF MutSkipIncClose /\ newInc > hAppliedInc[h]
+    ///               THEN /\ hAppliedInc' = [hAppliedInc EXCEPT ![h] = newInc]
+    ///                    /\ hAppliedIdx' = [hAppliedIdx EXCEPT ![h] = 0]
+    ///                    /\ hDelLogStamp' = [hDelLogStamp EXCEPT ![h] = [i \in 1..MaxDelPerInc |-> 0]]
+    ///               ELSE UNCHANGED <<hAppliedInc, hAppliedIdx, hDelLogStamp>>
+    ///     /\ UNCHANGED <<clientVars, hUp, hLive, hPayload, hTombs, hPeerDelSeq, hGcFloor,
+    ///                    hCollectedGcStamp, hHasCollected, authVars, envVars, msgs>>
+    /// ```
     public Result<RingView> applyRingView(RingView view) {
         return region(APPLY_RING_VIEW, () -> ringViewStep(view), Result::isSuccess);
     }
 
     /// This holder's digest for its write-view peers (DP:425-437).
+    ///
+    /// ```tla DhtDataPlane:HolderSendDigest
+    /// \* SIDE: holder | Send partition digest + gap-free appliedDelSeq to peers in writeView
+    /// HolderSendDigest(h) ==
+    ///     /\ hUp[h]
+    ///     /\ h \in hWriteView[h]
+    ///     /\ LET ds  == DelSeq(hAppliedInc[h], hAppliedIdx[h])
+    ///            msg == [type |-> "Digest", from |-> h, ringVer |-> hRingVer[h],
+    ///                    delSeq |-> ds, live |-> hLive[h], payload |-> hPayload[h]]
+    ///            mine == { d \in msgs : d.type = "Digest" /\ d.from = h }
+    ///        IN /\ msg \notin msgs
+    ///           /\ IF Cardinality(mine) < DigestSlots
+    ///              THEN msgs' = msgs \union {msg}
+    ///              ELSE \E old \in mine : msgs' = (msgs \ {old}) \union {msg}
+    ///     /\ UNCHANGED <<clientVars, holderVars, authVars, envVars>>
+    /// ```
     public Result<Digest> sendDigest() {
         return region(SEND_DIGEST, this::sendDigestStep, Result::isSuccess);
     }
 
     /// The holder goes down (DP:497-505): every action is refused until [#restart]; the state is kept.
+    ///
+    /// ```tla DhtDataPlane:HolderCrash
+    /// \* SIDE: holder | Holder crashes — durable LocalDiskTier volume stays INTACT
+    /// HolderCrash(h) ==
+    ///     /\ AllowCrashRestart
+    ///     /\ hUp[h]
+    ///     /\ \E m \in msgs : m.type = "CrashTrigger" /\ m.to = h
+    ///     /\ hUp' = [hUp EXCEPT ![h] = FALSE]
+    ///     /\ UNCHANGED <<clientVars, hRingVer, hCurrGcStamp, hWriteView, hLive, hPayload,
+    ///                    hTombs, hAppliedInc, hAppliedIdx, hDelLogStamp, hPeerDelSeq, hGcFloor,
+    ///                    hCollectedGcStamp, hHasCollected, authVars, envVars, msgs>>
+    /// ```
     public Result<Unit> crash() {
         return region(CRASH, this::crashStep, Result::isSuccess);
     }
@@ -195,6 +243,17 @@ public final class GlobalHolder {
     /// the state replayed from it ([HolderReplay]), from DOWN and from AWAITING_REPLAY alike (G11). The replay runs only
     /// after the old store's tier calls settled (C-D9B-UNLINK.am1). A failed replay, or calls still in flight after the
     /// bound (retryable), leaves the holder down, AWAITING_REPLAY.
+    ///
+    /// ```tla DhtDataPlane:HolderRestart
+    /// \* SIDE: holder | Holder restarts with surviving LocalDiskTier volume INTACT
+    /// HolderRestart(h) ==
+    ///     /\ AllowCrashRestart
+    ///     /\ ~hUp[h]
+    ///     /\ hUp' = [hUp EXCEPT ![h] = TRUE]
+    ///     /\ UNCHANGED <<clientVars, hRingVer, hCurrGcStamp, hWriteView, hLive, hPayload,
+    ///                    hTombs, hAppliedInc, hAppliedIdx, hDelLogStamp, hPeerDelSeq, hGcFloor,
+    ///                    hCollectedGcStamp, hHasCollected, authVars, envVars, msgs>>
+    /// ```
     public Result<Unit> restart() {
         return region(RESTART, this::restartStep, Result::isSuccess);
     }
@@ -209,6 +268,46 @@ public final class GlobalHolder {
     }
 
     // --- HolderReceivePut (DP:368-400)
+    /// A put, one region: refused, answered stale, acknowledged as present (its stamp raised first) or stored.
+    ///
+    /// ```tla DhtDataPlane:HolderReceivePut
+    /// \* SIDE: holder | Handle PutBlock (D-I8 content hash, D2-N1 AlreadyPresent bump, D3-N4 effStamp check)
+    /// HolderReceivePut(h) ==
+    ///     /\ hUp[h]
+    ///     /\ \E m \in msgs :
+    ///         /\ m.type = "PutBlock"
+    ///         /\ m.to = h
+    ///         /\ m.ringVer = hRingVer[h]
+    ///         /\ h \in hWriteView[h]
+    ///         /\ (MutDropHashCheck \/ m.payload = m.b)
+    ///         /\ LET effStamp == IF m.gcStamp > hCurrGcStamp[h] THEN m.gcStamp ELSE hCurrGcStamp[h]
+    ///                stale    == (effStamp <= hCollectedGcStamp[h]) \/
+    ///                            (hTombs[h][m.b].gcStamp > 0 /\ effStamp <= hTombs[h][m.b].gcStamp)
+    ///            IN
+    ///            IF stale
+    ///            THEN /\ msgs' = msgs \union
+    ///                     { [type |-> "PutStaleGcEpoch", to |-> m.from, from |-> h, b |-> m.b,
+    ///                        reqGcStamp |-> m.gcStamp, ringVer |-> hRingVer[h],
+    ///                        gcStamp |-> hCurrGcStamp[h], writeView |-> hWriteView[h]] }
+    ///                 /\ UNCHANGED <<hLive, hPayload>>
+    ///            ELSE IF hLive[h][m.b] > 0
+    ///            THEN \* D2-N1: AlreadyPresent durably bumps GcStamp metadata >= effStamp
+    ///                 /\ hLive' = IF ~MutSkipAlreadyPresentBump
+    ///                             THEN [hLive EXCEPT ![h][m.b] = IF effStamp > @ THEN effStamp ELSE @]
+    ///                             ELSE hLive
+    ///                 /\ msgs'  = msgs \union
+    ///                     { [type |-> "PutAck", to |-> m.from, from |-> h, b |-> m.b,
+    ///                        reqGcStamp |-> m.gcStamp, effStamp |-> effStamp] }
+    ///                 /\ UNCHANGED hPayload
+    ///            ELSE /\ hLive'    = [hLive EXCEPT ![h][m.b] = effStamp]
+    ///                 /\ hPayload' = [hPayload EXCEPT ![h][m.b] = m.payload]
+    ///                 /\ msgs'     = msgs \union
+    ///                     { [type |-> "PutAck", to |-> m.from, from |-> h, b |-> m.b,
+    ///                        reqGcStamp |-> m.gcStamp, effStamp |-> effStamp] }
+    ///     /\ UNCHANGED <<clientVars, hUp, hRingVer, hCurrGcStamp, hWriteView, hTombs,
+    ///                    hAppliedInc, hAppliedIdx, hDelLogStamp, hPeerDelSeq, hGcFloor,
+    ///                    hCollectedGcStamp, hHasCollected, authVars, envVars>>
+    /// ```
     private Result<StorageOutcome> receivePut(Put put) {
         return region(RECEIVE_PUT, () -> receivePutStep(put), GlobalHolder::putFired);
     }
@@ -287,6 +386,30 @@ public final class GlobalHolder {
     }
 
     // --- HolderApplyDelete (DP:403-421)
+    /// A delete, one region: applied in the gap-free order of the applied incarnation, or refused.
+    ///
+    /// ```tla DhtDataPlane:HolderApplyDelete
+    /// \* SIDE: holder | Apply P8 DeleteEvent strictly in gap-free unified (authInc, idx) order (D3-N2)
+    /// HolderApplyDelete(h) ==
+    ///     /\ hUp[h]
+    ///     /\ \E m \in msgs :
+    ///         /\ m.type = "DeleteEvent"
+    ///         /\ m.authInc = hAppliedInc[h]
+    ///         /\ m.idx = hAppliedIdx[h] + 1
+    ///         /\ hAppliedIdx'  = [hAppliedIdx EXCEPT ![h] = m.idx]
+    ///         /\ hDelLogStamp' = [hDelLogStamp EXCEPT ![h][m.idx] = m.gcStamp]
+    ///         /\ hPeerDelSeq'  = [hPeerDelSeq EXCEPT ![h][h] = m.delSeq]
+    ///         /\ hTombs'       = [hTombs EXCEPT ![h][m.b] =
+    ///                                 IF m.gcStamp >= @.gcStamp
+    ///                                 THEN [delSeq |-> m.delSeq, gcStamp |-> m.gcStamp]
+    ///                                 ELSE @]
+    ///         /\ IF hLive[h][m.b] > 0 /\ hLive[h][m.b] <= m.gcStamp
+    ///            THEN /\ hLive'    = [hLive EXCEPT ![h][m.b] = 0]
+    ///                 /\ hPayload' = [hPayload EXCEPT ![h][m.b] = 0]
+    ///            ELSE UNCHANGED <<hLive, hPayload>>
+    ///     /\ UNCHANGED <<clientVars, hUp, hRingVer, hCurrGcStamp, hWriteView, hAppliedInc,
+    ///                    hGcFloor, hCollectedGcStamp, hHasCollected, authVars, envVars, msgs>>
+    /// ```
     private Result<StorageOutcome> applyDelete(Delete delete) {
         return region(APPLY_DELETE, () -> applyDeleteStep(delete), Result::isSuccess);
     }
@@ -315,6 +438,23 @@ public final class GlobalHolder {
     }
 
     // --- HolderApplyIncarnationClose (DP:353-366)
+    /// An incarnation close, one region: crossed once every retained delete of the applied incarnation is applied.
+    ///
+    /// ```tla DhtDataPlane:HolderApplyIncarnationClose
+    /// \* SIDE: holder | Cross IncarnationClose strictly after applying ALL retained deletes of prevInc (D4-N1: >=, never ==!)
+    /// HolderApplyIncarnationClose(h) ==
+    ///     /\ hUp[h]
+    ///     /\ \E m \in msgs :
+    ///         /\ m.type = "IncarnationClose"
+    ///         /\ m.prevInc = hAppliedInc[h]
+    ///         /\ (IF MutStrictEqIncClose THEN hAppliedIdx[h] = m.lastIdx ELSE hAppliedIdx[h] >= m.lastIdx)
+    ///         /\ hAppliedInc'  = [hAppliedInc EXCEPT ![h] = m.nextInc]
+    ///         /\ hAppliedIdx'  = [hAppliedIdx EXCEPT ![h] = 0]
+    ///         /\ hDelLogStamp' = [hDelLogStamp EXCEPT ![h] = [i \in 1..MaxDelPerInc |-> 0]]
+    ///         /\ hPeerDelSeq'  = [hPeerDelSeq EXCEPT ![h][h] = DelSeq(m.nextInc, 0)]
+    ///     /\ UNCHANGED <<clientVars, hUp, hRingVer, hCurrGcStamp, hWriteView, hLive, hPayload,
+    ///                    hTombs, hGcFloor, hCollectedGcStamp, hHasCollected, authVars, envVars, msgs>>
+    /// ```
     private Result<StorageOutcome> applyIncarnationClose(IncarnationClose close) {
         return region(APPLY_INCARNATION_CLOSE, () -> incarnationCloseStep(close), Result::isSuccess);
     }
@@ -403,6 +543,41 @@ public final class GlobalHolder {
     }
 
     // --- HolderApplyRepair (DP:440-468)
+    /// A repair from a peer's digest, one region: the peer's prefix rises and the adoptable blocks are stored, or refused.
+    ///
+    /// ```tla DhtDataPlane:HolderApplyRepair
+    /// \* SIDE: holder | Apply peer digest & repair missing live blocks (A-05c)
+    /// HolderApplyRepair(h) ==
+    ///     /\ ~MutSkipRepair
+    ///     /\ hUp[h]
+    ///     /\ h \in hWriteView[h]
+    ///     /\ \E m \in msgs :
+    ///         /\ m.type = "Digest"
+    ///         /\ m.from # h
+    ///         /\ m.from \in hWriteView[h]
+    ///         /\ m.ringVer = hRingVer[h]
+    ///         /\ LET newPeerDel == IF m.delSeq > hPeerDelSeq[h][m.from]
+    ///                              THEN m.delSeq ELSE hPeerDelSeq[h][m.from]
+    ///                canRepair  == MutDropGcFloorCheck \/ m.delSeq >= hGcFloor[h]
+    ///                newLive    == [b \in Blocks |->
+    ///                                 IF hLive[h][b] > 0 THEN hLive[h][b]
+    ///                                 ELSE IF canRepair /\ m.live[b] > 0 /\
+    ///                                         (hTombs[h][b].gcStamp = 0 \/ m.live[b] > hTombs[h][b].gcStamp)
+    ///                                      THEN m.live[b]
+    ///                                      ELSE 0]
+    ///                newPay     == [b \in Blocks |->
+    ///                                 IF hLive[h][b] > 0 THEN hPayload[h][b]
+    ///                                 ELSE IF newLive[b] > 0 THEN m.payload[b]
+    ///                                 ELSE 0]
+    ///            IN
+    ///            /\ (newPeerDel # hPeerDelSeq[h][m.from] \/ newLive # hLive[h])
+    ///            /\ hPeerDelSeq' = [hPeerDelSeq EXCEPT ![h][m.from] = newPeerDel]
+    ///            /\ hLive'       = [hLive EXCEPT ![h] = newLive]
+    ///            /\ hPayload'    = [hPayload EXCEPT ![h] = newPay]
+    ///     /\ UNCHANGED <<clientVars, hUp, hRingVer, hCurrGcStamp, hWriteView, hTombs,
+    ///                    hAppliedInc, hAppliedIdx, hDelLogStamp, hGcFloor,
+    ///                    hCollectedGcStamp, hHasCollected, authVars, envVars, msgs>>
+    /// ```
     private Result<StorageOutcome> applyRepair(Repair repair) {
         return region(APPLY_REPAIR, () -> repairStep(repair.digest()), Result::isSuccess);
     }
@@ -513,6 +688,34 @@ public final class GlobalHolder {
     }
 
     // --- HolderCollectTombstones (DP:471-495)
+    /// A tombstone collection, one region: the floor moves to the target, or refused.
+    ///
+    /// ```tla DhtDataPlane:HolderCollectTombstones
+    /// \* SIDE: holder | Collect tombstones ONLY once ALL writeView holders applied prefix T
+    /// HolderCollectTombstones(h) ==
+    ///     /\ ~MutSkipCollect
+    ///     /\ hUp[h]
+    ///     /\ h \in hWriteView[h]
+    ///     /\ \E idx \in 1..MaxDelPerInc :
+    ///         LET T == DelSeq(hAppliedInc[h], idx) IN
+    ///         /\ T > hGcFloor[h]
+    ///         /\ hAppliedIdx[h] >= idx
+    ///         /\ \A q \in hWriteView[h] : hPeerDelSeq[h][q] >= T
+    ///         /\ \A i \in 1..idx : hDelLogStamp[h][i] < hCurrGcStamp[h]
+    ///         /\ LET maxDelGs == CHOOSE gs \in { hDelLogStamp[h][i] : i \in 1..idx } :
+    ///                                 \A i \in 1..idx : hDelLogStamp[h][i] <= gs
+    ///            IN
+    ///            /\ hGcFloor'          = [hGcFloor EXCEPT ![h] = T]
+    ///            /\ hCollectedGcStamp' = [hCollectedGcStamp EXCEPT ![h] =
+    ///                                         IF maxDelGs > @ THEN maxDelGs ELSE @]
+    ///            /\ hHasCollected'     = [hHasCollected EXCEPT ![h] = TRUE]
+    ///            /\ hTombs'            = [hTombs EXCEPT ![h] =
+    ///                                         [b \in Blocks |->
+    ///                                             IF hTombs[h][b].delSeq <= T
+    ///                                             THEN NoTomb ELSE hTombs[h][b]]]
+    ///     /\ UNCHANGED <<clientVars, hUp, hRingVer, hCurrGcStamp, hWriteView, hLive, hPayload,
+    ///                    hAppliedInc, hAppliedIdx, hDelLogStamp, hPeerDelSeq, authVars, envVars, msgs>>
+    /// ```
     private Result<StorageOutcome> collectTombstones(Collect collect) {
         return region(COLLECT_TOMBSTONES, () -> collectStep(collect.target()), Result::isSuccess);
     }
