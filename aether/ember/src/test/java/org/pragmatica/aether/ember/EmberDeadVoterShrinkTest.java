@@ -4,10 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import java.util.function.BooleanSupplier;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.node.AetherNode;
@@ -15,6 +15,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -62,7 +63,7 @@ class EmberDeadVoterShrinkTest {
                                                                          basePort + APP_HTTP_OFFSET,
                                                                          "dvs"),
                                                 START_BOUND);
-        awaitCondition("leader", 90_000L, () -> cluster.currentLeader().isPresent());
+        PollUntil.pollUntil(() -> cluster.currentLeader().isPresent(), Boolean::booleanValue, Duration.ofSeconds(90)).assertMet("a leader is elected");
         var leaderId = cluster.currentLeader().unwrap();
 
         disableAutoHeal(leaderId);
@@ -74,10 +75,8 @@ class EmberDeadVoterShrinkTest {
         var survivors = cluster.allNodes().stream().filter(node -> !killed.contains(node.self().id())).toList();
         var survivorIds = survivors.stream().map(node -> node.self().id()).collect(Collectors.toUnmodifiableSet());
 
-        awaitCondition(() -> "every survivor installs the 3 live voters " + survivorIds + "; rosters "
-                             + survivors.stream().map(node -> node.self().id() + "=" + ids(EmberNodeReplacementTest.installedVoters(node))).toList(),
-                       240_000L,
-                       () -> survivors.stream().allMatch(node -> ids(EmberNodeReplacementTest.installedVoters(node)).equals(survivorIds)));
+        PollUntil.pollUntil(() -> rosters(survivors), rosters -> rosters.values().stream().allMatch(survivorIds::equals), Duration.ofSeconds(240))
+                 .assertMet("every survivor installs the 3 live voters " + survivorIds);
 
         var writer = survivors.stream().filter(AetherNode::isLeader).findFirst().orElse(survivors.getFirst());
         var committed = writer.<Object>apply(List.of(new KVCommand.Noop<AetherKey>(AetherKey.StreamPartitionOwnershipKey.streamPartitionOwnershipKey("dvs",
@@ -94,36 +93,21 @@ class EmberDeadVoterShrinkTest {
                          .map(ctm -> AutoHealToggle.disable(() -> ctm.setAutoHealEnabled(false, "O-1219-R no spare core"), SAVE_BOUND, REPLICATION_BUDGET_MS))
                          .or("no cluster topology manager")).as("auto-heal off: no spare core is provisioned")
                                                             .isEqualTo(AutoHealToggle.DISABLED);
-        awaitCondition("every node reads auto-heal disabled",
-                       REPLICATION_BUDGET_MS,
-                       () -> cluster.allNodes().stream().allMatch(node -> node.clusterTopologyManager().map(ctm -> !ctm.isAutoHealEnabled()).or(false)));
+        PollUntil.pollUntil(() -> cluster.allNodes().stream().allMatch(EmberDeadVoterShrinkTest::autoHealDisabled),
+                            Boolean::booleanValue,
+                            Duration.ofMillis(REPLICATION_BUDGET_MS))
+                 .assertMet("every node reads auto-heal disabled");
+    }
+
+    private static boolean autoHealDisabled(AetherNode node) {
+        return node.clusterTopologyManager().map(ctm -> !ctm.isAutoHealEnabled()).or(false);
+    }
+
+    private static Map<String, Set<String>> rosters(List<AetherNode> nodes) {
+        return nodes.stream().collect(Collectors.toUnmodifiableMap(node -> node.self().id(), node -> ids(EmberNodeReplacementTest.installedVoters(node))));
     }
 
     private static Set<String> ids(Set<NodeId> nodes) {
         return nodes.stream().map(NodeId::id).collect(Collectors.toUnmodifiableSet());
-    }
-
-    private static void awaitCondition(String what, long budgetMs, BooleanSupplier condition) {
-        awaitCondition(() -> what, budgetMs, condition);
-    }
-
-    private static void awaitCondition(Supplier<String> what, long budgetMs, BooleanSupplier condition) {
-        var deadline = System.currentTimeMillis() + budgetMs;
-
-        while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) {
-                return;
-            }
-            sleepQuietly(500L);
-        }
-        throw new AssertionError("timed out: " + what.get());
-    }
-
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 }
