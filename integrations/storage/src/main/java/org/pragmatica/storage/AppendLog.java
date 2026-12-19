@@ -288,12 +288,12 @@ public final class AppendLog implements AutoCloseable {
     /// calling thread. The result is the one the synchronous open answers for the same file, and a failure is that open's typed
     /// failure, carried by the promise. No existing caller of the synchronous open moves here (streams A2; Wave 2 moves them).
     public static Promise<AppendLog> openAsync(Path file, TornTailSink sink) {
-        return promise(() -> open(file, sink));
+        return RecoveryPool.recover(() -> open(file, sink));
     }
 
     /// [#openAsync(Path, TornTailSink)] for a caller that has published `processPromise`: as [#open(Path, TornTailSink, long)].
     static Promise<AppendLog> openAsync(Path file, TornTailSink sink, long processPromise) {
-        return promise(() -> open(file, sink, processPromise));
+        return RecoveryPool.recover(() -> open(file, sink, processPromise));
     }
 
     /// Test-only (#3128): `probe` runs on the calling thread at the start of every epoch-history persist (a synchronous file
