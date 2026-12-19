@@ -44,7 +44,7 @@ class CoreVoterOneVoterPerChangeTest {
     private static final NodeId F = new NodeId("f");
     private static final NodeId G = new NodeId("g");
     private static final int TICK_CAP = 10;
-    /// The configured minimum voter count (C-RAB-R1 (2); production: the committed `ClusterConfigValue.coreMin`).
+    /// The configured minimum voter count (C-RAB-R1 (2); production: `TopologyAssembly.DEFAULT_VOTER_FLOOR`).
     private static final int FLOOR = 3;
 
     /// One command as the engine saw it: the roster installed when it was issued and the target it carried.

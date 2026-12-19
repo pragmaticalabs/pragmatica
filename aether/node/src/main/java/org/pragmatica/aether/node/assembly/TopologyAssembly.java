@@ -53,6 +53,7 @@ import org.pragmatica.aether.metrics.ClusterSyncScheduler;
 import org.pragmatica.aether.node.AdvertisedVersion;
 import org.pragmatica.aether.node.AetherNode.VoterBootstrapError;
 import org.pragmatica.aether.node.AetherNodeConfig;
+import org.pragmatica.aether.node.CommittedDeadVoters;
 import org.pragmatica.aether.node.CoreAdmission;
 import org.pragmatica.aether.node.FailedVoterEvidence;
 import org.pragmatica.aether.node.LeaderTerm;
@@ -78,7 +79,6 @@ import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.drain.DeadLife;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
@@ -117,7 +117,9 @@ import static org.pragmatica.aether.node.AetherNode.swimAliveForCoConfirmation;
 /// reconciler, the community placement reconciler and its drain routes, and the leader reconciler with the replacement
 /// and upgrade wiring. Moved out of `AetherNode` without change; the root calls the phases in the order it always ran them.
 public sealed interface TopologyAssembly {
-    /// C-RAB-R1 (2): the minimum voter count when no cluster configuration is committed yet (the ruling's default 3).
+    /// C-RAB-R1 (2): the minimum voter count a committed-dead voter's removal without a ready replacement must not go below (the
+    /// ruling's default 3, itself a marked guess). Not the committed `coreMin`: that defaults to the cluster size (`TopologyConfig`),
+    /// so at a default 5-core cluster it would forbid the ruled 5-to-3 shrink. No configuration key carries a separate voter minimum.
     int DEFAULT_VOTER_FLOOR = 3;
 
     /// What `sourceLifecycle` reads from the assembly built so far.
@@ -348,9 +350,8 @@ public sealed interface TopologyAssembly {
                                                                                                                        .map(installed -> Set.copyOf(installed.members()))
                                                                                                                        .or(Set.of()),
                                                                                                       stuckSyncingVoters),
-                                                                          () -> committedDeadNodes(kvStore.getTyped(AetherKey.DrainLedgerKey.INSTANCE,
-                                                                                                                    AetherValue.DrainLedger.class)),
-                                                                          () -> voterFloor(clusterConfigReader.get()),
+                                                                          CommittedDeadVoters.committedDeadVoters(kvStore),
+                                                                          () -> DEFAULT_VOTER_FLOOR,
                                                                           clusterNode::reconfigure);
         var surplusRefusals = SurplusRefusals.surplusRefusals((node, cause) -> LOG.warn("Core voter reconciliation: surplus core {} not drained: {}",
                                                                                         node,
@@ -857,26 +858,6 @@ public sealed interface TopologyAssembly {
                                    .or(Set.of())
                                    .stream())
                      .collect(Collectors.toUnmodifiableSet());
-    }
-
-    /// O-1219-R: the nodes whose death membership has committed through consensus, never a local suspicion: every target of
-    /// the committed drain ledger's `deadLives` (G44, a terminal fact that only grows), which the leader's
-    /// `DrainLedgerWriter#gone` commits on each DEAD edge. A restart mints a fresh NodeId (#1543), so a recorded dead life
-    /// retires its NodeId for good. When L5c deletes `DrainLedgerKey` (C-L5B-1 am.1), this source moves to committed
-    /// membership's `deadLives` (`membership.committed.MembershipState`), which no production path writes before L7.
-    static Set<NodeId> committedDeadNodes(Option<AetherValue.DrainLedger> ledger) {
-        return ledger.map(value -> value.deadLives()
-                                        .stream()
-                                        .map(DeadLife::target)
-                                        .collect(Collectors.toUnmodifiableSet()))
-                     .or(Set.of());
-    }
-
-    /// C-RAB-R1 (2): the configured minimum voter count, the committed `ClusterConfigValue.coreMin` (seeded at least
-    /// [#DEFAULT_VOTER_FLOOR] by `BootstrapModule`), else [#DEFAULT_VOTER_FLOOR] before any configuration is committed.
-    static int voterFloor(Option<AetherValue.ClusterConfigValue> clusterConfig) {
-        return clusterConfig.map(AetherValue.ClusterConfigValue::coreMin)
-                            .or(DEFAULT_VOTER_FLOOR);
     }
 
     private static int configuredCoreCount(Option<AetherValue.ClusterConfigValue> clusterConfig,
