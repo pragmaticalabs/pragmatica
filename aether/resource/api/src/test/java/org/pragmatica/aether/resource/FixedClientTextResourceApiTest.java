@@ -8,6 +8,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.pragmatica.aether.resource.aspect.TransactionError;
 import org.pragmatica.aether.resource.config.ConfigError;
 import org.pragmatica.aether.resource.http.HttpClientError;
 import org.pragmatica.aether.resource.json.JsonSettingsError;
@@ -56,6 +57,13 @@ class FixedClientTextResourceApiTest {
     @Test
     void invalidRequest_clientMessageNeverCarriesTheBuildFailureText() {
         assertHidesSentinel(new HttpClientError.InvalidRequest("/x", SENTINEL));
+    }
+
+    /// #4081: the transaction errors keep the failure's detail in `message()` for logs; their client text names only the transaction or operation.
+    @Test
+    void transactionErrors_clientMessageNeverCarriesTheFailureText() {
+        assertHidesSentinel(TransactionError.transactionRolledBack("tx-1", new IllegalStateException(SENTINEL)));
+        assertHidesSentinel(TransactionError.operationFailed("commit", new IllegalStateException(SENTINEL)));
     }
 
     private static void assertHidesSentinel(Cause cause) {

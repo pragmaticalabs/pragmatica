@@ -126,6 +126,52 @@ def read_times(path):
     return out
 
 
+def read_heavy_shards(path):
+    """[(module, variant, shard)] of heavy-shards.tsv (module, variant, shard, why); a missing file is empty. The rows with one
+    label run in one heavy matrix job (#4215): a model's heavy rows run one after another in a job the runner caps at the
+    BUDGET minutes, so the summed budgets of one job must fit it."""
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path) as f:
+        for line in f:
+            if line.strip() and not line.lstrip().startswith('#'):
+                c = line.rstrip('\n').split('\t')
+                if len(c) < 4 or not re.fullmatch(r'[a-z0-9]+', c[2]) or not c[3].strip():
+                    raise ValueError(f'{path}: row needs module, variant, shard (a-z0-9 label) and a why: {line.strip()[:60]}')
+                out.append((c[0], c[1], c[2]))
+    return out
+
+
+def check_heavy_shards(rows, hshards, budgets=None):
+    """A model named in heavy-shards.tsv lists EVERY heavy row of models.tsv exactly once, and only heavy rows: an unlisted
+    heavy row would run in no job (silent loss of coverage). Where a budget table is given, the summed budgets of one shard
+    must fit the heavy job cap, so a job can no longer be cancelled by the runner before its last row. Raises ValueError."""
+    heavy = {(m, v) for m, v, small in rows if small == 'heavy'}
+    bad, seen, sums = [], set(), {}
+    for m, v, sh in hshards:
+        if (m, v) not in heavy:
+            bad.append(f'heavy-shards.tsv names {m}/{v}: not a heavy row of models.tsv')
+        if (m, v) in seen:
+            bad.append(f'heavy-shards.tsv names {m}/{v} twice')
+        seen.add((m, v))
+    for m in {m for m, _, _ in hshards}:
+        for mm, v in sorted(heavy):
+            if mm == m and (mm, v) not in seen:
+                bad.append(f'{m}/{v}: a heavy row of a sharded model missing from heavy-shards.tsv (it would run in no job)')
+    if budgets:
+        default, _, table = budgets
+        cap = BUDGET['heavy'][0] * 60 - HEAVY_SETUP_SECONDS
+        for m, v, sh in hshards:
+            sums[(m, sh)] = sums.get((m, sh), 0) + table.get((m, v), default)[0]
+        for (m, sh), total in sorted(sums.items()):
+            if total > cap and sum(1 for x in hshards if x[0] == m and x[2] == sh) > 1:
+                bad.append(f'{m} heavy shard {sh}: summed budgets {total} s are over the {cap} s the job can hold (split the rows)')
+    if bad:
+        raise ValueError('; '.join(dict.fromkeys(bad)))
+
+
+HEAVY_SETUP_SECONDS = 1200   # checkout, SANY, self-tests and artifact upload around the rows of a heavy job [guess: ~5 min seen]
 JOB_BUDGET_SECONDS = 1500   # C-TLA-1: 25 min of summed measured row time per small job, so the job stays under 30 min with its setup
 
 
@@ -245,7 +291,7 @@ def skipped_host_rows(rows, budgets, module, profile):
     return out
 
 
-def plan(models, event, profile, regex, rows=(), budgets=None, times=(), full_tier=()):
+def plan(models, event, profile, regex, rows=(), budgets=None, times=(), full_tier=(), hshards=()):
     chosen = {k: v for k, v in models.items() if re.fullmatch(regex, k)}
     shards = []
     if event == 'push':
@@ -261,15 +307,23 @@ def plan(models, event, profile, regex, rows=(), budgets=None, times=(), full_ti
         # full and heavy: every row has its own cap (budgets.tsv); the matrix carries none, an empty TLC_TIMEOUT overrides nothing
         skipped = skipped_host_rows(rows, budgets, module, prof) if budgets else []
         labels = sorted({sh for m, _, _, sh in times if m == module and sh != '-'}) if prof == 'small' else []
+        if prof == 'heavy':
+            labels = sorted({sh for m, _, sh in hshards if m == module})
         for i, label in enumerate(labels or ['']):
             variants = '.*'
-            if label:   # the rows of this shard; the first one also names the rows the small profile skips, as an unsharded job does
+            if label and prof == 'heavy':
+                variants = '|'.join(re.escape(v) for m, v, sh in hshards if m == module and sh == label)
+            elif label:   # the rows of this shard; the first one also names the rows the small profile skips, as an unsharded job does
                 names = [v for m, v, _, sh in times if m == module and sh == label]
                 if i == 0:
                     names += [v for m, v, small in rows if m == module and not small_runs(small)]
                 variants = '|'.join(re.escape(v) for v in names)
+            mine = skipped
+            if label and prof == 'heavy':   # a shard names only the over-limit rows it holds
+                held = {v for m, v, sh in hshards if m == module and sh == label}
+                mine = [n for n in skipped if n.split(' ')[0].split('/', 1)[1] in held]
             shards.append({'module': module, 'root': chosen[module][0], 'profile': prof, 'job_minutes': minutes,
-                           'tlc_timeout': '' if prof in ('full', 'heavy') else tlc, 'skipped_host': ', '.join(skipped),
+                           'tlc_timeout': '' if prof in ('full', 'heavy') else tlc, 'skipped_host': ', '.join(mine),
                            'variants': variants, 'shard': label})
     return shards
 
@@ -289,6 +343,7 @@ def main():
     ap.add_argument('--models', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models.tsv'))
     ap.add_argument('--full-tier', default=None)
     ap.add_argument('--times', default=None)
+    ap.add_argument('--heavy-shards', default=None)
     ap.add_argument('--budgets', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'budgets.tsv'))
     a = ap.parse_args()
     if a.profile not in PROFILES:
@@ -301,7 +356,10 @@ def main():
         here = os.path.dirname(os.path.abspath(a.models))
         times = read_times(a.times or os.path.join(here, 'small-times.tsv'))
         check_small_jobs(rows, read_expects(a.models), times, read_full_tier(a.full_tier or os.path.join(here, 'full-tier.tsv')))
-        shards = plan(models, a.event, a.profile, a.modules, rows, read_budgets(a.budgets, rows), times)
+        budgets = read_budgets(a.budgets, rows)
+        hshards = read_heavy_shards(a.heavy_shards or os.path.join(here, 'heavy-shards.tsv'))
+        check_heavy_shards(rows, hshards, budgets)
+        shards = plan(models, a.event, a.profile, a.modules, rows, budgets, times, hshards=hshards)
     except (ValueError, OSError, re.error) as e:
         print(f'plan-matrix: ERROR {e}', file=sys.stderr)
         sys.exit(2)

@@ -1202,11 +1202,14 @@ final class DefaultStorageInstance implements StorageInstance {
     }
 
     /// Steps 1-3 of the interface doc, as a data dependency: the ref is repointed only in a continuation
-    /// of the durable write, and the log's bound moves only in a continuation of the repoint.
+    /// of the durable write, and the log's bound moves only in a continuation of the repoint. The block's writes carry
+    /// [AhseDiskGuard.ReclaimProgress] (#4197, C-STR-Q10): a seal is what lets the log truncate, so it may use the disk
+    /// guard's band below the critical watermark. This is the one place the capability is created.
     @Override
     public Promise<BlockId> seal(AppendLog log, long fromOffset, long toOffset, String refName, byte[] block) {
         return checkSealable(fromOffset, toOffset).async()
-                            .flatMap(_ -> storeDurably(block))
+                            .flatMap(_ -> storeDurably(block,
+                                                       new AhseDiskGuard.ReclaimProgress()))
                             .map(id -> repointRef(refName, id).current())
                             .map(id -> markSealed(log, toOffset, id));
     }
@@ -1655,7 +1658,7 @@ final class DefaultStorageInstance implements StorageInstance {
                : claimOrAwait(id,
                               content,
                               BlockLifecycle.blockLifecycle(id, level),
-                              (claimed, bytes) -> writeScoped(claimed, bytes, privateRequiredTiers),
+                              (claimed, bytes) -> writeScoped(claimed, bytes, privateRequiredTiers, AhseDiskGuard.NORMAL),
                               (held, bytes) -> creditOwnedBlock(held).fold(() -> handlePrivatePut(held, bytes),
                                                                            lc -> Promise.success(deduplicated(lc.blockId()))),
                               this::handlePrivatePut);
@@ -1670,17 +1673,21 @@ final class DefaultStorageInstance implements StorageInstance {
     /// The claimant's write: a required tier that fails after earlier ones succeeded undoes those first
     /// ([#undoRequiredWrites]), while the claim is still held.
     private Promise<BlockId> writeToAllTiers(BlockId id, byte[] content) {
-        return writeScoped(id, content, requiredTiers);
+        return writeScoped(id, content, requiredTiers, AhseDiskGuard.NORMAL);
     }
 
-    private Promise<BlockId> writeScoped(BlockId id, byte[] content, List<StorageTier> required) {
+    private Promise<BlockId> writeScoped(BlockId id,
+                                         byte[] content,
+                                         List<StorageTier> required,
+                                         AhseDiskGuard.WriteClass writeClass) {
         var lastLevel = required.getLast().level();
 
         return writeRequiredTiers(id,
                                   content,
                                   required,
                                   0,
-                                  List.of()).fold(result -> undoOnFailure(id, result))
+                                  List.of(),
+                                  writeClass).fold(result -> undoOnFailure(id, result))
                                  .map(_ -> recordRequiredPresence(id, required))
                                  .flatMap(_ -> promoteToCacheTiers(id, content))
                                  .map(_ -> trackNewBlock(id, lastLevel));
@@ -1694,25 +1701,27 @@ final class DefaultStorageInstance implements StorageInstance {
                                              byte[] content,
                                              List<StorageTier> required,
                                              int index,
-                                             List<StorageTier> created) {
+                                             List<StorageTier> created,
+                                             AhseDiskGuard.WriteClass writeClass) {
         if (index >= required.size()) {
             return Promise.success(unit());
         }
 
         var tier = required.get(index);
 
-        return createdByThisWrite(tier, id).flatMap(fresh -> putRequired(tier, id, content, created, fresh))
-                                 .flatMap(next -> writeRequiredTiers(id, content, required, index + 1, next));
+        return createdByThisWrite(tier, id).flatMap(fresh -> putRequired(tier, id, content, created, fresh, writeClass))
+                                 .flatMap(next -> writeRequiredTiers(id, content, required, index + 1, next, writeClass));
     }
 
     private static Promise<List<StorageTier>> putRequired(StorageTier tier,
                                                           BlockId id,
                                                           byte[] content,
                                                           List<StorageTier> created,
-                                                          boolean fresh) {
-        return tier.put(id, content)
-                   .mapError(cause -> RequiredTierFailed.requiredTierFailed(created, cause))
-                   .map(_ -> withCreated(created, tier, fresh));
+                                                          boolean fresh,
+                                                          AhseDiskGuard.WriteClass writeClass) {
+        return TierWrites.put(tier, id, content, writeClass)
+                         .mapError(cause -> RequiredTierFailed.requiredTierFailed(created, cause))
+                         .map(_ -> withCreated(created, tier, fresh));
     }
 
     private static List<StorageTier> withCreated(List<StorageTier> created, StorageTier tier, boolean fresh) {
@@ -2010,22 +2019,22 @@ final class DefaultStorageInstance implements StorageInstance {
     /// ([WritePolicy#WRITE_BEHIND]) or before its durable tier existed, and a seal must not name a block
     /// it has not itself seen become durable. An in-flight write of the same block is waited for first
     /// ([#claimOrAwait]).
-    private Promise<BlockId> storeDurably(byte[] content) {
+    private Promise<BlockId> storeDurably(byte[] content, AhseDiskGuard.WriteClass writeClass) {
         return BlockId.blockId(content)
                       .async()
-                      .flatMap(id -> handleDurablePut(id, content));
+                      .flatMap(id -> handleDurablePut(id, content, writeClass));
     }
 
-    private Promise<BlockId> handleDurablePut(BlockId id, byte[] content) {
+    private Promise<BlockId> handleDurablePut(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
         var sentinel = BlockLifecycle.blockLifecycle(id,
                                                      tiers.getLast().level());
 
         return claimOrAwait(id,
                             content,
                             sentinel,
-                            this::writeToAllTiers,
-                            this::rewriteDeduplicated,
-                            this::handleDurablePut);
+                            (claimed, bytes) -> writeScoped(claimed, bytes, requiredTiers, writeClass),
+                            (held, bytes) -> rewriteDeduplicated(held, bytes, writeClass),
+                            (again, bytes) -> handleDurablePut(again, bytes, writeClass));
     }
 
     /// The credit is taken first so GC cannot collect the block under the rewrite (#801); if the rewrite
@@ -2033,16 +2042,18 @@ final class DefaultStorageInstance implements StorageInstance {
     /// the increment's inverse restores the count, and no ref names the block. An empty increment means
     /// GC removed the record meanwhile; the put goes round again as a fresh claim, as [#deduplicateBlock]
     /// does.
-    private Promise<BlockId> rewriteDeduplicated(BlockId id, byte[] content) {
-        return creditOwnedBlock(id).fold(() -> handleDurablePut(id, content), _ -> rewriteRequiredTiers(id, content));
+    private Promise<BlockId> rewriteDeduplicated(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
+        return creditOwnedBlock(id).fold(() -> handleDurablePut(id, content, writeClass),
+                                         _ -> rewriteRequiredTiers(id, content, writeClass));
     }
 
-    private Promise<BlockId> rewriteRequiredTiers(BlockId id, byte[] content) {
+    private Promise<BlockId> rewriteRequiredTiers(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
         return writeRequiredTiers(id,
                                   content,
                                   requiredTiers,
                                   0,
-                                  List.of()).mapError(DefaultStorageInstance::originOf)
+                                  List.of(),
+                                  writeClass).mapError(DefaultStorageInstance::originOf)
                                  .withFailure(_ -> giveBackCredit(id))
                                  .map(_ -> recordRequiredPresence(id, requiredTiers))
                                  .map(_ -> id);

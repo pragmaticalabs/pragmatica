@@ -54,11 +54,9 @@
             <groupId>org.pragmatica-lite</groupId>
             <artifactId>core</artifactId>
         </dependency>
-        <!-- @Codec processor, retained while this module declares NO @Codec type: the audit
-             CommandLifecycleEvent it once generated a registry for was deleted with the
-             audit-of-lifecycle-commands stack (8ee6da68a), and NodeCodecs composes nothing from
-             this module (nor, since 8ee6da68a, did WorkerCodecs, removed in #503). Declaring a @Codec
-             type here again would need its registry re-composed into NodeCodecs by hand. -->
+        <!-- @Codec processor: membership's DrainCommandMessage (lane L6b, tag 3150) generates
+             CommittedCodecsDeployment, which NodeCodecs composes by hand. A new @Codec package here
+             needs the same hand composition. -->
         <dependency>
             <groupId>org.pragmatica-lite</groupId>
             <artifactId>serialization-codec-processor</artifactId>

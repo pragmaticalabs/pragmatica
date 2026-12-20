@@ -53,6 +53,8 @@ on:
       - 'integrations/dht/src/main/java/org/pragmatica/dht/DHTAntiEntropy.java'
       - 'integrations/dht/src/main/java/org/pragmatica/dht/DHTTopologyListener.java'
       - 'integrations/dht/src/main/java/org/pragmatica/dht/DeparturePushRun.java'
+      - 'integrations/dht/src/main/java/org/pragmatica/dht/holder/GlobalHolder.java'
+      - 'integrations/dht/src/main/java/org/pragmatica/dht/holder/package-info.java'
       - 'integrations/dht/src/main/java/org/pragmatica/dht/package-info.java'
       # END fragment-paths
   schedule:

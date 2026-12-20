@@ -18,6 +18,7 @@ import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
 import org.pragmatica.aether.deployment.membership.committed.Transition;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
@@ -89,6 +90,7 @@ class MembershipSliceOutboxTest {
                           .mutations()).extracting(KVCommand.Mutation::key)
                                        .containsExactly(NodeRecordKey.nodeRecordKey(N),
                                                         NodeRecordKey.nodeRecordKey(N2),
+                                                        QuorumHeartbeatKey.INSTANCE,
                                                         NodeRecordKey.nodeRecordKey(N3));
     }
 

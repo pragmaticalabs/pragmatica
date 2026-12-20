@@ -1,0 +1,15 @@
+# Heavy-profile shards (#4215): the rows with one label run in one matrix job; a model not named here is one heavy job.
+# Columns: module variant shard why. A model named here lists EVERY heavy row of models.tsv once (plan-matrix.py refuses a gap: an unlisted row would run in no job).
+# plan-matrix.py also refuses a shard of several rows whose budgets.tsv caps sum to more than the heavy job holds (the BUDGET minutes less setup).
+# Why: a heavy job runs its rows one after another, and the runner cancels the job at its cap (350 min): run 50468878915 cancelled DirectiveReceipt (heavy) at 5 h 50 m with e7_composed_core never started.
+DirectiveReceipt	receipt_composed	long	13,424 s, 146,773,952 distinct states on a hosted runner (run 50468878915): alone in its job, under the 18000 s hosted limit
+DirectiveReceipt	receipt_retire_worker	rest	1,512 s, 18,990,446 distinct states on a hosted runner (run 50468878915)
+DirectiveReceipt	receipt_retire_core	rest	1,749 s, 21,862,376 distinct states on a hosted runner (run 50468878915)
+DirectiveReceipt	residual_forced_memo	rest	422 s, 21,625,196 distinct states on a hosted runner (run 50468878915), expected red StickyWhileRunning
+DirectiveReceipt	e7_admit_foreign	rest	838 s, 523,968 distinct states on a hosted runner (run 50468878915)
+DirectiveReceipt	e7_composed_worker	rest	1,996 s, 1,871,396 distinct states on a hosted runner (run 50468878915)
+DirectiveReceipt	e7_composed_core	rest	never reached in run 50468878915 (cancelled after e7_composed_worker); measured by the #4215 dispatch
+CommittedMembership	code_drain	drain	16,522,772 distinct, depth 39, 1,691 s on tla-host (measured 3,003 s hosted, run 50528368359): alone in its job, under the 18000 s hosted limit
+CommittedMembership	code_leader_fence_d1	rest	1,569 s (run 50468878915) and 1,229 s (run 50528368359) on a hosted runner
+CommittedMembership	code_quorum_echo	rest	1,815 s (run 50468878915) and 1,469 s (run 50528368359) on a hosted runner
+CommittedMembership	code_replace	rest	802 s (run 50468878915) and 597 s (run 50528368359) on a hosted runner

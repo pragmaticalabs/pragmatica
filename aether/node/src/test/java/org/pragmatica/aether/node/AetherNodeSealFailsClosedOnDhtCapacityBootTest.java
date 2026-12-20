@@ -153,7 +153,7 @@ class AetherNodeSealFailsClosedOnDhtCapacityBootTest {
         var manager = node.streamPartitionManager();
         var sealer = node.streamSegmentSealer();
 
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         createStream(manager);
         IntStream.range(0, EVENTS).forEach(i -> publish(manager, i));
         awaitCondition(() -> sealer.sealFailureCount() > 0, "the sealer attempts a seal and it fails");

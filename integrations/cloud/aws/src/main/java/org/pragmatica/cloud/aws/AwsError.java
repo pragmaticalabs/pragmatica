@@ -34,7 +34,7 @@ public sealed interface AwsError extends Cause {
     }
 
     /// Failed to compute SigV4 signature.
-    record SigningError(String details, Option<Throwable> cause) implements AwsError {
+    record SigningError(String details, Option<Throwable> cause) implements AwsError, Cause.HoldsThrowable {
         @Override
         public String message() {
             return "AWS signing error: " + details;

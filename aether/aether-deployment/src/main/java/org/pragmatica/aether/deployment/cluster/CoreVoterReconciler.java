@@ -33,8 +33,17 @@ import org.pragmatica.lang.io.TimeSpan;
 /// and every member added by the last applied change has caught up past that change's slot R.
 ///
 /// One voter per command (rabia.md:303 `validReconfigRequest`, ruling C-RPLAN-2): every requested roster differs from the
-/// installed one by exactly one voter. A heal and a swap are add-then-remove: the add first, the remove only once the add's
-/// epoch is installed and settled, so the N+1 roster in between keeps a quorum of live voters.
+/// installed one by exactly one voter.
+///
+/// Heal order (O-1219-R, rabia.md §4.2 Way 2): a voter whose death membership has COMMITTED (`committedDead`) is removed
+/// first, then its replacement is added. Removing a dead voter keeps every live voter, so the live count never falls below
+/// the current quorum, and no intermediate roster counts a voter still catching up in its quorum. A LIVE leaver (a swap, the
+/// leader's own swap, a planned move, a voter only suspected: observed not READY, stuck SYNCING, Departing) stays
+/// add-then-remove: the add first, the remove only once the add's epoch is installed and settled. C-RAB-R1 (2): a
+/// committed-dead voter is removed even with no replacement, but never below the configured minimum voter count
+/// (`voterFloor`) unless a replacement is ready (admitted and caught up) when the remove is issued. `committedDead` also
+/// keeps a node out of `ready`, so it must hold only a death membership still holds (C-RAB-R1.am5): a refuted voter
+/// re-admitted under the same NodeId is neither removed nor barred; the node assembly's reader carries that veto.
 ///
 /// #1543: a committed replacement pairing (original → replacement) whose phase authorizes the swap lets a ready
 /// replacement displace its original — the replacement added, then the original removed — once the roster is otherwise
@@ -60,6 +69,8 @@ public interface CoreVoterReconciler {
                                                    Supplier<Map<NodeId, NodeId>> voterSwaps,
                                                    Supplier<Set<NodeId>> replacedOriginals,
                                                    Supplier<Set<NodeId>> failed,
+                                                   Supplier<Set<NodeId>> committedDead,
+                                                   IntSupplier voterFloor,
                                                    Function<ClusterConfig, Promise<Unit>> reconfigure) {
         record reconciler(NodeId self,
                           BooleanSupplier leader,
@@ -70,6 +81,8 @@ public interface CoreVoterReconciler {
                           Supplier<Map<NodeId, NodeId>> voterSwaps,
                           Supplier<Set<NodeId>> replacedOriginals,
                           Supplier<Set<NodeId>> failed,
+                          Supplier<Set<NodeId>> committedDead,
+                          IntSupplier voterFloor,
                           Function<ClusterConfig, Promise<Unit>> reconfigure,
                           AtomicBoolean running) implements CoreVoterReconciler {
             @Override
@@ -86,16 +99,26 @@ public interface CoreVoterReconciler {
 
             private Promise<Unit> reconcileInstalled(VoterConfiguration current) {
                 var down = failed.get();
+                var dead = committedDead.get();
                 var refused = refusedVoters(current, replacedOriginals.get());
                 var ready = readyCoreCandidates.get()
                                                .stream()
-                                               .filter(node -> !down.contains(node) && !refused.contains(node))
+                                               .filter(node -> !down.contains(node)
+                                                               && !dead.contains(node)
+                                                               && !refused.contains(node))
                                                .collect(Collectors.toUnmodifiableSet());
                 var assumed = current.members()
                                      .stream()
                                      .filter(node -> !down.contains(node) && !ready.contains(node))
                                      .collect(Collectors.toUnmodifiableSet());
-                var target = nextVoters(self, current, ready, assumed, down, desired.getAsInt(), voterSwaps.get());
+                var target = nextVoters(self,
+                                        current,
+                                        ready,
+                                        assumed,
+                                        down,
+                                        desired.getAsInt(),
+                                        voterSwaps.get(),
+                                        DeadVoters.deadVoters(dead, voterFloor.getAsInt()));
 
                 if (target.isEmpty() || settled.get().filter(current::equals).isEmpty()) {
                     return Promise.unitPromise();
@@ -116,11 +139,26 @@ public interface CoreVoterReconciler {
                               voterSwaps,
                               replacedOriginals,
                               failed,
+                              committedDead,
+                              voterFloor,
                               reconfigure,
                               new AtomicBoolean());
     }
 
+    /// The voters whose death membership has committed (never local suspicion) and the configured minimum voter count a
+    /// removal without a replacement must not go below (C-RAB-R1 (2)).
+    record DeadVoters(Set<NodeId> committed, int floor) {
+        public DeadVoters {
+            committed = Set.copyOf(committed);
+        }
+
+        static DeadVoters deadVoters(Set<NodeId> committed, int floor) {
+            return new DeadVoters(committed, floor);
+        }
+    }
+
     /// The roster to request next, ONE voter away from `current`, or empty when there is nothing to do. In order:
+    /// - the remove of a committed-dead voter (O-1219-R, [#deadLeaver]): before any add, any swap step and any trim;
     /// - the remove step of a swap: a pairing whose original and replacement both hold a seat removes the original, the
     ///   voter the add stood in for (the leader's own seat included, #1543 E), whatever the desired size (C-RV-3): a desired
     ///   growth fills only after that removal. A replacement with evidence of failure does not complete its swap: the N+1
@@ -132,7 +170,50 @@ public interface CoreVoterReconciler {
                                    Set<NodeId> assumed,
                                    Set<NodeId> down,
                                    int desired,
-                                   Map<NodeId, NodeId> swaps) {
+                                   Map<NodeId, NodeId> swaps,
+                                   DeadVoters dead) {
+        return deadLeaver(current, ready, dead).map(leaver -> without(current, leaver))
+                         .or(() -> liveStep(self, current, ready, assumed, down, desired, swaps));
+    }
+
+    /// ENFORCER of O-1219-R: while a committed-dead voter holds a seat, the next roster removes it (lowest id first), before
+    /// any add. The removal is held only when it would take the roster below the floor with no replacement ready, checked
+    /// here at the remove (C-RAB-R1 clarification): `ready` holds only admitted candidates that report READY, which is local
+    /// `ConsensusActive`, so a replacement still syncing does not count. Below the floor with one ready, the step still
+    /// loses no fault tolerance: at {a,b,c} with c dead, both live voters are needed before and after.
+    ///
+    /// Spec: rabia.md §4.2 Way 2 (md5 b0d9159c), "it first requests the removal of the old `VoterId` at `baseEpoch = e`,
+    /// then the add of the new `VoterId` at `e + 1`"; model RabiaCore.tla (md5 22e3fb8e)
+    /// `MidRoster(leaverDead) == IF leaverDead /\ ~MutAddFirst THEN InitRoster \ {1} ELSE ...` (the add-first branch elided).
+    private static Option<NodeId> deadLeaver(VoterConfiguration current, Set<NodeId> ready, DeadVoters dead) {
+        return lowestDead(current, dead.committed()).filter(_ -> floorKept(current, ready, dead.floor()));
+    }
+
+    private static Option<NodeId> lowestDead(VoterConfiguration current, Set<NodeId> committedDead) {
+        return Option.from(current.members()
+                                  .stream()
+                                  .filter(committedDead::contains)
+                                  .min(Comparator.comparing(NodeId::id)));
+    }
+
+    /// C-RAB-R1 (2) and its clarification: the removal leaves at least `floor` voters, or a replacement is ready now.
+    private static boolean floorKept(VoterConfiguration current, Set<NodeId> ready, int floor) {
+        return current.members()
+                      .size() - 1 >= floor || hasReadyReplacement(current, ready);
+    }
+
+    private static boolean hasReadyReplacement(VoterConfiguration current, Set<NodeId> ready) {
+        return ready.stream()
+                    .anyMatch(node -> !current.contains(node));
+    }
+
+    private static List<NodeId> liveStep(NodeId self,
+                                         VoterConfiguration current,
+                                         Set<NodeId> ready,
+                                         Set<NodeId> assumed,
+                                         Set<NodeId> down,
+                                         int desired,
+                                         Map<NodeId, NodeId> swaps) {
         return standInLeaver(current, down, swaps).map(leaver -> without(current, leaver))
                             .or(() -> oneStepToward(current,
                                                     selectVoters(self, current, ready, assumed, desired, swaps),

@@ -202,7 +202,10 @@ class WalReplicaOfLoglessOwnerTest {
                                                             .onFailure(cause -> fail("backfill failed: " + cause.message()));
     }
 
+    /// C-4110-1.am5 (#4110): a presented epoch must equal the one the owner gate admitted under, so the owner's gate admits under
+    /// `epoch` before the owner presents it.
     private void publish(Epoch epoch, int count) {
+        owner.ownerServeGate((_, _) -> Result.success(Option.some(epoch)));
         for (var i = 0; i < count; i++) {
             owner.publishLocal(STREAM, PARTITION, "e".getBytes(UTF_8), 1L, epoch).onFailure(cause -> fail(cause.message()));
         }
