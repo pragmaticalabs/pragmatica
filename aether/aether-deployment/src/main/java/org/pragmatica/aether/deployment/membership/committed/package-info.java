@@ -1265,6 +1265,14 @@
 ///             /\ NodeBallotsShowMajority(n)
 ///             /\ DeliveredMajorityForSlot(procLastBallotSlot[n])
 ///
+/// \* 3b. Heartbeat slot ratchet (C-L9-2.am4): every heartbeat the leader emits has slot committedSlot+1,
+/// \* so the next heartbeat passes every node's `m.slot > procLastBallotSlot[n]` check exactly when no node
+/// \* has counted a slot above the leader's. A leader whose slot restarts below a counted slot (a new leader
+/// \* resetting to 0) fails here: its heartbeats are dropped and the quorum halts, the safe direction that
+/// \* NoServingWithoutQuorum cannot see.
+/// NextHeartbeatCountable ==
+///     \A n \in Nodes : procLastBallotSlot[n] <= committedSlot
+///
 /// \* 4. Harm invariant (Owner Ruling #7, CTO INV-P F1):
 /// \* At most one node is commanded per ring, including across leader changes.
 /// ActiveCommanded(r) ==
@@ -1934,6 +1942,7 @@
 ///     NoServingWithoutQuorum
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
+///     NextHeartbeatCountable
 /// ```
 ///
 /// ```tlacfg CommittedMembership:code_rejoin
