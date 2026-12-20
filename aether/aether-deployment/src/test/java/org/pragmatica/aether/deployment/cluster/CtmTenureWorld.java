@@ -942,6 +942,36 @@ final class CtmTenureWorld implements AutoCloseable {
         }
     }
 
+    /// v4186c probe (attack 1, the adoption race): the KV serves a never-seen mark until the clear's delete is ANSWERED; the tenure is replaced while that
+    /// delete is pending, so e+1 adopts the mark; the delete then commits; the held re-check is released and e+1 re-checks with an empty successful listing.
+    record AdoptionRace(long markCommits, long unconfirmedEventsAfterClear, boolean stillUnconfirmed, boolean adopted) {}
+
+    AdoptionRace adoptionRaceAfterReplacementDuringMarkDelete(NodeId node) {
+        var delete = scriptPendingCommit();
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var answered = new AtomicBoolean();
+        var neverSeen = new UnconfirmedTerminationValue("listing failed", false, false);
+
+        markedForAForcedClearWithTheRecheckHeld(node);
+        ctm.setUnconfirmedMarks(() -> answered.get()
+                                      ? Map.of()
+                                      : Map.of(node, neverSeen));
+        var answer = clearIssuedAndTenureReplaced(node, () -> commitsOf(mark) >= 1);
+        var adopted = ctm.unconfirmedReaps().contains(node);
+
+        answered.set(true);
+        delete.succeed(Unit.unit());
+        awaitAnswered(answer);
+        var eventsBefore = unconfirmedEventsOf(node);
+        var listingsBefore = countOf(listings, node);
+
+        recheckReleased.set(true);
+        await("e+1 re-check listed the node").atMost(Duration.ofSeconds(10)).until(() -> countOf(listings, node) > listingsBefore);
+        await("e+1 re-check effect").atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) > eventsBefore || commitsOf(mark) >= 2);
+
+        return new AdoptionRace(commitsOf(mark), unconfirmedEventsOf(node) - eventsBefore, ctm.unconfirmedReaps().contains(node), adopted);
+    }
+
     /// What the same failed clear and its retry left when the held background re-check then confirmed the node gone (am4 schedule 2).
     record ClosedByTheRecheck(Cause failedAnswer,
                               long markDeletes,

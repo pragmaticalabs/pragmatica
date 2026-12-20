@@ -443,6 +443,18 @@ class CtmTenureInterleavingTest {
     }
 
     @Test
+    void chainG6_adoptionRace_clearedMarkIsNotRecreatedByTheNewTenure() {
+        var run = world.adoptionRaceAfterReplacementDuringMarkDelete(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.adopted()).as("precondition: e+1 adopted the mark whose delete was still pending").isTrue();
+            softly.assertThat(run.markCommits()).as("only the clear's delete may commit on the mark key; a second commit re-created the cleared mark").isEqualTo(1L);
+            softly.assertThat(run.unconfirmedEventsAfterClear()).as("no UNCONFIRMED warning may be re-raised after the operator's clear").isZero();
+            softly.assertThat(run.stillUnconfirmed()).as("e+1 must not keep the cleared node as unconfirmed").isFalse();
+        });
+    }
+
+    @Test
     void chainG6_tenureReplacedWhileClearMarkDeletePending_clearAnswersSuccess() {
         var answer = world.clearWholeAnswerAfterReplacementDuringMarkDelete(PEER_D);
 
