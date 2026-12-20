@@ -57,12 +57,12 @@ class StopSequencePinTest {
                                                                "this::stopDeploymentWiring,",
                                                                "() -> stopNodeComponents(backupFlushed),",
                                                                "this::releaseWatchesThenDeactivate,",
-                                                               "managementServer.map(ManagementServer::stop)",
-                                                               "appHttpServer::stop,",
+                                                               "listenerStopped(managementServer.map(ManagementServer::stop)",
+                                                               "listenerStopped(appHttpServer.stop()),",
                                                                "sliceInvoker::stop,",
                                                                "this::closeSharedResources,",
                                                                "this::shutdownStorage,",
-                                                               "clusterNode::stop))");
+                                                               "this::stopClusterNodeWithinBound))");
 
     /// The occurrences of `quiesce` in `source` and of the sanctioned form of the stop.
     private record Scan(long length, long quiesces, long sanctioned) {}
