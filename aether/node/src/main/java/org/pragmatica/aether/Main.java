@@ -803,7 +803,9 @@ public record Main(String[] args) {
     /// Slack on top of the stop budget, for the hop onto the hook thread and the stop's synchronous, in-memory prologue and FSM2 close
     /// (`StopBudget` counts none of them). [guess: 2 s, nothing measured it]
     static final TimeSpan SHUTDOWN_MARGIN = TimeSpan.timeSpan(2).seconds();
+
     static final TimeSpan SHUTDOWN_TIMEOUT = TimeSpan.timeSpan(AetherNode.STOP_BUDGET.millis() + SHUTDOWN_MARGIN.millis()).millis();
+
     /// #838 review round 1, BLOCKING 1 (owner-confirmed): `System.exit()` from inside a shutdown hook
     /// DEADLOCKS -- `Shutdown.exit()` blocks on the `Shutdown` class monitor already held by the thread
     /// running `runHooks()`, which is the very thread executing this hook, so it joins itself. Proven by

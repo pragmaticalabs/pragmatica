@@ -1152,6 +1152,7 @@ public interface AetherNode extends ManageableNode {
     /// #4232: the KV store's close joins its dispatcher thread for at most this long, `NotificationDispatcher.JOIN_TIMEOUT_MILLIS`
     /// (pinned by `StopBudgetTest`).
     TimeSpan KV_STORE_CLOSE_BOUND = TimeSpan.timeSpan(5).seconds();
+
     /// #4232: the declared worst case of `stop()`, derived from the bounds above, never a literal of its own. Beside each other run the
     /// backup flush (started before the quorum is left) and the leave followed by the sealer flush (started when the leave is done,
     /// `stopNodeComponents`): the longer of the two counts once, and the step that waits for both ends after it. Every other bounded wait
@@ -1162,12 +1163,13 @@ public interface AetherNode extends ManageableNode {
     TimeSpan STOP_BUDGET = StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(BACKUP_STOP_FLUSH_BOUND,
                                                                                                  StopBudget.oneAfterAnother(List.of(LEADER_DEACTIVATION_BOUND,
                                                                                                                                     SEALER_STOP_FLUSH_BOUND)))),
-                                                                  CONFIG_FEED_RELEASE_BOUND,
-                                                                  StopBudget.besideEachOther(List.of(HTTP_LISTENER_STOP_BOUND,
-                                                                                                     HTTP_LISTENER_STOP_BOUND)),
-                                                                  SHARED_SCOPE_CLOSE_BOUND,
-                                                                  CLUSTER_NODE_STOP_BOUND,
-                                                                  KV_STORE_CLOSE_BOUND));
+                                                              CONFIG_FEED_RELEASE_BOUND,
+                                                              StopBudget.besideEachOther(List.of(HTTP_LISTENER_STOP_BOUND,
+                                                                                                 HTTP_LISTENER_STOP_BOUND)),
+                                                              SHARED_SCOPE_CLOSE_BOUND,
+                                                              CLUSTER_NODE_STOP_BOUND,
+                                                              KV_STORE_CLOSE_BOUND));
+
     /// #1730: how soon a refused (moved-record) ownership write is re-decided.
     TimeSpan OWNERSHIP_REDRIVE_DELAY = TimeSpan.timeSpan(1).seconds();
     /// Declarative stream-consumer ownership poll (#488). No role-change callback is available to a

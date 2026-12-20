@@ -107,9 +107,11 @@ public final class EmberCluster {
     public static final int DEFAULT_BASE_APP_HTTP_PORT = 8070;
     /// #4232: slack on top of the node's own stop budget, for the hop onto the stop thread and the stop's synchronous prologue.
     static final TimeSpan NODE_STOP_MARGIN = TimeSpan.timeSpan(5).seconds();
+
     /// The per-node stop bound, DERIVED from the node's declared worst-case stop ([AetherNode#STOP_BUDGET]) plus a fixed margin, so a stop that
     /// stays inside its own bounds never outlives Ember's (#4232: a literal 10 s sat below the stop's own 10 s backup flush bound alone).
     static final TimeSpan NODE_TIMEOUT = TimeSpan.timeSpan(AetherNode.STOP_BUDGET.millis() + NODE_STOP_MARGIN.millis()).millis();
+
     private static final long ROLLING_RESTART_DELAY_MS = 5_000;
     /// #727 review B1 — the two values [#observedState] can produce, both read from the node.
     /// "active" is short for consensus-active ([AetherNode#isReady]), not a general health verdict.
@@ -1339,8 +1341,8 @@ public final class EmberCluster {
                                    .stream()
                                    .map(flight -> bounded(flight.stop(),
                                                           nodeTimeout).recover(cause -> noteUnstopped(unstopped,
-                                                                                                       flight.nodeId(),
-                                                                                                       cause)))
+                                                                                                      flight.nodeId(),
+                                                                                                      cause)))
                                    .toList();
         var stopPromises = nodes.entrySet()
                                 .stream()
@@ -1769,9 +1771,7 @@ public final class EmberCluster {
     /// until it resolves. A forced kill used to get one second, which a real node's stop (its HTTP listener close alone may take two) never
     /// met; with the expiry swallowed that was invisible, and a bound a stop cannot meet only turns every kill into a failure.
     private Promise<Unit> stoppedWithinBound(String nodeIdStr, Promise<Unit> stop) {
-        return bounded(stop, nodeTimeout).mapError(cause -> NodeNotStopped.nodeNotStopped(nodeIdStr,
-                                                                                           nodeTimeout,
-                                                                                           cause))
+        return bounded(stop, nodeTimeout).mapError(cause -> NodeNotStopped.nodeNotStopped(nodeIdStr, nodeTimeout, cause))
                       .onFailure(cause -> log.warn("Kill of node {} failed: {}",
                                                    nodeIdStr,
                                                    cause.message()));
@@ -2268,9 +2268,9 @@ public final class EmberCluster {
               .flatMap(node -> removeAndStop(nodeIdStr, node, true))
               .onPresent(stop -> reportWhenResolved(nodeIdStr, exitCode, stop))
               .onPresent(stop -> bounded(stop, nodeTimeout).onFailure(cause -> log.warn("Self-drain stop of {} did not resolve, exit {} not reported until it does: {}",
-                                                                                         nodeIdStr,
-                                                                                         exitCode,
-                                                                                         cause.message())))
+                                                                                        nodeIdStr,
+                                                                                        exitCode,
+                                                                                        cause.message())))
               .onEmpty(() -> reportAfterInFlightStop(nodeIdStr, exitCode));
     }
 

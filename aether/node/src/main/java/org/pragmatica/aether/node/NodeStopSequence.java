@@ -123,11 +123,13 @@ sealed interface NodeStopSequence {
 
     /// Starts every step of the stage, then waits for all of them. `allOf` resolves with every outcome and has no failure of its own, so
     /// a failed step cannot skip the stages behind it.
-    private static Promise<List<StepFailure>> settle(List<Step> stage, List<List<Step>> rest, List<StepFailure> failures) {
-        return Promise.allOf(stage.stream()
-                                  .map(NodeStopSequence::invoked)
-                                  .toList())
-                      .flatMap(results -> runFrom(rest, withOutcomesOf(stage, results, failures)));
+    private static Promise<List<StepFailure>> settle(List<Step> stage,
+                                                     List<List<Step>> rest,
+                                                     List<StepFailure> failures) {
+        return Promise.allOf(stage.stream().map(NodeStopSequence::invoked).toList()).flatMap(results -> runFrom(rest,
+                                                                                                                withOutcomesOf(stage,
+                                                                                                                               results,
+                                                                                                                               failures)));
     }
 
     /// The step's promise, or the failure of a step that threw instead of returning one: this is where a throw stops being able to skip anything.
@@ -139,12 +141,16 @@ sealed interface NodeStopSequence {
     }
 
     /// `failures` plus the failures of a settled stage's steps, logged, in step order.
-    private static List<StepFailure> withOutcomesOf(List<Step> stage, List<Result<Unit>> results, List<StepFailure> failures) {
+    private static List<StepFailure> withOutcomesOf(List<Step> stage,
+                                                    List<Result<Unit>> results,
+                                                    List<StepFailure> failures) {
         return stage.isEmpty()
                ? failures
                : withOutcomesOf(stage.subList(1, stage.size()),
                                 results.subList(1, results.size()),
-                                withOutcomeOf(stage.getFirst().name(), results.getFirst(), failures));
+                                withOutcomeOf(stage.getFirst().name(),
+                                              results.getFirst(),
+                                              failures));
     }
 
     /// `failures` plus the failure of a settled step, logged; `failures` itself when it succeeded.
