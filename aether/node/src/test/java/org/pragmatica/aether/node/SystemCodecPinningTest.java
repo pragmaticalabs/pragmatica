@@ -238,6 +238,9 @@ class SystemCodecPinningTest {
         assertTrue(hot.size() > 60,
                    "Only %d hot types matched the prefixes — the prefixes have drifted from the table".formatted(hot.size()));
 
+        assertTrue(hot.stream().anyMatch(entry -> entry.getKey().startsWith("org.pragmatica.consensus.rabia.RabiaProtocolMessage.")),
+                   "The Rabia W1 exemption must name the five records only: the other Rabia protocol types stay in the hot window");
+
         hot.forEach(entry -> assertTrue(entry.getValue() <= 127,
                                         "%s is pinned to %d and now costs two wire bytes".formatted(entry.getKey(),
                                                                                                     entry.getValue())));
