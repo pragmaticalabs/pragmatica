@@ -13,6 +13,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.storage.EncryptionError;
 
 import java.lang.reflect.Proxy;
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.Unit.unit;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// #4216, C-D6-1.am4: the filter both Ember fail-stop observers share (the cluster start's abortStart signal and the
 /// per-node exit of a held-back, added or relaunched node). `start()` no longer carries the marker refusal
@@ -85,14 +87,11 @@ class EmberMarkerRefusalFailStopTest {
         assertFalse(cluster.getNode(HELD_ID).isPresent(), "C-D6-1.am4: the refused node is unregistered");
     }
 
-    private static boolean awaitExit(EmberCluster cluster) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-
-        while (cluster.exitCodeOf(HELD_ID).isEmpty() && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
-
-        return cluster.exitCodeOf(HELD_ID).isPresent();
+    private static boolean awaitExit(EmberCluster cluster) {
+        return pollUntil(() -> cluster.exitCodeOf(HELD_ID).isPresent(),
+                         Boolean::booleanValue,
+                         Duration.ofSeconds(10),
+                         Duration.ofMillis(50)).met();
     }
 
     /// Starts at once and answers `dhtMarkerCheck()` with the test's scripted check; anything else the path touches answers,

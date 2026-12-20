@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +46,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// #4216, C-D6-1.am2 and C-D6-1.am4 on a real three-voter in-JVM cluster (real Rabia, real leader election, real git),
 /// `[backup]` on with a remote that does not exist yet, so the restore decision is held on every node and the D6
@@ -81,6 +83,7 @@ class EmberDhtMarkerAdmissionTest {
     /// Above `DhtStorageTier`'s 30 s admission bound: a gated operation must come back refused inside it.
     private static final TimeSpan GATED_OP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final long DECISION_BUDGET_MS = 150_000L;
+    private static final Duration AWAIT_INTERVAL = Duration.ofMillis(250);
     private static final String PREFIX = "dma";
     private static final String OBSERVER_ID = "dma-9";
     private static final String ARTIFACTS = "artifacts";
@@ -276,23 +279,10 @@ class EmberDhtMarkerAdmissionTest {
     }
 
     private static void awaitTrue(String what, BooleanSupplier condition) {
-        var deadline = System.currentTimeMillis() + DECISION_BUDGET_MS;
-
-        while (!condition.getAsBoolean()) {
-            if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("timed out waiting: " + what);
-            }
-            pause(250);
-        }
-    }
-
-    private static void pause(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread()
-                  .interrupt();
-        }
+        pollUntil(condition::getAsBoolean,
+                  Boolean::booleanValue,
+                  Duration.ofMillis(DECISION_BUDGET_MS),
+                  AWAIT_INTERVAL).assertMet(what);
     }
 
     private static String git(Path dir, String... args) {
