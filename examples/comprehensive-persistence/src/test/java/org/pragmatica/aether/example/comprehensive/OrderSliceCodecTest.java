@@ -1,6 +1,5 @@
 package org.pragmatica.aether.example.comprehensive;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.resource.db.PgSqlConnector;
 import org.pragmatica.aether.slice.ProvisioningContext;
@@ -17,16 +16,13 @@ import java.math.BigDecimal;
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// The `OrderSlice` payload through the GENERATED codec (#4140): `recentOrderTotal(Instant, BigDecimal, Long)` carries
 /// both types the framework registry had no codec for, so its first write overflowed the stack.
 ///
-/// `FrameworkCodecs` now registers both (`FrameworkCodecsInstantBigDecimalTest` pins them), but the processor still
-/// emits a self-dispatching `TypeCodec` for each into the slice registry, and a slice entry shadows its parent's. So
-/// the generated path stays broken until the generator stops emitting codecs for types the runtime provides (#4120).
-/// Until then the round trips below are `@Disabled` and [#generatedEntryStillSelfDispatches_untilTheGeneratorDefersToTheRuntime]
-/// asserts today's behaviour; it goes red the moment #4120 lands.
+/// `FrameworkCodecs` now registers both (`FrameworkCodecsInstantBigDecimalTest` pins them), and the processor emits no
+/// slice entry for a type the runtime registers (#4120, C-4029-5b), so the slice registry resolves both through its
+/// parent. A generated entry for either would shadow the parent's and dispatch back to itself.
 class OrderSliceCodecTest {
 
     private static final Instant SINCE = Instant.parse("2026-04-20T10:00:00.123456789Z");
@@ -64,18 +60,6 @@ class OrderSliceCodecTest {
         };
     }
 
-    private static final String ENABLE_WHEN_4120_LANDS =
-        "The generator no longer emits self-dispatching Instant/BigDecimal entries (#4120 landed). Delete this tripwire "
-        + "and remove @Disabled from the two round-trip tests in OrderSliceCodecTest: they are the real assertions.";
-
-    @Test void generatedEntryStillSelfDispatches_untilTheGeneratorDefersToTheRuntime() {
-        var codec = generatedCodec();
-
-        assertThatThrownBy(() -> codec.encode(SINCE)).as(ENABLE_WHEN_4120_LANDS)
-                                                     .isInstanceOf(StackOverflowError.class);
-    }
-
-    @Disabled("Enable when #4120 lands: the generated slice entry for Instant shadows FrameworkCodecs' codec")
     @Test void recentOrderTotalRequest_roundTrips_throughTheGeneratedCodec() {
         var codec = generatedCodec();
         var request = new RecentOrderTotalRequest(SINCE, MIN_TOTAL, 42L);
@@ -86,7 +70,6 @@ class OrderSliceCodecTest {
         assertThat(decoded.minTotal().scale()).isEqualTo(2);
     }
 
-    @Disabled("Enable when #4120 lands: the generated slice entry for BigDecimal shadows FrameworkCodecs' codec")
     @Test void recentOrderTotalResponse_roundTrips_throughTheGeneratedCodec() {
         var codec = generatedCodec();
         var total = new BigDecimal("1234567.8900");

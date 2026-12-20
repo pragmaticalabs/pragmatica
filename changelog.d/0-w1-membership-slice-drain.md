@@ -1,0 +1,2 @@
+### Added
+- Membership Wave 1 (L5b2, A-6, INV-L1, INV-P): the membership slice writes the record-side drain (`DrainSpec` on a `DRAINING` node record, none on every other phase) and `RingStateKey(GLOBAL)` (`lastDrainSeq`, push-lease fence; never a `ringEpoch`, C-L5B-3) in the same transaction as the record write, projects the next `drainSeq` and the fence from the committed row, and gives a fenced ring's activation hold. Unarmed: no production path submits a drain step until L7. The core `RingStateValue` factory refuses every community ring (C-L5B-5).

@@ -81,6 +81,11 @@ public sealed interface TopicSectionPreflight {
         public String message() {
             return "Slice " + slice + ": topic section [" + section + "] refused: " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Slice " + slice + ": topic section [" + section + "] refused: " + cause.clientMessage();
+        }
     }
 
     record unused() implements TopicSectionPreflight {}

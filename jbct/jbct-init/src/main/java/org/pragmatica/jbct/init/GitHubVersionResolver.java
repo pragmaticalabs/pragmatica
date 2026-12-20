@@ -49,8 +49,8 @@ public final class GitHubVersionResolver {
     // All components share the same version from the pragmatica monorepo.
     private static final String REPO_OWNER = "pragmaticalabs";
     private static final String REPO_NAME = "pragmatica";
-    private static final String CACHE_KEY = REPO_OWNER + "/" + REPO_NAME;
-    private static final String TIMESTAMP_KEY = CACHE_KEY + ".timestamp";
+    static final String CACHE_KEY = REPO_OWNER + "/" + REPO_NAME;
+    static final String TIMESTAMP_KEY = CACHE_KEY + ".timestamp";
     // Reported by the String accessors when even the embedded version is unavailable (mirrors
     // slice-processor BuildInfo#UNKNOWN). Real builds always carry a filtered embedded version;
     // the fail-loud path lives in resolveMonorepoVersion().
@@ -89,14 +89,16 @@ public final class GitHubVersionResolver {
         return new GitHubVersionResolver(http, cache, selfVersion);
     }
 
-    /// Get latest pragmatica-lite version.
+    /// Get the pragmatica-lite version a generated project depends on: the same release as [#jbctVersion()]. The monorepo ships one
+    /// version, and the generated code (`@UseCase`, the package-model anchors) needs a core of the generating jbct's own release or
+    /// newer, so the two are never resolved apart (a latest GitHub release older than this build must not pull the core back).
     public String pragmaticaLiteVersion() {
-        return monorepoVersion();
+        return jbctVersion();
     }
 
-    /// Get latest aether version.
+    /// Get the aether version a generated project depends on: the same release as [#jbctVersion()] (see [#pragmaticaLiteVersion()]).
     public String aetherVersion() {
-        return monorepoVersion();
+        return jbctVersion();
     }
 
     /// Get latest jbct-cli version.

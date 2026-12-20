@@ -67,18 +67,33 @@ public sealed interface PortError extends Cause {
     record BindCollisionsExhausted(int attempts, String lastFailure, String message) implements PortError {
         static final Fn2<BindCollisionsExhausted, Integer, String> FACTORY = Causes.forTwoValues("Every one of %s cluster starts lost a port between probe and bind; last: %s",
                                                                                                  BindCollisionsExhausted::new);
+
+        @Override
+        public String clientMessage() {
+            return "Every cluster start lost a port between probe and bind";
+        }
     }
 
     /// A start failed for a reason other than a bind collision: not retried.
     record StartFailed(int base, String reason, String message) implements PortError {
         static final Fn2<StartFailed, Integer, String> FACTORY = Causes.forTwoValues("Cluster start on base %s failed: %s",
                                                                                      StartFailed::new);
+
+        @Override
+        public String clientMessage() {
+            return "Cluster start failed";
+        }
     }
 
     /// A failed start could not be stopped; its claim is retained until JVM exit (M15).
     record CleanupFailed(int base, String reason, String stopFailure, String message) implements PortError {
         static final Fn3<CleanupFailed, Integer, String, String> FACTORY = Causes.forThreeValues("Cluster start on base %s failed (%s) and its cleanup failed too: %s",
                                                                                                  CleanupFailed::new);
+
+        @Override
+        public String clientMessage() {
+            return "Cluster start failed and its cleanup failed too";
+        }
     }
 
     /// The thread was interrupted while backing off.

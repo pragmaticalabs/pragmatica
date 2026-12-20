@@ -127,7 +127,8 @@ public final class LeaderElectionEvents {
     public record PeerRemovedFromView(NodeId node) implements ClusterFsmEvent {}
 
     /// Dispatched by the one #3092 I2 site (`LeaderElectionState#holdLeaderToView`) when the leader the current state
-    /// holds is absent from the stored view, or is the node a view-free removal named failed: `Led` loses it,
+    /// holds is outside its membership (the applied voter roster in cluster mode, the stored view in local mode), or is the
+    /// node a view-free removal named failed: `Led` loses it,
     /// `Passive` drops the observed leader, every other state holds none and ignores it. Carries the leader the site
     /// checked, so a check that outlives its tenure (leader swapped meanwhile) is discarded rather than deposing the
     /// new leader.

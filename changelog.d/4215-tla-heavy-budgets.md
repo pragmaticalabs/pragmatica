@@ -1,0 +1,2 @@
+### Fixed (2026-12-19 — #4215: the scheduled TLA+ heavy run was cancelled or timed out on its heaviest rows)
+- **Scheduled TLA+ heavy run: measured per-row budgets, DirectiveReceipt and CommittedMembership/code_drain in their own shards, DHTDepartureDrain/live SKIPPED-HOST to the weekly host run.** [verified: dispatch run 50528368359, every heavy job green, DHTDepartureDrain/live recorded SKIPPED-HOST]

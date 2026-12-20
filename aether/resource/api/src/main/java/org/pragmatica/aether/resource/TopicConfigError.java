@@ -34,6 +34,11 @@ public sealed interface TopicConfigError extends Cause {
         public String message() {
             return "durable topic replication refused: " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "durable topic replication refused: " + cause.clientMessage();
+        }
     }
 
     /// The node supplied no [org.pragmatica.aether.slice.ReplicationContext.Source], so a durable topic's factors

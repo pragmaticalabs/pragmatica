@@ -302,7 +302,7 @@ public interface RemoteRepository extends Repository {
     }
 
     private static Promise<Location> toLocation(Artifact artifact, Path path) {
-        return Promise.lift(cause -> LOCATION_ERROR.apply(artifact.asString() + ": " + cause.getMessage()),
+        return Promise.lift(_ -> LOCATION_ERROR.apply(artifact.asString()),
                             () -> path.toUri()
                                       .toURL())
                       .flatMap(url -> location(artifact, url).async());
@@ -322,6 +322,11 @@ public interface RemoteRepository extends Repository {
         }
 
         record DownloadFailed(String url, Throwable cause) implements RemoteRepositoryError {
+            @Override
+            public String clientMessage() {
+                return "Artifact download failed";
+            }
+
             @Override
             public String message() {
                 if (cause instanceof RemoteDownloadException rde) {

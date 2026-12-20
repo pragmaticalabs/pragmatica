@@ -54,6 +54,12 @@ class OwnerAdvanceLeaseTest {
     private static final int PARTITION = 0;
     private static final NodeId SELF = NodeId.randomNodeId();
     private static final NodeId PEER = NodeId.randomNodeId();
+    private static final long NOTIFIER_IDLE_NANOS = 10_000_000_000L;
+    /// The ended owner life's record (#3325): same owner, the floor epoch, an earlier term than [#RECORD].
+    private static final StreamPartitionOwnershipValue ENDED_LIFE_RECORD = StreamPartitionOwnershipValue.streamPartitionOwnershipValue(SELF,
+                                                                                                                                        Epoch.ZERO,
+                                                                                                                                        0L,
+                                                                                                                                        HlcTimestamp.ZERO);
     private static final StreamPartitionOwnershipValue RECORD = StreamPartitionOwnershipValue.streamPartitionOwnershipValue(SELF,
                                                                                                                             Epoch.epoch(1L,
                                                                                                                                         1L,
@@ -385,17 +391,17 @@ class OwnerAdvanceLeaseTest {
     /// activates it announces under its own epoch and the replica serves from that mark.
     @Test
     void markOfAnEndedOwnerLife_isVoid_whileTheNewOwnersActivationIsBlocked() {
-        var committedEpoch = new AtomicReference<>(Epoch.ZERO);
-
+        record.set(Option.some(ENDED_LIFE_RECORD));
         ownerVisibleAtZero(true);
-        manager.ownerEpochSource((_, _) -> committedEpoch.get());
+        manager.ownerEpochSource((_, _) -> committedRecordEpoch());
         replicaHoldingOneRecord();
-        replica.ownerEpochSource((_, _) -> committedEpoch.get());
+        replica.ownerEpochSource((_, _) -> committedRecordEpoch());
         manager.repeatVisible();
         deliverAnnouncementsToTheReplica();
         assertThat(replica.replicaStaleness(STREAM, PARTITION)).as("control: the replica serves from the announcing owner's mark").isEqualTo(ReplicaStaleness.CURRENT);
 
-        committedEpoch.set(RECORD.ownerEpoch());
+        awaitOwnerNotifierIdle();
+        record.set(Option.some(RECORD));
         activated.set(false);
         announced.clear();
         manager.repeatVisible();
@@ -444,6 +450,31 @@ class OwnerAdvanceLeaseTest {
 
     /// An owner (CF 2, lease valid, record naming it) whose visible reaches 0 with or without activation: a mark of 5 from its
     /// replica life bounds the not-activated fallback `min(bound, durable, mark)` above the acked record, so both arms expose it.
+    /// The committed epoch is the committed record's, as production binds it (`StreamOwnerEpochSource`): ownership moves by
+    /// replacing the record, never the epoch alone.
+    private Epoch committedRecordEpoch() {
+        return record.get()
+                     .map(StreamPartitionOwnershipValue::ownerEpoch)
+                     .or(Epoch.ZERO);
+    }
+
+    /// #4110: the owner ring's serial notifier has run every visible advance enqueued so far (`ownerVisibleAtZero`'s ack), so
+    /// no announcement gated before this point can land after it. A bounded spin on the ring's own idle seam, no sleep.
+    private void awaitOwnerNotifierIdle() {
+        var deadline = System.nanoTime() + NOTIFIER_IDLE_NANOS;
+
+        while (!ownerNotifierIdle() && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertThat(ownerNotifierIdle()).as("control: the owner ring's notifier went idle").isTrue();
+    }
+
+    private boolean ownerNotifierIdle() {
+        return manager.partitionBuffer(STREAM, PARTITION)
+                      .map(OffHeapRingBuffer::notifierIdle)
+                      .or(false);
+    }
+
     private void ownerVisibleAtZero(boolean ownerActivated) {
         var role = new AtomicReference<>(ReplicaSetController.Role.OWNER);
         var replication = replicationWithPeer(this::recordAnnouncement);
@@ -573,7 +604,7 @@ class OwnerAdvanceLeaseTest {
         spm.ownerLease(leaseValid::get);
         spm.ownershipRecords((_, _) -> record.get());
         spm.ownerWriteAdmission((_, _) -> remoteOwner.get());
-        spm.ownerActivated((_, _) -> activated.get());
+        spm.ownerActivated((_, _, _) -> activated.get());
         return spm;
     }
 

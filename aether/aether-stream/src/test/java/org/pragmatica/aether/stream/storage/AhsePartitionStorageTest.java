@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.stream.storage;
+
+import java.nio.file.Path;
+import java.util.List;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.AppendLog.WalError.EpochRegression;
+import org.pragmatica.aether.stream.storage.PartitionStorageError.CursorExpired;
+import org.pragmatica.aether.stream.storage.PartitionStorageError.CutBelowSealed;
+import org.pragmatica.aether.stream.storage.PartitionStorageError.NothingToSeal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
+import static org.pragmatica.aether.stream.storage.BlockFixtures.failureOf;
+import static org.pragmatica.aether.stream.storage.StreamsFixture.appendDurable;
+import static org.pragmatica.aether.stream.storage.StreamsFixture.refOf;
+
+/// The order guarantees of [AhsePartitionStorage] (streams spec 4.1, 4.2), one test group per invariant row, against a real
+/// `streams` instance. The orderings are pinned with Promises the test holds and resolves by hand; nothing sleeps.
+class AhsePartitionStorageTest {
+    private static final int ALL = 1000;
+    private static final int BYTES = 1 << 20;
+    private static final long NOTHING_TRUNCATED = -1L;
+
+    @TempDir
+    Path root;
+
+    private StreamsFixture fixture;
+    private AhsePartitionStorage storage;
+
+    @BeforeEach
+    void open() {
+        fixture = StreamsFixture.over(root);
+        storage = fixture.open();
+    }
+
+    @AfterEach
+    void close() {
+        storage.close();
+    }
+
+    // ---- row 1: a seal never loses the only copy
+    @Test
+    void seal_whenTheAnchorWriteFails_neverTruncates_andTheRecordsStayReadable() {
+        var last = appendDurable(storage, 10);
+
+        fixture.anchorOverride = () -> Causes.cause("anchor tier down").promise();
+
+        assertThat(storage.seal(last).await().isFailure()).isTrue();
+        assertThat(fixture.events).containsExactly("seal", "putAnchor");
+        assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(NOTHING_TRUNCATED);
+        assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).hasSize(10);
+        assertThat(storage.bounds().sealedOffset()).isZero();
+    }
+
+    @Test
+    void seal_whenTheBlockWriteFails_writesNoAnchor_andNeverTruncates() {
+        var last = appendDurable(storage, 10);
+
+        fixture.sealOverride = () -> Causes.cause("block tier down").promise();
+
+        assertThat(storage.seal(last).await().isFailure()).isTrue();
+        assertThat(fixture.events).containsExactly("seal");
+        assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(NOTHING_TRUNCATED);
+        assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).hasSize(10);
+    }
+
+    @Test
+    void seal_whenItSucceeds_servesTheSameRecordsFromTheBlock() {
+        var last = appendDurable(storage, 10);
+        var before = storage.read(0, ALL, BYTES).await().unwrap().records();
+
+        storage.seal(last).await().unwrap();
+
+        assertThat(fixture.events).containsExactly("seal", "putAnchor");
+        assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(last);
+        assertThat(storage.bounds().sealedOffset()).isEqualTo(10);
+        assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).usingRecursiveComparison().isEqualTo(before);
+    }
+
+    @Test
+    void seal_publishesTheMirrorBeforeItsPromiseResolves() {
+        appendDurable(storage, 100);
+
+        for (var offset = 0L; offset < 100; offset++) {
+            storage.seal(offset).await().unwrap();
+
+            assertThat(storage.bounds().sealedOffset()).isEqualTo(offset + 1);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void aFailedAnchorWrite_isNeverReused_asTheNextVersion() {
+        for (var round = 0; round < 30; round++) {
+            var last = appendDurable(storage, 1);
+
+            fixture.anchorOverride = () -> Causes.cause("anchor tier down").promise();
+            storage.seal(last).await();
+            fixture.anchorOverride = null;
+            storage.seal(last).await().unwrap();
+        }
+
+        assertThat(fixture.anchorVersions).doesNotHaveDuplicates().isSorted();
+    }
+
+    @Test
+    void seal_aboveTheDurableTail_isNothingToSeal() {
+        appendDurable(storage, 3);
+
+        assertThat(failureOf(storage.seal(9).await())).isInstanceOf(NothingToSeal.class);
+        assertThat(fixture.events).isEmpty();
+    }
+
+    // ---- row 2: the anchor never names a deleted block
+    @Test
+    void reclaim_startsNoDelete_beforeTheAnchorIsDurable() {
+        sealTwoBlocks();
+        var slowAnchor = Promise.<Unit>promise();
+
+        fixture.anchorOverride = () -> slowAnchor;
+        fixture.events.clear();
+        var reclaim = storage.reclaimBefore(5);
+
+        assertThat(fixture.events).containsExactly("putAnchor");
+        assertThat(storage.bounds().lowOffset()).isZero();
+
+        slowAnchor.succeed(Unit.unit());
+
+        assertThat(reclaim.await().unwrap()).isEqualTo(5L);
+        assertThat(fixture.events).containsExactly("putAnchor", refOf(0, 4));
+    }
+
+    @Test
+    void reclaim_whenTheAnchorWriteFails_deletesNothing_andLeavesTheLowOffset() {
+        sealTwoBlocks();
+        fixture.anchorOverride = () -> Causes.cause("anchor tier down").promise();
+        fixture.events.clear();
+
+        assertThat(storage.reclaimBefore(5).await().isFailure()).isTrue();
+        assertThat(fixture.events).containsExactly("putAnchor");
+        assertThat(storage.bounds().lowOffset()).isZero();
+        assertThat(storage.read(0, ALL, BYTES).await().unwrap().records().getFirst().offset()).isZero();
+    }
+
+    @Test
+    void reclaim_belowTheFirstBlocksEnd_dropsNothing() {
+        sealTwoBlocks();
+        fixture.events.clear();
+
+        assertThat(storage.reclaimBefore(4).await().unwrap()).isZero();
+        assertThat(fixture.events).isEmpty();
+    }
+
+    // ---- row 3: no silent skip below the low offset
+    @Test
+    void read_belowTheLowOffset_isCursorExpired_neverAnEmptySuccess() {
+        sealTwoBlocks();
+        storage.reclaimBefore(5).await().unwrap();
+
+        var failure = failureOf(storage.read(4, ALL, BYTES).await());
+
+        assertThat(failure).isInstanceOf(CursorExpired.class);
+        assertThat(((CursorExpired) failure).lowOffset()).isEqualTo(5L);
+    }
+
+    @Test
+    void read_atExactlyTheLowOffset_isServed() {
+        sealTwoBlocks();
+        storage.reclaimBefore(5).await().unwrap();
+
+        var slice = storage.read(5, ALL, BYTES).await().unwrap();
+
+        assertThat(slice.records().getFirst().offset()).isEqualTo(5L);
+        assertThat(storage.bounds().lowOffset()).isEqualTo(5L);
+    }
+
+    // ---- row 5: bounds carry the cut generation
+    @Test
+    void truncateFrom_raisesTheCutGeneration_andMovesTheHighOffset() {
+        appendDurable(storage, 5);
+        var before = storage.bounds();
+
+        assertThat(storage.truncateFrom(3).unwrap()).isEqualTo(3L);
+
+        var after = storage.bounds();
+
+        assertThat(after.cutGeneration()).isGreaterThan(before.cutGeneration());
+        assertThat(after.cutGeneration() % 2).isZero();
+        assertThat(after.highOffset()).isEqualTo(3L);
+    }
+
+    @Test
+    void truncateFrom_insideTheSealedRange_isCutBelowSealed() {
+        sealTwoBlocks();
+
+        assertThat(failureOf(storage.truncateFrom(9))).isInstanceOf(CutBelowSealed.class);
+    }
+
+    // ---- row 6: recovery
+    @Test
+    void restart_afterASealWithATail_givesTheSameBoundsAndReads() {
+        appendDurable(storage, 10);
+        storage.seal(4).await().unwrap();
+        var bounds = storage.bounds();
+        var reads = storage.read(0, ALL, BYTES).await().unwrap().records();
+
+        storage.close();
+        storage = StreamsFixture.over(root).open();
+
+        assertThat(storage.bounds()).usingRecursiveComparison().ignoringFields("cutGeneration").isEqualTo(bounds);
+        assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).usingRecursiveComparison().isEqualTo(reads);
+    }
+
+    @Test
+    void restart_withAnAnchorAndNoWalTail_isOpened_andAppendsContinueAfterTheSealedRange() {
+        var last = appendDurable(storage, 10);
+        storage.seal(last).await().unwrap();
+        var bounds = storage.bounds();
+
+        storage.close();
+        storage = StreamsFixture.over(root).open();
+
+        assertThat(storage.bounds()).usingRecursiveComparison().ignoringFields("cutGeneration").isEqualTo(bounds);
+        assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).hasSize(10);
+        assertThat(storage.append(epoch(1, 1), 1L, new byte[]{1}).unwrap().offset()).isEqualTo(10L);
+    }
+
+    @Test
+    void reclaim_pastEverySealedBlock_keepsTheLastOne_soARestartKeepsTheLowOffsetAndTheNextOffset() {
+        sealTwoBlocks();
+        fixture.events.clear();
+
+        assertThat(storage.reclaimBefore(100).await().unwrap()).isEqualTo(5L);
+        assertThat(fixture.events).containsExactly("putAnchor", refOf(0, 4));
+
+        var bounds = storage.bounds();
+
+        storage.close();
+        storage = StreamsFixture.over(root).open();
+
+        assertThat(storage.bounds()).usingRecursiveComparison().ignoringFields("cutGeneration").isEqualTo(bounds);
+        assertThat(failureOf(storage.read(3, ALL, BYTES).await())).isInstanceOf(CursorExpired.class);
+        assertThat(storage.read(5, ALL, BYTES).await().unwrap().records()).hasSize(5);
+        assertThat(storage.append(epoch(1, 1), 1L, new byte[]{1}).unwrap().offset()).isEqualTo(10L);
+    }
+
+    // ---- row 7: epoch attribution
+    @Test
+    void append_underALowerEpochAfterAHigherOne_isRefusedByTheLogsEpochOrder() {
+        storage.append(epoch(2, 1), 1L, new byte[]{1}).unwrap();
+
+        assertThat(failureOf(storage.append(epoch(1, 9), 2L, new byte[]{2}))).isInstanceOf(EpochRegression.class);
+    }
+
+    @Test
+    void append_recordsTheEpochItWasWrittenUnder_andReadsItBack() {
+        var written = epoch(3, 7);
+
+        storage.append(written, 1L, new byte[]{1}).unwrap();
+
+        assertThat(storage.read(0, ALL, BYTES).await().unwrap().records().getFirst().epoch()).isEqualTo(written);
+        assertThat(storage.bounds().lastEpoch().unwrap()).isEqualTo(written);
+    }
+
+    private void sealTwoBlocks() {
+        appendDurable(storage, 10);
+        storage.seal(4).await().unwrap();
+        storage.seal(9).await().unwrap();
+    }
+}

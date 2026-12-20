@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -28,7 +29,9 @@ import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamRegistryEntry;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.generation.CursorScope;
 import org.pragmatica.aether.slice.generation.Epoch;
@@ -41,10 +44,12 @@ import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.dht.api.GcStamp;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.MonotonicFenced;
 import org.pragmatica.cluster.state.kvstore.EpochBearing;
 import org.pragmatica.cluster.state.kvstore.GrowOnlyMergeable;
 import org.pragmatica.cluster.state.kvstore.HolderBound;
@@ -58,8 +63,11 @@ import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.Codec;
 import org.pragmatica.serialization.CodecFor;
 
@@ -948,6 +956,63 @@ public sealed interface AetherValue {
         @Override
         public boolean fenceReleases() {
             return false;
+        }
+    }
+
+    /// The committed state of one ring across leader activations (membership A-6), stored under [AetherKey.RingStateKey]: the ring's
+    /// `ringEpoch`, the last `drainSeq` it assigned and its push-lease [RingFence]. A new leader process has no memory of them, so each is
+    /// committed state, read at activation. `MembershipSlice` writes and reads the GLOBAL row (lane L5b2), unarmed until lane L7.
+    ///
+    /// **`lastDrainSeq` is a counter, not a derivation:** a value recomputed from the ring's records falls once no drain is in progress, and
+    /// a fallen counter re-issues a `drainSeq` a receiver already accepted.
+    ///
+    /// **GLOBAL carries no `ringEpoch` (C-L5B-3, am.1 (1)-(2)).** `GlobalRingAuthority` is the one writer of GLOBAL ring epochs, so the
+    /// GLOBAL row carries only `lastDrainSeq` and `fence`, and its `ringEpoch` is absent on the wire, never zero. [#ringStateValue] is the
+    /// enforcer: it refuses a GLOBAL state with a `ringEpoch`.
+    ///
+    /// **Core KV holds no community ring state (C-L5B-5).** Community `c`'s `RingStateKey` is owned by its ring: it lives in governor
+    /// `c`'s star-commit log (Wave 4, A-1), never core KV. [#ringStateValue] refuses every community ring, with or without an epoch, until
+    /// Wave 4 adds the governor-side writer.
+    ///
+    /// **Two bypasses the writer must not use.** The codec does not re-check the ring clause on decode, and neither does the canonical
+    /// constructor: the value does not carry its ring (the key does), so neither can know which clause applies. The one writer
+    /// (`MembershipSlice`) builds every value through the factory with the ring of the key it writes, and a decoded value is one the
+    /// factory built.
+    ///
+    /// No [VersionFenced] or [HolderFenced]: the writer commits it as a CAS on the committed value verbatim.
+    record RingStateValue(Option<Long> ringEpoch, long lastDrainSeq, Option<RingFence> fence) implements AetherValue {
+        static final Cause GLOBAL_RING_EPOCH_REFUSED = Causes.cause("The GLOBAL ring state carries no ringEpoch: GlobalRingAuthority is the one writer of GLOBAL ring epochs (C-L5B-3)");
+
+        static final Cause COMMUNITY_RING_REFUSED = Causes.cause("Core KV holds no community ring state: community c's RingStateKey lives in governor c's star-commit log (C-L5B-5, Wave 4)");
+
+        public static Result<RingStateValue> ringStateValue(RingId ringId,
+                                                            Option<Long> ringEpoch,
+                                                            long lastDrainSeq,
+                                                            Option<RingFence> fence) {
+            return switch (ringId) {
+                case RingId.Global _ when ringEpoch.isPresent() -> GLOBAL_RING_EPOCH_REFUSED.result();
+                case RingId.Community _ -> COMMUNITY_RING_REFUSED.result();
+                case RingId.Global _ -> Result.success(new RingStateValue(ringEpoch, lastDrainSeq, fence));
+            };
+        }
+    }
+
+    /// The leader's quorum heartbeat (membership A-3, seams S4), stored under [AetherKey.QuorumHeartbeatKey]: the heartbeat
+    /// `slot`, the committed `voters` it was issued over, and the `ballots` it carries. The leader writes `ballots = voters`
+    /// (`PutHeartbeat(msgs, slot, voters, voters, FALSE)`): the value is applied only once a voter majority decided the commit.
+    /// A node serves on an applied heartbeat whose slot advances and whose ballots are a majority of its voters
+    /// (`QuorumServingRule`). Wave 1 writes it only from the unarmed membership step (lane L9): nothing produces the
+    /// heartbeat tick until lane L7.
+    ///
+    /// No [VersionFenced] or [HolderFenced]: the writer commits it as a CAS on the committed value verbatim.
+    record QuorumHeartbeatValue(long slot, Set<NodeId> voters, Set<NodeId> ballots) implements AetherValue {
+        public QuorumHeartbeatValue {
+            voters = Set.copyOf(voters);
+            ballots = Set.copyOf(ballots);
+        }
+
+        public static QuorumHeartbeatValue quorumHeartbeatValue(long slot, Set<NodeId> voters, Set<NodeId> ballots) {
+            return new QuorumHeartbeatValue(slot, voters, ballots);
         }
     }
 
@@ -4391,8 +4456,10 @@ public sealed interface AetherValue {
     }
 
     /// #1543 replacement steps. `DONE` and `ROLLED_BACK` are terminal and inert; `FAILED_KEPT_BOTH` is terminal
-    /// and keeps both nodes until an operator settles it. `REVERTING` swaps the original back into the electorate
-    /// after a failed canary, before the replacement is terminated.
+    /// and keeps both nodes until an operator settles it. `REVERTING` gives the replacement up (a failed worker canary, or an
+    /// operator's roll-back) and terminates it once the original serves alone. It never swaps a core original back into the
+    /// electorate (C-RV-2): a core revert exists only before the original's removal, and a removed VoterId never returns
+    /// (rabia.md:434), so a core `REVERTING` whose original holds no seat is refused back to `FAILED_KEPT_BOTH`.
     @Codec
     enum NodeReplacementPhase {
         PROVISIONING,
@@ -5581,7 +5648,11 @@ public sealed interface AetherValue {
     ///
     /// **Value equality (R-2).** The record holds a `byte[]`, so it overrides `equals`, `hashCode` and `toString` over the
     /// array's contents and copies the array on construction and on access, as [ArtifactContentValue] does.
-    record ArtifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) implements AetherValue {
+    ///
+    /// **Grow-only (ruling C-D7U2-1.am2 Q-A).** A later write merges into the committed pointer ([GrowOnlyMergeable]): the committed
+    /// manifest id stays and an archive time, once committed, stays, so a late live pointer can never un-archive a file. No operation
+    /// clears `archivedAt`.
+    record ArtifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) implements AetherValue, GrowOnlyMergeable<ArtifactPointerValue> {
         public ArtifactPointerValue {
             manifestBlockId = manifestBlockId.clone();
         }
@@ -5612,6 +5683,312 @@ public sealed interface AetherValue {
             return "ArtifactPointerValue[manifestBlockId=" + HexFormat.of().formatHex(manifestBlockId)
                  + ", archivedAt=" + archivedAt
                  + "]";
+        }
+
+        /// The committed manifest id wins; the committed archive time wins, and this one fills it only while it is absent.
+        @Override
+        public ArtifactPointerValue mergeInto(ArtifactPointerValue committed) {
+            return artifactPointerValue(committed.manifestBlockId, committed.archivedAt.orElse(archivedAt));
+        }
+    }
+
+    /// The stream control-plane values of the streams redesign (spec 3.2; ruling C-STR-1 Q5): one namespace so the stream value types cannot be
+    /// confused with the legacy ones of the same name above (`ConsumerGroupValue`) or with slice-api's `RetentionPolicy`, and so the `FenceTarget`
+    /// below cannot be confused with aether-stream's. A plain interface, not a permitted subtype: the values below implement [AetherValue]
+    /// themselves, and the helper records and enums are nested in it, each annotated `@Codec` because the codec processor does not walk a plain nested interface.
+    interface Streams {
+        /// Resolves a human address to the active stream uid (spec 3.2, `StreamNameIndexKey`). [LeaderAuthorized]: a bare `Put` is dropped, so
+        /// only a leader transaction writes it.
+        record StreamNameIndexValue(StreamUid uid) implements AetherValue, LeaderAuthorized {
+            public static StreamNameIndexValue streamNameIndexValue(StreamUid uid) {
+                return new StreamNameIndexValue(uid);
+            }
+        }
+
+        /// The lifecycle of a stream; a tombstoned stream never becomes active again (#1883).
+        @Codec
+        enum StreamLifecycleState {
+            ACTIVE,
+            TOMBSTONED,
+            UNKNOWN
+        }
+
+        /// How the declared retention kinds combine: the floor is the highest of them (`ANY`) or the lowest (`ALL`).
+        @Codec
+        enum RetentionCombinator {
+            ANY,
+            ALL,
+            UNKNOWN
+        }
+
+        /// The retention a stream declares (spec 3.2; kinds `time | until_consumed | count | size`). A kind that is not declared is `none` (or
+        /// `false` for `untilConsumed`); the combinator says how the declared kinds combine.
+        @Codec
+        record RetentionPolicy(Option<Long> maxAgeMs,
+                               Option<Long> maxBytes,
+                               Option<Long> maxCount,
+                               boolean untilConsumed,
+                               RetentionCombinator combinator) {
+            public static RetentionPolicy retentionPolicy(Option<Long> maxAgeMs,
+                                                          Option<Long> maxBytes,
+                                                          Option<Long> maxCount,
+                                                          boolean untilConsumed,
+                                                          RetentionCombinator combinator) {
+                return new RetentionPolicy(maxAgeMs, maxBytes, maxCount, untilConsumed, combinator);
+            }
+        }
+
+        /// The authoritative configuration and lifecycle of one stream (spec 3.2, `StreamDefKey`). `cf` is the REQUESTED confirmation factor; each
+        /// partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: durability only
+        /// increases (#1883), decided by [#admitsFrom], the one enforcer.
+        record StreamDefValue(ResourceAddress address,
+                              int partitions,
+                              int rf,
+                              int cf,
+                              String storageInstance,
+                              RetentionPolicy retention,
+                              StreamLifecycleState state,
+                              long createdAtMs) implements AetherValue, LeaderAuthorized, TransitionFenced {
+            public static StreamDefValue streamDefValue(ResourceAddress address,
+                                                        int partitions,
+                                                        int rf,
+                                                        int cf,
+                                                        String storageInstance,
+                                                        RetentionPolicy retention,
+                                                        StreamLifecycleState state,
+                                                        long createdAtMs) {
+                return new StreamDefValue(address, partitions, rf, cf, storageInstance, retention, state, createdAtMs);
+            }
+
+            /// A first write is a step from nothing: an active stream with a positive shape. Any later write may raise `rf` and `cf`, change the
+            /// retention and tombstone the stream, and changes nothing else: `partitions`, `storageInstance`, `address` and `createdAtMs` are the
+            /// stream's identity, and a tombstoned stream stays tombstoned. A committed value of another type cannot sit under the key; it is read
+            /// as no value.
+            @Override
+            public boolean admitsFrom(Option<Object> committed) {
+                return committed.filter(StreamDefValue.class::isInstance)
+                                .map(StreamDefValue.class::cast)
+                                .fold(this::isFirstWrite, this::isStepFrom);
+            }
+
+            /// Removal is legal only once the stream is tombstoned: a live stream is retired through its lifecycle, never deleted from under it.
+            @Override
+            public boolean admitsRemoval() {
+                return state == StreamLifecycleState.TOMBSTONED;
+            }
+
+            private boolean isFirstWrite() {
+                return state == StreamLifecycleState.ACTIVE
+                       && partitions >= 1
+                       && rf >= 1
+                       && cf >= 1;
+            }
+
+            private boolean isStepFrom(StreamDefValue from) {
+                return state != StreamLifecycleState.UNKNOWN
+                       && (from.state != StreamLifecycleState.TOMBSTONED || state == StreamLifecycleState.TOMBSTONED)
+                       && rf >= from.rf
+                       && cf >= from.cf
+                       && partitions == from.partitions
+                       && storageInstance.equals(from.storageInstance)
+                       && address.equals(from.address)
+                       && createdAtMs == from.createdAtMs;
+            }
+        }
+
+        /// The first offset an owner epoch of a partition served: the lineage entry CommitEpochStart appends.
+        @Codec
+        record PartitionEpochStart(OwnerEpoch epoch, long startOffset) {
+            public static PartitionEpochStart partitionEpochStart(OwnerEpoch epoch, long startOffset) {
+                return new PartitionEpochStart(epoch, startOffset);
+            }
+        }
+
+        /// The node a new owner's move must fence before it may serve (I-4): the `activeOwner` it replaces. Not aether-stream's `FenceTarget`,
+        /// which is the in-memory probe plan of the legacy ownership record; this one is committed state and its wire name carries the namespace.
+        @Codec
+        record FenceTarget(StorageId node) {
+            public static FenceTarget fenceTarget(StorageId node) {
+                return new FenceTarget(node);
+            }
+        }
+
+        /// The committed metadata of one stream partition (spec 3.2, `PartitionMetaKey`): the appointed `owner`, the `activeOwner` (the owner of
+        /// the last COMMITTED epoch start, D-1), the ISR, the placement, the epoch lineage and the fence target. `cf` is the partition's effective
+        /// confirmation factor (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: every step is a row of the one table in
+        /// [PartitionMetaTransitions], the single enforcer of I-6, P-1, the strictly increasing epoch and `|isr| >= cf`.
+        record PartitionMetaValue(StorageId owner,
+                                  StorageId activeOwner,
+                                  OwnerEpoch epoch,
+                                  Set<StorageId> isr,
+                                  Set<StorageId> replicas,
+                                  List<PartitionEpochStart> epochStarts,
+                                  Option<FenceTarget> pendingFence,
+                                  int cf) implements AetherValue, LeaderAuthorized, TransitionFenced {
+            public PartitionMetaValue {
+                isr = Set.copyOf(isr);
+                replicas = Set.copyOf(replicas);
+                epochStarts = List.copyOf(epochStarts);
+            }
+
+            public static PartitionMetaValue partitionMetaValue(StorageId owner,
+                                                                StorageId activeOwner,
+                                                                OwnerEpoch epoch,
+                                                                Set<StorageId> isr,
+                                                                Set<StorageId> replicas,
+                                                                List<PartitionEpochStart> epochStarts,
+                                                                Option<FenceTarget> pendingFence,
+                                                                int cf) {
+                return new PartitionMetaValue(owner, activeOwner, epoch, isr, replicas, epochStarts, pendingFence, cf);
+            }
+
+            /// A committed value of another type cannot sit under the key; it is read as no value (a first write).
+            @Override
+            public boolean admitsFrom(Option<Object> committed) {
+                return PartitionMetaTransitions.admits(committed.filter(PartitionMetaValue.class::isInstance)
+                                                                .map(PartitionMetaValue.class::cast),
+                                                       this);
+            }
+
+            /// Removal needs no state of this value: that a stream may be deleted is decided on its `StreamDefValue` (tombstoned), by the
+            /// leader transaction that removes both. This value alone cannot tell.
+            @Override
+            public boolean admitsRemoval() {
+                return true;
+            }
+        }
+
+        /// One cursor of one consumer group on one partition (spec 3.2, `CursorKey`). The order is `(rewindGen, offset)` (A-STR-1 Q7): a commit
+        /// is admitted iff `rewindGen` is higher, or equal with an offset that is not lower; `ownerEpoch` is recorded lineage and takes no part in
+        /// it. [ScopedMonotonic] carries that order into the applier. [AssignmentTokenBearing]: the token is `groupGeneration`, compared by lane
+        /// K's `AssignmentGuarded` key with the token of the group's [Streams.ConsumerGroupValue] (A-STR-1 Q6).
+        record CursorValue(long offset, OwnerEpoch ownerEpoch, long rewindGen, long updatedAtMs, long groupGeneration) implements AetherValue, ScopedMonotonic<Long>, AssignmentTokenBearing {
+            public static CursorValue cursorValue(long offset,
+                                                  OwnerEpoch ownerEpoch,
+                                                  long rewindGen,
+                                                  long updatedAtMs,
+                                                  long groupGeneration) {
+                return new CursorValue(offset, ownerEpoch, rewindGen, updatedAtMs, groupGeneration);
+            }
+
+            @Override
+            public Long scope() {
+                return rewindGen;
+            }
+
+            @Override
+            public long watermark() {
+                return offset;
+            }
+
+            @Override
+            public Object guardToken() {
+                return groupGeneration;
+            }
+        }
+
+        /// How a consumer group consumes: declaratively (a slice declaration) or through a `StreamReader`.
+        @Codec
+        enum GroupKind {
+            DECLARATIVE,
+            READER,
+            UNKNOWN
+        }
+
+        /// The consumer a partition of a group is assigned to.
+        @Codec
+        record GroupAssignment(NodeId consumer) {
+            public static GroupAssignment groupAssignment(NodeId consumer) {
+                return new GroupAssignment(consumer);
+            }
+        }
+
+        /// The committed state of one consumer group (spec 3.2, `ConsumerGroupKey`). [VersionFenced]: `generation` advances by exactly one per
+        /// write. [AssignmentTokenBearing]: the token is `generation`, the authority every cursor commit of the group is checked against
+        /// (A-STR-1 Q6). [LeaderAuthorized]: only a leader transaction writes it.
+        record ConsumerGroupValue(long generation, Map<Integer, GroupAssignment> assignments, GroupKind kind) implements AetherValue, VersionFenced, LeaderAuthorized, AssignmentTokenBearing {
+            public ConsumerGroupValue {
+                assignments = Map.copyOf(assignments);
+            }
+
+            public static Streams.ConsumerGroupValue consumerGroupValue(long generation,
+                                                                        Map<Integer, GroupAssignment> assignments,
+                                                                        GroupKind kind) {
+                return new Streams.ConsumerGroupValue(generation, assignments, kind);
+            }
+
+            @Override
+            public long fenceVersion() {
+                return generation;
+            }
+
+            @Override
+            public Object guardToken() {
+                return generation;
+            }
+        }
+
+        /// The content id of a checkpoint block: a SHA-256 digest held as its 32 bytes in four longs (big-endian words), so EVERY value of this
+        /// type, including one decoded from the wire, is a well-formed id. A malformed frame is unrepresentable (parse, don't validate): the
+        /// generated codec rebuilds the record through its canonical constructor and has no `Result` channel for a check there (ruling #3019),
+        /// and none is needed, because no four longs are malformed. The only text entry is [#checkpointBlockId], which accepts exactly the form
+        /// `BlockId.hexString()` emits: 64 lowercase hex digits. `BlockId` lives in the storage module, which this module does not depend on,
+        /// and its `fromHex` accepts any even length and uppercase, so it is not reused.
+        @Codec
+        record CheckpointBlockId(long w0, long w1, long w2, long w3) {
+            private static final Pattern SHA256_LOWER_HEX = Pattern.compile("^[0-9a-f]{64}$");
+
+            private static final Fn1<Cause, String> NOT_A_BLOCK_ID = Causes.forOneValue("Checkpoint block id is not 64 lowercase hex digits: %s");
+
+            public static Result<CheckpointBlockId> checkpointBlockId(String hex) {
+                return Verify.ensure(hex, Verify.Is::matches, SHA256_LOWER_HEX, NOT_A_BLOCK_ID).map(CheckpointBlockId::ofValidHex);
+            }
+
+            /// The 64 lowercase hex digits; `checkpointBlockId(id.hex())` is `id`.
+            public String hex() {
+                var format = HexFormat.of();
+
+                return format.toHexDigits(w0) + format.toHexDigits(w1) + format.toHexDigits(w2) + format.toHexDigits(w3);
+            }
+
+            private static CheckpointBlockId ofValidHex(String hex) {
+                return new CheckpointBlockId(word(hex, 0), word(hex, 1), word(hex, 2), word(hex, 3));
+            }
+
+            private static long word(String hex, int index) {
+                return HexFormat.fromHexDigitsToLong(hex, index * 16, index * 16 + 16);
+            }
+        }
+
+        /// The durable fold checkpoint of one entity partition (spec 3.2, `EntityCheckpointKey`). [MonotonicFenced]: `throughOffset` never
+        /// regresses, because the retention floor reclaims the log below it. `blockId` is the SHA-256 of the checkpoint block as a parsed
+        /// [CheckpointBlockId], where the legacy [EntityFoldCheckpointValue] carries the hex text: a decoded value is therefore always a
+        /// well-formed id.
+        record EntityCheckpointValue(long throughOffset, CheckpointBlockId blockId, long timestampMs) implements AetherValue, MonotonicFenced {
+            public static EntityCheckpointValue entityCheckpointValue(long throughOffset,
+                                                                      CheckpointBlockId blockId,
+                                                                      long timestampMs) {
+                return new EntityCheckpointValue(throughOffset, blockId, timestampMs);
+            }
+
+            @Override
+            public long fenceWatermark() {
+                return throughOffset;
+            }
+        }
+
+        /// One reference-counting holder of a stream (spec 3.2, `StreamHolderKey`). [WitnessedRemoval]: only the writer of the current
+        /// incarnation may remove it, so `holderVersion` is its fence version. The fence against a removed node's late put is on the key, not here
+        /// (A-STR-1 Q14, `seams.md#S9`).
+        record StreamHolderValue(long acquiredAtMs, long holderVersion) implements AetherValue, WitnessedRemoval {
+            public static StreamHolderValue streamHolderValue(long acquiredAtMs, long holderVersion) {
+                return new StreamHolderValue(acquiredAtMs, holderVersion);
+            }
+
+            @Override
+            public long fenceVersion() {
+                return holderVersion;
+            }
         }
     }
 }

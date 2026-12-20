@@ -10,7 +10,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.pragmatica.jbct.config.JbctMode;
-import org.pragmatica.jbct.format.JbctFormatter;
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.lint.cst.RootResolver.Request;
 import org.pragmatica.jbct.lint.cst.RootResolver.RootPlan;
 import org.pragmatica.jbct.lint.cst.RunOutcome.DensityLimit;
@@ -790,7 +790,7 @@ class RunActionTableTest {
     /// The formatter's own output for the content; the fixture asserts it is a fixed point, so an "already formatted"
     /// file is one the run's format leaves as it is.
     private static String formatted(String content) {
-        var formatter = JbctFormatter.jbctFormatter();
+        var formatter = FlowFormatter.flowFormatter();
         var once = formatter.format(SourceFile.sourceFile(Path.of("Fixture.java"), content))
                             .fold(cause -> fail("fixture does not format: " + cause.message()), SourceFile::content);
         var twice = formatter.format(SourceFile.sourceFile(Path.of("Fixture.java"), once))

@@ -16,6 +16,10 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 /// - `applyDeadline` / `applySchemaPauseMax` (ms, R-4.1.7, #970): the unpaused time an open apply may stay unresolved, and the most time
 ///   its open schema gate may pause that clock. A non-positive `applyDeadline` is an unreadable bound: the apply is then never
 ///   terminated, only re-driven (the failure direction is re-drive, never condemn).
+/// - `drainTimeout` (ms, membership `drain_timeout`): how long a ring's drain head may push; a committed `DRAINING` record's
+///   `deadlineMs` is the time it became head plus this. `pushLeaseWindow` (ms, membership A-6): the deposed head's push-lease
+///   window, which a leader activating over a committed fence waits in full. The spec gives neither a value; both defaults are
+///   marked guesses, and lane L7, which schedules the drain timers, owns their final values.
 public record Timing(long postActivation,
                      long tick,
                      long retryBase,
@@ -26,7 +30,9 @@ public record Timing(long postActivation,
                      int rebalanceHysteresisTicks,
                      long drainStep,
                      long applyDeadline,
-                     long applySchemaPauseMax) {
+                     long applySchemaPauseMax,
+                     long drainTimeout,
+                     long pushLeaseWindow) {
     public static final Timing DEFAULT = new Timing(2_000L,
                                                     30_000L,
                                                     1_000L,
@@ -37,7 +43,9 @@ public record Timing(long postActivation,
                                                     2,
                                                     2_000L,
                                                     900_000L,
-                                                    7_200_000L);
+                                                    7_200_000L,
+                                                    300_000L,
+                                                    30_000L);
 
     public static Timing timing() {
         return DEFAULT;
@@ -54,7 +62,9 @@ public record Timing(long postActivation,
                           rebalanceHysteresisTicks,
                           drainStep,
                           applyDeadline,
-                          applySchemaPauseMax);
+                          applySchemaPauseMax,
+                          drainTimeout,
+                          pushLeaseWindow);
     }
 
     public Timing withAwaitedTarget(long value) {
@@ -68,7 +78,9 @@ public record Timing(long postActivation,
                           rebalanceHysteresisTicks,
                           drainStep,
                           applyDeadline,
-                          applySchemaPauseMax);
+                          applySchemaPauseMax,
+                          drainTimeout,
+                          pushLeaseWindow);
     }
 
     public Timing withApplyDeadline(long value) {
@@ -82,7 +94,9 @@ public record Timing(long postActivation,
                           rebalanceHysteresisTicks,
                           drainStep,
                           value,
-                          applySchemaPauseMax);
+                          applySchemaPauseMax,
+                          drainTimeout,
+                          pushLeaseWindow);
     }
 
     public Timing withApplySchemaPauseMax(long value) {
@@ -96,6 +110,8 @@ public record Timing(long postActivation,
                           rebalanceHysteresisTicks,
                           drainStep,
                           applyDeadline,
-                          value);
+                          value,
+                          drainTimeout,
+                          pushLeaseWindow);
     }
 }

@@ -175,7 +175,8 @@ class PlanMatrix(unittest.TestCase):
         got = [(s['module'], s['profile']) for s in json.loads(p.stdout)['include']]
         small = [m for m, pr in got if pr == 'small']
         self.assertEqual([m for i, m in enumerate(small) if m not in small[:i]], modules)   # a sharded model plans one job per shard
-        self.assertEqual([m for m, pr in got if pr == 'heavy'], heavy)
+        heavy_got = [m for m, pr in got if pr == 'heavy']
+        self.assertEqual([m for i, m in enumerate(heavy_got) if m not in heavy_got[:i]], heavy)   # a sharded model plans one job per shard
         self.assertTrue(heavy, 'models.tsv has no heavy row: the heavy shard path is untested against the real table')
 
     def test_real_tables_name_exactly_the_rows_run_sh_lists_as_over_the_hosted_limit(self):
@@ -375,9 +376,10 @@ class SmallJobTest(unittest.TestCase):
         p = subprocess.run([sys.executable, SCRIPT, '--event', 'push'], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         sharded = {(s['module'], s['shard']) for s in json.loads(p.stdout)['include'] if s['shard']}
-        # CommittedMembership is sharded (rows split by label in small-times.tsv, plan-matrix.py:115,171,266); RabiaEpoch, the former sharded model, was retired (#4114);
+        # CommittedMembership and DhtDataPlane are sharded (rows split by label in small-times.tsv, plan-matrix.py:115,171,266); RabiaEpoch, the former sharded model, was retired (#4114);
         # the sharding mechanism itself is also pinned by the Epoch fixtures above.
-        self.assertEqual(sharded, {('CommittedMembership', 'a'), ('CommittedMembership', 'b')})
+        self.assertEqual(sharded, {('CommittedMembership', 'a'), ('CommittedMembership', 'b'),
+                                   ('DhtDataPlane', 'dht1'), ('DhtDataPlane', 'dht2'), ('DhtDataPlane', 'dht3')})
 
 
 def plan_skips(t, h):
@@ -386,6 +388,51 @@ def plan_skips(t, h):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.over_hosted((t, h), (18000, 12))
+
+class HeavyShardTest(unittest.TestCase):   # #4215: a heavy job's rows must fit the job cap, and every heavy row must be in some job
+    MODELS = ('Alpha\trootA\tcode\tpass\t-\t-\tw\n' 'Alpha\trootA\th1\tpass\t-\theavy\tw\n' 'Alpha\trootA\th2\tpass\t-\theavy\tw\n')
+
+    def run_plan(self, shard_text, budgets=BUDGETS, *args):
+        made = []
+        try:
+            for text in (self.MODELS, budgets, derived_times(self.MODELS), shard_text):
+                with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as f:
+                    f.write(text)
+                made.append(f.name)
+            p = subprocess.run([sys.executable, SCRIPT, '--models', made[0], '--budgets', made[1], '--times', made[2],
+                                '--heavy-shards', made[3], '--event', 'schedule'], capture_output=True, text=True)
+        finally:
+            for name in made:
+                os.unlink(name)
+        return p.returncode, p.stdout, p.stderr
+
+    def test_two_labels_plan_two_heavy_jobs_each_with_its_own_rows(self):
+        rc, out, err = self.run_plan('Alpha\th1\ta\tw\nAlpha\th2\tb\tw\n')
+        self.assertEqual(rc, 0, err)
+        heavy = [(s['shard'], s['variants']) for s in json.loads(out)['include'] if s['profile'] == 'heavy']
+        self.assertEqual(heavy, [('a', 'h1'), ('b', 'h2')])
+
+    def test_a_heavy_row_of_a_sharded_model_missing_from_the_table_is_refused(self):
+        rc, _, err = self.run_plan('Alpha\th1\ta\tw\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/h2', err)
+
+    def test_a_row_listed_twice_or_not_heavy_is_refused(self):
+        self.assertEqual(self.run_plan('Alpha\th1\ta\tw\nAlpha\th1\tb\tw\nAlpha\th2\ta\tw\n')[0], 2)
+        self.assertEqual(self.run_plan('Alpha\th1\ta\tw\nAlpha\th2\ta\tw\nAlpha\tcode\ta\tw\n')[0], 2)
+
+    def test_a_shard_whose_budgets_sum_over_the_job_cap_is_refused_and_one_row_at_the_hosted_limit_is_not(self):
+        rc, _, err = self.run_plan('Alpha\th1\ta\tw\nAlpha\th2\ta\tw\n')   # two 18000 s defaults in one job: 36000 s > the 350 min job
+        self.assertEqual(rc, 2)
+        self.assertIn('summed budgets', err)
+        self.assertEqual(self.run_plan('Alpha\th1\ta\tw\nAlpha\th2\tb\tw\n')[0], 0)
+
+    def test_real_directivereceipt_heavy_rows_all_have_a_shard_and_the_shards_fit_the_job(self):
+        p = subprocess.run([sys.executable, SCRIPT, '--event', 'schedule'], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        held = [v for s in json.loads(p.stdout)['include'] if s['profile'] == 'heavy' and s['module'] == 'DirectiveReceipt' for v in s['variants'].split('|')]
+        rows = [l.split('\t') for l in open(os.path.join(HERE, 'models.tsv')) if l.strip() and not l.startswith('#')]
+        self.assertEqual(sorted(held), sorted(c[2] for c in rows if c[0] == 'DirectiveReceipt' and c[5] == 'heavy'))
 
 
 if __name__ == '__main__':

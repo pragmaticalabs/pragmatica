@@ -18,7 +18,10 @@ public record TimerId(Kind kind, String subject) {
         /// The re-read of an unresolved C17 / C17s (R-4.3.0).
         DEPARTING_REREAD,
         /// One step of a drain loop (C18).
-        DRAIN_STEP
+        DRAIN_STEP,
+        /// Lane L5a: `join_timeout` elapsed for an admitted node (membership spec, membership.md:262-263), the membership step's
+        /// `JoinTimeout` input. Nothing schedules it until lane L7, which owns its duration (ruling C-L5A-1).
+        JOIN_TIMEOUT
     }
 
     public static TimerId timerId(Kind kind, String subject) {

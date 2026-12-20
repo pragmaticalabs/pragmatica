@@ -15,6 +15,11 @@ public sealed interface StorageIdentityError extends Cause {
     /// The volume's id file exists but does not hold exactly one canonical UUID (not a UUID, empty, trailing garbage, a
     /// torn write). The file is never re-minted or overwritten: an operator who knows the volume's identity repairs it.
     record Malformed(Path file, Cause reason, String message) implements StorageIdentityError {
+        @Override
+        public String clientMessage() {
+            return "Storage id file is not a valid id";
+        }
+
         static Malformed malformed(Path file, Cause reason) {
             return new Malformed(file,
                                  reason,
