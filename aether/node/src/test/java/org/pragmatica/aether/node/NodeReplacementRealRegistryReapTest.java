@@ -2586,7 +2586,11 @@ class NodeReplacementRealRegistryReapTest {
     void clearUnconfirmed_aProvisionedNodeWhoseReleaseIsRefusedAsInconsistent_isStepFailed_keepsTheMark_andTheRetryAfterTheFaultSucceeds() {
         absentMark();
         confirmedReservation();
-        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(0, 1, true));
+        var counted = store.getTyped(AetherKey.CapacityLedgerKey.INSTANCE, CapacityLedgerValue.class).unwrap();
+        var emptied = new CapacityLedgerValue(0, counted.version() + 1, true);
+
+        replaceLedger(counted, emptied);
+        assertThat(allocated()).as("the ledger no longer counts the reservation: a release is inconsistent").isEqualTo(0);
 
         var refusal = refusalOf(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77"));
 
@@ -2595,7 +2599,7 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(persistedMark(OLD).isPresent()).as("am5 (1) (b): the mark stays").isTrue();
         assertThat(reservation(OLD).isPresent()).as("am5 (1) (b): nothing was returned").isTrue();
 
-        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
+        replaceLedger(emptied, counted);
 
         assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).as("the retry after the fault clears succeeds").isTrue();
         within(5, () -> assertThat(reservation(OLD).isEmpty()).isTrue());
