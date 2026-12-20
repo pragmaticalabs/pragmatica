@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.RingStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
@@ -34,6 +35,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.FsmWarningValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.RingStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
@@ -147,10 +149,20 @@ public sealed interface Handlers {
                                                                                                                                v),
                                                                                                           ctx);
             case FsmWarningKey k when value instanceof FsmWarningValue v -> Warnings.onPut(m, ctx, k, v);
-            // Lane L5a: a committed membership record only updates the slice; nothing reacts to it until L7 arms the step.
-            case NodeRecordKey k when value instanceof NodeRecordValue v -> Indexer.indexNodeRecord(m, k.nodeId(), v);
-            // Lane L5b2: a committed per-ring state (A-6) only updates the slice, like the node record.
-            case RingStateKey k when value instanceof RingStateValue v -> Indexer.indexRingState(m, k, v);
+            // Lane L5a: a committed membership record updates the slice; the step does not react to it until L7 arms it. Lane L6b
+            // (C-L6B-1): the settled row may change the commanded set, so the leader sends the DrainCommands it now projects.
+            case NodeRecordKey k when value instanceof NodeRecordValue v -> DrainCommands.send(Indexer.indexNodeRecord(m,
+                                                                                                                       k.nodeId(),
+                                                                                                                       v),
+                                                                                               ctx);
+            // Lane L5b2: a committed per-ring state (A-6) updates the slice, like the node record; a cleared fence may command
+            // the ring's head again (lane L6b).
+            case RingStateKey k when value instanceof RingStateValue v -> DrainCommands.send(Indexer.indexRingState(m,
+                                                                                                                    k,
+                                                                                                                    v),
+                                                                                             ctx);
+            // Lane L9: a committed quorum heartbeat (A-3) updates the slice; the next heartbeat's CAS expects it.
+            case QuorumHeartbeatKey _ when value instanceof QuorumHeartbeatValue v -> Indexer.indexHeartbeat(m, v);
             default -> Judgments.onPut(m, ctx, key, value);
         };
     }
@@ -178,6 +190,7 @@ public sealed interface Handlers {
                                                             ctx);
             case NodeRecordKey k -> Indexer.removeNodeRecord(m, k.nodeId());
             case RingStateKey k -> Indexer.removeRingState(m, k);
+            case QuorumHeartbeatKey _ -> Indexer.removeHeartbeat(m);
             default -> Judgments.onRemove(m, ctx, key);
         };
     }

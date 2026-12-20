@@ -18,7 +18,7 @@ A publish is not idempotent. On the stream publish route a raw stream engine ref
 
 ## Statuses that changed
 
-91 causes are listed: 80 answered 500 and now answer the status shown, and 11 are new, with Before = n/a (new): they did not exist when this table was written (2026-10-26), so they never answered 500 on a management route. Everything not listed answers 500, as before: a cause the code maps to any other status has a row, which `ManagementErrorStatusesDocTest` checks against `StreamErrorStatus`.
+92 causes are listed: 80 answered 500 and now answer the status shown, and 12 are new, with Before = n/a (new): they did not exist when this table was written (2026-10-26), so they never answered 500 on a management route. Everything not listed answers 500, as before: a cause the code maps to any other status has a row, which `ManagementErrorStatusesDocTest` checks against `StreamErrorStatus`.
 
 ### Plain causes (37)
 
@@ -68,7 +68,7 @@ A publish is not idempotent. On the stream publish route a raw stream engine ref
 |---|---|---|
 | `ConsumerGroupCoordinator$CoordinatorError#NOT_LEADER` | Internal Server Error | Conflict |
 
-### Raw stream engine errors (53), every route except publish
+### Raw stream engine errors (54), every route except publish
 
 | Cause | Before | After |
 |---|---|---|
@@ -109,6 +109,7 @@ A publish is not idempotent. On the stream publish route a raw stream engine ref
 | `org.pragmatica.aether.stream.StreamError$PartitionFailStopped` | n/a (new) | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$PartitionHeldNotMaterialized` | Internal Server Error | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$PartitionOutOfRange` | Internal Server Error | Bad Request |
+| `org.pragmatica.aether.stream.StreamError$PresentedEpochNotAdmitted` | n/a (new) | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$RepairNotAuthorized` | Internal Server Error | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$RepairPreserveFailed` | Internal Server Error | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$RepairWitnessFailed` | Internal Server Error | Service Unavailable |

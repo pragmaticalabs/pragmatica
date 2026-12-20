@@ -221,6 +221,7 @@ public final class AppendLog implements AutoCloseable {
     private volatile boolean closed;
     private volatile boolean closing;  // set first thing in close(), before any lock: a closed channel then means a stop (#2539)
     private volatile LongSupplier sealedFloor = NO_SEALED_FLOOR;  // the live floor of the order rule (I-04); read under writeLock
+    private volatile AhseDiskGuard diskGuard = AhseDiskGuard.unguarded();  // admits each frame before it is written (#4197); read under writeLock
     private volatile Option<Consumer<Cause>> failStopListener = Option.none();  // replaces sink.failStopped when installed (D-01)
     private volatile Option<Runnable> failStopRecoveryListener = Option.none();  // the closing report of an earlier fail-stop (D-01)
     private volatile boolean failStopMarked;  // the mark of an earlier fail-stop was found at open; cleared by the first successful force
@@ -560,6 +561,8 @@ public final class AppendLog implements AutoCloseable {
     /// order. Refused unwritten when closed, fail-stopped, or when the offset-order rule does not admit `offset`
     /// ([WalError.OffsetRegression]: at or below the last written offset, or a gap above it the sealed floor does not cover) —
     /// recovery places records by stored offset and refuses a duplicate or a gap, so the writer never produces one.
+    /// Refused unwritten, without fail-stopping the log, with [StorageError.StorageFull] when the installed disk guard
+    /// ([#withDiskGuard]) finds the volume too full.
     public Result<Long> write(long offset, byte[] payload, long timestampMillis) {
         return closed
                ? WalError.General.WAL_CLOSED.result()
@@ -1134,6 +1137,17 @@ public final class AppendLog implements AutoCloseable {
         return this;
     }
 
+    /// Installs `guard`, the disk guard of the volume this log is on (#4197, C-STR-Q10): every frame is admitted as an
+    /// ordinary write before it is written, and a frame the guard refuses fails with the retryable
+    /// [StorageError.StorageFull], unwritten and WITHOUT fail-stopping the log, so the same offset can be written once
+    /// there is room. Without one every write is admitted. Installed once by the opener before the first write; returns
+    /// this log.
+    public AppendLog withDiskGuard(AhseDiskGuard guard) {
+        diskGuard = guard;
+
+        return this;
+    }
+
     /// Installs `listener` as the receiver of this log's fail-stop (#2201 D-01), in place of the sink's
     /// [TornTailSink#failStopped]: an owner that knows what the log holds (a stream partition) reports it under its own subject, and
     /// the instance-level report would only repeat it under a vaguer one. Invoked once, on the transition to fail-stopped, under the
@@ -1231,8 +1245,19 @@ public final class AppendLog implements AutoCloseable {
     /// Runs under `writeLock`.
     private Result<Long> writeAdmitted(long offset, byte[] payload, long timestampMillis) {
         return admitsOffset(offset)
-               ? writeNext(offset, payload, timestampMillis)
+               ? writeGuarded(offset, payload, timestampMillis)
                : new WalError.OffsetRegression(offset, lastOffset).result();
+    }
+
+    /// Runs under `writeLock`. The disk guard's refusal returns before any byte is written and before the fail-stop path.
+    private Result<Long> writeGuarded(long offset, byte[] payload, long timestampMillis) {
+        return diskGuard.admit(AhseDiskGuard.NORMAL,
+                               frameLength(payload))
+                        .flatMap(reservation -> reservation.settle(writeNext(offset, payload, timestampMillis)));
+    }
+
+    private static long frameLength(byte[] payload) {
+        return HEADER_BYTES + (long) payload.length;
     }
 
     /// The offset-order rule (I-04, class doc), under `writeLock`: `o == lastOffset + 1`, any `o` on an empty log, or
@@ -1261,10 +1286,35 @@ public final class AppendLog implements AutoCloseable {
                                                  EpochKey key,
                                                  EpochOrder order) {
         return admitsOffset(offset)
-               ? epochs.recordIfNew(key, offset, order)
-                       .onFailure(this::failStopOnEpochWriteFailure)
-                       .flatMap(_ -> writeNext(offset, payload, timestampMillis))
+               ? writeAttributedGuarded(offset, payload, timestampMillis, key, order)
                : new WalError.OffsetRegression(offset, lastOffset).result();
+    }
+
+    /// Runs under `writeLock`. Admitted before the epoch entry, so a refused write leaves neither the entry nor the frame.
+    /// The reservation covers the frame; the epoch entry is a small sidecar rewrite left out of it.
+    private Result<Long> writeAttributedGuarded(long offset,
+                                                byte[] payload,
+                                                long timestampMillis,
+                                                EpochKey key,
+                                                EpochOrder order) {
+        return diskGuard.admit(AhseDiskGuard.NORMAL,
+                               frameLength(payload))
+                        .flatMap(reservation -> reservation.settle(writeEpochThenFrame(offset,
+                                                                                       payload,
+                                                                                       timestampMillis,
+                                                                                       key,
+                                                                                       order)));
+    }
+
+    /// Runs under `writeLock`.
+    private Result<Long> writeEpochThenFrame(long offset,
+                                             byte[] payload,
+                                             long timestampMillis,
+                                             EpochKey key,
+                                             EpochOrder order) {
+        return epochs.recordIfNew(key, offset, order)
+                     .onFailure(this::failStopOnEpochWriteFailure)
+                     .flatMap(_ -> writeNext(offset, payload, timestampMillis));
     }
 
     /// Runs under `writeLock`. A refused key wrote nothing and leaves the log writable; only an entry that could

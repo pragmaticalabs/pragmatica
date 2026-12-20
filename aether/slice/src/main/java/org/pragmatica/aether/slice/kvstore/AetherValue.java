@@ -997,6 +997,25 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The leader's quorum heartbeat (membership A-3, seams S4), stored under [AetherKey.QuorumHeartbeatKey]: the heartbeat
+    /// `slot`, the committed `voters` it was issued over, and the `ballots` it carries. The leader writes `ballots = voters`
+    /// (`PutHeartbeat(msgs, slot, voters, voters, FALSE)`): the value is applied only once a voter majority decided the commit.
+    /// A node serves on an applied heartbeat whose slot advances and whose ballots are a majority of its voters
+    /// (`QuorumServingRule`). Wave 1 writes it only from the unarmed membership step (lane L9): nothing produces the
+    /// heartbeat tick until lane L7.
+    ///
+    /// No [VersionFenced] or [HolderFenced]: the writer commits it as a CAS on the committed value verbatim.
+    record QuorumHeartbeatValue(long slot, Set<NodeId> voters, Set<NodeId> ballots) implements AetherValue {
+        public QuorumHeartbeatValue {
+            voters = Set.copyOf(voters);
+            ballots = Set.copyOf(ballots);
+        }
+
+        public static QuorumHeartbeatValue quorumHeartbeatValue(long slot, Set<NodeId> voters, Set<NodeId> ballots) {
+            return new QuorumHeartbeatValue(slot, voters, ballots);
+        }
+    }
+
     /// The operator's pause of one scheduled task, stored under [AetherKey.ScheduledTaskPauseKey]. Its
     /// presence is the pause; `pausedAt` records when, for the operator.
     record ScheduledTaskPauseValue(long pausedAt) implements AetherValue {
@@ -5629,7 +5648,11 @@ public sealed interface AetherValue {
     ///
     /// **Value equality (R-2).** The record holds a `byte[]`, so it overrides `equals`, `hashCode` and `toString` over the
     /// array's contents and copies the array on construction and on access, as [ArtifactContentValue] does.
-    record ArtifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) implements AetherValue {
+    ///
+    /// **Grow-only (ruling C-D7U2-1.am2 Q-A).** A later write merges into the committed pointer ([GrowOnlyMergeable]): the committed
+    /// manifest id stays and an archive time, once committed, stays, so a late live pointer can never un-archive a file. No operation
+    /// clears `archivedAt`.
+    record ArtifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) implements AetherValue, GrowOnlyMergeable<ArtifactPointerValue> {
         public ArtifactPointerValue {
             manifestBlockId = manifestBlockId.clone();
         }
@@ -5660,6 +5683,12 @@ public sealed interface AetherValue {
             return "ArtifactPointerValue[manifestBlockId=" + HexFormat.of().formatHex(manifestBlockId)
                  + ", archivedAt=" + archivedAt
                  + "]";
+        }
+
+        /// The committed manifest id wins; the committed archive time wins, and this one fills it only while it is absent.
+        @Override
+        public ArtifactPointerValue mergeInto(ArtifactPointerValue committed) {
+            return artifactPointerValue(committed.manifestBlockId, committed.archivedAt.orElse(archivedAt));
         }
     }
 

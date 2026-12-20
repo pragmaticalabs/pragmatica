@@ -916,7 +916,7 @@ public interface SystemTags {
         // #3885 M1c: KVCommand.FencedWrite, a two-byte tag (above 127) inside the i3885 reservation 3124..3125 of wire-tag-ranges.txt; 3125 is spare.
         pin(table, 3124, "org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
         // Membership Wave 1 lane L1 (membership-impl-plan §2.2): the node record value and its parts. Inside the membership-w1
-        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3146 are lane L2's keys, 3147..3149 lane L5b1's ring state, 3150..3169 later membership types.
+        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3146 are lane L2's keys, 3147..3149 lane L5b1's ring state, 3151..3169 later membership types.
         pin(table, 3130, "org.pragmatica.aether.slice.kvstore.BootToken");
         // RETIRED 2026-12-17 (C-SEAM-2): moved to dht-api, re-pinned at 3242 as org.pragmatica.dht.api.CommunityId. The pin STAYS so
         // the tag is never reused (see the DHTNotification note under [base 640]). Same for 3137 and 3138 below (re-pinned at 3240, 3241).
@@ -942,6 +942,11 @@ public interface SystemTags {
         pin(table, 3147, "org.pragmatica.aether.slice.kvstore.AetherKey.RingStateKey");
         pin(table, 3148, "org.pragmatica.aether.slice.kvstore.AetherValue.RingStateValue");
         pin(table, 3149, "org.pragmatica.aether.slice.kvstore.RingFence");
+        // Membership Wave 1 lane L6b (C-L6B-1): the leader's DrainCommand direct message, inside the same reservation; 3151..3169 are later membership types.
+        pin(table, 3150, "org.pragmatica.aether.deployment.membership.committed.DrainCommandMessage");
+        // Membership Wave 1 lane L9 (A-3, seams S4): the quorum heartbeat value under QuorumHeartbeatKey (3146), inside the same reservation;
+        // 3152..3169 are later membership types.
+        pin(table, 3151, "org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue");
         // DHT Wave 1 D1 (C-DHT-1 Q1, C-SEAM-2): integrations/dht-api's ring types, inside the dht-w1 reservation 3240..3299 of
         // wire-tag-ranges.txt. RingId and CommunityId moved here from aether.slice.kvstore (their old tags 3131, 3137, 3138 are retired).
         pin(table, 3240, "org.pragmatica.dht.api.RingId.Global");

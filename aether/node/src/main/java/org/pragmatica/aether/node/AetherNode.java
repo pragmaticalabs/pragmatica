@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1821,6 +1822,10 @@ public interface AetherNode extends ManageableNode {
                           DeploymentWiring deploymentWiring,
                           NodeReactors reactors,
                           LeaderDeactivation leaderDeactivation,
+                          // #4229: one stop per node. The first stop() claims it atomically before any step runs; every later stop() joins the
+                          // completion that stop resolves, so a teardown of a node the abort path already stopped re-runs nothing and waits on no bound.
+                          AtomicBoolean stopClaimed,
+                          Promise<StopReport> stopCompletion,
                           // #4216, C-D6-1.am2: the post-formation marker check's outcome, launched by start(), not awaited by it.
                           Promise<Unit> dhtMarkerCheck) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
@@ -1995,6 +2000,12 @@ public interface AetherNode extends ManageableNode {
 
             @Override
             public Promise<StopReport> stop() {
+                return stopClaimed.compareAndSet(false, true)
+                       ? runStop().onResult(stopCompletion::resolve)
+                       : stopCompletion;
+            }
+
+            private Promise<StopReport> runStop() {
                 log.info("Stopping Aether node {}", self());
                 // D1-react (KVStore dispatcher design §3.5.1 "Gate predicate"): the stopping flag is set FIRST, so a reaction
                 // still queued on a react executor cannot restart what the steps below cancel (#642).
@@ -3414,7 +3425,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                 membershipConfig,
                                                                                                                 presenceSampler,
                                                                                                                 clusterNameSupplier,
-                                                                                                                membershipFsm,
+                                                                                                                topologyManagerOut.coreMembership(),
                                                                                                                 periodicTasks::defer));
         var leaderReconciler = leaderReconcilerOut.leaderReconciler();
         var replacementWiring = leaderReconcilerOut.replacementWiring();
@@ -3841,6 +3852,8 @@ public interface AetherNode extends ManageableNode {
                                   deploymentWiring,
                                   reactors,
                                   leaderDeactivation,
+                                  new AtomicBoolean(),
+                                  Promise.promise(),
                                   dhtMarkerCheck);
 
         nodeDeploymentManager.setShutdownCallback(node::stop);
@@ -4063,6 +4076,8 @@ public interface AetherNode extends ManageableNode {
                                                                             deploymentWiring,
                                                                             reactors,
                                                                             leaderDeactivation,
+                                                                            new AtomicBoolean(),
+                                                                            Promise.promise(),
                                                                             dhtMarkerCheck);
                                                   }
 
