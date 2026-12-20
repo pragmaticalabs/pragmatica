@@ -70,6 +70,7 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -2568,6 +2569,8 @@ class NodeReplacementRealRegistryReapTest {
         slow.markUnconfirmed(OLD, "operator's own node");
         within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
 
+        clearInvocations(watched);
+
         var answer = slow.clearUnconfirmed(OLD, "alice", "unknown", true).await();
 
         assertThat(answer.isSuccess()).as("am5 (1) (a): the clear of an external node succeeds although a release would be refused as inconsistent: " + answer).isTrue();
@@ -2601,7 +2604,9 @@ class NodeReplacementRealRegistryReapTest {
 
         replaceLedger(emptied, counted);
 
-        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).as("the retry after the fault clears succeeds").isTrue();
+        var retry = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await();
+
+        assertThat(retry.isSuccess()).as("the retry after the fault clears succeeds: " + retry).isTrue();
         within(5, () -> assertThat(reservation(OLD).isEmpty()).isTrue());
         assertThat(persistedMark(OLD).isEmpty()).isTrue();
         assertThat(allocated()).as("the capacity is returned once").isEqualTo(2);
