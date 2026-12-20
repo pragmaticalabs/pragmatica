@@ -2530,87 +2530,66 @@ class NodeReplacementRealRegistryReapTest {
 
     /// Round 2: an EXTERNAL node's mark that persists (its release is refused as inconsistent against an empty ledger) cannot be checked at any provider:
     /// refused with a cause that says so, unless forced.
+    ///
+    /// C-CTM4138-1.am5 (1) revised, must-fail (b): the node HOLDS a committed reservation, so the forced clear asks the release, and the release refused as
+    /// inconsistent STOPS the clear before the mark delete (am2 (5)): a typed StepFailed, the mark and the reservation stay. The retry after the fault clears
+    /// returns the slot once. (Before shape B the clear stood over the refused release and left the reservation.) The manager re-checks only hourly, so that the
+    /// departure reap does not return the slot before the retry does.
     @Test
     void clearUnconfirmed_anExternalNode_isRefusedWithACauseThatSaysThereIsNoProviderToCheck_unlessForced() {
         put(new AetherKey.CapacityReservationKey(OLD), new CapacityReservationValue("west", "", "core", CapacityReservationPhase.OBSERVED));
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(0, 1, true));
-        ctmUnderTest.markUnconfirmed(OLD, "operator's own node");
-        within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
-        settle();
-        assertThat(persistedMark(OLD).isPresent()).as("the mark persists: the external release is refused").isTrue();
+        ctmUnderTest.deactivate();
+        var slow = newManager(lifecycle, false, 3_600_000L, warnings);
 
-        var refusal = refusalOf(ctmUnderTest.clearUnconfirmed(OLD, "alice", "unknown"));
+        slow.markUnconfirmed(OLD, "operator's own node");
+        within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
+
+        var refusal = refusalOf(slow.clearUnconfirmed(OLD, "alice", "unknown"));
 
         assertThat(refusal).isEqualTo(new ClusterTopologyManager.UnconfirmedClearRefusal.ExternalNodeUnchecked(OLD));
         assertThat(refusal.message()).contains("no provider to check this external node; use --force after confirming it is gone");
         assertThat(persistedMark(OLD).isPresent()).isTrue();
 
-        // C-CTM4138-1.am5 (1): an EXTERNAL node is known by its recorded placement origin, so the forced clear skips the release (nothing is held that this clear
-        // returns): the release that would be refused as inconsistent is never attempted, the clear SUCCEEDS and the mark is deleted.
-        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "unknown", true).await().isSuccess()).as("am5 (1): the forced clear of an external node succeeds").isTrue();
+        var stopped = refusalOf(slow.clearUnconfirmed(OLD, "alice", "unknown", true));
 
-        within(5, () -> assertThat(clearedWarning("(forced=true; provider state: external node: no provider to check; ")).isTrue());
-        settle();
-        assertThat(persistedMark(OLD).isEmpty()).as("am5 (1): the mark is deleted").isTrue();
-        assertThat(reservation(OLD).isPresent()).as("no release was attempted: the reservation is as it was").isTrue();
+        assertThat(stopped).as("am5 (1) (b): the release of a held reservation is refused as inconsistent: the clear stops, typed")
+                           .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.StepFailed.class);
+        assertThat(persistedMark(OLD).isPresent()).as("am5 (1) (b): the mark stays").isTrue();
+        assertThat(reservation(OLD).isPresent()).as("am5 (1) (b): nothing was returned").isTrue();
         assertThat(allocated()).isEqualTo(0);
+
+        replaceLedger(new CapacityLedgerValue(0, 1, true), new CapacityLedgerValue(2, 2, true));
+        var retry = slow.clearUnconfirmed(OLD, "alice", "unknown", true).await();
+
+        assertThat(retry.isSuccess()).as("am5 (1) (b): the retry after the fault clears succeeds: " + retry).isTrue();
+        within(5, () -> assertThat(reservation(OLD).isEmpty()).as("the slot is returned").isTrue());
+        assertThat(allocated()).as("once").isEqualTo(1);
+        assertThat(persistedMark(OLD).isEmpty()).isTrue();
+        slow.deactivate();
     }
 
-    /// C-CTM4138-1.am5 (1), must-fail (a): the clear of an EXTERNAL node attempts no release at all, whatever the ledger would answer. The lifecycle the manager
-    /// runs over is watched, so "never attempted" is observed on the call, not inferred from the ledger.
+    /// C-CTM4138-1.am5 (1) revised, must-fail (a): a node that holds NO committed reservation has nothing to return: the clear succeeds and neither release is
+    /// asked, whatever the ledger would answer. The lifecycle the manager runs over is watched, so "never asked" is observed on the call.
     @Test
-    void clearUnconfirmed_aForcedClearOfAnExternalNode_whoseReleaseWouldBeRefused_succeeds_deletesTheMark_andAttemptsNoRelease() {
-        put(new AetherKey.CapacityReservationKey(OLD), new CapacityReservationValue("west", "", "core", CapacityReservationPhase.OBSERVED));
-        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(0, 1, true));
+    void clearUnconfirmed_aForcedClearOfANodeWithNoReservation_succeeds_deletesTheMark_andAsksNoRelease() {
+        absentMark();
         ctmUnderTest.deactivate();
         var watched = mock(NodeLifecycleManager.class, AdditionalAnswers.delegatesTo(lifecycle));
         var slow = newManager(watched, false, 3_600_000L, warnings);
 
-        slow.markUnconfirmed(OLD, "operator's own node");
         within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
-
+        assertThat(reservation(OLD).isEmpty()).as("the node holds no reservation").isTrue();
         clearInvocations(watched);
 
         var answer = slow.clearUnconfirmed(OLD, "alice", "unknown", true).await();
 
-        assertThat(answer.isSuccess()).as("am5 (1) (a): the clear of an external node succeeds although a release would be refused as inconsistent: " + answer).isTrue();
+        assertThat(answer.isSuccess()).as("am5 (1) (a): a node with no reservation is cleared: " + answer).isTrue();
         assertThat(persistedMark(OLD).isEmpty()).as("am5 (1) (a): the mark is deleted").isTrue();
         verify(watched, never()).releaseExternal(any());
         verify(watched, never()).releaseAfterOperatorClear(any(), any());
-        assertThat(reservation(OLD).isPresent()).as("nothing was released: the reservation stays").isTrue();
-        assertThat(allocated()).isEqualTo(0);
+        assertThat(allocated()).as("the ledger is untouched").isEqualTo(3);
         slow.deactivate();
-    }
-
-    /// C-CTM4138-1.am5 (1), must-fail (b): a PROVISIONED node (a real provider binding) whose release is refused as inconsistent is NOT an external node: the clear STOPS
-    /// before the mark delete (am2 (5)) with the typed StepFailed, the mark and the reservation stay, and the retry after the fault clears succeeds and returns the
-    /// capacity once.
-    @Test
-    void clearUnconfirmed_aProvisionedNodeWhoseReleaseIsRefusedAsInconsistent_isStepFailed_keepsTheMark_andTheRetryAfterTheFaultSucceeds() {
-        absentMark();
-        confirmedReservation();
-        var counted = store.getTyped(AetherKey.CapacityLedgerKey.INSTANCE, CapacityLedgerValue.class).unwrap();
-        var emptied = new CapacityLedgerValue(0, counted.version() + 1, true);
-
-        replaceLedger(counted, emptied);
-        assertThat(allocated()).as("the ledger no longer counts the reservation: a release is inconsistent").isEqualTo(0);
-
-        var refusal = refusalOf(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77"));
-
-        assertThat(refusal).as("am5 (1) (b): a refused release of a provisioned node stops the clear: " + refusal)
-                           .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.StepFailed.class);
-        assertThat(persistedMark(OLD).isPresent()).as("am5 (1) (b): the mark stays").isTrue();
-        assertThat(reservation(OLD).isPresent()).as("am5 (1) (b): nothing was returned").isTrue();
-
-        replaceLedger(emptied, new CapacityLedgerValue(counted.allocated(), emptied.version() + 1, true));
-        assertThat(allocated()).as("the fault is repaired: the ledger counts the reservation again").isEqualTo(3);
-
-        var retry = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await();
-
-        assertThat(retry.isSuccess()).as("the retry after the fault clears succeeds: " + retry).isTrue();
-        within(5, () -> assertThat(reservation(OLD).isEmpty()).isTrue());
-        assertThat(persistedMark(OLD).isEmpty()).isTrue();
-        assertThat(allocated()).as("the capacity is returned once").isEqualTo(2);
     }
 
     private void confirmedReservation() {
