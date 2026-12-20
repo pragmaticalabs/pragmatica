@@ -64,7 +64,12 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
                                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                     BooleanSupplier replicaReady,
                                                     boolean backupEnabled) {
-        return new EncryptionMarkerKv(kvStore, applier, backupEnabled, Option.some(replicaReady), () -> false, () -> false);
+        return new EncryptionMarkerKv(kvStore,
+                                      applier,
+                                      backupEnabled,
+                                      Option.some(replicaReady),
+                                      () -> false,
+                                      () -> false);
     }
 
     /// The retryable precondition: succeeds once a read of `key` on this node sees every marker committed before the call.
@@ -84,8 +89,8 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
     /// Submits nothing. Every unmet precondition is a non-terminal [MarkerReadPending].
     public Result<Option<EncryptionMarkerValue>> observedMarker(EncryptionMarkerKey key) {
         return restoreDecided().flatMap(_ -> frontierReached())
-                               .map(_ -> marker(key))
-                               .flatMap(this::stillObserving);
+                             .map(_ -> marker(key))
+                             .flatMap(this::stillObserving);
     }
 
     /// The marker as this node's KV holds it now; meaningful only after [#readable] succeeded.
@@ -136,8 +141,9 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
     public record ModeMismatch(String instanceName) implements Cause.Terminal {
         @Override
         public String message() {
-            return "DHT instance '" + instanceName + "': this node has an encryption keyring (encrypted mode), but the cluster's "
-                   + "encryption marker records plaintext; start the node without a keyring or re-encrypt the cluster";
+            return "DHT instance '" + instanceName
+                 + "': this node has an encryption keyring (encrypted mode), but the cluster's "
+                 + "encryption marker records plaintext; start the node without a keyring or re-encrypt the cluster";
         }
     }
 

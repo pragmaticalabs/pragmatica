@@ -1816,7 +1816,9 @@ public final class StorageFactory {
     /// keyring it opens on an encrypted marker, stays gated (retryable) on an absent one since it cannot write one, and
     /// refuses a plaintext one as a mode mismatch ([#requireEncryptedMark], C-D6-1.am7). A promoted observer takes the
     /// voter branch on its next attempt.
-    private static Promise<Unit> observeKvMarker(EncryptionMarkerKv kv, EncryptionMarkerCheck check, EncryptionMarkerKey key) {
+    private static Promise<Unit> observeKvMarker(EncryptionMarkerKv kv,
+                                                 EncryptionMarkerCheck check,
+                                                 EncryptionMarkerKey key) {
         return kv.observedMarker(key)
                  .flatMap(marker -> admitObservedMarker(marker, check))
                  .async();

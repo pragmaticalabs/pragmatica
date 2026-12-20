@@ -1059,7 +1059,6 @@ public final class EmberCluster {
             var recorded = recordFailureThenSignal(node.start(), nodeIdStr, startFailures, firstFailure);
 
             signalOnMarkerRefusal(node.dhtMarkerCheck(), nodeIdStr, startFailures, firstFailure);
-
             startPromises.add(recorded.map(_ -> NodeStartResult.nodeStartResult(nodeIdStr,
                                                                                 port,
                                                                                 mgmtPort,
@@ -1119,7 +1118,7 @@ public final class EmberCluster {
 
     @Contract
     private static void failStopUnlessStopped(Cause cause, Consumer<Cause> failStop) {
-        if (!(cause instanceof EncryptionError.DhtMarkerCheckAbandoned)) {
+        if (! (cause instanceof EncryptionError.DhtMarkerCheckAbandoned)) {
             failStop.accept(cause);
         }
     }
