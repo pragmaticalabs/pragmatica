@@ -198,12 +198,6 @@ class NodeReplacementRealRegistryReapTest {
         var gate = processGate.getAndSet(null);
 
         if (gate == null) {
-            var before = beforeProcessHook.getAndSet(null);
-
-            if (before != null) {
-                before.run();
-            }
-
             var applied = store.process(store.createBatch(commands));
             var hook = afterProcessHook.getAndSet(null);
 
@@ -2126,9 +2120,6 @@ class NodeReplacementRealRegistryReapTest {
     private final AtomicReference<Promise<List<InstanceInfo>>> oneShotListing = new AtomicReference<>();
     /// Runs once, after the next KV commit through the manager's writer has been applied and before its continuation.
     private final AtomicReference<Runnable> afterProcessHook = new AtomicReference<>();
-    /// Runs once, before the next KV commit through the manager's writer is applied: in a clear that is the capacity return's own commit (shape B: the capacity
-    /// return is the first durable step, the mark delete the last).
-    private final AtomicReference<Runnable> beforeProcessHook = new AtomicReference<>();
     /// Runs once, after the first KV commit through the manager's writer that deleted an unconfirmed-termination mark has been applied (the clear's last durable step).
     private final AtomicReference<Runnable> afterMarkDeleteHook = new AtomicReference<>();
 
@@ -2595,7 +2586,7 @@ class NodeReplacementRealRegistryReapTest {
     void clearUnconfirmed_aProvisionedNodeWhoseReleaseIsRefusedAsInconsistent_isStepFailed_keepsTheMark_andTheRetryAfterTheFaultSucceeds() {
         absentMark();
         confirmedReservation();
-        replaceLedger(new CapacityLedgerValue(3, 1, true), new CapacityLedgerValue(0, 1, true));
+        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(0, 1, true));
 
         var refusal = refusalOf(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77"));
 
@@ -2604,7 +2595,7 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(persistedMark(OLD).isPresent()).as("am5 (1) (b): the mark stays").isTrue();
         assertThat(reservation(OLD).isPresent()).as("am5 (1) (b): nothing was returned").isTrue();
 
-        replaceLedger(new CapacityLedgerValue(0, 1, true), new CapacityLedgerValue(3, 1, true));
+        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
 
         assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).as("the retry after the fault clears succeeds").isTrue();
         within(5, () -> assertThat(reservation(OLD).isEmpty()).isTrue());
@@ -2681,33 +2672,42 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(allocated()).as("after the delete: the capacity was returned once").isEqualTo(2);
     }
 
-    /// C-CTM4138-1.am5 (2), in flight: the node rejoins BEFORE the capacity return commits. The new incarnation keeps its reservation: the old incarnation's clear
-    /// returns nothing of what it holds.
+    /// C-CTM4138-1.am5 (2), in flight: the node rejoins BEFORE the capacity return, while the provider is being read (the last asynchronous step ahead of it; the
+    /// return's own incarnation and liveness check is synchronous with its commit, so nothing sits between them to hook). The clear does not return the capacity
+    /// of the new incarnation: it keeps its reservation and the ledger still counts it.
     @Test
     void clearUnconfirmed_aNodeThatRejoinsBeforeTheCapacityReturn_keepsItsReservation() throws Exception {
         absentMark();
         confirmedReservation();
-        beforeProcessHook.set(() -> {
-            joins(OLD);
-            states.remove(OLD);
-        });
+        Promise<List<InstanceInfo>> held = Promise.promise();
 
-        ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await();
+        oneShotListing.set(held);
+        var clear = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77");
+
+        joins(OLD);
+        states.remove(OLD);
+        held.succeed(List.of());
+        clear.await();
 
         settle();
         assertThat(reservation(OLD).isPresent()).as("the next incarnation's reservation is not returned by the old incarnation's clear").isTrue();
         assertThat(allocated()).as("and the ledger still counts it").isEqualTo(3);
     }
 
-    /// C-CTM4138-1.am5 (2), in flight: the node shows life BEFORE the capacity return commits: what it holds is kept.
+    /// C-CTM4138-1.am5 (2), in flight: the node shows life BEFORE the capacity return, while the provider is being read: what it holds is kept.
     @Test
     void clearUnconfirmed_aNodeThatShowsLifeBeforeTheCapacityReturn_keepsItsReservation() throws Exception {
         absentMark();
         confirmedReservation();
-        beforeProcessHook.set(() -> states.put(OLD, "Member"));
+        Promise<List<InstanceInfo>> held = Promise.promise();
 
-        ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await();
+        oneShotListing.set(held);
+        var clear = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77");
 
+        states.put(OLD, "Member");
+        held.succeed(List.of());
+
+        assertThat(refusalOf(clear)).as("a node that shows life is not cleared").isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.NodeLive.class);
         settle();
         assertThat(reservation(OLD).isPresent()).as("a node that shows life keeps its reservation").isTrue();
         assertThat(allocated()).as("and the ledger still counts it").isEqualTo(3);
