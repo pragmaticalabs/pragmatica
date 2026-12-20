@@ -34,6 +34,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UnconfirmedTerminationValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -121,6 +122,11 @@ final class CtmTenureWorld implements AutoCloseable {
     private final Queue<NodeId> capacityReturns = new ConcurrentLinkedQueue<>();
     /// The next capacity return of an operator's clear fails once (am2 (5)): it is not recorded as a return, and the clear's answer carries the failure.
     private final AtomicBoolean capacityReturnFailsOnce = new AtomicBoolean();
+    /// The next identity retirement of a FORCED clear fails once (A2-1, am2 (5)): it is not recorded as a retirement. Armed by one row only; inert otherwise.
+    private final AtomicBoolean identityRetireFailsOnce = new AtomicBoolean();
+    /// The lifecycle holds a reservation until its capacity was returned (A2-1): a retry of a clear that stopped later asks no second return. Armed by one row
+    /// only; inert otherwise (the lifecycle then answers the interface default, true).
+    private final AtomicBoolean reservationFollowsReturns = new AtomicBoolean();
 
     /// #4138: the answers the next listings of a node take, in order (a pending one keeps the listing in flight); an empty queue answers with no instance.
     private final Map<NodeId, Queue<Promise<List<InstanceInfo>>>> scriptedListings = new ConcurrentHashMap<>();
@@ -942,6 +948,90 @@ final class CtmTenureWorld implements AutoCloseable {
         }
     }
 
+    /// A2-1 (#4186 round 3, am2 (5)): a FORCED clear whose capacity return succeeded and whose identity retirement failed once, then retried.
+    record FailedRetireThenRetry(Cause failedAnswer,
+                                 long markDeletesAfterFailure,
+                                 boolean unconfirmedAfterFailure,
+                                 long capacityReturnsAfterFailure,
+                                 Result<Unit> retryAnswer,
+                                 long capacityReturnsAfterRetry,
+                                 long identityRetirementsAfterRetry) {
+        static FailedRetireThenRetry failedRetireThenRetry(Cause failedAnswer,
+                                                           long markDeletesAfterFailure,
+                                                           boolean unconfirmedAfterFailure,
+                                                           long capacityReturnsAfterFailure,
+                                                           Result<Unit> retryAnswer,
+                                                           long capacityReturnsAfterRetry,
+                                                           long identityRetirementsAfterRetry) {
+            return new FailedRetireThenRetry(failedAnswer,
+                                             markDeletesAfterFailure,
+                                             unconfirmedAfterFailure,
+                                             capacityReturnsAfterFailure,
+                                             retryAnswer,
+                                             capacityReturnsAfterRetry,
+                                             identityRetirementsAfterRetry);
+        }
+    }
+
+    /// Chain G6, A2-1 (#4138, am2 (5)): as [#recheckHeldWhileAForcedClearFailsAndIsRetried], but the capacity return SUCCEEDS and the identity retirement of the
+    /// forced clear fails once. The clear stops before the mark delete; the retry, after the fault clears, retires the identity and deletes the mark and asks no
+    /// second capacity return (the lifecycle holds a reservation only until its capacity was returned).
+    FailedRetireThenRetry recheckHeldWhileAForcedClearFailsItsIdentityRetireAndIsRetried(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        reservationFollowsReturns.set(true);
+        markedForAForcedClearWithTheRecheckHeld(node);
+        identityRetireFailsOnce.set(true);
+
+        var failed = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)
+                        .await()
+                        .fold(cause -> cause,
+                              _ -> Causes.cause("the clear answered with success"));
+        var deletes = commitsOf(mark);
+        var unconfirmed = ctm.unconfirmedReaps().contains(node);
+        var returnsAfterFailure = countOf(capacityReturns, node);
+
+        providerShowsNoInstance(node);
+
+        var retried = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+
+        recheckReleased.set(true);
+
+        return FailedRetireThenRetry.failedRetireThenRetry(failed,
+                                                           deletes,
+                                                           unconfirmed,
+                                                           returnsAfterFailure,
+                                                           retried,
+                                                           countOf(capacityReturns, node),
+                                                           countOf(forcedRetirements, node));
+    }
+
+    /// C-4186-R3.am1: what a committed delete of a mark key did to an entry the tenure ADOPTED (the control: it drops) and to one it RAISED itself, whose own mark
+    /// write is still in flight (it stays).
+    record CommittedMarkDelete(boolean adoptedEntryDropped, boolean raisedEntryKept) {}
+
+    CommittedMarkDelete committedMarkDeleteOfAnAdoptedAndOfARaisedEntry(NodeId adopted, NodeId raised) {
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.setUnconfirmedMarks(() -> Map.of(adopted, mark()));
+        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        ctm.activate();
+        await().atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        scriptPendingCommit();
+        ctm.markUnconfirmed(raised, "listing failed");
+        ctm.onUnconfirmedMarkRemove(committedDeleteOf(adopted));
+        ctm.onUnconfirmedMarkRemove(committedDeleteOf(raised));
+
+        var outcome = new CommittedMarkDelete(!ctm.unconfirmedReaps().contains(adopted), ctm.unconfirmedReaps().contains(raised));
+
+        recheckReleased.set(true);
+
+        return outcome;
+    }
+
+    private static ValueRemove<AetherKey.UnconfirmedTerminationKey, UnconfirmedTerminationValue> committedDeleteOf(NodeId node) {
+        return new ValueRemove<>(new KVCommand.Remove<>(new AetherKey.UnconfirmedTerminationKey(node)), Option.some(mark()));
+    }
+
     /// v4186c probe (attack 1, the adoption race): the KV serves a never-seen mark until the clear's delete is ANSWERED; the tenure is replaced while that
     /// delete is pending, so e+1 adopts the mark; the delete then commits; the held re-check is released and e+1 re-checks with an empty successful listing.
     record AdoptionRace(long markCommits, long unconfirmedEventsAfterClear, boolean stillUnconfirmed, boolean adopted) {}
@@ -960,6 +1050,8 @@ final class CtmTenureWorld implements AutoCloseable {
         var adopted = ctm.unconfirmedReaps().contains(node);
 
         answered.set(true);
+        // The committed apply notifies the node's ValueRemove route (C-4186-R3.am1) before the commit's answer reaches the clear.
+        ctm.onUnconfirmedMarkRemove(new ValueRemove<>(new KVCommand.Remove<>(mark), Option.some(neverSeen)));
         delete.succeed(Unit.unit());
         awaitAnswered(answer);
         var eventsBefore = unconfirmedEventsOf(node);
@@ -1222,18 +1314,37 @@ final class CtmTenureWorld implements AutoCloseable {
                            .count();
     }
 
+    /// Row R2-1 (#4138), the positive control (A8-1): the same world, undisturbed: the create is pending, answers under the SAME tenure, and the provision's
+    /// own answer ends the chain. Returns the `NodePlacementKey` commits recorded for `node`: positive when the chain writes the placement at all.
+    long placementPutsOfAnUndisturbedProvision(NodeId node) {
+        var create = Promise.<InstanceInfo> promise();
+        var callsBefore = provisionCalls.get();
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        pendingProvisions.add(create);
+        var answer = ctm.provisionPlacementNode(placementOperation(node));
+
+        await().atMost(Duration.ofSeconds(10)).until(() -> provisionCalls.get() > callsBefore);
+        create.succeed(orphanInstance(node));
+        awaitAnswered(answer);
+
+        return commitsOf(new AetherKey.NodePlacementKey(node));
+    }
+
     /// Row R2-1 (#4138, the inline fence of `recordPlacementProvision`): a placement provision of `node` issues its create under tenure e; the tenure is
     /// replaced while the create is pending, and the create then answers. Waits for the provision's own answer (the chain ends there, fenced or not).
     /// Returns the `NodePlacementKey` commits recorded for `node`: 0 when the continuation re-checked the tenure and put nothing under e.
     long placementPutsAfterReplacementDuringProvision(NodeId node) {
         var create = Promise.<InstanceInfo> promise();
         var answer = new AtomicReference<Promise<Unit>>();
+        var callsBefore = provisionCalls.get();
 
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.activate();
         pendingProvisions.add(create);
         replaceTenureWhilePending(() -> answer.set(ctm.provisionPlacementNode(placementOperation(node))),
-                                  () -> provisionCalls.get() >= 1);
+                                  () -> provisionCalls.get() > callsBefore);
         create.succeed(orphanInstance(node));
         awaitAnswered(answer.get());
 
@@ -1481,6 +1592,10 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private Promise<Unit> recordForcedRetirement(NodeId node) {
+        if (identityRetireFailsOnce.compareAndSet(true, false)) {
+            return Causes.cause("test identity retirement failure").promise();
+        }
+
         forcedRetirements.add(node);
 
         return Promise.unitPromise();
@@ -1935,6 +2050,11 @@ final class CtmTenureWorld implements AutoCloseable {
             listings.add(nodeId);
 
             return nextListing(nodeId);
+        }
+
+        @Override
+        public boolean holdsReservation(NodeId nodeId) {
+            return !reservationFollowsReturns.get() || !capacityReturns.contains(nodeId);
         }
 
         @Override

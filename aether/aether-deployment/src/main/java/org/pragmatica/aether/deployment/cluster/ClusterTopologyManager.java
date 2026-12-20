@@ -21,7 +21,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
+import org.pragmatica.aether.slice.kvstore.AetherValue.UnconfirmedTerminationValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
@@ -30,11 +32,13 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.messaging.MessageReceiver;
 
 
 @SuppressWarnings("JBCT-RET-01")
@@ -502,6 +506,11 @@ public interface ClusterTopologyManager extends TopologyManager {
     default org.pragmatica.lang.Unit setUnconfirmedMarks(java.util.function.Supplier<java.util.Map<NodeId, org.pragmatica.aether.slice.kvstore.AetherValue.UnconfirmedTerminationValue>> reader) {
         return org.pragmatica.lang.Unit.unit();
     }
+
+    /// C-4186-R3.am1: a mark key was deleted in the committed store (the node's `ValueRemove` route). Drops what the active tenure ADOPTED from that mark. Default: nothing.
+    @Contract
+    @MessageReceiver
+    default void onUnconfirmedMarkRemove(ValueRemove<AetherKey.UnconfirmedTerminationKey, UnconfirmedTerminationValue> valueRemove) {}
 
     /// The replicated marks this manager reads (readable so that the node's wiring can be pinned).
     default java.util.Map<NodeId, org.pragmatica.aether.slice.kvstore.AetherValue.UnconfirmedTerminationValue> unconfirmedMarks() {

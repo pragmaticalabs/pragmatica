@@ -86,6 +86,7 @@ import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.NullReturn;
@@ -151,6 +152,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicLong inventoryWaitCount,
                                     AtomicReference<LastProvisionFailure> inventoryWaitRef,
                                     Set<NodeId> unconfirmedReaps,
+                                    Set<NodeId> adoptedMarks,
                                     Set<NodeId> seenInstances,
                                     Set<NodeId> confirmedReaps,
                                     Set<NodeId> listedAbsent,
@@ -357,6 +359,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicBoolean(false),
                                                 new AtomicLong(0L),
                                                 new AtomicReference<>(),
+                                                ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
@@ -3788,6 +3791,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Override
     public Unit markUnconfirmed(NodeId nodeId, String cause) {
         if (unconfirmedReaps.add(nodeId)) {
+            adoptedMarks.remove(nodeId);
             var seen = seenInstances.contains(nodeId);
             var absent = !seen && listedAbsent.contains(nodeId);
 
@@ -4548,11 +4552,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// closed now. The adoption REPLACES the in-memory unconfirmed set with the committed marks (C-CTM4138-1.am2): a node the replaced tenure kept in memory
     /// only (its mark write failed, or its clear's delete committed after the replacement) is not inherited.
     private void adoptPersistedMarks(long epoch) {
+        adoptedMarks.clear();
         unconfirmedReaps.retainAll(persistedMarks.get().get().keySet());
         persistedMarks.get()
                       .get()
                       .forEach((nodeId, mark) -> {
                                    unconfirmedReaps.add(nodeId);
+                                   adoptedMarks.add(nodeId);
                                    if (mark.seen()) {
                                        seenInstances.add(nodeId);
                                    }
@@ -4563,6 +4569,25 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                });
         SharedScheduler.schedule(() -> recheckUnconfirmed(epoch),
                                  TimeSpan.timeSpan(1).millis());
+    }
+
+    /// C-4186-R3.am1: the committed delete of a mark key removes the node a tenure ADOPTED from that mark, so a clear whose delete committed after this tenure
+    /// read its marks is not re-created by the re-check. Only an ADOPTED entry drops: an entry this tenure RAISED has its own mark write still in flight, and the
+    /// delete does not describe it. A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
+    /// its expected previous value, so it commits only while that mark stands, and a delete committed after it is a clear of that mark. Origin is memory only.
+    /// Synchronized with the adoption so that a delete delivered while the adoption runs is applied after it. No async step, no other effect: the tenure's own
+    /// clear keeps [#forgotten], and no second CLEARED event is raised here.
+    @Override
+    public synchronized void onUnconfirmedMarkRemove(ValueRemove<AetherKey.UnconfirmedTerminationKey, AetherValue.UnconfirmedTerminationValue> valueRemove) {
+        var nodeId = valueRemove.cause()
+                                .key()
+                                .nodeId();
+
+        if (adoptedMarks.remove(nodeId)) {
+            unconfirmedReaps.remove(nodeId);
+            seenInstances.remove(nodeId);
+            listedAbsent.remove(nodeId);
+        }
     }
 
     @Override

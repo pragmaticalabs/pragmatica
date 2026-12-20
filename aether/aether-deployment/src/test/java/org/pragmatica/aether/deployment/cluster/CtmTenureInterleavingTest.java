@@ -454,6 +454,56 @@ class CtmTenureInterleavingTest {
         });
     }
 
+    /// C-4186-R3.am1: the origin guard. A committed delete of a mark key drops the entry a tenure ADOPTED (control) and never the entry it RAISED itself, whose own
+    /// mark write is still in flight.
+    @Test
+    void chainG6_committedMarkDelete_dropsTheAdoptedEntryAndKeepsTheRaisedOne() {
+        var outcome = world.committedMarkDeleteOfAnAdoptedAndOfARaisedEntry(PEER_D, PEER_E);
+
+        assertSoftly(softly -> {
+            softly.assertThat(outcome.adoptedEntryDropped())
+                  .as("control: the delete of the adopted mark committed, so the adopted entry is dropped")
+                  .isTrue();
+            softly.assertThat(outcome.raisedEntryKept())
+                  .as("this tenure's own mark of the raised node is still in flight: a committed delete of the key does not describe it, so the entry stays")
+                  .isTrue();
+        });
+    }
+
+    /// C-CTM4138-1.am2 (5), A2-1 (#4186 v4186e): a FORCED clear whose capacity return succeeded and whose identity retirement failed STOPS before the mark delete
+    /// and says so; the retry after the fault clears completes it and returns no second capacity.
+    @Test
+    void chainG6_forcedClear_identityRetireFails_markStaysStepFailedNamesCapacityDoneAndTheRetryReturnsNoSecondCapacity() {
+        var run = world.recheckHeldWhileAForcedClearFailsItsIdentityRetireAndIsRetried(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.failedAnswer())
+                  .as("the identity retirement failed: a typed step failure, not a success")
+                  .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.StepFailed.class);
+            softly.assertThat(run.failedAnswer() instanceof ClusterTopologyManager.UnconfirmedClearRefusal.StepFailed failed ? failed.done() : "")
+                  .as("the answer names what was done: the capacity return ran, the identity retirement did not")
+                  .isEqualTo("capacity returned (where owed)");
+            softly.assertThat(run.markDeletesAfterFailure())
+                  .as("the failed retirement stopped the clear before the mark delete: no delete of the mark was committed")
+                  .isZero();
+            softly.assertThat(run.unconfirmedAfterFailure())
+                  .as("the node stays unconfirmed for the operator's retry")
+                  .isTrue();
+            softly.assertThat(run.capacityReturnsAfterFailure())
+                  .as("the capacity return before the failed retirement succeeded: returned once")
+                  .isEqualTo(1L);
+            softly.assertThat(run.retryAnswer().isSuccess())
+                  .as("the retry after the fault clears: " + run.retryAnswer())
+                  .isTrue();
+            softly.assertThat(run.capacityReturnsAfterRetry())
+                  .as("the retry asks no second capacity return: exactly once in all")
+                  .isEqualTo(1L);
+            softly.assertThat(run.identityRetirementsAfterRetry())
+                  .as("the retry retired the identity (the failed attempt recorded none)")
+                  .isEqualTo(1L);
+        });
+    }
+
     @Test
     void chainG6_tenureReplacedWhileClearMarkDeletePending_clearAnswersSuccess() {
         var answer = world.clearWholeAnswerAfterReplacementDuringMarkDelete(PEER_D);
@@ -482,8 +532,11 @@ class CtmTenureInterleavingTest {
     /// ABSENCE only after the chain has answered, or after the world saw a later pass of e+1 record a sentinel.
     @Test
     void r2Provision_tenureReplacedWhileProvisionNodePending_noPlacementPutByTheOldTenure() {
+        var control = world.placementPutsOfAnUndisturbedProvision(PEER_E);
         var puts = world.placementPutsAfterReplacementDuringProvision(PEER_D);
 
+        assertThat(control).as("control: the same provision, undisturbed, wrote the placement; a chain that never writes would pass the absence below for nothing")
+                           .isPositive();
         assertThat(puts).as("the create was issued under e and answered under e+1; `recordPlacementProvision` must re-check the tenure and not write the "
                            + "placement of the billable instance under e+1")
                   .isZero();
