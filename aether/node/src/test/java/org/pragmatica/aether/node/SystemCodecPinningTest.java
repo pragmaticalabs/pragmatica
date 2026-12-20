@@ -134,6 +134,19 @@ class SystemCodecPinningTest {
                                                                  "org.pragmatica.dht.api.RingVersion",
                                                                  "org.pragmatica.dht.api.RingView");
 
+    /// The five Rabia Wave 1 records of `RabiaProtocolMessage.Asynchronous` (5 pins, 3300..3304, RG, C-RAB-SEQ-1.am2) are exempt, matched by
+    /// full name and never by prefix, because no one-byte slot is free to give them: every slot 0..127 is pinned, retired tags are never
+    /// reused, and the wire generation is frozen to GA (O-1216-WIRE), so nothing can move to make room. Their cost, stated: two wire bytes
+    /// per type occurrence. Production senders at this head:
+    /// - `VoterHeartbeat`: rides every heartbeat in steady state, so two wire bytes per heartbeat.
+    /// - `SyncMetaReq`, `SyncMetaResp`, `SnapshotReq`, `SnapshotResp`: ride only during catch-up, not in steady state.
+    /// The set is exactly these five names; a sixth record joins only with its own cost line and an edit to the exactness assertion.
+    private static final Set<String> RABIA_W1_RECORDS = Set.of("org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat",
+                                                               "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq",
+                                                               "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp",
+                                                               "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq",
+                                                               "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp");
+
     /// The replica feed value types and the cluster directory (W-OBS W2) are exempt because no one-byte slot is free to give them
     /// (every slot 0..127 is pinned). Their cost, stated: the directory rides the `ClusterSync` ping and pong only when strictly newer than
     /// the receiver's acknowledged generation (a membership or epoch change, not steady state), and costs one extra byte per type
@@ -183,6 +196,20 @@ class SystemCodecPinningTest {
                                                                   && SystemTags.TAGS.getOrDefault(name, 0) <= 3246));
     }
 
+    /// The Rabia W1 exemption names exactly the five pinned records 3300..3304: a renamed record must not leave a name that exempts
+    /// nothing, a name pinned outside 3300..3339 goes red, and a sixth name cannot join without this assertion being edited in the same diff.
+    @Test
+    void rabiaW1RecordExemption_isExactlyTheFiveRgRecords() {
+        assertEquals(Set.of("org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat",
+                            "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq",
+                            "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp",
+                            "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq",
+                            "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp"),
+                     RABIA_W1_RECORDS);
+        assertTrue(RABIA_W1_RECORDS.stream().allMatch(name -> SystemTags.TAGS.getOrDefault(name, 0) >= 3300
+                                                              && SystemTags.TAGS.getOrDefault(name, 0) <= 3339));
+    }
+
     @Test
     void hotProtocolTypes_fitInTheOneByteWindow() {
         var hot = SystemTags.TAGS.entrySet()
@@ -196,6 +223,7 @@ class SystemCodecPinningTest {
                                                   && !entry.getKey().endsWith(".CommitAdvance")
                                                   && !A6_REPAIR_PLANE.contains(entry.getKey())
                                                   && !DHT_API_RING_TYPES.contains(entry.getKey())
+                                                  && !RABIA_W1_RECORDS.contains(entry.getKey())
                                                   && !CONTROL_LOG_FORWARD.contains(entry.getKey())
                                                   && !W_OBS_REPLICA_FEED.contains(entry.getKey())
                                                   && !DRAIN_LEDGER_TYPES.contains(entry.getKey())
