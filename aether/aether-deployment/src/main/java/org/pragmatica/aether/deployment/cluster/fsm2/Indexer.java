@@ -106,6 +106,9 @@ public sealed interface Indexer {
             case AetherKey.RingStateKey k -> value instanceof AetherValue.RingStateValue v
                                              ? indexRingState(m, k, v)
                                              : m;
+            case AetherKey.QuorumHeartbeatKey _ -> value instanceof AetherValue.QuorumHeartbeatValue v
+                                                   ? indexHeartbeat(m, v)
+                                                   : m;
             case ArtifactJudgmentKey k -> value instanceof ArtifactJudgmentValue v
                                           ? indexJudgment(m, ctx, k.artifact(), v)
                                           : m;
@@ -164,6 +167,7 @@ public sealed interface Indexer {
             case DirectiveReceiptKey k -> removeReceipt(m, k.nodeId());
             case AetherKey.NodeRecordKey k -> removeNodeRecord(m, k.nodeId());
             case AetherKey.RingStateKey k -> removeRingState(m, k);
+            case AetherKey.QuorumHeartbeatKey _ -> removeHeartbeat(m);
             case ArtifactJudgmentKey k -> removeJudgment(m, ctx, k.artifact());
             case DeploymentApplyKey k -> removeApply(m, k.blueprintId());
             case DeploymentOutcomeKey k -> removeOutcome(m, k.blueprintId());
@@ -510,6 +514,19 @@ public sealed interface Indexer {
     /// the rebuild that indexes every committed row.
     static ClusterModel indexRingState(ClusterModel m, AetherKey.RingStateKey key, AetherValue.RingStateValue value) {
         m.membership = m.membership.withCommittedRing(key, value);
+
+        return m;
+    }
+
+    /// Lane L9: the committed quorum heartbeat (A-3), kept verbatim in the slice; the leader's next heartbeat is a CAS on it.
+    static ClusterModel indexHeartbeat(ClusterModel m, AetherValue.QuorumHeartbeatValue value) {
+        m.membership = m.membership.withCommittedHeartbeat(value);
+
+        return m;
+    }
+
+    static ClusterModel removeHeartbeat(ClusterModel m) {
+        m.membership = m.membership.withoutCommittedHeartbeat();
 
         return m;
     }

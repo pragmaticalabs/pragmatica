@@ -48,7 +48,10 @@ import static org.pragmatica.lang.Option.some;
 /// the drain (ruling C-L5B-1 am.2): no production source constructs or names `NodeDrainRunner`, so no `NodeDrainGate`-driven push
 /// runs in production; and no production source implements, binds or reads the GLOBAL-epoch port `AppliedGlobalEpoch` beyond the
 /// drain types that declare it as a dependency (CTO 12-19: DHT W2a binds it and flips that check). The leader half (C-L6B-1):
-/// no production source constructs `DrainCommandSender` or `DrainCommandMessage`, so no core `DrainCommand` is sent.
+/// no production source constructs `DrainCommandSender` or `DrainCommandMessage`, so no core `DrainCommand` is sent. Lane L9 extends it
+/// to the quorum-serving path (ruling C-L9-1): no production source constructs `HeartbeatTick`, so the leader commits no
+/// `QuorumHeartbeatKey` heartbeat, and none constructs `QuorumServingMonitor`, so no node reads one; and the monitor reaches no serving
+/// halt, so `QuorumLossDetector` stays the only production halt authority until lane L7 flips this.
 class MembershipStepUnarmedTripwireTest {
     private static final NodeId JOINER = NodeId.nodeId("member-7").unwrap();
     private static final AetherValue.ProcessIncarnation JOINER_PROCESS = new AetherValue.ProcessIncarnation(3L, 0x0BL);
@@ -134,6 +137,56 @@ class MembershipStepUnarmedTripwireTest {
                                                                    "DrainCommandSender.java",
                                                                    "SystemTags.java");
 
+    /// The production sources that may name the leader's heartbeat input: its declaration. Every other mention would construct
+    /// it (`HeartbeatTick.heartbeatTick()`, `new HeartbeatTick()`, or the factory by a static import); the slice and the lifecycle
+    /// handle the input by its pattern and never name the factory.
+    private static final Set<String> HEARTBEAT_TICK_DECLARATIONS = Set.of("Input.java");
+
+    /// The production sources that may name the node-side quorum monitor: its own declaration. Every other mention constructs it.
+    private static final Set<String> QUORUM_MONITOR_DECLARATIONS = Set.of("QuorumServingMonitor.java");
+
+    /// The node-side quorum path: the monitor and the pure rule it drives.
+    private static final List<String> QUORUM_PATH_SOURCES = List.of("QuorumServingMonitor.java", "QuorumServingRule.java");
+
+    /// The serving halts of the production node: the quorum-loss drain assembly and what it drives and is driven by.
+    private static final List<String> SERVING_HALT_SYMBOLS = List.of("DrainAssembly",
+                                                                     "quorumLossDrain",
+                                                                     "DrainProcedure",
+                                                                     "DrainReason",
+                                                                     "QuorumLossDetector",
+                                                                     "QuorumLossIntent");
+
+    /// ENABLED tripwire (C-L9-1): no production path produces a heartbeat. When it fails, a production source constructs
+    /// `HeartbeatTick`: flip it in L7 with the leader's heartbeat timer.
+    @Test
+    void productionSources_constructNoHeartbeatTick() {
+        assertThat(productionFilesNaming("HeartbeatTick.heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
+                  .isEmpty();
+        assertThat(productionFilesNaming("new HeartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
+                  .isEmpty();
+        assertThat(productionFilesNaming("HeartbeatTick::", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
+                  .isEmpty();
+        assertThat(productionFilesNaming("heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
+                  .isEmpty();
+    }
+
+    /// ENABLED tripwire (C-L9-1): no production path reads a heartbeat, so the quorum-serving path has no production caller
+    /// (`onDelivered`, `onTick` and `serves` are reachable only through an instance). When it fails, a production assembly
+    /// constructs `QuorumServingMonitor`: flip it in L7 with the switch from `QuorumLossDetector`.
+    @Test
+    void productionSources_constructNoQuorumServingMonitor() {
+        assertThat(productionFilesNaming("QuorumServingMonitor", QUORUM_MONITOR_DECLARATIONS)).as("flip in L7 with the QuorumLossDetector switch")
+                  .isEmpty();
+    }
+
+    /// ENABLED tripwire (C-L9-1): the quorum-serving path reaches no serving halt, so even a constructed monitor halts nothing
+    /// while `QuorumLossDetector` is the only authority. When it fails, the monitor or the rule names a halt: that is the L7 switch.
+    @Test
+    void quorumServingPath_namesNoServingHalt() {
+        SERVING_HALT_SYMBOLS.forEach(symbol -> assertThat(productionFilesNaming(symbol, Set.of())).as("flip in L7 with the QuorumLossDetector switch: " + symbol)
+                  .doesNotContainAnyElementsOf(QUORUM_PATH_SOURCES));
+    }
+
     /// ENABLED tripwire (C-L5B-1 am.2): no production path reaches the node half of the drain. When it fails, a production
     /// assembly constructs `NodeDrainRunner`: flip it in L7 with the node drain sender.
     @Test
@@ -167,6 +220,11 @@ class MembershipStepUnarmedTripwireTest {
         assertThat(productionFilesNaming("AppliedGlobalEpoch", Set.of())).containsAll(GLOBAL_EPOCH_PORT_DECLARATIONS);
         assertThat(productionFilesNaming("DrainCommandSender", Set.of())).containsAll(SENDER_DECLARATIONS);
         assertThat(productionFilesNaming("DrainCommandMessage", Set.of())).containsAll(MESSAGE_DECLARATIONS);
+        assertThat(productionFilesNaming("heartbeatTick(", Set.of())).containsAll(HEARTBEAT_TICK_DECLARATIONS);
+        assertThat(productionFilesNaming("QuorumServingMonitor", Set.of())).containsAll(QUORUM_MONITOR_DECLARATIONS);
+        assertThat(productionFilesNaming("QuorumServingRule", Set.of())).containsAll(QUORUM_PATH_SOURCES);
+        assertThat(productionFilesNaming("quorumLossDrain", Set.of())).contains("DrainAssembly.java");
+        assertThat(productionFilesNaming("QuorumLossDetector", Set.of())).contains("AetherNode.java");
     }
 
     private static List<String> productionFilesNaming(String symbol, Set<String> exempt) {

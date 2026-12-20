@@ -997,6 +997,25 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The leader's quorum heartbeat (membership A-3, seams S4), stored under [AetherKey.QuorumHeartbeatKey]: the heartbeat
+    /// `slot`, the committed `voters` it was issued over, and the `ballots` it carries. The leader writes `ballots = voters`
+    /// (`PutHeartbeat(msgs, slot, voters, voters, FALSE)`): the value is applied only once a voter majority decided the commit.
+    /// A node serves on an applied heartbeat whose slot advances and whose ballots are a majority of its voters
+    /// (`QuorumServingRule`). Wave 1 writes it only from the unarmed membership step (lane L9): nothing produces the
+    /// heartbeat tick until lane L7.
+    ///
+    /// No [VersionFenced] or [HolderFenced]: the writer commits it as a CAS on the committed value verbatim.
+    record QuorumHeartbeatValue(long slot, Set<NodeId> voters, Set<NodeId> ballots) implements AetherValue {
+        public QuorumHeartbeatValue {
+            voters = Set.copyOf(voters);
+            ballots = Set.copyOf(ballots);
+        }
+
+        public static QuorumHeartbeatValue quorumHeartbeatValue(long slot, Set<NodeId> voters, Set<NodeId> ballots) {
+            return new QuorumHeartbeatValue(slot, voters, ballots);
+        }
+    }
+
     /// The operator's pause of one scheduled task, stored under [AetherKey.ScheduledTaskPauseKey]. Its
     /// presence is the pause; `pausedAt` records when, for the operator.
     record ScheduledTaskPauseValue(long pausedAt) implements AetherValue {

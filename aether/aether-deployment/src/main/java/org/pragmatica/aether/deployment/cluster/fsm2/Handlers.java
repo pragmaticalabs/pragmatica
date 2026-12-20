@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.RingStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
@@ -34,6 +35,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.FsmWarningValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.RingStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
@@ -159,6 +161,8 @@ public sealed interface Handlers {
                                                                                                                     k,
                                                                                                                     v),
                                                                                              ctx);
+            // Lane L9: a committed quorum heartbeat (A-3) updates the slice; the next heartbeat's CAS expects it.
+            case QuorumHeartbeatKey _ when value instanceof QuorumHeartbeatValue v -> Indexer.indexHeartbeat(m, v);
             default -> Judgments.onPut(m, ctx, key, value);
         };
     }
@@ -186,6 +190,7 @@ public sealed interface Handlers {
                                                             ctx);
             case NodeRecordKey k -> Indexer.removeNodeRecord(m, k.nodeId());
             case RingStateKey k -> Indexer.removeRingState(m, k);
+            case QuorumHeartbeatKey _ -> Indexer.removeHeartbeat(m);
             default -> Judgments.onRemove(m, ctx, key);
         };
     }

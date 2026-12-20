@@ -186,7 +186,8 @@ class DrainCommandsTest {
         return MembershipSlice.membershipSlice(slice.state()
                                                     .withDeadLife(dead),
                                                slice.committed(),
-                                               slice.committedRings());
+                                               slice.committedRings(),
+                                               slice.committedHeartbeat());
     }
 
     private static NodeRecordValue draining() {

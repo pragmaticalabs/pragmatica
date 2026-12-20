@@ -268,6 +268,7 @@ class Fsm2RoutesTest {
                              Map.entry("NodeDepartureKey", AetherKey.NodeDepartureKey.nodeDepartureKey(PEER)),
                              Map.entry("NodeRecordKey", AetherKey.NodeRecordKey.nodeRecordKey(PEER)),
                              Map.entry("RingStateKey", AetherKey.RingStateKey.ringStateKey(RingId.Global.global())),
+                             Map.entry("QuorumHeartbeatKey", AetherKey.QuorumHeartbeatKey.INSTANCE),
                              Map.entry("DirectiveReceiptKey", AetherKey.DirectiveReceiptKey.directiveReceiptKey(PEER)),
                              Map.entry("ArtifactJudgmentKey", AetherKey.ArtifactJudgmentKey.artifactJudgmentKey(ORDERS)),
                              Map.entry("DeploymentApplyKey", AetherKey.DeploymentApplyKey.deploymentApplyKey(BLUEPRINT)),
