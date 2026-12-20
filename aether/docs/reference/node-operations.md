@@ -82,9 +82,12 @@ procedure already uses for its own self-exit (code `2`, above) — at the cost o
 hooks and flushing no log appenders on its own, both of which `Main#shutdownNode` therefore does
 explicitly, synchronously, immediately before the halt call.
 
-**Why 30 seconds:** generous relative to `EmberCluster`'s 10-second per-node stop bound in tests (that
-bound covers one node among several stopping in parallel; this bound covers a single node stopping
-alone), while still short enough that a container orchestrator's own stop/restart grace period is
+**Why 30 seconds:** the bound is not a free-standing number. It is the node's declared worst-case stop
+(`AetherNode#STOP_BUDGET`, 28 s: the backup flush beside the quorum leave and sealer flush, then the config feed
+release, the HTTP listeners beside each other, the shared resource scope, the cluster node and the KV store close,
+each at its own bound) plus a 2 s margin (`Main#SHUTDOWN_MARGIN`), and `StopBudgetTest` pins that sum to at most the
+30 s envelope operators size their orchestrator grace period to. Ember's per-node stop bound derives from the same
+budget. The envelope is still short enough that a container orchestrator's own stop/restart grace period is
 violated loudly — an ERROR log, a full thread dump, and exit `3` — rather than the previous behavior,
 an unbounded hook that could park forever with no signal to the operator at all.
 

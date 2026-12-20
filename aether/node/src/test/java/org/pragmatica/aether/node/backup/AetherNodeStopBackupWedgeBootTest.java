@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 
-/// #4232: a stop whose KV backup flush never resolves settles inside the per-node stop bound Ember gives it. The flush is
+/// #4232 (enforcer 2, C-4232-1): a stop whose KV backup flush never resolves settles inside the node's declared stop budget ([AetherNode#STOP_BUDGET]), which Ember's and `Main`'s bounds derive from. The flush is
 /// stood in by holding the backup worker on a latch the test releases itself (no sleep injects the delay): the stop's flush
 /// is queued behind it and cannot run, so only the flush's own bound ([AetherNode#BACKUP_STOP_FLUSH_BOUND]) ends the wait.
 class AetherNodeStopBackupWedgeBootTest {
@@ -58,7 +58,7 @@ class AetherNodeStopBackupWedgeBootTest {
 
     @Test
     @Timeout(value = 120, unit = SECONDS)
-    void stop_withABackupFlushThatNeverResolves_settlesWithinTheBoundEmberGivesIt() {
+    void stop_withABackupFlushThatNeverResolves_settlesWithinTheDeclaredStopBudget() {
         bootAndStart();
         holdBackupWorker();
 
@@ -69,8 +69,8 @@ class AetherNodeStopBackupWedgeBootTest {
         assertThat(result.isSuccess()).as("the stop completes, with the flush reported lost: %s", result).isTrue();
         assertThat(tookNanos).as("control: the stop waited out the flush bound, took %d ms", tookNanos / 1_000_000L)
                              .isGreaterThanOrEqualTo(AetherNode.BACKUP_STOP_FLUSH_BOUND.nanos());
-        assertThat(tookNanos).as("the stop settled within Ember's per-node bound, took %d ms", tookNanos / 1_000_000L)
-                             .isLessThanOrEqualTo(timeSpan(10).seconds().nanos());
+        assertThat(tookNanos).as("the stop settled within the declared stop budget %s, took %d ms", AetherNode.STOP_BUDGET, tookNanos / 1_000_000L)
+                             .isLessThanOrEqualTo(AetherNode.STOP_BUDGET.nanos());
     }
 
     private void holdBackupWorker() {

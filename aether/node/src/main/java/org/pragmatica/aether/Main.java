@@ -795,10 +795,15 @@ public record Main(String[] args) {
                  cfg.node().heap());
     }
 
-    /// #749: a shutdown hook with no bound at all parks forever if `node.stop()` never settles. 30s is
-    /// generous relative to `EmberCluster`'s 10s-per-node test bound (this covers ONE node, not N in
-    /// parallel) while still failing the container's stop/restart grace period loudly instead of silently.
-    private static final TimeSpan SHUTDOWN_TIMEOUT = TimeSpan.timeSpan(30).seconds();
+    /// #749: a shutdown hook with no bound at all parks forever if `node.stop()` never settles. #4232 (C-4232-1.am1): the bound DERIVES from
+    /// the node's declared worst-case stop ([AetherNode#STOP_BUDGET]) plus [#SHUTDOWN_MARGIN], so a stop that stays inside its own bounds is
+    /// never cut by this one; `StopBudgetTest` pins that it stays within [#SHUTDOWN_ENVELOPE], the 30 s operators size their grace periods to.
+    /// This covers ONE node, not N in parallel, and still fails the container's stop/restart grace period loudly instead of silently.
+    static final TimeSpan SHUTDOWN_ENVELOPE = TimeSpan.timeSpan(30).seconds();
+    /// Slack on top of the stop budget, for the hop onto the hook thread and the stop's synchronous, in-memory prologue and FSM2 close
+    /// (`StopBudget` counts none of them). [guess: 2 s, nothing measured it]
+    static final TimeSpan SHUTDOWN_MARGIN = TimeSpan.timeSpan(2).seconds();
+    static final TimeSpan SHUTDOWN_TIMEOUT = TimeSpan.timeSpan(AetherNode.STOP_BUDGET.millis() + SHUTDOWN_MARGIN.millis()).millis();
     /// #838 review round 1, BLOCKING 1 (owner-confirmed): `System.exit()` from inside a shutdown hook
     /// DEADLOCKS -- `Shutdown.exit()` blocks on the `Shutdown` class monitor already held by the thread
     /// running `runHooks()`, which is the very thread executing this hook, so it joins itself. Proven by

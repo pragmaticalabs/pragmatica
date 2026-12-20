@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
+import java.util.List;
+
+import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.lang.io.TimeSpan;
+
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+
+/// #4232 enforcer 1 (C-4232-1, am1, am2): the node's declared stop budget is the one authority over every stop-path wait.
+///
+/// - the budget covers the sum of the enumerated bounds, listed here independently of how `AetherNode` composes them;
+/// - `Main`'s stop bound is at least the budget and at most the 30 s envelope operators size their grace periods to;
+/// - every stop-path bound `AetherNode` declares is listed here, so a new one cannot be added without the budget being looked at.
+///
+/// Ember's bound (>= the budget) is pinned in `EmberClusterStopBoundTest` in the ember module, which depends on this one.
+class StopBudgetTest {
+    /// Operators and orchestrators size their stop grace periods to this; raising it is a user-visible change (am1).
+    private static final TimeSpan ENVELOPE = timeSpan(30).seconds();
+    private static final List<String> STOP_BOUND_NAME_ENDINGS = List.of("_STOP_FLUSH_BOUND",
+                                                                        "_STOP_BOUND",
+                                                                        "_CLOSE_BOUND",
+                                                                        "_RELEASE_BOUND",
+                                                                        "LEADER_DEACTIVATION_BOUND");
+
+    @Test
+    void stopBudget_coversTheSumOfTheEnumeratedBounds_withTheLeaveAndSealerBesideTheBackupFlush() {
+        var beside = Math.max(AetherNode.BACKUP_STOP_FLUSH_BOUND.millis(),
+                              AetherNode.LEADER_DEACTIVATION_BOUND.millis() + AetherNode.SEALER_STOP_FLUSH_BOUND.millis());
+        var sequential = AetherNode.CONFIG_FEED_RELEASE_BOUND.millis()
+                         + AetherNode.HTTP_LISTENER_STOP_BOUND.millis()
+                         + AetherNode.SHARED_SCOPE_CLOSE_BOUND.millis()
+                         + AetherNode.CLUSTER_NODE_STOP_BOUND.millis()
+                         + AetherNode.KV_STORE_CLOSE_BOUND.millis();
+
+        assertThat(AetherNode.STOP_BUDGET.millis()).as("the declared stop budget %s covers the enumerated stop-path bounds", AetherNode.STOP_BUDGET)
+                                                   .isGreaterThanOrEqualTo(beside + sequential);
+    }
+
+    /// The backup flush is the crash-survival path (C-4232-1): no fit of the budget shortens it.
+    @Test
+    void backupFlushBound_staysTenSeconds() {
+        assertThat(AetherNode.BACKUP_STOP_FLUSH_BOUND).isEqualTo(timeSpan(10).seconds());
+    }
+
+    /// `NotificationDispatcher.JOIN_TIMEOUT_MILLIS` (cluster module, package-private) is 5 s; `DispatcherCloseJoinTest` pins that one.
+    @Test
+    void kvStoreCloseBound_matchesTheDispatcherJoinBound() {
+        assertThat(AetherNode.KV_STORE_CLOSE_BOUND).isEqualTo(timeSpan(5_000).millis());
+    }
+
+    @Test
+    void mainStopBound_isAtLeastTheBudget_andWithinTheEnvelope() {
+        assertThat(Main.SHUTDOWN_TIMEOUT.millis()).as("Main's bound %s never cuts a stop that stays inside its own bounds", Main.SHUTDOWN_TIMEOUT)
+                                                  .isGreaterThanOrEqualTo(AetherNode.STOP_BUDGET.millis());
+        assertThat(Main.SHUTDOWN_TIMEOUT.millis()).as("Main's bound %s stays inside the %s envelope", Main.SHUTDOWN_TIMEOUT, ENVELOPE)
+                                                  .isLessThanOrEqualTo(ENVELOPE.millis());
+    }
+
+    /// Every bound `AetherNode` declares for a stop-path wait must be one this test's sum knows. A new one fails here until it is
+    /// added to the list below AND to the budget, instead of being silently outside it.
+    @Test
+    void everyDeclaredStopPathBound_isOneTheBudgetKnows() {
+        var known = List.of("BACKUP_STOP_FLUSH_BOUND",
+                            "SEALER_STOP_FLUSH_BOUND",
+                            "LEADER_DEACTIVATION_BOUND",
+                            "CONFIG_FEED_RELEASE_BOUND",
+                            "HTTP_LISTENER_STOP_BOUND",
+                            "SHARED_SCOPE_CLOSE_BOUND",
+                            "CLUSTER_NODE_STOP_BOUND",
+                            "KV_STORE_CLOSE_BOUND");
+        var declared = Arrays.stream(AetherNode.class.getDeclaredFields())
+                             .filter(StopBudgetTest::isTimeSpanConstant)
+                             .map(Field::getName)
+                             .filter(StopBudgetTest::namesAStopBound)
+                             .toList();
+
+        assertThat(declared).as("AetherNode's declared stop-path bounds").containsExactlyInAnyOrderElementsOf(known);
+    }
+
+    private static boolean isTimeSpanConstant(Field field) {
+        return field.getType() == TimeSpan.class && Modifier.isStatic(field.getModifiers());
+    }
+
+    private static boolean namesAStopBound(String name) {
+        return STOP_BOUND_NAME_ENDINGS.stream().anyMatch(name::endsWith);
+    }
+}
