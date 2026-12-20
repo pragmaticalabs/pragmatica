@@ -1117,20 +1117,57 @@ public interface AetherNode extends ManageableNode {
     /// `[streaming] isr_lag_max`; this cadence only adds up to one interval to it.
     TimeSpan ISR_MONITOR_INTERVAL = TimeSpan.timeSpan(1).seconds();
     /// #903: bound on closing the shared resource scope during stop. A factory close that never resolves must
-    /// not hold storage and the cluster node open behind it; past the bound the step is logged and skipped.
-    TimeSpan SHARED_SCOPE_CLOSE_BOUND = TimeSpan.timeSpan(10).seconds();
+    /// not hold storage and the cluster node open behind it; past the bound the step is logged and skipped. #4232: 3 s (was 10 s), so
+    /// the declared stop budget fits `Main`'s 30 s envelope (C-4232-1.am1); a close is a release (pool and client shutdown), not durable
+    /// state. [guess: 3 s, nothing measured it]
+    TimeSpan SHARED_SCOPE_CLOSE_BOUND = TimeSpan.timeSpan(3).seconds();
     /// Know 3b01e624f1: how long a graceful stop waits for the KV backup's final flush (commit and push) before it reports the
-    /// failure and stops anyway. A local-only backup flushes in milliseconds; the bound is for an unreachable or slow remote.
+    /// failure and stops anyway. A local-only backup flushes in milliseconds; the bound is for an unreachable or slow remote. The
+    /// flush is the crash-survival path (C-4232-1), so no fit of [#STOP_BUDGET] shortens it: it starts first of all and settles before
+    /// the first release-only step, running beside the quorum leave and the sealer flush.
     TimeSpan BACKUP_STOP_FLUSH_BOUND = TimeSpan.timeSpan(10).seconds();
     /// Know 73fd8d9759: how long a graceful stop waits for the stream segment sealer to seal what it holds before it reports
-    /// the unsealed ranges and stops anyway. It runs beside the backup flush, inside `Main`'s 30 s and Ember's 10 s stop
-    /// bounds; one seal is one local write and one DHT put. [guess: 5 s, nothing measured it]
+    /// the unsealed ranges and stops anyway. It starts after the quorum leave and runs beside the backup flush ([#STOP_BUDGET]); one
+    /// seal is one local write and one DHT put. [guess: 5 s, nothing measured it]
     TimeSpan SEALER_STOP_FLUSH_BOUND = TimeSpan.timeSpan(5).seconds();
     /// #2688: how long a stop waits for the leader deactivation (the `LeaderChange` the passive notification raises) to be
     /// delivered to the leader-toggled components before it warns and quiesces the router anyway. The reaction is in-memory
-    /// toggling; the bound is for a wedged `LeaderManager` reaction, and it runs ahead of the backup and sealer flushes inside
-    /// Ember's 10 s and `Main`'s 30 s stop bounds. [guess: 2 s, nothing measured it]
+    /// toggling; the bound is for a wedged `LeaderManager` reaction, and the leave runs beside the backup flush, ahead of the
+    /// sealer flush ([#STOP_BUDGET]). [guess: 2 s, nothing measured it]
     TimeSpan LEADER_DEACTIVATION_BOUND = TimeSpan.timeSpan(2).seconds();
+    /// #4232: how long a stop waits for the config change feed to release its subscriptions, i.e. for a watch callback already
+    /// running to return. The callback has its own timeout (`config.watch.callback.timeout`, default 30 s), a runtime value that is no
+    /// stop-path bound; past this bound the step is reported and the deactivation behind it still runs. [guess: 2 s, nothing measured it]
+    TimeSpan CONFIG_FEED_RELEASE_BOUND = TimeSpan.timeSpan(2).seconds();
+    /// #4232 (C-4232-1.am2): how long a stop waits for each HTTP listener (the management server and the app HTTP server, each an HTTP/1.1
+    /// and an HTTP/3 pair), which stop beside each other. A healthy stop takes milliseconds: the channels are closed at once and an
+    /// in-flight request is cut, not drained (`ServerShutdown`: quiet period 0), so the bound only ends a wedged event loop, where
+    /// `ServerShutdown` itself would wait up to 8 s. [guess: 3 s, nothing measured it]
+    TimeSpan HTTP_LISTENER_STOP_BOUND = TimeSpan.timeSpan(3).seconds();
+    /// #4232: how long a stop waits for the cluster node (consensus engine, topology, QUIC network) to stop. Its parts have no bound
+    /// of their own (the engine's stop is queued on its apply worker, a peer connection's close is a blocking `sync`, the QUIC server's
+    /// group shutdown has no caller-side bound), so a wedged one held the stop forever; past this bound the step is reported and the
+    /// stop ends. Covers the groups' 2 s quiet period with margin. [guess: 5 s, nothing measured it]
+    TimeSpan CLUSTER_NODE_STOP_BOUND = TimeSpan.timeSpan(5).seconds();
+    /// #4232: the KV store's close joins its dispatcher thread for at most this long, `NotificationDispatcher.JOIN_TIMEOUT_MILLIS`
+    /// (pinned by `StopBudgetTest`).
+    TimeSpan KV_STORE_CLOSE_BOUND = TimeSpan.timeSpan(5).seconds();
+    /// #4232: the declared worst case of `stop()`, derived from the bounds above, never a literal of its own. Beside each other run the
+    /// backup flush (started before the quorum is left) and the leave followed by the sealer flush (started when the leave is done,
+    /// `stopNodeComponents`): the longer of the two counts once, and the step that waits for both ends after it. Every other bounded wait
+    /// runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP listeners (beside each other: their bound counts
+    /// once), `closeShared`, the cluster node and the KV store's close. The synchronous prologue and the FSM2 close are in-memory and
+    /// unbounded; the margin of each consumer covers them. `Main`'s stop bound and Ember's per-node bound derive from this plus a margin, and
+    /// `StopBudgetTest` pins both and that this fits `Main`'s 30 s envelope.
+    TimeSpan STOP_BUDGET = StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(BACKUP_STOP_FLUSH_BOUND,
+                                                                                                 StopBudget.oneAfterAnother(List.of(LEADER_DEACTIVATION_BOUND,
+                                                                                                                                    SEALER_STOP_FLUSH_BOUND)))),
+                                                                  CONFIG_FEED_RELEASE_BOUND,
+                                                                  StopBudget.besideEachOther(List.of(HTTP_LISTENER_STOP_BOUND,
+                                                                                                     HTTP_LISTENER_STOP_BOUND)),
+                                                                  SHARED_SCOPE_CLOSE_BOUND,
+                                                                  CLUSTER_NODE_STOP_BOUND,
+                                                                  KV_STORE_CLOSE_BOUND));
     /// #1730: how soon a refused (moved-record) ownership write is re-decided.
     TimeSpan OWNERSHIP_REDRIVE_DELAY = TimeSpan.timeSpan(1).seconds();
     /// Declarative stream-consumer ownership poll (#488). No role-change callback is available to a
@@ -2015,13 +2052,13 @@ public interface AetherNode extends ManageableNode {
                                                                          this::stopDeploymentWiring,
                                                                          () -> stopNodeComponents(backupFlushed),
                                                                          this::releaseWatchesThenDeactivate,
-                                                                         () -> managementServer.map(ManagementServer::stop)
-                                                                                               .or(Promise.unitPromise()),
-                                                                         appHttpServer::stop,
+                                                                         () -> listenerStopped(managementServer.map(ManagementServer::stop)
+                                                                                                               .or(Promise.unitPromise())),
+                                                                         () -> listenerStopped(appHttpServer.stop()),
                                                                          sliceInvoker::stop,
                                                                          this::closeSharedResources,
                                                                          this::shutdownStorage,
-                                                                         clusterNode::stop))
+                                                                         this::stopClusterNodeWithinBound))
                                        .withResult(_ -> closeKvStore())
                                        .onSuccess(report -> log.info("Aether node {} stopped{}",
                                                                      self(),
@@ -2136,11 +2173,34 @@ public interface AetherNode extends ManageableNode {
                 return Unit.unit();
             }
 
+            /// #4232: an HTTP listener's stop, cut at [#HTTP_LISTENER_STOP_BOUND]. The cut is reported as that listener's failure and the stop
+            /// goes on; the listener is torn down by its event loop's own termination, which the cut does not undo.
+            private Promise<Unit> listenerStopped(Promise<Unit> stop) {
+                return stop.timeout(HTTP_LISTENER_STOP_BOUND);
+            }
+
+            /// #4232: the cluster node's stop, cut at [#CLUSTER_NODE_STOP_BOUND]. The cut is reported as this step's failure and the stop
+            /// ends (the sequence has no step after it but the KV store's close): the node is going down either way.
+            private Promise<Unit> stopClusterNodeWithinBound() {
+                return clusterNode.stop()
+                                  .timeout(CLUSTER_NODE_STOP_BOUND);
+            }
+
             /// #774: `Watched` subscriptions are released first of all: they read configuration and call slice code, and
             /// nothing below this step may be torn down under a delivery that is still running. Shutting the feed down
             /// cannot fail (it only releases), so the deactivation behind it always runs.
+            ///
+            /// #4232, FER: the wait for a watch callback already running is cut at [#CONFIG_FEED_RELEASE_BOUND], logged, and the deactivation
+            /// runs anyway. Guarantee earned: this step ends within the bound; a callback still running past it is left to its own timeout
+            /// (`config.watch.callback.timeout`) and is the one thing the stop no longer waits for. Mechanism: the bounded release is
+            /// recovered to success before the deactivation is chained, so no outcome of the release skips it.
             private Promise<Unit> releaseWatchesThenDeactivate() {
                 return configChangeFeed.shutdown()
+                                       .timeout(CONFIG_FEED_RELEASE_BOUND)
+                                       .onFailure(cause -> log.warn("Config change feed release did not finish within {}; deactivating anyway: {}",
+                                                                    CONFIG_FEED_RELEASE_BOUND,
+                                                                    cause.message()))
+                                       .recover(_ -> Unit.unit())
                                        .flatMap(() -> deploymentWiring.deactivateCluster(clusterDeploymentManager::deactivate));
             }
 
