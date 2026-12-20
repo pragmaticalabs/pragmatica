@@ -1475,7 +1475,8 @@ public final class LeaderReconciler {
         }
 
         if (effective >= configuredCoreCount) {
-            return durableCoversDeficit(coreMembership.coreMembers().get(), configuredCoreCount)
+            return durableCoversDeficit(coreMembership.coreMembers().get(),
+                                        configuredCoreCount)
                    ? "AWAITING_DURABLE_CAPACITY"
                    : "NO_DEFICIT";
         }
