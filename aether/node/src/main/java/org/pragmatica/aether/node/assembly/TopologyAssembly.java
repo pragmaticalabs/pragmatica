@@ -852,8 +852,7 @@ public sealed interface TopologyAssembly {
     }
 
     private static Option<Long> fsmMemberAgeMs(MembershipFsm membershipFsm, NodeId nodeId) {
-        return Option.option(membershipFsm)
-                     .flatMap(fsm -> fsm.memberAgeMs(nodeId));
+        return Option.option(membershipFsm).flatMap(fsm -> fsm.memberAgeMs(nodeId));
     }
 
     private static Set<NodeId> fsmProjection(MembershipFsm membershipFsm,

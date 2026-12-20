@@ -11,6 +11,7 @@ import java.util.function.Supplier;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
+
 /// The membership reads [`LeaderReconciler`] consults, behind one narrow seam (membership W1 L8a, ruling C-L8-1), so the
 /// reconciler names no concrete membership component. Every read is a live supplier, evaluated per call.
 ///
