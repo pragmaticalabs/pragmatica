@@ -60,7 +60,10 @@ class EmberPartitionedCoreSelfFenceTest {
     /// a peer. A fixed 4 s flap missed that in all five cycles of one CI run: the 12 s flap period is a
     /// multiple of the probe round, so every cycle landed on the same late phase.
     private static final long SUSPECT_BOUND_MS = 10_000L;
-    private static final long FLAP_OFF_MS = 8_000L;
+    /// Bound on a healed flapper being Member again on every survivor. Lifeguard suspicion windows run 10-20 s
+    /// and an effective window of 41.6 s was logged on a loaded host (#4235); a fixed sleep let the suspicion
+    /// carry into the next cycle, FAULTY follow, and LeaderReconciler provision a replacement.
+    private static final long REFUTE_BOUND_MS = 60_000L;
     private static final int FLAP_CYCLES = 5;
 
     private EmberCluster cluster;
@@ -73,7 +76,7 @@ class EmberPartitionedCoreSelfFenceTest {
     }
 
     @Test
-    @Timeout(420)
+    @Timeout(660)
     void blackholedNonLeaderCore_selfFences_withinBound() {
         startCluster();
         var leader = cluster.currentLeader().unwrap();
@@ -88,7 +91,7 @@ class EmberPartitionedCoreSelfFenceTest {
     }
 
     @Test
-    @Timeout(420)
+    @Timeout(660)
     void blackholedLeaderCore_selfFences_withinBound() {
         startCluster();
 
@@ -102,7 +105,7 @@ class EmberPartitionedCoreSelfFenceTest {
     /// SWIM probes a random member per interval, and the leader alone missed every flap in one run.) Partition mechanism: Ember `blackhole` (#1563: it still lets a
     /// QUIC Hello through, which is irrelevant here because no flap is long enough to reach DEAD).
     @Test
-    @Timeout(420)
+    @Timeout(660)
     void flappingPeer_suspectThenRefutes_noNodeFences() {
         startCluster();
         var leaderId = cluster.currentLeader().unwrap();
@@ -128,8 +131,17 @@ class EmberPartitionedCoreSelfFenceTest {
                     cycle,
                     SUSPECT_BOUND_MS)
                 .isTrue();
-            sleep(FLAP_OFF_MS);
-            assertThat(cluster.nodeCount()).as("no node fenced after flap cycle %d", cycle).isEqualTo(CLUSTER_SIZE);
+            var refuted = awaitRefuted(survivors, flapper, REFUTE_BOUND_MS);
+            var cycleNo = cycle;
+            assertThat(refuted).as("refutation, cycle %d: every survivor must see the flapper Member within %d ms; states %s, nodeCount %d",
+                                   cycleNo,
+                                   REFUTE_BOUND_MS,
+                                   survivorStates(survivors, flapper),
+                                   cluster.nodeCount())
+                               .isTrue();
+            assertThat(cluster.nodeCount()).as("node count after flap cycle %d (6 = a replacement was provisioned, 4 = a node fenced)",
+                                               cycleNo)
+                                           .isEqualTo(CLUSTER_SIZE);
         }
         sleep(OBSERVE_MS);
 
@@ -138,6 +150,26 @@ class EmberPartitionedCoreSelfFenceTest {
                                       .isEqualTo("Member"));
         assertThat(cluster.nodeCount()).as("no node of a healthy cluster with one flapping peer fences")
                                        .isEqualTo(CLUSTER_SIZE);
+    }
+
+    private static boolean awaitRefuted(List<AetherNode> observers, AetherNode flapper, long boundMs) {
+        var deadline = System.currentTimeMillis() + boundMs;
+
+        while (System.currentTimeMillis() < deadline) {
+            if (observers.stream()
+                         .allMatch(observer -> "Member".equals(observer.membershipFsm().memberStates().get(flapper.self())))) {
+                return true;
+            }
+            sleep(250);
+        }
+        return false;
+    }
+
+    private static String survivorStates(List<AetherNode> observers, AetherNode flapper) {
+        return observers.stream()
+                        .map(observer -> observer.self().id() + "=" + observer.membershipFsm().memberStates().get(flapper.self()))
+                        .toList()
+                        .toString();
     }
 
     private record Armed(boolean suspectedBySurvivor, boolean flapperBelowThreshold) {}
