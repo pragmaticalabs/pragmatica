@@ -1041,9 +1041,10 @@ final class CtmTenureWorld implements AutoCloseable {
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
         var answered = new AtomicBoolean();
         var neverSeen = new UnconfirmedTerminationValue("listing failed", false, false);
+        var markReads = new AtomicLong();
 
         markedForAForcedClearWithTheRecheckHeld(node);
-        ctm.setUnconfirmedMarks(() -> answered.get()
+        ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && answered.get()
                                       ? Map.of()
                                       : Map.of(node, neverSeen));
         var answer = clearIssuedAndTenureReplaced(node, () -> commitsOf(mark) >= 1);
@@ -1056,10 +1057,14 @@ final class CtmTenureWorld implements AutoCloseable {
         awaitAnswered(answer);
         var eventsBefore = unconfirmedEventsOf(node);
         var listingsBefore = countOf(listings, node);
+        var readsBefore = markReads.get();
 
         recheckReleased.set(true);
-        await("e+1 re-check listed the node").atMost(Duration.ofSeconds(10)).until(() -> countOf(listings, node) > listingsBefore);
-        await("e+1 re-check effect").atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) > eventsBefore || commitsOf(mark) >= 2);
+        await("e+1 re-check ran (it reads the committed marks first)").atMost(Duration.ofSeconds(10)).until(() -> markReads.get() > readsBefore);
+        // With the entry dropped the re-check has nothing to list and settles at once; a kept entry is listed, and its effect (the event, or a second mark commit) follows.
+        await("e+1 re-check settled").atMost(Duration.ofSeconds(10))
+                                     .until(() -> !ctm.unconfirmedReaps().contains(node)
+                                                  || countOf(listings, node) > listingsBefore && (unconfirmedEventsOf(node) > eventsBefore || commitsOf(mark) >= 2));
 
         return new AdoptionRace(commitsOf(mark), unconfirmedEventsOf(node) - eventsBefore, ctm.unconfirmedReaps().contains(node), adopted);
     }
