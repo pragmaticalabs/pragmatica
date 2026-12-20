@@ -2602,7 +2602,8 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(persistedMark(OLD).isPresent()).as("am5 (1) (b): the mark stays").isTrue();
         assertThat(reservation(OLD).isPresent()).as("am5 (1) (b): nothing was returned").isTrue();
 
-        replaceLedger(emptied, counted);
+        replaceLedger(emptied, new CapacityLedgerValue(counted.allocated(), emptied.version() + 1, true));
+        assertThat(allocated()).as("the fault is repaired: the ledger counts the reservation again").isEqualTo(3);
 
         var retry = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await();
 
