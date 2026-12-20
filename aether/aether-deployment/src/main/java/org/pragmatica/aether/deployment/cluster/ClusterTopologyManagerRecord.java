@@ -3844,9 +3844,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                   ids.stream().sorted().toList()))
                           .or("never listed");
 
+        var reserved = lifecycleManager.holdsReservation(nodeId);
+
         return providerState(nodeId, attestedInstance, force, epoch).flatMap(seen -> clearMarkLast(epoch,
                                                                                                    nodeId,
                                                                                                    generation,
+                                                                                                   reserved,
                                                                                                    persisted,
                                                                                                    new Cleared(operator,
                                                                                                                attestedInstance,
@@ -3874,10 +3877,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private Promise<Unit> clearMarkLast(long epoch,
                                         NodeId nodeId,
                                         long generation,
+                                        boolean reserved,
                                         Option<AetherValue.UnconfirmedTerminationValue> persisted,
                                         Cleared cleared,
                                         ProviderSeen seen) {
-        return stillClearable(nodeId, generation).flatMap(_ -> returnCapacity(nodeId, generation, seen))
+        return stillClearable(nodeId, generation).flatMap(_ -> returnCapacity(nodeId, generation, reserved, seen))
                              .flatMap(_ -> whileCurrent(epoch,
                                                         CLEAR_CHAIN,
                                                         nodeId,
@@ -4405,20 +4409,20 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return unit();
     }
 
-    /// The capacity return runs BEFORE the mark delete and only for what Aether itself provisioned for the node: a node with a provider instance gets its
-    /// confirmed reservation back when every read showed no instance live (and none failed). An EXTERNAL node (the operator started it, no provider of ours
-    /// behind it; known from its recorded placement origin before any provider call, [ProviderSeen#external]) has nothing for this clear to return: it makes NO
-    /// release attempt, so a release that would be refused cannot stop the clear (C-CTM4138-1.am5 (1)). Every other refusal or failure of the release of a
-    /// provisioned node still stops the clear ([UnconfirmedClearRefusal.StepFailed], nothing done, the mark stays unless a concurrent re-check confirms the
-    /// node gone), an "inconsistent" refusal included: reading meaning into the provider's text would hide a real capacity leak. A node that shows life again,
-    /// or a new incarnation, keeps what it holds. The return is idempotent, so a retry of a clear that stopped later repeats it harmlessly.
-    private Promise<Unit> returnCapacity(NodeId nodeId, long generation, ProviderSeen seen) {
-        if (!sameIncarnation(nodeId, generation) || liveness.demonstrablyLive(nodeId)) {
+    /// The capacity return runs BEFORE the mark delete and only for a node that holds a COMMITTED reservation, read by [#clearUnconfirmed] before any provider call
+    /// (C-CTM4138-1.am5 (1) revised, A'): with none there is nothing to return and the release is never asked, a done no-op. The origin of the node decides nothing
+    /// here. With one held, a node with a provider instance gets it back when every read showed no instance live (and none failed), and an EXTERNAL node (the
+    /// operator started it, no provider of ours behind it) gets its slot back through the fenced external release. Any refusal or failure of that release stops the
+    /// clear ([UnconfirmedClearRefusal.StepFailed], nothing done, the mark stays unless a concurrent re-check confirms the node gone), an "inconsistent" refusal
+    /// included: reading meaning into the provider's text would hide a real capacity leak. A node that shows life again, or a new incarnation, keeps what it
+    /// holds. The return is idempotent, so a retry of a clear that stopped later repeats it harmlessly.
+    private Promise<Unit> returnCapacity(NodeId nodeId, long generation, boolean reserved, ProviderSeen seen) {
+        if (!reserved || !sameIncarnation(nodeId, generation) || liveness.demonstrablyLive(nodeId)) {
             return Promise.unitPromise();
         }
 
         var returned = seen.external()
-                       ? Promise.unitPromise()
+                       ? lifecycleManager.releaseExternal(nodeId)
                        : seen.nothingLive()
                          ? lifecycleManager.releaseAfterOperatorClear(nodeId,
                                                                       lifecycleManager.sourceOf(nodeId)
