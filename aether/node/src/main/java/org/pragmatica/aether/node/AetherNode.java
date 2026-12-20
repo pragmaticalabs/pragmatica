@@ -367,6 +367,8 @@ public interface AetherNode extends ManageableNode {
     boolean isLeader();
     boolean isReady();
     Option<NodeId> leader();
+    /// The KV backup service, present only when `[backup]` is enabled. Observation seam: a test holds the backup worker with it to stand in for a flush that never resolves (#4232).
+    Option<KvBackupService> kvBackupService();
     <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands);
     int managementPort();
     long uptimeSeconds();
@@ -2100,6 +2102,11 @@ public interface AetherNode extends ManageableNode {
             @Override
             public List<ReactExecutor> reactExecutors() {
                 return reactors.all();
+            }
+
+            @Override
+            public Option<KvBackupService> kvBackupService() {
+                return kvBackupService;
             }
 
             @Override
