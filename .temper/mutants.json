@@ -1,0 +1,13 @@
+{
+  "mutants": [
+    {
+      "id": "v1-judge-every-string-parameter",
+      "file": "core/src/test/java/org/pragmatica/lang/CauseClientTextScanner.java",
+      "old_text": "if (parameter.matches() && reachesClientText(file, method, parameter.group(1), fields, index)) {",
+      "new_text": "if (parameter.matches()) {",
+      "expect": [
+        "CauseClientTextGuardTest#scanner_judgesOnlyTheHelperParameterThatReachesACause_control"
+      ]
+    }
+  ]
+}
