@@ -64,6 +64,11 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.RoundReq
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRejected;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.ReconfigurationRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.GenesisAnnouncement;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
@@ -724,7 +729,17 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                                                                        route(NewBatch.class,
                                                                              (NewBatch b) -> consensus.handleNewBatch(b)),
                                                                        route(BatchCommitted.class,
-                                                                             consensus::handleBatchCommitted));
+                                                                             consensus::handleBatchCommitted),
+                                                                       route(VoterHeartbeat.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SyncMetaReq.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SyncMetaResp.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SnapshotReq.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SnapshotResp.class,
+                                                                             RabiaNode::dropUnconsumedW1Record));
         // Collect all entries
         var allEntries = new ArrayList<Entry<?>>();
 
@@ -1020,6 +1035,13 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
     @SuppressWarnings({"rawtypes"})
     private static void addToTable(Map<Class, List<Consumer>> table, Tuple2 tuple) {
         table.computeIfAbsent((Class) tuple.first(), _ -> new ArrayList<>()).add((Consumer) tuple.last());
+    }
+
+    /// Rabia Wave 1 records (RG, C-RAB-RG-1) are pinned on the wire and routed here, but no engine consumes them yet: the router
+    /// validates that every sealed `Asynchronous` subtype has a route, so each record lands here and is dropped loudly, never silently.
+    @Contract
+    private static void dropUnconsumedW1Record(Asynchronous message) {
+        log.warn("Rabia W1 record {} has no consumer yet", message.getClass().getSimpleName());
     }
 
     /// Leader-side KV-sync request handler. On arrival, computes a deadline-based hold via
