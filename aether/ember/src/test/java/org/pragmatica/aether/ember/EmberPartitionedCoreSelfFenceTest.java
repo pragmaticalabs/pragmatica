@@ -99,7 +99,7 @@ class EmberPartitionedCoreSelfFenceTest {
     }
 
     /// The false-fence guard for the #1560 re-check: a healthy five-core cluster in which ONE non-leader
-    /// flaps — black-holed until it is armed (bounded by [#SUSPECT_BOUND_MS]), then healed for [#FLAP_OFF_MS],
+    /// flaps — black-holed until it is armed (bounded by [#SUSPECT_BOUND_MS]), then healed until every survivor sees it Member (bounded by [#REFUTE_BOUND_MS]),
     /// [#FLAP_CYCLES] times — must never fence any node. Armed on every cycle, and at the end by every
     /// survivor seeing it MEMBER again, so the test cannot pass by never disturbing the cluster. (Which survivor suspects it varies:
     /// SWIM probes a random member per interval, and the leader alone missed every flap in one run.) Partition mechanism: Ember `blackhole` (#1563: it still lets a
