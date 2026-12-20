@@ -4405,19 +4405,20 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return unit();
     }
 
-    /// The capacity return runs BEFORE the mark delete and only for what Aether itself reserved for the node: a node with a provider instance gets its
-    /// confirmed reservation back when every read showed no instance live (and none failed); an EXTERNAL node (the operator started it, no provider of ours
-    /// behind it) gets its external reservation back through the fenced external release, which is nothing when the release is refused or there is none. A
-    /// node that shows life again, or a new incarnation, keeps what it holds. The return is idempotent, so a retry of a clear that stopped later repeats it
-    /// harmlessly. A FAILED return stops the clear ([UnconfirmedClearRefusal.StepFailed], nothing done, the mark stays unless a concurrent re-check confirms the node gone): it is no longer logged and
-    /// forgotten, because the mark delete that followed it left a half-done state nothing reconciles.
+    /// The capacity return runs BEFORE the mark delete and only for what Aether itself provisioned for the node: a node with a provider instance gets its
+    /// confirmed reservation back when every read showed no instance live (and none failed). An EXTERNAL node (the operator started it, no provider of ours
+    /// behind it; known from its recorded placement origin before any provider call, [ProviderSeen#external]) has nothing for this clear to return: it makes NO
+    /// release attempt, so a release that would be refused cannot stop the clear (C-CTM4138-1.am5 (1)). Every other refusal or failure of the release of a
+    /// provisioned node still stops the clear ([UnconfirmedClearRefusal.StepFailed], nothing done, the mark stays unless a concurrent re-check confirms the
+    /// node gone), an "inconsistent" refusal included: reading meaning into the provider's text would hide a real capacity leak. A node that shows life again,
+    /// or a new incarnation, keeps what it holds. The return is idempotent, so a retry of a clear that stopped later repeats it harmlessly.
     private Promise<Unit> returnCapacity(NodeId nodeId, long generation, ProviderSeen seen) {
         if (!sameIncarnation(nodeId, generation) || liveness.demonstrablyLive(nodeId)) {
             return Promise.unitPromise();
         }
 
         var returned = seen.external()
-                       ? lifecycleManager.releaseExternal(nodeId)
+                       ? Promise.unitPromise()
                        : seen.nothingLive()
                          ? lifecycleManager.releaseAfterOperatorClear(nodeId,
                                                                       lifecycleManager.sourceOf(nodeId)
