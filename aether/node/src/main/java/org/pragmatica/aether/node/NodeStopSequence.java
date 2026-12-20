@@ -160,7 +160,7 @@ sealed interface NodeStopSequence {
     }
 
     /// The failure of a step that threw instead of returning a promise.
-    record Threw(Throwable thrown, String message) implements Cause {
+    record Threw(Throwable thrown, String message) implements Cause.HoldsThrowable {
         static Threw threw(Throwable thrown) {
             return new Threw(thrown, thrown.toString());
         }

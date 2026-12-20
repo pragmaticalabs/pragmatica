@@ -8,7 +8,6 @@ import java.nio.file.Path;
 
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -112,20 +111,29 @@ sealed interface BootstrapStatePersistence {
                    .flatMap(BootstrapStatePersistence::saveAppended);
     }
 
-    Fn1<Cause, String> LEDGER_UNREADABLE = Causes.forOneValue("the persisted ledger is unreadable: %s");
     Cause LEDGER_ABSENT = Causes.cause("no bootstrap state is persisted for this cluster");
-    Fn1<Cause, String> LEDGER_WRITE_FAILED = Causes.forOneValue("the ledger write failed: %s");
 
-    private static Cause unreadable(Cause cause) {
-        return LEDGER_UNREADABLE.apply(cause.clientMessage());
+    /// A ledger read or write that failed, framed around the cause it holds (#4081). The operator's terminal prints `message()`,
+    /// which carries the held cause's own text (a file path, an I/O detail); `clientMessage()` derives from the held cause's
+    /// `clientMessage()`, so a cause that carries a throwable shows only its class there.
+    record LedgerFailed(Cause origin, String message, String clientMessage) implements Cause.Wrapped {
+        static LedgerFailed ledgerFailed(String template, Cause origin) {
+            return new LedgerFailed(origin,
+                                    template.formatted(origin.message()),
+                                    template.formatted(origin.clientMessage()));
+        }
+    }
+
+    static Cause unreadable(Cause cause) {
+        return LedgerFailed.ledgerFailed("the persisted ledger is unreadable: %s", cause);
+    }
+
+    private static Cause writeFailed(Cause cause) {
+        return LedgerFailed.ledgerFailed("the ledger write failed: %s", cause);
     }
 
     private static Result<Unit> saveAppended(BootstrapState state) {
         return save(state).mapError(BootstrapStatePersistence::writeFailed);
-    }
-
-    private static Cause writeFailed(Cause cause) {
-        return LEDGER_WRITE_FAILED.apply(cause.clientMessage());
     }
 
     static Result<Unit> delete(ClusterName clusterName) {
@@ -148,7 +156,7 @@ sealed interface BootstrapStatePersistence {
         return AETHER_DIR.resolve(clusterName.value()).resolve(STATE_FILE_NAME);
     }
 
-    record PersistenceError(Throwable cause) implements Cause {
+    record PersistenceError(Throwable cause) implements Cause.HoldsThrowable {
         @Override
         public String message() {
             return "Bootstrap state persistence error: " + cause.getMessage();

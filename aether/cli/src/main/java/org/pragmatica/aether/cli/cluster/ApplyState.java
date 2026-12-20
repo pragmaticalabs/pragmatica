@@ -261,7 +261,7 @@ public record ApplyState(String applyId,
         return ApplyStateJson.fromJson(json);
     }
 
-    record PersistenceError(Throwable cause) implements Cause {
+    record PersistenceError(Throwable cause) implements Cause.HoldsThrowable {
         @Override
         public String message() {
             return "Apply state persistence error: " + cause.getMessage();
@@ -278,14 +278,14 @@ public record ApplyState(String applyId,
 
     /// A ledger file that could not be read at all (permissions, a directory in its place, an I/O error): nothing is
     /// known about its content, so it is not called refused.
-    record UnreadableFile(Path file, Throwable cause) implements Cause {
+    record UnreadableFile(Path file, Throwable cause) implements Cause.HoldsThrowable {
         @Override
         public String message() {
             return "Apply state file " + file + " could not be read: " + cause.getMessage();
         }
     }
 
-    record ParseError(Throwable cause) implements Cause {
+    record ParseError(Throwable cause) implements Cause.HoldsThrowable {
         @Override
         public String message() {
             return "Failed to parse apply state JSON: " + cause.getMessage();

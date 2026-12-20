@@ -36,6 +36,11 @@ import org.pragmatica.testlogging.SourceWalk;
 ///   A type whose one-argument constructor defaults its client text to that argument (`this(detail, detail)`) is judged on its
 ///   one-argument sites whatever client text it declares: the site hands the client the very text it passes.
 ///
+/// A third check is on the type itself (#4081, H-form): a Cause type with a record component or field typed `Throwable`,
+/// `Exception`, a `*Exception`, an `*Error` of `java.*`, or an `Option` of one of those, must implement `Cause.HoldsThrowable`
+/// or declare a client text of its own, because the default `clientMessage()` is `message()` and a type that carries an
+/// exception formats it there.
+///
 /// One hop is followed where the text is not passed to a Cause directly (#4081): to the `.apply(..)` of a field or local built
 /// from `Causes.forXValues(template)`, to a call of a same-file method whose String parameter lands in a Cause's text, and, in
 /// a `message()` body, to a same-file helper that formats Throwable text. A second hop is not followed.
@@ -73,8 +78,19 @@ final class CauseClientTextScanner {
     private static final Pattern PACKAGE = Pattern.compile("\\bpackage\\s+([\\w.\\s]+?)\\s*;");
     private static final Pattern IMPORT = Pattern.compile("\\bimport\\s+(?:static\\s+)?([\\w.\\s*]+?)\\s*;");
     private static final Pattern PERMITS = Pattern.compile("\\bpermits\\b.*", Pattern.DOTALL);
+    private static final Pattern THROWABLE_SHAPED = Pattern.compile("Throwable|Exception|Error|\\w+Exception");
+    private static final Pattern JAVA_PACKAGE = Pattern.compile("^(?:java|javax|jdk)\\.");
+    private static final Pattern OPTION_OF = Pattern.compile("^(?:[\\w.]+\\.)?Option<(.+)>$");
+    private static final Pattern ANNOTATION = Pattern.compile("@[\\w.]+(?:\\([^)]*\\))?\\s*");
+    private static final Pattern COMPONENT = Pattern.compile("^(?:final\\s+)?(.*\\S)\\s+(\\w+)$", Pattern.DOTALL);
+    private static final Pattern FIELD_DECLARATION = Pattern.compile("(?:^|(?<=[;{}]))\\s*((?:(?:private|protected|public|static|final|volatile|transient)\\s+)*)([\\w.]+(?:\\s*<[^;=()]*>)?)\\s+(\\w+)\\s*(?:;|=)");
+    /// The `java.lang`/`java.io` errors a component can be typed with without an import saying so.
+    private static final Set<String> JAVA_ERRORS = Set.of("StackOverflowError", "OutOfMemoryError", "AssertionError", "LinkageError",
+                                                          "VirtualMachineError", "NoClassDefFoundError", "ExceptionInInitializerError",
+                                                          "UnsatisfiedLinkError", "IOError");
     private static final String CAUSE = "Cause";
     private static final String WRAPPED = "Wrapped";
+    private static final String HOLDS_THROWABLE = "HoldsThrowable";
 
     private CauseClientTextScanner() {}
 
@@ -133,6 +149,7 @@ final class CauseClientTextScanner {
             }
 
             if (!index.declaresClientText(type)) {
+                hits.addAll(holdsThrowableForm(type, index));
                 hits.addAll(throwableForm(type, throwableHelpers.computeIfAbsent(type.file(), file -> throwableHelpers(stripped.get(file)))));
             }
         }
@@ -165,6 +182,52 @@ final class CauseClientTextScanner {
                    .filter(body -> EMBED.matcher(body).find())
                    .map(body -> new Hit(type.qualifiedName(), type.file(), "A", squeeze(body)))
                    .toList();
+    }
+
+    // ---- H-form (#4081): a Cause type that carries a Throwable and neither implements HoldsThrowable nor declares a client text
+
+    private static List<Hit> holdsThrowableForm(TypeDecl type, Index index) {
+        var hits = new ArrayList<Hit>();
+
+        for (var piece : splitTopLevel(ANNOTATION.matcher(type.components()).replaceAll(""))) {
+            var component = COMPONENT.matcher(piece.trim());
+
+            if (component.matches() && index.isThrowableType(component.group(1), type.file())) {
+                hits.add(new Hit(type.qualifiedName(), type.file(), "H", "component " + component.group(2) + ": " + component.group(1).replaceAll("\\s+", "")));
+            }
+        }
+
+        var fields = FIELD_DECLARATION.matcher(ANNOTATION.matcher(memberLevel(type.ownText())).replaceAll(""));
+
+        while (fields.find()) {
+            if (!fields.group(1).contains("static") && index.isThrowableType(fields.group(2), type.file())) {
+                hits.add(new Hit(type.qualifiedName(), type.file(), "H", "field " + fields.group(3) + ": " + fields.group(2).replaceAll("\\s+", "")));
+            }
+        }
+
+        return hits;
+    }
+
+    /// The own text of a type with the content of every brace pair blanked: what is left declares members, and holds no statement.
+    private static String memberLevel(String own) {
+        var out = new StringBuilder(own.length());
+        var depth = 0;
+
+        for (var i = 0; i < own.length(); i++) {
+            var c = own.charAt(i);
+
+            if (c == '}') {
+                depth--;
+            }
+
+            out.append(depth > 0 ? ' ' : c);
+
+            if (c == '{') {
+                depth++;
+            }
+        }
+
+        return out.toString();
     }
 
     // ---- throwable form (throwable text): a Cause type whose message() formats Throwable text and declares no client text
@@ -911,7 +974,39 @@ final class CauseClientTextScanner {
                          .toList();
         }
 
-        /// A type has a client text of its own when it, or a supertype (never `Cause`), declares `clientMessage()`.
+        /// True when `type` (as written in a component or field of `file`) is a Throwable, or an `Option` of one. A name qualified
+        /// outside `java.*` is a repository type; a simple name that a Cause type of the repository declares in the same file, or that
+        /// the file imports, is that Cause (`CoreError.Exception` is a Cause, not a throwable).
+        boolean isThrowableType(String written, String file) {
+            var name = written.replaceAll("\\s+", "");
+            var option = OPTION_OF.matcher(name);
+            var inner = option.matches() ? option.group(1) : name;
+            var simple = lastSegment(inner);
+
+            if (inner.contains(".") && !JAVA_PACKAGE.matcher(inner).find()) {
+                return false;
+            }
+
+            var shaped = THROWABLE_SHAPED.matcher(simple).matches()
+                         || simple.endsWith("Error") && (JAVA_ERRORS.contains(simple) || importedFromJava(simple, file));
+
+            return shaped && !isCauseNamedHere(simple, file);
+        }
+
+        private boolean importedFromJava(String simple, String file) {
+            return imports.getOrDefault(file, List.of()).stream().anyMatch(imported -> imported.endsWith("." + simple) && JAVA_PACKAGE.matcher(imported).find());
+        }
+
+        private boolean isCauseNamedHere(String simple, String file) {
+            return byName.getOrDefault(simple, List.of())
+                         .stream()
+                         .anyMatch(type -> isCause(type)
+                                           && (type.file().equals(file)
+                                               || imports.getOrDefault(file, List.of()).stream().anyMatch(imported -> imported.endsWith("." + simple))));
+        }
+
+        /// A type has a client text of its own when it, or a supertype (never `Cause`), declares `clientMessage()`, or when it
+        /// implements `HoldsThrowable` (#4081), whose default is the fixed class text.
         /// `Wrapped` does not count (its default derives from the held cause, which says nothing about text a constructor was
         /// handed), and it is a Cause whether or not the scanned sources declare it.
         boolean declaresClientText(TypeDecl type) {
@@ -924,6 +1019,7 @@ final class CauseClientTextScanner {
             clientTextMemo.put(type, false);
 
             var result = type.declaresClientMessage()
+                         || type.supertypes().contains(HOLDS_THROWABLE)
                          || type.supertypes()
                                 .stream()
                                 .filter(name -> !name.equals(CAUSE) && !name.equals(WRAPPED))
@@ -948,6 +1044,7 @@ final class CauseClientTextScanner {
 
             var result = type.declaresClientMessage()
                          || type.supertypes().contains("Wrapped")
+                         || type.supertypes().contains(HOLDS_THROWABLE)
                          || type.supertypes()
                                 .stream()
                                 .filter(name -> !name.equals(CAUSE))
