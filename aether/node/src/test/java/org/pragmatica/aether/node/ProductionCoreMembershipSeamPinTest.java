@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.testlogging.SourceWalk;
+
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,12 +66,14 @@ class ProductionCoreMembershipSeamPinTest {
     }
 
     private static List<Path> mainSources() {
-        try (var walk = Files.walk(repoRoot().resolve(AETHER))) {
-            return walk.filter(path -> path.toString()
-                                           .contains("src/main/java"))
-                       .filter(path -> path.toString()
-                                           .endsWith(".java"))
-                       .toList();
+        try {
+            return SourceWalk.files(repoRoot().resolve(AETHER))
+                             .stream()
+                             .filter(path -> path.toString()
+                                                 .endsWith(".java"))
+                             .filter(path -> path.toString()
+                                                 .contains("/src/main/java/"))
+                             .toList();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
