@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1815,7 +1816,11 @@ public interface AetherNode extends ManageableNode {
                           // Phase-3 design 8.3: the one place the engine-dependent hooks are bound; stopped with the node.
                           DeploymentWiring deploymentWiring,
                           NodeReactors reactors,
-                          LeaderDeactivation leaderDeactivation) implements AetherNode {
+                          LeaderDeactivation leaderDeactivation,
+                          // #4229: one stop per node. The first stop() claims it atomically before any step runs; every later stop() joins the
+                          // completion that stop resolves, so a teardown of a node the abort path already stopped re-runs nothing and waits on no bound.
+                          AtomicBoolean stopClaimed,
+                          Promise<StopReport> stopCompletion) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
 
             @Override
@@ -1959,6 +1964,12 @@ public interface AetherNode extends ManageableNode {
 
             @Override
             public Promise<StopReport> stop() {
+                return stopClaimed.compareAndSet(false, true)
+                       ? runStop().onResult(stopCompletion::resolve)
+                       : stopCompletion;
+            }
+
+            private Promise<StopReport> runStop() {
                 log.info("Stopping Aether node {}", self());
                 // D1-react (KVStore dispatcher design §3.5.1 "Gate predicate"): the stopping flag is set FIRST, so a reaction
                 // still queued on a react executor cannot restart what the steps below cancel (#642).
@@ -3803,7 +3814,9 @@ public interface AetherNode extends ManageableNode {
                                   prefetchChannel,
                                   deploymentWiring,
                                   reactors,
-                                  leaderDeactivation);
+                                  leaderDeactivation,
+                                  new AtomicBoolean(),
+                                  Promise.promise());
 
         nodeDeploymentManager.setShutdownCallback(node::stop);
         StreamAssembly.retentionWatch(new StreamAssembly.RetentionWatchInputs(kvStore,
@@ -4024,7 +4037,9 @@ public interface AetherNode extends ManageableNode {
                                                                             prefetchChannel,
                                                                             deploymentWiring,
                                                                             reactors,
-                                                                            leaderDeactivation);
+                                                                            leaderDeactivation,
+                                                                            new AtomicBoolean(),
+                                                                            Promise.promise());
                                                   }
 
                                                   return node;

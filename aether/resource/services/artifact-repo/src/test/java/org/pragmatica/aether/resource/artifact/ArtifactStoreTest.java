@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.resource.artifact.ArtifactStore.ArtifactStoreError;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MemoryTier;
@@ -30,9 +31,12 @@ import org.pragmatica.lang.utils.SharedScheduler;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -42,13 +46,16 @@ class ArtifactStoreTest {
 
     private ConcurrentHashMap<String, byte[]> dhtStorage;
     private ArtifactStore store;
+    private ArtifactVersionIndex versionIndex;
+    private StorageInstance storageInstance;
 
     @BeforeEach
     void setup() {
         dhtStorage = new ConcurrentHashMap<>();
-        var storageInstance = StorageInstance.storageInstance("test-artifacts",
+        storageInstance = StorageInstance.storageInstance("test-artifacts",
                                                              List.of(MemoryTier.memoryTier(64 * 1024 * 1024)));
-        store = ArtifactStore.artifactStore(testDht(), storageInstance);
+        versionIndex = ArtifactVersionIndex.inMemory();
+        store = ArtifactStore.artifactStore(testDht(), storageInstance, ArtifactStore.ArchivePolicy.DEFAULT, versionIndex);
     }
 
     @Nested
@@ -193,8 +200,8 @@ class ArtifactStoreTest {
         }
     }
 
-    /// #281 — the metadata key is a STORAGE FORMAT: one key per file, the primary jar included, and
-    /// the pre-#281 GAV-only key is never written or read. A renamed segment must redden this.
+    /// #281, restated by D7 (U2 artifact pointers): the storage format is one committed POINTER per file, keyed by the EXACT file
+    /// name, the primary jar included; the DHT holds no artifact key, and a pre-#281 or pre-D7 DHT key is never read.
     @Nested
     class KeyShapeTests {
         @Test
@@ -206,24 +213,21 @@ class ArtifactStoreTest {
             store.deploy(ArtifactFile.artifactFile(artifact, "", "pom"), content).await().onFailureRun(Assertions::fail);
             store.deploy(ArtifactFile.artifactFile(artifact, "sources", "jar"), content).await().onFailureRun(Assertions::fail);
 
-            assertThat(dhtStorage.keySet()).containsExactlyInAnyOrder(
-                "artifacts/org.example/keyed/1.0.0-rc4/keyed-1.0.0-rc4.jar/meta",
-                "artifacts/org.example/keyed/1.0.0-rc4/keyed-1.0.0-rc4.pom/meta",
-                "artifacts/org.example/keyed/1.0.0-rc4/keyed-1.0.0-rc4-sources.jar/meta",
-                "artifacts/org.example/keyed/1.0.0-rc4/files");
-            assertThat(new String(dhtStorage.get("artifacts/org.example/keyed/1.0.0-rc4/files"), StandardCharsets.UTF_8))
-                .isEqualTo("keyed-1.0.0-rc4-sources.jar,keyed-1.0.0-rc4.jar,keyed-1.0.0-rc4.pom");
+            assertThat(versionIndex.pointers(artifact).await().unwrap().keySet()).containsExactlyInAnyOrder(
+                "keyed-1.0.0-rc4.jar",
+                "keyed-1.0.0-rc4.pom",
+                "keyed-1.0.0-rc4-sources.jar");
+            assertThat(dhtStorage.keySet()).as("no artifact key in the DHT").noneMatch(key -> key.startsWith("artifacts/"));
         }
 
         @Test
         void legacyGavOnlyKey_isNotRead() {
             var artifact = Artifact.artifact("org.example:legacy:1.0.0").unwrap();
-            var content = "bytes".getBytes(StandardCharsets.UTF_8);
+            var bytes = "bytes".getBytes(StandardCharsets.UTF_8);
 
-            store.deploy(artifact, content).await().onFailureRun(Assertions::fail);
-            // Move the primary's metadata to the pre-#281 key: the store must not find it there.
-            var meta = dhtStorage.remove("artifacts/org.example/legacy/1.0.0/legacy-1.0.0.jar/meta");
-            dhtStorage.put("artifacts/org.example/legacy/1.0.0/meta", meta);
+            // The pre-#281 GAV-only key and the pre-D7 per-file key: neither names a deployed file any more.
+            dhtStorage.put("artifacts/org.example/legacy/1.0.0/meta", bytes);
+            dhtStorage.put("artifacts/org.example/legacy/1.0.0/legacy-1.0.0.jar/meta", bytes);
 
             store.exists(artifact)
                  .await()
@@ -332,9 +336,10 @@ class ArtifactStoreTest {
         }
     }
 
-    /// #1818, the owner's fence ruling: a DHT put that lost its quorum to owner-epoch fences is INDETERMINATE —
-    /// it may have been applied. ArtifactStore treats it as retryable, like an unreachable quorum: the retry is
-    /// stamped with the owner epoch as it stands by then.
+    /// #1818, the owner's fence ruling: a put that lost its quorum to owner-epoch fences is INDETERMINATE — it may have been
+    /// applied. ArtifactStore treats it as retryable, like an unreachable quorum: the retry is stamped with the owner epoch as it
+    /// stands by then. Since D7 the metadata write is the manifest block's storage put (the pointer commits in KV after it), so the
+    /// refusal is injected on that put.
     @Nested
     class WriteIndeterminateTests {
         @Test
@@ -349,47 +354,22 @@ class ArtifactStoreTest {
         }
 
         private void assertDeployRetriedOver(Cause refusal) {
-            var delegate = testDht();
-            var indeterminateLeft = new AtomicInteger(1);
-            DHTClient fencedOnce = new DHTClient() {
-                @Override
-                public Promise<Option<byte[]>> get(byte[] key) {
-                    return delegate.get(key);
-                }
-
-                @Override
-                public Promise<Unit> put(byte[] key, byte[] value) {
-                    return indeterminateLeft.getAndDecrement() > 0
-                           ? refusal.promise()
-                           : delegate.put(key, value);
-                }
-
-                @Override
-                public Promise<Boolean> remove(byte[] key) {
-                    return delegate.remove(key);
-                }
-
-                @Override
-                public Promise<Boolean> exists(byte[] key) {
-                    return delegate.exists(key);
-                }
-
-                @Override
-                public Partition partitionFor(byte[] key) {
-                    return delegate.partitionFor(key);
-                }
-            };
-            var storageInstance = StorageInstance.storageInstance("indeterminate-artifacts",
-                                                                  List.of(MemoryTier.memoryTier(64 * 1024 * 1024)));
-            var retryStore = ArtifactStore.artifactStore(fencedOnce,
+            var refusalsLeft = new AtomicInteger(1);
+            var storageInstance = new ManifestPutRefused(StorageInstance.storageInstance("indeterminate-artifacts",
+                                                                                         List.of(MemoryTier.memoryTier(64 * 1024 * 1024))),
+                                                         refusal,
+                                                         refusalsLeft);
+            var retryStore = ArtifactStore.artifactStore(testDht(),
                                                          storageInstance,
                                                          new DHTConfig.DhtRetryPolicy(3, List.of(timeSpan(1).millis())));
             var artifact = Artifact.artifact("org.example:indeterminate:1.0.0").unwrap();
+            var content = "x".getBytes(StandardCharsets.UTF_8);
 
-            retryStore.deploy(artifact, "x".getBytes(StandardCharsets.UTF_8))
+            retryStore.deploy(artifact, content)
                       .await()
                       .onFailure(cause -> Assertions.fail(cause.message()));
-            assertThat(indeterminateLeft.get()).as("control: the indeterminate put was injected").isNegative();
+            assertThat(refusalsLeft.get()).as("control: the indeterminate manifest put was injected and then retried").isNegative();
+            assertThat(retryStore.resolve(artifact).await().unwrap()).as("the retried manifest put landed").isEqualTo(content);
         }
     }
 
@@ -457,134 +437,107 @@ class ArtifactStoreTest {
 
     @Nested
     class ResolveRetryTests {
-        /// Regression for the DHT READ/resolve path. The write path already had bounded retry
-        /// (`dhtPutWithRetry`/`storagePutWithRetry`), but `resolveWithMetadata` issued a bare
-        /// `dht.get(metaKey)`. A quorum read targeting a still-JOINING peer surfaces a transient
-        /// `QuorumNotReached` that hung until the 30s `operationTimeout`, manifesting as HTTP 500
-        /// on `/api/blueprints/deploy`. `dhtGetWithRetry` now retries the transient failure.
+        /// Regression for the storage READ/resolve path. The write path already had bounded retry
+        /// (`storagePutWithRetry`), but the resolve issued a bare read. A quorum read targeting a still-JOINING
+        /// peer surfaces a transient `QuorumNotReached` that hung until the 30s `operationTimeout`, manifesting as
+        /// HTTP 500 on `/api/blueprints/deploy`. D7 restated: the metadata is the manifest block a committed pointer
+        /// names, so the read that must retry past the transient failure is the manifest read (`storageGetWithRetry`).
         ///
         /// Uses a tight test policy (3 attempts, 1ms backoff) so the test is fast and
         /// deterministic.
         private static final DHTConfig.DhtRetryPolicy FAST_RETRY =
                 new DHTConfig.DhtRetryPolicy(3, List.of(timeSpan(1).millis()));
 
+        private final FlakyGetStorage flakyStorage = new FlakyGetStorage(() -> DHTError.quorumNotReached(2, 1));
+
         @Test
         void resolveWithMetadata_transientGetFailureThenSuccess_retriesAndSucceeds() {
             var artifact = Artifact.artifact("org.example:transient-get:1.0.0").unwrap();
             var content = "resolve after transient failure".getBytes(StandardCharsets.UTF_8);
 
-            var flakyGetDht = new FlakyGetDht(dhtStorage, 0);  // clean during deploy, arm before resolve
-            var storageInstance = StorageInstance.storageInstance("retry-artifacts",
-                                                                  List.of(MemoryTier.memoryTier(64 * 1024 * 1024)));
-            var flakyStore = ArtifactStore.artifactStore(flakyGetDht, storageInstance, FAST_RETRY);
+            var flakyStore = ArtifactStore.artifactStore(testDht(), flakyStorage, FAST_RETRY);
 
             // Deploy cleanly (no injected failures), then arm a single transient failure that
-            // the resolve path's metaKey get must retry past.
+            // the resolve path's manifest get must retry past.
             flakyStore.deploy(artifact, content)
                       .await()
                       .onFailureRun(Assertions::fail);
 
-            flakyGetDht.armFailures(1);
+            flakyStorage.armFailures(1);
 
             flakyStore.resolveWithMetadata(artifact)
                       .await()
                       .onFailureRun(Assertions::fail)
                       .onSuccess(resolved -> assertThat(resolved.content()).isEqualTo(content));
 
-            assertThat(flakyGetDht.transientFailuresInjected()).isGreaterThanOrEqualTo(1);
+            assertThat(flakyStorage.transientFailuresInjected()).isGreaterThanOrEqualTo(1);
         }
 
+        /// Restated: an artifact with no committed pointer is a legitimate not-found, answered before any block is read, so
+        /// there is no read to retry. The "empty read is never retried" half now lives in
+        /// [#resolveWithMetadata_missingManifestBlock_isNotRetriedAndFailsResolveFailed].
         @Test
         void resolveWithMetadata_emptyMetadata_doesNotRetryAndReturnsNotFound() {
             var artifact = Artifact.artifact("org.example:never-deployed:1.0.0").unwrap();
 
-            var flakyGetDht = new FlakyGetDht(dhtStorage, 0);  // never inject failures
-            var storageInstance = StorageInstance.storageInstance("empty-artifacts",
-                                                                  List.of(MemoryTier.memoryTier(64 * 1024 * 1024)));
-            var flakyStore = ArtifactStore.artifactStore(flakyGetDht, storageInstance, FAST_RETRY);
+            var flakyStore = ArtifactStore.artifactStore(testDht(), flakyStorage, FAST_RETRY);
 
+            flakyStorage.armFailures(0);
             flakyStore.resolveWithMetadata(artifact)
                       .await()
                       .onSuccessRun(Assertions::fail)
                       .onFailure(cause -> assertThat(cause).isInstanceOf(ArtifactStoreError.NotFound.class));
 
-            // Option.empty() is a legitimate not-found: each get is a single quorum read,
-            // NEVER retried. A resolve of a missing key issues exactly two gets, the metadata read and
-            // the archive-marker read that runs beside it (#1778) — no retry burst.
-            assertThat(flakyGetDht.getsAfterArm()).isEqualTo(2);
+            assertThat(flakyStorage.getsAfterArm()).as("no pointer, so no block read and no retry burst").isZero();
+        }
+
+        /// An empty answer for a block a committed pointer names is a lost block (C-D7U2-1.am3), and an empty answer is never a
+        /// transient failure: the read is issued exactly once.
+        @Test
+        void resolveWithMetadata_missingManifestBlock_isNotRetriedAndFailsResolveFailed() {
+            var artifact = Artifact.artifact("org.example:lost-manifest:1.0.0").unwrap();
+            var file = ArtifactFile.primary(artifact);
+            var index = ArtifactVersionIndex.inMemory();
+            var flakyStore = ArtifactStore.artifactStore(testDht(), flakyStorage, ArtifactStore.ArchivePolicy.DEFAULT, index);
+
+            flakyStore.deploy(file, "manifest to lose".getBytes(StandardCharsets.UTF_8)).await().onFailureRun(Assertions::fail);
+
+            var manifestId = ArtifactLiveSet.manifestId(index.pointer(file).await().unwrap().unwrap()).unwrap();
+
+            flakyStorage.delete(manifestId).await().onFailureRun(Assertions::fail);
+            flakyStorage.armFailures(0);
+
+            flakyStore.resolveWithMetadata(artifact)
+                      .await()
+                      .onSuccessRun(Assertions::fail)
+                      .onFailure(cause -> assertThat(cause).isInstanceOf(ArtifactStoreError.ResolveFailed.class));
+
+            assertThat(flakyStorage.getsAfterArm()).as("an empty read is answered once, never retried").isEqualTo(1);
         }
     }
 
-    /// #1777 track 2: a metadata read that meets replicas still catching up after a ring change fails
+    /// #1777 track 2: a read that meets replicas still catching up after a ring change fails
     /// [DHTError.NotCaughtUp]. That is not an answer about the artifact: it is retried like any transient DHT
     /// failure, and if it persists the resolve fails with it — never with "not found", which would let the
-    /// slice loader conclude the artifact is gone.
+    /// slice loader conclude the artifact is gone. D7 restated: the read is the manifest block a committed pointer
+    /// names, so these tests deploy first (without a pointer the answer is a plain, correct not-found).
     @Nested
     class NotCaughtUpResolveTests {
-        private final AtomicInteger gets = new AtomicInteger();
-        private final AtomicInteger refusalsLeft = new AtomicInteger();
+        private final FlakyGetStorage catchingUp = new FlakyGetStorage(() -> DHTError.notCaughtUp(2, 0));
 
-        /// Only the metadata read is counted: the archive-marker read (#1778) runs beside it and has its own retry.
-        private void countIfMetadata(byte[] key) {
-            if (new String(key, StandardCharsets.UTF_8).endsWith("/meta")) {
-                gets.incrementAndGet();
-            }
-        }
-
-        /// Answers `NotCaughtUp` while `refusalsLeft` is positive, then delegates.
-        private DHTClient catchingUp() {
-            return catchingUp(_ -> true);
-        }
-
-        /// As [#catchingUp()], refusing only the keys `refused` selects.
-        private DHTClient catchingUp(java.util.function.Predicate<String> refused) {
-            var delegate = testDht();
-
-            return new DHTClient() {
-                @Override
-                public Promise<Option<byte[]>> get(byte[] key) {
-                    countIfMetadata(key);
-
-                    return refused.test(new String(key, StandardCharsets.UTF_8)) && refusalsLeft.getAndDecrement() > 0
-                           ? DHTError.notCaughtUp(2, 0).promise()
-                           : delegate.get(key);
-                }
-
-                @Override
-                public Promise<Unit> put(byte[] key, byte[] value) {
-                    return delegate.put(key, value);
-                }
-
-                @Override
-                public Promise<Boolean> remove(byte[] key) {
-                    return delegate.remove(key);
-                }
-
-                @Override
-                public Promise<Boolean> exists(byte[] key) {
-                    return delegate.exists(key);
-                }
-
-                @Override
-                public Partition partitionFor(byte[] key) {
-                    return delegate.partitionFor(key);
-                }
-            };
-        }
-
-        private ArtifactStore storeOver(DHTClient dht, String name) {
-            var storageInstance = StorageInstance.storageInstance(name, List.of(MemoryTier.memoryTier(64 * 1024 * 1024)));
-
-            return ArtifactStore.artifactStore(dht, storageInstance, new DHTConfig.DhtRetryPolicy(3, List.of(timeSpan(1).millis())));
+        private ArtifactStore storeOverCatchingUp() {
+            return ArtifactStore.artifactStore(testDht(),
+                                               catchingUp,
+                                               new DHTConfig.DhtRetryPolicy(3, List.of(timeSpan(1).millis())));
         }
 
         @Test
         void resolveWithMetadata_notCaughtUpOnce_isRetriedAndResolves() {
             var artifact = Artifact.artifact("org.example:catching-up:1.0.0").unwrap();
-            var store = storeOver(catchingUp(), "catching-up-artifacts");
+            var store = storeOverCatchingUp();
 
             store.deploy(artifact, "x".getBytes(StandardCharsets.UTF_8)).await().onFailureRun(Assertions::fail);
-            refusalsLeft.set(1);
+            catchingUp.armFailures(1);
 
             store.resolveWithMetadata(artifact).await().onFailure(cause -> Assertions.fail(cause.message()));
         }
@@ -592,57 +545,46 @@ class ArtifactStoreTest {
         @Test
         void resolveWithMetadata_notCaughtUpThroughout_failsNotCaughtUp_neverNotFound() {
             var artifact = Artifact.artifact("org.example:never-caught-up:1.0.0").unwrap();
-
-            refusalsLeft.set(Integer.MAX_VALUE);
-            storeOver(catchingUp(), "never-caught-up-artifacts").resolveWithMetadata(artifact)
-                                                                .await()
-                                                                .onSuccessRun(Assertions::fail)
-                                                                .onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.NotCaughtUp.class));
-            assertThat(gets.get()).as("the bounded retry re-issued the metadata read").isEqualTo(3);
-        }
-
-        @Test
-        void resolveWithMetadata_archiveMarkerNotCaughtUpThroughout_failsNotCaughtUp_neverServesTheBytes() {
-            // The metadata is readable; only the archive-marker read meets replicas still catching up. "Not known to
-            // be archived" is not "live": the resolve must fail with the refusal, never serve the bytes.
-            var artifact = Artifact.artifact("org.example:marker-catching-up:1.0.0").unwrap();
-            var store = storeOver(catchingUp(key -> key.endsWith("/archived")), "marker-catching-up-artifacts");
+            var store = storeOverCatchingUp();
 
             store.deploy(artifact, "x".getBytes(StandardCharsets.UTF_8)).await().onFailureRun(Assertions::fail);
-            refusalsLeft.set(Integer.MAX_VALUE);
+            catchingUp.armFailures(Integer.MAX_VALUE);
 
             store.resolveWithMetadata(artifact)
                  .await()
                  .onSuccessRun(Assertions::fail)
                  .onFailure(cause -> assertThat(cause).isInstanceOf(DHTError.NotCaughtUp.class));
+            assertThat(catchingUp.getsAfterArm()).as("the bounded retry re-issued the manifest read").isEqualTo(3);
         }
     }
 
-    /// `DHTClient.get` answers `Option`, so above it absence and corruption look alike. These pin the two
-    /// resolve failures apart, and pin that "not found" names the key the DHT client's all-miss line names.
+    /// Absence and corruption look alike above a read that answers `Option`. These pin the two resolve failures
+    /// apart, and pin that "not found" names the pointer key the failure line names. (The `keyHex` component name
+    /// is kept; it now carries the pointer key text.)
     @Nested
     class MetadataAttributionTests {
         @Test
         void resolveWithMetadata_absentKey_notFoundNamesTheDhtKeyHex() {
             var artifact = Artifact.artifact("org.example:absent:1.0.0").unwrap();
-            var keyHex = java.util.HexFormat.of()
-                                            .formatHex("artifacts/org.example/absent/1.0.0/absent-1.0.0.jar/meta".getBytes(StandardCharsets.UTF_8));
+            var key = pointerKeyOf(artifact);
 
             store.resolveWithMetadata(artifact)
                  .await()
                  .onSuccessRun(Assertions::fail)
                  .onFailure(cause -> {
                      assertThat(cause).isInstanceOf(ArtifactStoreError.NotFound.class);
-                     assertThat(cause.message()).contains("dht key " + keyHex);
+                     assertThat(cause.message()).contains("dht key " + key);
                      assertThat(cause.message()).contains("outcome=dht-returned-empty").contains("elapsedMs=");
                  });
         }
 
         @Test
         void readFailureLine_timeout_isTimedOutWithKeyAndElapsed() {
-            var line = ArtifactStoreImpl.readFailureLine("ab12", new org.pragmatica.lang.io.CoreError.Timeout("resolve"), 15003L);
+            var line = ArtifactStoreImpl.readFailureLine("ab12", new CoreError.Timeout("resolve"), 15003L);
 
-            assertThat(line).contains("key=ab12").contains("outcome=timed-out").contains("elapsedMs=15003");
+            assertThat(line).contains("Artifact manifest read did not complete key=ab12")
+                            .contains("outcome=timed-out")
+                            .contains("elapsedMs=15003");
         }
 
         @Test
@@ -655,7 +597,13 @@ class ArtifactStoreTest {
         @Test
         void resolveWithMetadata_unparseableMetadata_isNotNotFound() {
             var artifact = Artifact.artifact("org.example:garbled:1.0.0").unwrap();
-            dhtStorage.put("artifacts/org.example/garbled/1.0.0/garbled-1.0.0.jar/meta", "not metadata".getBytes(StandardCharsets.UTF_8));
+            var garbled = storageInstance.put("not metadata".getBytes(StandardCharsets.UTF_8)).await().unwrap();
+
+            versionIndex.commitPointers(artifact,
+                                        Map.of(ArtifactFile.primary(artifact).fileName(),
+                                               ArtifactPointerValue.artifactPointerValue(garbled.hash(), Option.none())))
+                        .await()
+                        .onFailureRun(Assertions::fail);
 
             store.resolveWithMetadata(artifact)
                  .await()
@@ -683,43 +631,22 @@ class ArtifactStoreTest {
         private static final TimeSpan FAST_PER_CHUNK = timeSpan(50).millis();
         private static final TimeSpan FAST_CEILING = timeSpan(1).seconds();
 
-        /// The metadata read never completes (a target departed mid-read, so nothing answers). No all-miss line exists
-        /// for it, so the store's own line is the only attribution: it must reach the sink, name the key and say
+        /// The manifest read never completes (a target departed mid-read, so nothing answers). No all-miss line exists
+        /// for it, so the store's own line is the only attribution: it must reach the sink, name the pointer key and say
         /// `timed-out`. Deleting the sink call (the whole attribution) must redden this.
         @Test
         void resolveWithMetadata_neverResolvingMetadataRead_writesTimedOutLineToSink() {
-            var lines = new java.util.concurrent.CopyOnWriteArrayList<String>();
-            DHTClient hangingDht = new DHTClient() {
-                @Override
-                public Promise<Unit> put(byte[] key, byte[] value) {
-                    return Promise.unitPromise();
-                }
-
-                @Override
-                public Promise<Option<byte[]>> get(byte[] key) {
-                    return Promise.promise();  // never resolves
-                }
-
-                @Override
-                public Promise<Boolean> exists(byte[] key) {
-                    return Promise.success(false);
-                }
-
-                @Override
-                public Promise<Boolean> remove(byte[] key) {
-                    return Promise.success(false);
-                }
-
-                @Override
-                public Partition partitionFor(byte[] key) {
-                    return Partition.partition(1).unwrap();
-                }
-            };
-            var storage = StorageInstance.storageInstance("hang-meta", List.of(MemoryTier.memoryTier(1024 * 1024)));
-            var store = new ArtifactStoreImpl(hangingDht, storage, new DHTConfig.DhtRetryPolicy(3, List.of(timeSpan(1).millis())), FAST_BASE, FAST_PER_CHUNK, FAST_CEILING, lines::add);
+            var lines = new CopyOnWriteArrayList<String>();
+            var hangingStorage = new HangingGetStorage();
+            var store = new ArtifactStoreImpl(testDht(), hangingStorage, new DHTConfig.DhtRetryPolicy(3, List.of(timeSpan(1).millis())), FAST_BASE, FAST_PER_CHUNK, FAST_CEILING, lines::add);
             var artifact = Artifact.artifact("org.example:hang-meta:1.0.0").unwrap();
-            var keyHex = java.util.HexFormat.of()
-                                            .formatHex("artifacts/org.example/hang-meta/1.0.0/hang-meta-1.0.0.jar/meta".getBytes(StandardCharsets.UTF_8));
+            var key = pointerKeyOf(artifact);
+
+            store.deploy(artifact, "x".getBytes(StandardCharsets.UTF_8))
+                 .await(timeSpan(10).seconds())
+                 .onFailureRun(Assertions::fail);
+
+            hangingStorage.armHang();
 
             store.resolveWithMetadata(artifact)
                  .await(timeSpan(10).seconds())
@@ -727,18 +654,7 @@ class ArtifactStoreTest {
                  .onFailure(cause -> assertThat(cause).isInstanceOf(CoreError.Timeout.class));
 
             assertThat(lines).hasSize(1);
-            assertThat(lines.getFirst()).contains("key=" + keyHex).contains("outcome=timed-out").contains("elapsedMs=");
-        }
-
-        @Test
-        void isArtifactMetadataKeyHex_recognisesOnlyMetadataKeys() {
-            var hex = java.util.HexFormat.of();
-
-            assertThat(ArtifactStore.isArtifactMetadataKeyHex(hex.formatHex("artifacts/g/a/1/jar/meta".getBytes(StandardCharsets.UTF_8)))).isTrue();
-            assertThat(ArtifactStore.isArtifactMetadataKeyHex(hex.formatHex("artifacts/g/a/1/files".getBytes(StandardCharsets.UTF_8)))).isFalse();
-            assertThat(ArtifactStore.isArtifactMetadataKeyHex(hex.formatHex("artifacts/g/a/versions".getBytes(StandardCharsets.UTF_8)))).isFalse();
-            assertThat(ArtifactStore.isArtifactMetadataKeyHex(hex.formatHex("stream/x/meta".getBytes(StandardCharsets.UTF_8)))).isFalse();
-            assertThat(ArtifactStore.isArtifactMetadataKeyHex("not hex at all")).isFalse();
+            assertThat(lines.getFirst()).contains("key=" + key).contains("outcome=timed-out").contains("elapsedMs=");
         }
 
         @Test
@@ -754,7 +670,7 @@ class ArtifactStoreTest {
                  .await(timeSpan(10).seconds())
                  .onFailureRun(Assertions::fail);
 
-            hangingStorage.armHang();
+            hangingStorage.armChunkHang();
 
             store.resolveWithMetadata(artifact)
                  .await(timeSpan(10).seconds())
@@ -781,6 +697,10 @@ class ArtifactStoreTest {
                  .onFailureRun(Assertions::fail)
                  .onSuccess(resolved -> assertThat(resolved.content()).isEqualTo(content));
         }
+    }
+
+    private static String pointerKeyOf(Artifact artifact) {
+        return ArtifactVersionIndex.keyOf(ArtifactFile.primary(artifact)).unwrap().asString();
     }
 
     private static void fillWithPattern(byte[] content) {
@@ -930,22 +850,82 @@ class ArtifactStoreTest {
         }
     }
 
+    /// A storage that refuses the manifest block's put (content that parses as [ArtifactStore.ArtifactMetadata]) with `refusal`
+    /// while `refusalsLeft` is positive, counting down on every manifest put; every other operation goes to the delegate.
+    private record ManifestPutRefused(StorageInstance delegate, Cause refusal, AtomicInteger refusalsLeft) implements StorageInstance {
+        @Override
+        public Promise<BlockId> put(byte[] content) {
+            return ArtifactStore.ArtifactMetadata.fromBytes(content).isPresent() && refusalsLeft.getAndDecrement() > 0
+                   ? refusal.promise()
+                   : delegate.put(content);
+        }
+
+        @Override
+        public Promise<Option<byte[]>> get(BlockId id) {
+            return delegate.get(id);
+        }
+
+        @Override
+        public Promise<Boolean> exists(BlockId id) {
+            return delegate.exists(id);
+        }
+
+        @Override
+        public Promise<Unit> createRef(String name, BlockId id) {
+            return delegate.createRef(name, id);
+        }
+
+        @Override
+        public Option<BlockId> resolveRef(String name) {
+            return delegate.resolveRef(name);
+        }
+
+        @Override
+        public Promise<Unit> deleteRef(String name) {
+            return delegate.deleteRef(name);
+        }
+
+        @Override
+        public Promise<BlockId> putRef(String name, byte[] content) {
+            return delegate.putRef(name, content);
+        }
+
+        @Override
+        public Promise<Unit> delete(BlockId id) {
+            return delegate.delete(id);
+        }
+
+        @Override
+        public String name() {
+            return delegate.name();
+        }
+
+        @Override
+        public List<TierInfo> tierInfo() {
+            return delegate.tierInfo();
+        }
+
+        @Override
+        public void shutdown() {
+            delegate.shutdown();
+        }
+    }
+
     private record NonTransientCause(String message) implements org.pragmatica.lang.Cause {}
 
-    /// DHT mock backed by a shared map that can inject a configurable number of transient
-    /// `get` failures (`DHTError.QuorumNotReached`) before serving reads normally. Used to
-    /// exercise the bounded retry on the resolve path. `armFailures`/`getsAfterArm` let a
-    /// test re-arm the injection window after the deploy phase and observe how many gets
-    /// the resolve path issued (proving empty results are not retried).
-    private static final class FlakyGetDht implements DHTClient {
-        private final ConcurrentHashMap<String, byte[]> backing;
+    /// Storage mock that injects a configurable number of transient `get` failures before serving reads normally. The artifact
+    /// manifest is a storage block, so this is where the resolve path's manifest read is driven. `armFailures`/`getsAfterArm`
+    /// let a test re-arm the injection window after the deploy phase and observe how many gets the resolve path issued
+    /// (proving an empty result is not retried and a bounded retry stops at its budget).
+    private static final class FlakyGetStorage implements StorageInstance {
+        private final Supplier<Cause> failure;
+        private final ConcurrentHashMap<BlockId, byte[]> blocks = new ConcurrentHashMap<>();
         private final AtomicInteger failuresToInject = new AtomicInteger();
         private final AtomicInteger transientFailuresInjected = new AtomicInteger();
         private final AtomicInteger getsAfterArm = new AtomicInteger();
 
-        FlakyGetDht(ConcurrentHashMap<String, byte[]> backing, int initialFailures) {
-            this.backing = backing;
-            this.failuresToInject.set(initialFailures);
+        FlakyGetStorage(Supplier<Cause> failure) {
+            this.failure = failure;
         }
 
         void armFailures(int count) {
@@ -962,34 +942,65 @@ class ArtifactStoreTest {
         }
 
         @Override
-        public Promise<Unit> put(byte[] key, byte[] value) {
-            backing.put(new String(key, StandardCharsets.UTF_8), value);
+        public Promise<BlockId> put(byte[] content) {
+            return BlockId.blockId(content).async().onSuccess(id -> blocks.put(id, content));
+        }
+
+        @Override
+        public Promise<Option<byte[]>> get(BlockId id) {
+            getsAfterArm.incrementAndGet();
+            if (failuresToInject.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
+                transientFailuresInjected.incrementAndGet();
+                return failure.get().promise();
+            }
+            return Promise.success(Option.option(blocks.get(id)));
+        }
+
+        @Override
+        public Promise<Boolean> exists(BlockId id) {
+            return Promise.success(blocks.containsKey(id));
+        }
+
+        @Override
+        public Promise<Unit> createRef(String name, BlockId id) {
             return Promise.unitPromise();
         }
 
         @Override
-        public Promise<Option<byte[]>> get(byte[] key) {
-            getsAfterArm.incrementAndGet();
-            if (failuresToInject.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
-                transientFailuresInjected.incrementAndGet();
-                return DHTError.quorumNotReached(2, 1).promise();
-            }
-            return Promise.success(Option.option(backing.get(new String(key, StandardCharsets.UTF_8))));
+        public Option<BlockId> resolveRef(String name) {
+            return Option.none();
         }
 
         @Override
-        public Promise<Boolean> exists(byte[] key) {
-            return Promise.success(backing.containsKey(new String(key, StandardCharsets.UTF_8)));
+        public Promise<Unit> deleteRef(String name) {
+            return Promise.unitPromise();
+        }
+
+        /// This double keeps no ref map -- `createRef`/`resolveRef` are no-ops -- so the write-and-ref
+        /// primitive is exactly the write.
+        @Override
+        public Promise<BlockId> putRef(String name, byte[] content) {
+            return put(content);
         }
 
         @Override
-        public Promise<Boolean> remove(byte[] key) {
-            return Promise.success(backing.remove(new String(key, StandardCharsets.UTF_8)) != null);
+        public Promise<Unit> delete(BlockId id) {
+            blocks.remove(id);
+            return Promise.unitPromise();
         }
 
         @Override
-        public Partition partitionFor(byte[] key) {
-            return Partition.partition(Math.abs(new String(key, StandardCharsets.UTF_8).hashCode()) % 1024).unwrap();
+        public String name() {
+            return "flaky-get-storage";
+        }
+
+        @Override
+        public List<TierInfo> tierInfo() {
+            return List.of();
+        }
+
+        @Override
+        public void shutdown() {
         }
     }
 
@@ -1105,24 +1116,37 @@ class ArtifactStoreTest {
 
     /// Storage instance whose `get` returns a NEVER-resolving promise once armed, modeling a
     /// durable tier whose underlying transport silently drops the read (the Hetzner 3h hang).
-    /// `put` and pre-arm `get` serve normally so deploy succeeds; `armHang()` flips reads to
-    /// hang so the resolve aggregate timeout must fire.
+    /// `put` and pre-arm `get` serve normally so deploy succeeds; `armHang()` flips every read to
+    /// hang so the resolve aggregate timeout must fire on the manifest read, and `armChunkHang()`
+    /// hangs every read but the manifest's so the timeout must fire on the chunk fan-out.
     private static final class HangingGetStorage implements StorageInstance {
         private final ConcurrentHashMap<BlockId, byte[]> blocks = new ConcurrentHashMap<>();
+        private final AtomicReference<BlockId> lastPut = new AtomicReference<>();
         private volatile boolean hang = false;
+        private volatile boolean hangChunks = false;
 
         void armHang() {
             hang = true;
         }
 
+        /// A deploy puts the manifest after every chunk, so the last block put is the manifest: it keeps answering.
+        void armChunkHang() {
+            hangChunks = true;
+        }
+
         @Override
         public Promise<BlockId> put(byte[] content) {
-            return BlockId.blockId(content).async().onSuccess(id -> blocks.put(id, content));
+            return BlockId.blockId(content).async().onSuccess(id -> record(id, content));
+        }
+
+        private void record(BlockId id, byte[] content) {
+            blocks.put(id, content);
+            lastPut.set(id);
         }
 
         @Override
         public Promise<Option<byte[]>> get(BlockId id) {
-            return hang
+            return hang || (hangChunks && !id.equals(lastPut.get()))
                    ? Promise.promise()  // never resolves
                    : Promise.success(Option.option(blocks.get(id)));
         }

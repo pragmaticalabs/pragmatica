@@ -5648,7 +5648,11 @@ public sealed interface AetherValue {
     ///
     /// **Value equality (R-2).** The record holds a `byte[]`, so it overrides `equals`, `hashCode` and `toString` over the
     /// array's contents and copies the array on construction and on access, as [ArtifactContentValue] does.
-    record ArtifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) implements AetherValue {
+    ///
+    /// **Grow-only (ruling C-D7U2-1.am2 Q-A).** A later write merges into the committed pointer ([GrowOnlyMergeable]): the committed
+    /// manifest id stays and an archive time, once committed, stays, so a late live pointer can never un-archive a file. No operation
+    /// clears `archivedAt`.
+    record ArtifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) implements AetherValue, GrowOnlyMergeable<ArtifactPointerValue> {
         public ArtifactPointerValue {
             manifestBlockId = manifestBlockId.clone();
         }
@@ -5679,6 +5683,12 @@ public sealed interface AetherValue {
             return "ArtifactPointerValue[manifestBlockId=" + HexFormat.of().formatHex(manifestBlockId)
                  + ", archivedAt=" + archivedAt
                  + "]";
+        }
+
+        /// The committed manifest id wins; the committed archive time wins, and this one fills it only while it is absent.
+        @Override
+        public ArtifactPointerValue mergeInto(ArtifactPointerValue committed) {
+            return artifactPointerValue(committed.manifestBlockId, committed.archivedAt.orElse(archivedAt));
         }
     }
 

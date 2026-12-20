@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.resource.artifact.ArtifactStore.ArtifactStoreError;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue;
+import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.dht.DHTClient;
@@ -19,6 +21,7 @@ import org.pragmatica.lang.Unit;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,13 +29,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ArtifactStoreIntegrityTest {
     private ConcurrentHashMap<String, byte[]> dhtStorage;
     private ArtifactStore store;
+    private StorageInstance storageInstance;
+    private ArtifactVersionIndex versionIndex;
 
     @BeforeEach
     void setup() {
         dhtStorage = new ConcurrentHashMap<>();
-        var storageInstance = StorageInstance.storageInstance("test-integrity",
-                                                             List.of(MemoryTier.memoryTier(64 * 1024 * 1024)));
-        store = ArtifactStore.artifactStore(testDht(), storageInstance);
+        storageInstance = StorageInstance.storageInstance("test-integrity",
+                                                          List.of(MemoryTier.memoryTier(64 * 1024 * 1024)));
+        versionIndex = ArtifactVersionIndex.inMemory();
+        store = ArtifactStore.artifactStore(testDht(), storageInstance, ArtifactStore.ArchivePolicy.DEFAULT, versionIndex);
     }
 
     @Test
@@ -78,17 +84,18 @@ class ArtifactStoreIntegrityTest {
              .await()
              .onFailureRun(Assertions::fail);
 
-        // Corrupt the metadata to have wrong SHA1
-        var metaKey = "artifacts/org.example/test/1.0.0/test-1.0.0.jar/meta";
-        var corruptedMeta = dhtStorage.get(metaKey);
-        var metaStr = new String(corruptedMeta, StandardCharsets.UTF_8);
-        // Replace sha1 with a bogus value (field index 3)
-        var parts = metaStr.split(":");
-        parts[3] = "0000000000000000000000000000000000000000";
-        var corrupted = String.join(":", parts);
-        dhtStorage.put(metaKey, corrupted.getBytes(StandardCharsets.UTF_8));
+        // The manifest is a content-addressed block and a committed pointer keeps its manifest id, so the corrupted manifest is a
+        // new block, named by the pointer of a coordinate that has none yet.
+        var corrupted = Artifact.artifact("org.example:test:1.0.1").unwrap();
+        var corruptedManifest = corruptedSha1Manifest(ArtifactFile.primary(artifact));
 
-        store.resolve(artifact)
+        versionIndex.commitPointers(corrupted,
+                                    Map.of(ArtifactFile.primary(corrupted).fileName(),
+                                           ArtifactPointerValue.artifactPointerValue(corruptedManifest.hash(), Option.none())))
+                    .await()
+                    .onFailureRun(Assertions::fail);
+
+        store.resolve(corrupted)
              .await()
              .onSuccessRun(Assertions::fail)
              .onFailure(cause -> assertThat(cause).isInstanceOf(ArtifactStoreError.CorruptedArtifact.class));
@@ -123,6 +130,16 @@ class ArtifactStoreIntegrityTest {
                  assertThat(resolved.content()).isEqualTo(content);
                  assertThat(resolved.metadata().chunkCount()).isGreaterThan(1);
              });
+    }
+
+    /// A copy of the file's manifest with a bogus sha1 (field index 3), stored as its own block.
+    private BlockId corruptedSha1Manifest(ArtifactFile file) {
+        var pointer = versionIndex.pointer(file).await().unwrap().unwrap();
+        var manifest = storageInstance.get(ArtifactLiveSet.manifestId(pointer).unwrap()).await().unwrap().unwrap();
+        var parts = new String(manifest, StandardCharsets.UTF_8).split(":");
+        parts[3] = "0000000000000000000000000000000000000000";
+
+        return storageInstance.put(String.join(":", parts).getBytes(StandardCharsets.UTF_8)).await().unwrap();
     }
 
     private DHTClient testDht() {
