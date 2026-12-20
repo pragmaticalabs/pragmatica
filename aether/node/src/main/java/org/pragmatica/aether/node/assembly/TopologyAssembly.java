@@ -40,6 +40,7 @@ import org.pragmatica.aether.deployment.cluster.UpgradeRunIndex;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.deployment.membership.ntt.CoreMembershipSource;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.deployment.membership.ntt.PresenceSampler;
 import org.pragmatica.aether.deployment.membership.phase.ClusterPhaseView;
@@ -837,6 +838,22 @@ public sealed interface TopologyAssembly {
         return Option.option(membershipFsm)
                      .flatMap(fsm -> fsm.memberDescriptor(nodeId))
                      .map(MemberDescriptor::role);
+    }
+
+    /// The production [`CoreMembershipSource`]: every read resolves to the membership FSM the supplier holds at call time
+    /// (membership W1 L8a, ruling C-L8-1). An unpublished FSM reads as no members and an unknown age, the same fail-closed
+    /// projection as [`#fsmProjection`].
+    static CoreMembershipSource fsmBacked(Supplier<MembershipFsm> membershipFsm) {
+        return CoreMembershipSource.coreMembershipSource(() -> fsmProjection(membershipFsm.get(),
+                                                                             MembershipFsm::coreCountedMembers),
+                                                         () -> fsmProjection(membershipFsm.get(),
+                                                                             MembershipFsm::countedMembers),
+                                                         nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId));
+    }
+
+    private static Option<Long> fsmMemberAgeMs(MembershipFsm membershipFsm, NodeId nodeId) {
+        return Option.option(membershipFsm)
+                     .flatMap(fsm -> fsm.memberAgeMs(nodeId));
     }
 
     private static Set<NodeId> fsmProjection(MembershipFsm membershipFsm,
