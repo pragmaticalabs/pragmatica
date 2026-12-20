@@ -79,6 +79,7 @@ final class CauseClientTextScanner {
     private static final Pattern IMPORT = Pattern.compile("\\bimport\\s+(?:static\\s+)?([\\w.\\s*]+?)\\s*;");
     private static final Pattern PERMITS = Pattern.compile("\\bpermits\\b.*", Pattern.DOTALL);
     private static final Pattern THROWABLE_SHAPED = Pattern.compile("Throwable|Exception|Error|\\w+Exception");
+    private static final Set<String> DATA_CONTAINERS = Set.of("Option", "Optional", "List", "Set", "Collection", "Map");
     private static final Pattern JAVA_PACKAGE = Pattern.compile("^(?:java|javax|jdk)\\.");
     private static final Pattern ANNOTATION = Pattern.compile("@[\\w.]+(?:\\([^)]*\\))?\\s*");
     private static final Pattern COMPONENT = Pattern.compile("^(?:final\\s+)?(.*\\S)\\s+(\\w+)$", Pattern.DOTALL);
@@ -973,8 +974,8 @@ final class CauseClientTextScanner {
                          .toList();
         }
 
-        /// True when `type` (as written in a component or field of `file`) is a Throwable, an array of one, or a generic whose type
-        /// argument is one (`Option`, `List`, `Map<K, V>`...). A name qualified outside `java.*` is a repository type only when the
+        /// True when `type` (as written in a component or field of `file`) is a Throwable, an array of one, or a data container
+        /// (`Option`, `Optional`, `List`, `Set`, `Collection`, `Map` values) of one; function types such as `Fn1` or `Supplier` are not. A name qualified outside `java.*` is a repository type only when the
         /// repository declares its simple name, else it is judged by shape (a library exception). A type variable bounded by a
         /// throwable is not seen: the scanner does not capture type parameters (#4081 NIT-1); a simple name that a Cause type of the repository declares in the same file, or that
         /// the file imports, is that Cause (`CoreError.Exception` is a Cause, not a throwable).
@@ -983,9 +984,12 @@ final class CauseClientTextScanner {
             var open = name.indexOf('<');
 
             if (open >= 0 && name.endsWith(">")) {
-                return splitTopLevel(name.substring(open + 1, name.length() - 1))
-                    .stream()
-                    .anyMatch(argument -> isThrowableType(argument, file));
+                var container = lastSegment(name.substring(0, open));
+                var arguments = splitTopLevel(name.substring(open + 1, name.length() - 1));
+
+                // Only data containers hold a value; a function type (Fn1, Supplier...) holds behaviour, not a throwable.
+                return DATA_CONTAINERS.contains(container)
+                       && (container.equals("Map") ? isThrowableType(arguments.getLast(), file) : arguments.stream().anyMatch(argument -> isThrowableType(argument, file)));
             }
 
             var simple = lastSegment(name);

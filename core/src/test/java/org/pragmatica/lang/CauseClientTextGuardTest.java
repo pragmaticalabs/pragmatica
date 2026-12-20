@@ -519,6 +519,16 @@ class CauseClientTextGuardTest {
     }
 
     @Test
+    void scanner_passesAFunctionTypeConstantReturningAThrowable_control() {
+        assertThat(formsOf("""
+            sealed interface Fine extends Cause {
+                Fn1<Fine, Throwable> FACTORY = Broken::new;
+                record Broken(String message) implements Fine {}
+            }
+            """)).isEmpty();
+    }
+
+    @Test
     void scanner_passesAThrowableComponentWithTheMarker_control() {
         assertThat(formsOf("""
             record Fine(String path, Throwable cause) implements Cause.HoldsThrowable {
