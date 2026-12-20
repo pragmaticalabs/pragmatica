@@ -394,11 +394,11 @@ public interface ClusterTopologyManager extends TopologyManager {
         /// A durable effect of the clear that precedes its mark delete (the capacity return, the forced identity retirement) failed: the clear stopped and
         /// `done` says what had already run. The mark stays unless a concurrent background re-check confirmed the node gone meanwhile (that closes the mark, and
         /// is correct: C-CTM4138-1.am4); the retry then answers [NotMarked] (404). Otherwise retry the clear; the effects already done are no-ops.
-        record StepFailed(NodeId node, String done, String failure) implements UnconfirmedClearRefusal {
+        record StepFailed(NodeId node, String done, org.pragmatica.lang.Cause origin) implements UnconfirmedClearRefusal, org.pragmatica.lang.Cause.Wrapped {
             @Override
             public String message() {
                 return "The clear of the unconfirmed-termination mark of " + node.id()
-                     + " stopped before deleting the mark (" + failure
+                     + " stopped before deleting the mark (" + origin.message()
                      + "); " + done
                      + "; the mark stays unless a concurrent re-check has confirmed the node gone (a retry then answers not found): retry the clear";
             }

@@ -3903,7 +3903,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                       .retire(nodeId)
                                       .mapError(cause -> new UnconfirmedClearRefusal.StepFailed(nodeId,
                                                                                                 CAPACITY_DONE,
-                                                                                                cause.message()))
+                                                                                                cause))
                : Promise.unitPromise();
     }
 
@@ -4424,7 +4424,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                                       .or(SourceName.DEFAULT))
                          : Promise.unitPromise();
 
-        return returned.mapError(cause -> new UnconfirmedClearRefusal.StepFailed(nodeId, NOTHING_DONE, cause.message()));
+        return returned.mapError(cause -> new UnconfirmedClearRefusal.StepFailed(nodeId, NOTHING_DONE, cause));
     }
 
     private static Set<String> instanceIds(List<org.pragmatica.aether.environment.InstanceInfo> listed) {
