@@ -185,25 +185,21 @@ public sealed interface RabiaProtocolMessage extends ProtocolMessage {
             }
         }
 
-        /// Rabia W1 RG (T-03, T-23a, T-23b): the round-tagged metadata request. `requesterPhase` is the fourth argument of
-        /// T-03 (`0` there). Records only until the engine wave routes it.
+        /// Rabia W1 RG (T-03, T-23a, T-23b): the round-tagged metadata request. Records only until the engine wave routes it.
         record SyncMetaReq(long roundId,
                            long incarnationMsb,
                            long incarnationLsb,
                            long epoch,
-                           long requesterPhase,
                            NodeId sender,
                            long senderBootToken) implements Asynchronous {
             public static SyncMetaReq syncMetaReq(long roundId,
                                                   EngineIncarnationId incarnation,
                                                   long epoch,
-                                                  long requesterPhase,
                                                   VoterId requester) {
                 return new SyncMetaReq(roundId,
                                        incarnation.msb(),
                                        incarnation.lsb(),
                                        epoch,
-                                       requesterPhase,
                                        requester.nodeId(),
                                        requester.bootToken());
             }

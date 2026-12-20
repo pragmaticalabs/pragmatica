@@ -106,7 +106,7 @@ class RabiaW1WireRecordsCodecTest {
 
     @Test
     void syncMetaReq_roundTrips_withItsRequester() {
-        var original = SyncMetaReq.syncMetaReq(1L, INCARNATION, 3L, 0L, SELF);
+        var original = SyncMetaReq.syncMetaReq(1L, INCARNATION, 3L, SELF);
         SyncMetaReq decoded = roundTrip(original);
 
         assertEquals(original, decoded);
