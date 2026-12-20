@@ -34,7 +34,6 @@ import org.pragmatica.aether.deployment.cluster.ProvisionDisposition;
 import org.pragmatica.aether.deployment.cluster.ReplacementInstanceState;
 import org.pragmatica.aether.deployment.cluster.SliceOwnershipQuery.DrainRefusal;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
-import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.ProvisionContext;
@@ -65,8 +64,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// has been removed (the previous tick existed only because surplus had no event
 /// signal — now SWIM `HealthyObserved` provides it symmetrically with presence sampler for
 /// shortage). `clusterMembershipCount` and the current member set are both sourced
-/// from the authoritative [`MembershipFsm#coreCountedMembers`] (MEMBER + SUSPECT, CORE-role
-/// only — cluster-topology-overhaul spec Wave 2 / W2; see the [`#membershipFsm`] field doc).
+/// from the authoritative [`CoreMembershipSource#coreMembers`] (MEMBER + SUSPECT, CORE-role
+/// only — cluster-topology-overhaul spec Wave 2 / W2; see the [`#coreMembership`] field doc).
 /// The member set always includes `self`.
 ///
 /// **Five external trigger paths** (plus the internal deficit-convergence self-trigger
@@ -212,7 +211,7 @@ public final class LeaderReconciler {
     /// other reconciler decision gate) and comfortably above the worst-case role-propagation
     /// time (ANNOUNCE → gossip → Hello descriptor, seconds); ×2 keeps it tied to the single
     /// membership timing constant (`nttDepartureTimeout`) rather than introducing a new literal.
-    /// Age source: [`MembershipFsm#memberAgeMs`] (time since first reachability evidence on the FSM's wall clock; 0 before it).
+    /// Age source: [`CoreMembershipSource#memberAgeMs`] (time since first reachability evidence on the FSM's wall clock; 0 before it).
     private final TimeSpan drainSafetyGraceWindow;
     /// Status-poll cadence for in-flight replacements (#1049) — see [`#computeInFlightPollInterval`].
     private final TimeSpan inFlightPollInterval;
@@ -227,8 +226,8 @@ public final class LeaderReconciler {
     private final int requiredAbsentListings;
     private final PresenceSampler presenceSampler;
     /// Authoritative membership-count source (membership v2 cutover, #68/#94; role-scoped per
-    /// cluster-topology-overhaul Wave 2 / W2). The reconciler COUNTS this FSM's
-    /// [`MembershipFsm#coreCountedMembers`] (MEMBER + SUSPECT, CORE-role only — a worker never
+    /// cluster-topology-overhaul Wave 2 / W2). The reconciler COUNTS this seam's
+    /// [`CoreMembershipSource#coreMembers`] (MEMBER + SUSPECT, CORE-role only — a worker never
     /// fills a core deficit, never trips the quorum-safety gate, and is never a core-surplus
     /// drain victim) as its base membership set — NOT presence sampler's presence set. A SUSPECT
     /// member still counts here, so a single-plane false positive no longer opens a phantom
@@ -238,7 +237,7 @@ public final class LeaderReconciler {
     /// Configured peer discovery now creates OBSERVED identities, not counted members. A current
     /// role-verified counted CORE set is therefore formation evidence alongside sampled history.
     /// Keeping both avoids losing a full-membership interval before a departure or a target increase.
-    private final MembershipFsm membershipFsm;
+    private final CoreMembershipSource coreMembership;
     private final IntSupplier configuredCoreCountSupplier;
     /// Leader-term supplier: the committed `viewSequence` of the election that named this node
     /// (`LeaderTerm.committedTerm()`, #1559 — readable at activation, before the leader-gain edge
@@ -423,7 +422,7 @@ public final class LeaderReconciler {
 
     private LeaderReconciler(MembershipConfig membershipConfig,
                              PresenceSampler presenceSampler,
-                             MembershipFsm membershipFsm,
+                             CoreMembershipSource coreMembership,
                              IntSupplier configuredCoreCountSupplier,
                              Supplier<Long> leaderTermSupplier,
                              ClusterTopologyManager ctm,
@@ -451,7 +450,7 @@ public final class LeaderReconciler {
         this.firstListingFloor = SourceProfile.REPLACEMENT_FIRST_LISTING_FLOOR;
         this.requiredAbsentListings = computeRequiredAbsentListings(firstListingFloor, inFlightPollInterval);
         this.presenceSampler = presenceSampler;
-        this.membershipFsm = membershipFsm;
+        this.coreMembership = coreMembership;
         this.configuredCoreCountSupplier = configuredCoreCountSupplier;
         this.leaderTermSupplier = leaderTermSupplier;
         this.ctm = ctm;
@@ -469,14 +468,14 @@ public final class LeaderReconciler {
     /// Production factory bound to the process-wide [`SharedScheduler`] and the system clock.
     public static LeaderReconciler leaderReconciler(MembershipConfig membershipConfig,
                                                     PresenceSampler presenceSampler,
-                                                    MembershipFsm membershipFsm,
+                                                    CoreMembershipSource coreMembership,
                                                     IntSupplier configuredCoreCountSupplier,
                                                     Supplier<Long> leaderTermSupplier,
                                                     ClusterTopologyManager ctm,
                                                     Supplier<Option<ClusterName>> clusterNameSupplier) {
         return new LeaderReconciler(membershipConfig,
                                     presenceSampler,
-                                    membershipFsm,
+                                    coreMembership,
                                     configuredCoreCountSupplier,
                                     leaderTermSupplier,
                                     ctm,
@@ -489,7 +488,7 @@ public final class LeaderReconciler {
     /// required for deterministic activation/debounce assertions.
     public static LeaderReconciler leaderReconciler(MembershipConfig membershipConfig,
                                                     PresenceSampler presenceSampler,
-                                                    MembershipFsm membershipFsm,
+                                                    CoreMembershipSource coreMembership,
                                                     IntSupplier configuredCoreCountSupplier,
                                                     Supplier<Long> leaderTermSupplier,
                                                     ClusterTopologyManager ctm,
@@ -498,7 +497,7 @@ public final class LeaderReconciler {
                                                     NttTimerScheduler scheduler) {
         return new LeaderReconciler(membershipConfig,
                                     presenceSampler,
-                                    membershipFsm,
+                                    coreMembership,
                                     configuredCoreCountSupplier,
                                     leaderTermSupplier,
                                     ctm,
@@ -563,7 +562,7 @@ public final class LeaderReconciler {
         var ceiling = ctm.replacementCeiling(NodeRole.CORE, none());
         // Core-scoped (Wave 2 / W2): a retained dispatch is fulfilled only by a CORE member —
         // matches the fulfillment-clear in runReconcileBody, which also reads coreCountedMembers().
-        var currentMembers = membershipFsm.coreCountedMembers();
+        var currentMembers = coreMembership.coreMembers().get();
         var unjoinedMints = unjoinedMintTimes(retained, currentMembers);
 
         for (var id : retained) {
@@ -682,7 +681,7 @@ public final class LeaderReconciler {
     @Contract
     private void recordLeadershipLoss() {
         var now = timeSource.nanoTime();
-        var deficit = effectiveCapacity(membershipFsm.coreCountedMembers()) < configuredCoreCountSupplier.getAsInt();
+        var deficit = effectiveCapacity(coreMembership.coreMembers().get()) < configuredCoreCountSupplier.getAsInt();
 
         synchronized (deficitLeadershipLossNanos) {
             deficitLeadershipLossNanos.removeIf(stamp -> now - stamp > LEADERSHIP_LOSS_WARN_WINDOW_NANOS);
@@ -759,7 +758,7 @@ public final class LeaderReconciler {
     /// container/JVM is still running as a non-member zombie. This drains it through the standard
     /// [`ClusterTopologyManager#drainNode`] path so its `graceTerminate` backstop reaps the
     /// container/instance (prevents Docker count drift / paid cloud orphans). Wired from
-    /// `AetherNode`'s [`MembershipFsm#onJoinGraceReap`] listener; non-leader nodes ignore (every
+    /// `AetherNode`'s `MembershipFsm#onJoinGraceReap` listener; non-leader nodes ignore (every
     /// node runs the FSM and reaps locally, but only the leader actuates termination — same
     /// leader-gate idiom as [`#onTopologyUnhealthy()`] / [`#onSwimMemberHealthy`]). `drainNode` is
     /// idempotent and safe on an already-exited target. This is a DIRECT actuation, not a reconcile
@@ -1002,7 +1001,7 @@ public final class LeaderReconciler {
     }
 
     /// Observability — the drain-safety grace window (`nttDepartureTimeout × 2`). A surplus-drain
-    /// victim whose membership age ([`MembershipFsm#memberAgeMs`]) is below this window is never
+    /// victim whose membership age ([`CoreMembershipSource#memberAgeMs`]) is below this window is never
     /// selected; an all-young candidate pool defers the drain (WARN + one follow-up reconcile).
     public TimeSpan drainSafetyGraceWindow() {
         return drainSafetyGraceWindow;
@@ -1148,7 +1147,7 @@ public final class LeaderReconciler {
         // count below (deficit vs configuredCoreCount, quorum-safety, drain-victim pool,
         // in-flight fulfillment). A worker can neither fill a core deficit arithmetically nor
         // be drained to resolve a core surplus.
-        var currentMembers = membershipFsm.coreCountedMembers();
+        var currentMembers = coreMembership.coreMembers().get();
         // Identity-match clear (provision-fulfillment signal). With the completed
         // "boot under the leader-supplied id" contract, the in-flight provisioning key is the
         // EXACT id the replacement boots under, so once that id appears in `currentMembers` the
@@ -1476,7 +1475,7 @@ public final class LeaderReconciler {
         }
 
         if (effective >= configuredCoreCount) {
-            return durableCoversDeficit(membershipFsm.coreCountedMembers(), configuredCoreCount)
+            return durableCoversDeficit(coreMembership.coreMembers().get(), configuredCoreCount)
                    ? "AWAITING_DURABLE_CAPACITY"
                    : "NO_DEFICIT";
         }
@@ -1503,7 +1502,7 @@ public final class LeaderReconciler {
     /// #336 observability — capture the END-of-pass provisioning-decision context into
     /// [`#lastProvisioningDecision`] so the management API can answer "why is this deficit not
     /// being filled?" without log-scraping. Computes the SAME values [`#logProvisioningDecision`]
-    /// traces — `countedCoreMembers` from [`MembershipFsm#coreCountedMembers`], `reason` from
+    /// traces — `countedCoreMembers` from [`CoreMembershipSource#coreMembers`], `reason` from
     /// [`#suppressionReason`], `deficitAgeMs` from [`#deficitAgeMs`], and the two one-way latches —
     /// reusing the existing helpers (no divergent re-derivation). Pure side-effect setter: written
     /// once per pass, read by no decision logic, alters no control flow.
@@ -1522,7 +1521,7 @@ public final class LeaderReconciler {
 
         lastProvisioningDecision = new ProvisioningDecisionSnapshot(trigger,
                                                                     configuredCoreCount,
-                                                                    membershipFsm.coreCountedMembers().size(),
+                                                                    coreMembership.coreMembers().get().size(),
                                                                     effective,
                                                                     armedForProvisioning.get(),
                                                                     reachedFullMembership.get(),
@@ -1862,7 +1861,7 @@ public final class LeaderReconciler {
                                       List<NodeId> candidates,
                                       int drainCount,
                                       List<DrainRefusal> refusals) {
-        var liveNodes = membershipFsm.countedMembers();
+        var liveNodes = coreMembership.allMembers().get();
 
         for (var id : candidates) {
             if (victims.size() >= drainCount) {
@@ -1949,9 +1948,10 @@ public final class LeaderReconciler {
     /// Whether `id`'s membership age has reached the drain-safety grace window. Unknown age
     /// (untracked id) counts as mature — see [`#selectDrainVictims`].
     public boolean pastDrainSafetyGrace(NodeId id) {
-        return membershipFsm.memberAgeMs(id)
-                            .map(ageMs -> ageMs >= drainSafetyGraceWindow.millis())
-                            .or(true);
+        return coreMembership.memberAgeMs()
+                             .apply(id)
+                             .map(ageMs -> ageMs >= drainSafetyGraceWindow.millis())
+                             .or(true);
     }
 
     /// Deferral of the un-covered surplus shortfall: WARN with the young candidates' ages (the
@@ -2011,9 +2011,10 @@ public final class LeaderReconciler {
     /// below the drain-safety grace.
     @Contract
     private void recordYoungAge(Map<NodeId, Long> ages, NodeId id) {
-        membershipFsm.memberAgeMs(id)
-                     .filter(ageMs -> ageMs < drainSafetyGraceWindow.millis())
-                     .onPresent(ageMs -> ages.put(id, ageMs));
+        coreMembership.memberAgeMs()
+                      .apply(id)
+                      .filter(ageMs -> ageMs < drainSafetyGraceWindow.millis())
+                      .onPresent(ageMs -> ages.put(id, ageMs));
     }
 
     /// Arm a single drain-grace re-evaluation follow-up (deferred-surplus re-trigger). Deduped:
@@ -2664,7 +2665,7 @@ public final class LeaderReconciler {
     /// emit a non-leader (all-zeros) body for a freshly-settled leader. Every gate input is
     /// queryable live at any time: `configuredCoreCount` from [`#configuredCoreCountSupplier`],
     /// the counted core members and the [`#effectiveCapacity`] union from
-    /// [`MembershipFsm#coreCountedMembers`] (the same source the pass reads), the live
+    /// [`CoreMembershipSource#coreMembers`] (the same source the pass reads), the live
     /// [`#armedForProvisioning`] / [`#reachedFullMembership`] latches, [`#quorumThreshold`]-derived
     /// quorum safety, and the deficit run age via [`#deficitAgeMs`]. The pass-specific
     /// `reason`/`trigger` are taken from the most-recent captured decision when present; before the
@@ -2674,7 +2675,7 @@ public final class LeaderReconciler {
     /// mutates nothing — a pure read.
     public ProvisioningDecisionSnapshot currentProvisioningSnapshot() {
         var now = timeSource.nanoTime();
-        var currentMembers = membershipFsm.coreCountedMembers();
+        var currentMembers = coreMembership.coreMembers().get();
         var configuredCoreCount = configuredCoreCountSupplier.getAsInt();
         var effective = effectiveCapacity(currentMembers);
         var quorumSafe = quorumEvidence(currentMembers, configuredCoreCount).safe();
