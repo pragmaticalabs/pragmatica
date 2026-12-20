@@ -464,6 +464,61 @@ class CauseClientTextGuardTest {
     }
 
     @Test
+    void scanner_flagsAnArrayOfThrowablesWithoutTheMarker_control() {
+        assertThat(formsOf("""
+            record Broken(String path, Throwable[] cause) implements Cause {
+                public String message() { return "failed at " + path; }
+            }
+            """)).containsExactly("H");
+    }
+
+    @Test
+    void scanner_flagsAVarargsOfExceptionsWithoutTheMarker_control() {
+        assertThat(formsOf("""
+            record Broken(String path, Exception... cause) implements Cause {
+                public String message() { return "failed at " + path; }
+            }
+            """)).containsExactly("H");
+    }
+
+    @Test
+    void scanner_flagsAListOfThrowablesWithoutTheMarker_control() {
+        assertThat(formsOf("""
+            record Broken(String path, List<Throwable> cause) implements Cause {
+                public String message() { return "failed at " + path; }
+            }
+            """)).containsExactly("H");
+    }
+
+    @Test
+    void scanner_flagsAMapToAnExceptionWithoutTheMarker_control() {
+        assertThat(formsOf("""
+            record Broken(String path, Map<String, java.io.IOException> cause) implements Cause {
+                public String message() { return "failed at " + path; }
+            }
+            """)).containsExactly("H");
+    }
+
+    @Test
+    void scanner_flagsAQualifiedLibraryExceptionWithoutTheMarker_control() {
+        assertThat(formsOf("""
+            record Broken(String path, com.fasterxml.jackson.core.JsonProcessingException cause) implements Cause {
+                public String message() { return "failed at " + path; }
+            }
+            """)).containsExactly("H");
+    }
+
+    @Test
+    void scanner_passesAContainerOfARepositoryCauseAndAQualifiedRepositoryType_control() {
+        assertThat(formsOf("""
+            record Fine(List<ParseError> parses, org.example.ParseError one) implements Cause {
+                public String message() { return "x"; }
+            }
+            record ParseError(String message) implements Cause {}
+            """)).isEmpty();
+    }
+
+    @Test
     void scanner_passesAThrowableComponentWithTheMarker_control() {
         assertThat(formsOf("""
             record Fine(String path, Throwable cause) implements Cause.HoldsThrowable {
