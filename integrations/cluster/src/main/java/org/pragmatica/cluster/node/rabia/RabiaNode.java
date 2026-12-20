@@ -1041,7 +1041,8 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
     /// validates that every sealed `Asynchronous` subtype has a route, so each record lands here and is dropped loudly, never silently.
     @Contract
     private static void dropUnconsumedW1Record(Asynchronous message) {
-        log.warn("Rabia W1 record {} has no consumer yet", message.getClass().getSimpleName());
+        log.warn("Rabia W1 record {} has no consumer yet",
+                 message.getClass().getSimpleName());
     }
 
     /// Leader-side KV-sync request handler. On arrival, computes a deadline-based hold via
