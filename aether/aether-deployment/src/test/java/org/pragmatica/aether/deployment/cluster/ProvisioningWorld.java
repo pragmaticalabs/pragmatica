@@ -53,6 +53,7 @@ import org.pragmatica.swim.HealthSnapshot;
 import org.pragmatica.swim.SwimHealth;
 
 import static org.pragmatica.aether.deployment.membership.MembershipConfig.membershipConfig;
+import static org.pragmatica.aether.deployment.membership.ntt.FsmCoreMembershipFixture.fsmCoreMembership;
 import static org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler.leaderReconciler;
 import static org.pragmatica.aether.deployment.membership.ntt.PresenceSampler.presenceSampler;
 import static org.pragmatica.aether.environment.ClusterName.maybeClusterName;
@@ -410,7 +411,7 @@ final class ProvisioningWorld {
             this.ctm = newCtm(bypassCapacityLayer ? model : lifecycle);
             this.reconciler = leaderReconciler(membershipConfig(),
                                                sampler,
-                                               fsm,
+                                               fsmCoreMembership(fsm),
                                                () -> target,
                                                () -> term,
                                                ctm,
