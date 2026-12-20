@@ -3843,7 +3843,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                           .map(ids -> String.join(",",
                                                   ids.stream().sorted().toList()))
                           .or("never listed");
-
         var reserved = lifecycleManager.holdsReservation(nodeId);
 
         return providerState(nodeId, attestedInstance, force, epoch).flatMap(seen -> clearMarkLast(epoch,
