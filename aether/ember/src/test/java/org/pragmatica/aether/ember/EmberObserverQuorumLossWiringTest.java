@@ -125,7 +125,7 @@ class EmberObserverQuorumLossWiringTest {
         // per poll, not captured at the kill (#4281): the deficit provisioning adds a replacement core.
         awaitCondition(() -> "the heal settles: every live node installs exactly the live nodes; rosters " + installedByNode(cluster.allNodes()),
                        120_000L,
-                       () -> healed(installedByNode(cluster.allNodes())));
+                       () -> healed(installedByNode(cluster.allNodes()), observerId.id()));
         var settledAt = System.currentTimeMillis();
         var committed = survivors.stream()
                                  .filter(AetherNode::isLeader)
@@ -235,14 +235,16 @@ class EmberObserverQuorumLossWiringTest {
     }
 
     /// The heal has reached its end state: every live node installs exactly the live nodes, so no killed voter holds a seat
-    /// and no live core waits outside the roster. `installedByLiveNode` maps each node live at the poll to its installed roster.
+    /// and no live core waits outside the roster. `installedByLiveNode` maps each node live at the poll to its installed roster;
+    /// the observer must be among them, so an empty or observer-less view is never a settled heal.
     /// The kill-time survivors are NOT the end state (#4281): when both deaths commit before the observer is added, the three
     /// remaining voters plus the observer are no full selection of the desired 5 (`CoreVoterReconciler#selectVoters`), so the
     /// observer is seated only beside the replacement the leader's deficit provisioning starts, and when the observer is added
     /// first, the four survivors hold only until that replacement is seated. Both orders are pinned by
     /// `EmberObserverHealTrajectoryTest` over the production reconciler.
-    static boolean healed(Map<String, Set<String>> installedByLiveNode) {
-        return installedByLiveNode.values().stream().allMatch(installedByLiveNode.keySet()::equals);
+    static boolean healed(Map<String, Set<String>> installedByLiveNode, String observerId) {
+        return installedByLiveNode.containsKey(observerId)
+               && installedByLiveNode.values().stream().allMatch(installedByLiveNode.keySet()::equals);
     }
 
     /// Each node's installed voter roster, by node id.

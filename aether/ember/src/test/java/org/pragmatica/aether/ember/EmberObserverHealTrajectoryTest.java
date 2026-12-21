@@ -59,7 +59,8 @@ class EmberObserverHealTrajectoryTest {
         assertThat(heal.trajectory().getLast().installed()).as("the fixed point seats the five live cores")
                                                            .isEqualTo(ids(with(SURVIVORS, REPLACEMENT)));
         assertThat(heal.trajectory()).as("the heal-settles condition is met on the trajectory " + heal.trajectory())
-                                     .anyMatch(step -> EmberObserverQuorumLossWiringTest.healed(step.installedByNode()));
+                                     .anyMatch(EmberObserverHealTrajectoryTest::healed);
+        assertHealedRejectsSeatedKilledVoter(heal.trajectory());
     }
 
     @Test
@@ -75,7 +76,57 @@ class EmberObserverHealTrajectoryTest {
         assertThat(heal.trajectory().getLast().installed()).as("the fixed point seats the five live cores")
                                                            .isEqualTo(ids(with(SURVIVORS, REPLACEMENT)));
         assertThat(heal.trajectory()).as("the heal-settles condition is met on the trajectory " + heal.trajectory())
-                                     .anyMatch(step -> EmberObserverQuorumLossWiringTest.healed(step.installedByNode()));
+                                     .anyMatch(EmberObserverHealTrajectoryTest::healed);
+        assertHealedRejectsSeatedKilledVoter(heal.trajectory());
+    }
+
+    /// F1 (v4283a): `healed` is false on every step at which a killed voter is still seated in an installed roster, even when
+    /// every live node installs the same roster; a predicate that merely drops non-live members before comparing accepts the
+    /// winning order's {1,2,3,4,6}-installed / {1,2,4,6}-live step. The winning order must contain such a step.
+    private static void assertHealedRejectsSeatedKilledVoter(List<Step> trajectory) {
+        var seated = trajectory.stream().filter(EmberObserverHealTrajectoryTest::killedVoterSeated).toList();
+
+        assertThat(seated).as("every step seating a killed voter is rejected by healed, on " + trajectory)
+                          .noneMatch(EmberObserverHealTrajectoryTest::healed);
+    }
+
+    @Test
+    void winningOrder_aStepSeatingAKilledVoterWhileItIsNotLive_isRejectedByHealed() {
+        var heal = Heal.heal();
+
+        heal.settle(SURVIVORS, Set.of(OBS_3, OBS_5), Set.of(OBS_5));
+
+        assertThat(heal.trajectory()).as("the winning order seats the dead obs-3 while the live set is the survivors")
+                                     .anyMatch(step -> step.live().equals(ids(SURVIVORS)) && step.installed().contains("obs-3"));
+        assertHealedRejectsSeatedKilledVoter(heal.trajectory());
+    }
+
+    @Test
+    void healed_anEmptyViewIsNotSettled() {
+        assertThat(EmberObserverQuorumLossWiringTest.healed(Map.of(), OBSERVER.id())).isFalse();
+    }
+
+    @Test
+    void healed_aViewWithoutTheObserverIsNotSettled() {
+        var rosterWithoutObserver = Set.of("obs-1", "obs-2");
+
+        assertThat(EmberObserverQuorumLossWiringTest.healed(Map.of("obs-1", rosterWithoutObserver, "obs-2", rosterWithoutObserver),
+                                                            OBSERVER.id())).isFalse();
+    }
+
+    @Test
+    void healed_aViewWithTheObserverSeatedOnEveryLiveNodeIsSettled() {
+        var roster = Set.of("obs-1", "obs-6");
+
+        assertThat(EmberObserverQuorumLossWiringTest.healed(Map.of("obs-1", roster, "obs-6", roster), OBSERVER.id())).isTrue();
+    }
+
+    private static boolean healed(Step step) {
+        return EmberObserverQuorumLossWiringTest.healed(step.installedByNode(), OBSERVER.id());
+    }
+
+    private static boolean killedVoterSeated(Step step) {
+        return step.installed().contains(OBS_3.id()) || step.installed().contains(OBS_5.id());
     }
 
     /// One reconciler tick's outcome: the live cores at that tick and the roster every one of them installs.
