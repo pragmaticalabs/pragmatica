@@ -184,10 +184,16 @@ class SealedHistoryRecoveryTest {
         private static final long APPEND_PACE_NANOS = 20_000;
         private static final int BOUNDARY_BATCH = 64;
         private static final long RECLAIM_AT_LEAST = 500;
-        /// The loop stops once an eviction was observed under the reads (and BOUNDARY_MIN_READS ran), or at
-        /// this bound; a read that waits out an in-flight seal costs about 2 s — so a read count is not a
-        /// time budget, and it is not an exit condition either (#4262).
+        /// The loop stops once an eviction was observed AND BOUNDARY_READS_AFTER_EVICTION reads ran after it
+        /// (and BOUNDARY_MIN_READS ran), or at this bound, the appender stopping, or the refusal cap; a read
+        /// that waits out an in-flight seal costs about 2 s — so this deadline, not a read count, bounds the
+        /// time (#4262).
         private static final long BOUNDARY_LOOP_SECONDS = 20;
+        /// Marked guess (the old loop's 500 total reads): MA must see reads UNDER eviction, so the loop keeps
+        /// reading after the first observed eviction instead of exiting on it (v4267a: MA survived with 3 reads).
+        /// It pins read volume under eviction only; BOUNDARY_LOOP_SECONDS still bounds the loop, so a slow host
+        /// may stop short of it, and that is not asserted.
+        private static final long BOUNDARY_READS_AFTER_EVICTION = 500;
         /// Deliberately low: a boundary read that waits out an in-flight seal costs about 2 s, so the
         /// meaningful control is that the ring EVICTED under the reads, asserted separately below.
         private static final long BOUNDARY_MIN_READS = 3;
@@ -214,20 +220,24 @@ class SealedHistoryRecoveryTest {
             var reads = 0L;
             var transients = 0L;
             var misaligned = 0L;
+            var readsAtEviction = -1L;
 
-            while (!(reads >= BOUNDARY_MIN_READS && evictedSince(partitionManager, earliestBefore)) && !done.get()
-                   && System.nanoTime() < deadline && refusals.length() < 2_000) {
+            while (!(reads >= BOUNDARY_MIN_READS && readsAtEviction >= 0
+                     && reads - readsAtEviction >= BOUNDARY_READS_AFTER_EVICTION)
+                   && !done.get() && System.nanoTime() < deadline && refusals.length() < 2_000) {
                 var from = Math.max(0, partitionManager.earliestRetainedOffset(STREAM, PARTITION) - (reads % 2));
                 var batch = substrate.read(KEYSPACE, PARTITION, from, BOUNDARY_BATCH).await();
 
                 reads++;
                 transients += batch.fold(cause -> recordUnlessTransient(refusals, from, cause), _ -> 0L);
                 misaligned += batch.fold(_ -> 0L, records -> misalignedIn(records, from));
+                readsAtEviction = firstEvictionRead(readsAtEviction, reads, evictedSince(partitionManager, earliestBefore));
             }
 
             done.set(true);
             appender.join();
             System.out.println("boundary reads=" + reads
+                              + " readsAfterEviction=" + (readsAtEviction < 0 ? 0 : reads - readsAtEviction)
                               + " transients(in-flight seal)=" + transients
                               + " misaligned(ring torn, #1340)=" + misaligned);
             assertThat(evictedSince(partitionManager, earliestBefore))
@@ -331,6 +341,12 @@ class SealedHistoryRecoveryTest {
                                                                                             .map(EntityLogRecord::key)
                                                                                             .or("<undecodable>")))
                             .count();
+        }
+
+        private static long firstEvictionRead(long readsAtEviction, long reads, boolean evicted) {
+            return readsAtEviction >= 0 || !evicted
+                   ? readsAtEviction
+                   : reads;
         }
 
         private static boolean evictedSince(StreamPartitionManager partitionManager, long earliestBefore) {
