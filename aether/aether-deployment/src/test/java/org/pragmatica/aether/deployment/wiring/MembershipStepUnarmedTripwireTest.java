@@ -39,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.active;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.admitted;
+import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.admittedAt;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.GLOBAL_RING_STATE;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.commit;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.commitRing;
@@ -142,6 +143,54 @@ class MembershipStepUnarmedTripwireTest {
 
             assertThat(recordOf(rig, JOINER).map(NodeRecordValue::phase)).as("the armed join_timeout leaves the ACTIVE record alone")
                                                                         .isEqualTo(some(NodePhase.ACTIVE));
+        }
+    }
+
+    /// v4275a F3: the join deadline is the committed record's `phaseEnteredAtMs + join_timeout`, not the arming time. A joiner
+    /// admitted at wall time P, most of a `join_timeout` before this leader's activation, and never reporting `NodeReady`, is
+    /// departed once the wall clock passes P + `join_timeout`, not a full `join_timeout` after the activation (a deadline taken from
+    /// `ctx.nowMs()` would restart the joiner's clock at every `Rebuild`).
+    @Test
+    void productionAssembly_joinDeadlineFromCommittedPhaseEntry_departsAtAdmissionPlusJoinTimeout() {
+        try (var rig = new ClusterRig()) {
+            var admittedAtMs = ClusterRig.START_WALL - Timing.DEFAULT.joinTimeout() + 4 * Timing.DEFAULT.nodeReadyResend();
+
+            commit(rig, SELF, none(), some(active(7L)));
+            commit(rig, JOINER, none(), some(admittedAt(41L, admittedAtMs)));
+            rig.activate();
+            advanceWallTo(rig, admittedAtMs + Timing.DEFAULT.joinTimeout() - 1);
+
+            assertThat(recordOf(rig, JOINER).map(NodeRecordValue::phase)).as("F3: not departed before the committed deadline")
+                                                                        .isEqualTo(some(NodePhase.ADMITTED));
+
+            advanceWallTo(rig, admittedAtMs + Timing.DEFAULT.joinTimeout() + 1);
+
+            awaitDepartedNeverJoined(rig, "F3: departed once the wall clock passes the committed phaseEnteredAtMs + join_timeout");
+        }
+    }
+
+    /// v4275a F3: a second activation (`Rebuild`) between the admission P and P + `join_timeout` - 2 x `nodeReadyResend` re-arms the
+    /// timer from the same committed `phaseEnteredAtMs`, so it does not extend the deadline: the silent joiner still departs at
+    /// P + `join_timeout`. The `Rebuild` lands before the floor window of C-4275-REBUILD-FLOOR, which would legitimately move it.
+    @Test
+    void productionAssembly_rebuildBeforeTheJoinDeadline_doesNotRestartTheJoinClock() {
+        try (var rig = new ClusterRig()) {
+            var admittedAtMs = ClusterRig.START_WALL - Timing.DEFAULT.joinTimeout() + 4 * Timing.DEFAULT.nodeReadyResend();
+
+            commit(rig, SELF, none(), some(active(7L)));
+            commit(rig, JOINER, none(), some(admittedAt(41L, admittedAtMs)));
+            rig.activate();
+            advanceWallTo(rig, ClusterRig.START_WALL + Timing.DEFAULT.nodeReadyResend());
+            rig.interpreter.deactivate();
+            rig.settle();
+            rig.activate();
+
+            assertThat(rig.countOf("Rebuild")).as("control: the second activation rebuilt the model")
+                                              .isEqualTo(2);
+
+            advanceWallTo(rig, admittedAtMs + Timing.DEFAULT.joinTimeout() + 1);
+
+            awaitDepartedNeverJoined(rig, "F3: a Rebuild before the deadline does not extend it");
         }
     }
 
@@ -399,6 +448,29 @@ class MembershipStepUnarmedTripwireTest {
             rig.clock.advance(Timing.DEFAULT.tick());
             rig.settle();
         }
+    }
+
+    /// Moves the rig's clock to wall time `wallMs` in one advance (every timer due by then runs, in due order), then settles and
+    /// flushes, as [#report] does.
+    private static void advanceWallTo(ClusterRig rig, long wallMs) {
+        rig.clock.advance(wallMs - ClusterRig.START_WALL - rig.clock.nowMs);
+        rig.settle();
+        rig.interpreter.deliver(new ClusterInput.Flush());
+        rig.settle();
+    }
+
+    /// `JOINER`'s committed record reaches `DEPARTED` with `NONE_NEVER_JOINED`: the `join_timeout` departure.
+    private static void awaitDepartedNeverJoined(ClusterRig rig, String description) {
+        await().untilAsserted(() -> assertThat(recordOf(rig, JOINER).map(MembershipStepUnarmedTripwireTest::phaseAndOutcome)).as(description)
+                                                                                                                     .isEqualTo(some(List.of(NodePhase.DEPARTED,
+                                                                                                                                             DrainOutcome.NONE_NEVER_JOINED))));
+    }
+
+    private static List<Object> phaseAndOutcome(NodeRecordValue value) {
+        return List.of(value.phase(),
+                       MembershipSlice.toRecord(value)
+                                      .unwrap()
+                                      .drainOutcome());
     }
 
     private static List<KVCommand.LeaderTransaction<?, ?>> nodeRecordTransactions(ClusterRig rig) {
