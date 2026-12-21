@@ -34,8 +34,9 @@ import static org.pragmatica.lang.Option.some;
 /// committed dead, so the first gated reconcile after genesis must remove no voter while no `DEPARTED` record is committed.
 ///
 /// RED today (ticket o9vup61h15gi): the legacy drain-ledger path removes c. Filed as #4278 against the L7 `ConfirmedFailure`
-/// cutover, not against genesis. The real test is `@Disabled` under #4278 with its body unchanged; the enabled tripwire beside
-/// it keeps that disabled test from being renamed away or losing its issue reference unnoticed.
+/// cutover, not against genesis. The real test is `@Disabled` under #4278 with its body unchanged. Two enabled tripwires sit
+/// beside it: a behavioural one asserting the removal of c today (red once #4278 is fixed), and a structural one keeping the
+/// disabled test from being renamed away or losing its issue reference unnoticed.
 class PreGenesisGoneVoterRemovalTest {
     private static final NodeId A = NodeId.nodeId("core-a").unwrap();
     private static final NodeId B = NodeId.nodeId("core-b").unwrap();
@@ -66,6 +67,30 @@ class PreGenesisGoneVoterRemovalTest {
                                                                           DISABLED_TEST,
                                                                           ISSUE)
                                                                       .contains(ISSUE);
+    }
+
+    /// TRIPWIRE for #4278, behavioural (v4272b F-D): what the legacy path does TODAY. The pre-genesis drain-ledger `Gone`
+    /// outlives genesis and the first gated reconcile after it removes voter c. When this goes red, #4278 is fixed: enable the
+    /// disabled test and delete both tripwires.
+    @Test
+    void legacyDrainLedgerGone_removesVoterCAfterGenesisToday_untilTheFixFor4278() {
+        var store = new StubKvStore();
+        var fsm = MembershipFsm.membershipFsm();
+        var engine = new Engine(List.of(A, B, C, D));
+        var reconciler = reconciler(store, engine, 4, Set.of(), CommittedDeadVoters.committedDeadVoters(store, () -> some(fsm)));
+
+        died(fsm, C, 1L);
+        store.put(DrainLedgerKey.INSTANCE, deadLives(DeadLife.deadLife(C, 1L)));
+        passes(reconciler);
+        commit(store, genesis(engine.installed.get()));
+        passes(reconciler);
+
+        assertThat(engine.requested).as("TRIPWIRE %s: the legacy drain-ledger Gone removes c after genesis today; if this fails,"
+                                        + " %s is fixed: enable %s and delete the tripwires",
+                                        ISSUE,
+                                        ISSUE,
+                                        DISABLED_TEST)
+                                    .anySatisfy(roster -> assertThat(roster).doesNotContain(C));
     }
 
     @Disabled("#4278: the legacy drain-ledger Gone removes a genesis-ACTIVE voter with no committed DEPARTED (O-1219-R); enable at the L7 ConfirmedFailure cutover")
