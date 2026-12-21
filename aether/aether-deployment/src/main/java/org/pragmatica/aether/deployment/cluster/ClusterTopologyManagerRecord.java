@@ -4484,6 +4484,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var nodes = new java.util.HashSet<>(unconfirmedReaps);
 
         nodes.addAll(persisted.keySet());
+        // C-4186-F1: an ADOPTED entry whose mark this read finds gone is skipped. Every write of an adopted mark is a compare-and-set on the value read from
+        // the store ([#operatorWarned] carries the re-check's read; a clear deletes against its own read), so only a committed delete empties it: the
+        // clear's delete has committed and its ValueRemove ([#onUnconfirmedMarkRemove]) is on its way. Re-checking it would re-create the cleared mark.
+        nodes.removeIf(nodeId -> adoptedMarks.contains(nodeId) && !persisted.containsKey(nodeId));
         nodes.forEach(nodeId -> recheckMarked(epoch,
                                               nodeId,
                                               Option.option(persisted.get(nodeId))));
@@ -4572,7 +4576,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// C-4186-R3.am1: the committed delete of a mark key removes the node a tenure ADOPTED from that mark, so a clear whose delete committed after this tenure
-    /// read its marks is not re-created by the re-check. Only an ADOPTED entry drops: an entry this tenure RAISED has its own mark write still in flight, and the
+    /// read its marks is not re-created by the re-check. Before the delete is delivered here, the re-check skips an ADOPTED entry whose mark its read finds gone
+    /// (C-4186-F1, [#recheckUnconfirmed]); the two together leave no window in which the re-check acts on a cleared adopted mark. Only an ADOPTED entry drops: an entry this tenure RAISED has its own mark write still in flight, and the
     /// delete does not describe it. A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
     /// its expected previous value, so it commits only while that mark stands, and a delete committed after it is a clear of that mark. Origin is memory only.
     /// Synchronized with the adoption so that a delete delivered while the adoption runs is applied after it. No async step, no other effect: the tenure's own
