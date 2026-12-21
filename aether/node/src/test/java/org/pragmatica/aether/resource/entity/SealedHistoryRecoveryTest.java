@@ -231,10 +231,10 @@ class SealedHistoryRecoveryTest {
                               + " transients(in-flight seal)=" + transients
                               + " misaligned(ring torn, #1340)=" + misaligned);
             assertThat(evictedSince(partitionManager, earliestBefore))
-                      .as("control: no eviction observed within " + BOUNDARY_LOOP_SECONDS + " s (reads=" + reads
+                      .as("control: no eviction observed within " + BOUNDARY_LOOP_SECONDS + " s or before the appender stopped (reads=" + reads
                           + ", earliestBefore=" + earliestBefore + ", earliestNow="
                           + partitionManager.earliestRetainedOffset(STREAM, PARTITION)
-                          + ", appender stopped=" + done.get() + "): the race was never exercised")
+                          + "): the race was never exercised")
                       .isTrue();
             assertThat(reads).as("control: the boundary loop must have run").isGreaterThanOrEqualTo(BOUNDARY_MIN_READS);
             assertThat(refusals.toString()).as("a read at the boundary must reroute to sealed storage, never surface CursorExpired")
