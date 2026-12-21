@@ -13,6 +13,8 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.pragmatica.aether.deployment.cluster.fsm2.Admission;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
@@ -238,6 +240,73 @@ class MembershipStepUnarmedTripwireTest {
             advanceWallTo(rig, ClusterRig.START_WALL + 2 * Timing.DEFAULT.nodeReadyResend() + 1);
 
             awaitDepartedNeverJoined(rig, "F1: the Rebuild floor never cancels the departure");
+        }
+    }
+
+    /// v4275b G1, ruling C-4275-REBUILD-FLOOR (b), restated as one table: the `join_timeout` of an `ADMITTED` record fires at
+    /// now + max(F(path), D - now), where D = `phaseEnteredAtMs + join_timeout`, F(put) = 0 and F(`Rebuild`) = 2 x
+    /// `nodeReadyResend` (enforcer `Lifecycle.armJoinTimeoutAtLeast`; the floor comes from `armJoinTimeout` on a committed put
+    /// and from `armJoinTimeouts` at `Rebuild`). Both paths arm at wall time `START_WALL`: a put row commits the record after
+    /// `rig.activate()`, a `Rebuild` row before it. Each row's silent joiner is not departed 1 ms before its fire time and is
+    /// departed `NONE_NEVER_JOINED` 1 ms after it. P1 fires at the arming instant itself, so it has no earlier instant to check.
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("joinArmingTable")
+    void productionAssembly_joinTimeoutArming_firesAtNowPlusTheLargerOfFloorAndDeadline(JoinArmingRow row) {
+        try (var rig = new ClusterRig()) {
+            commit(rig, SELF, none(), some(active(7L)));
+            armOnPath(rig, row);
+
+            if (row.firesFromArmingMs() > 0) {
+                advanceWallTo(rig, ClusterRig.START_WALL + row.firesFromArmingMs() - 1);
+
+                assertThat(recordOf(rig, JOINER).map(NodeRecordValue::phase)).as(row.id() + ": not departed 1 ms before its fire time")
+                                                                            .isEqualTo(some(NodePhase.ADMITTED));
+            }
+
+            advanceWallTo(rig, ClusterRig.START_WALL + row.firesFromArmingMs() + 1);
+
+            awaitDepartedNeverJoined(rig, row.id() + ": departed NONE_NEVER_JOINED 1 ms after its fire time");
+        }
+    }
+
+    /// The arming table, offsets from the arming instant (`START_WALL`), nrr = `nodeReadyResend`. The fire times are written out,
+    /// not computed, so the table is an oracle independent of the arming code.
+    static Stream<JoinArmingRow> joinArmingTable() {
+        var nrr = Timing.DEFAULT.nodeReadyResend();
+
+        return Stream.of(JoinArmingRow.joinArmingRow("P1 put, deadline past: fires at once", true, -nrr, 0),
+                         JoinArmingRow.joinArmingRow("P2 put, deadline inside the floor: fires at the deadline", true, nrr, nrr),
+                         JoinArmingRow.joinArmingRow("P3 put, deadline beyond the floor: fires at the deadline", true, 4 * nrr, 4 * nrr),
+                         JoinArmingRow.joinArmingRow("R1 Rebuild, deadline past: fires at the floor", false, -nrr, 2 * nrr),
+                         JoinArmingRow.joinArmingRow("R2 Rebuild, deadline inside the floor: fires at the floor", false, nrr, 2 * nrr),
+                         JoinArmingRow.joinArmingRow("R3 Rebuild, deadline beyond the floor: fires at the deadline", false, 4 * nrr, 4 * nrr));
+    }
+
+    /// One row of the `join_timeout` arming table: its id, the arming path (a committed put after activation, or `Rebuild`), the
+    /// record's deadline D and the expected fire time, both relative to the arming instant.
+    record JoinArmingRow(String id, boolean put, long deadlineFromArmingMs, long firesFromArmingMs) {
+        static JoinArmingRow joinArmingRow(String id, boolean put, long deadlineFromArmingMs, long firesFromArmingMs) {
+            return new JoinArmingRow(id, put, deadlineFromArmingMs, firesFromArmingMs);
+        }
+
+        @Override
+        public String toString() {
+            return id;
+        }
+    }
+
+    /// Commits `JOINER`'s `ADMITTED` record with deadline `START_WALL + row.deadlineFromArmingMs()` so the row's path arms it: after
+    /// activation the committed put arms it (settled, so the timer exists before the clock moves); before activation `Rebuild` does.
+    private static void armOnPath(ClusterRig rig, JoinArmingRow row) {
+        var record = admittedAt(41L, ClusterRig.START_WALL - Timing.DEFAULT.joinTimeout() + row.deadlineFromArmingMs());
+
+        if (row.put()) {
+            rig.activate();
+            commit(rig, JOINER, none(), some(record));
+            rig.settle();
+        } else {
+            commit(rig, JOINER, none(), some(record));
+            rig.activate();
         }
     }
 
