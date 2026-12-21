@@ -59,7 +59,26 @@ public sealed interface RetentionController {
     /// safe direction). Timestamps and offsets are
     /// non-negative. A group missing from `backedUpCursors` counts as backed up to offset 0 (the safe direction); a group
     /// only in `backedUpCursors` is ignored. The combinator `UNKNOWN` is read as `ALL` (the lowest floor, the safe direction).
-    ///
+    static Result<Long> computeReclaimFloor(RetentionPolicy policy,
+                                            List<BlockIndexEntry> blocks,
+                                            Option<Long> entityCheckpointOffset,
+                                            Map<ConsumerGroupId, Long> committedCursors,
+                                            Map<ConsumerGroupId, Long> backedUpCursors,
+                                            boolean backupEnabled,
+                                            long sealedThrough,
+                                            long currentLow,
+                                            long now) {
+        return admitted(policy).map(admittedPolicy -> reclaimFloor(admittedPolicy,
+                                                                   blocks,
+                                                                   entityCheckpointOffset,
+                                                                   committedCursors,
+                                                                   backedUpCursors,
+                                                                   backupEnabled,
+                                                                   sealedThrough,
+                                                                   currentLow,
+                                                                   now));
+    }
+
     /// ```tla StreamCursorRetention:RunRetentionReclaim
     /// RunRetentionReclaim ==
     ///   /\ LET nextLow == EffectiveReclaimFloor
@@ -84,26 +103,6 @@ public sealed interface RetentionController {
     ///   /\ UNCHANGED <<head, sealed, assignGen, cursor, backedUp, backupOutage,
     ///                  entityCkpt, inflight, expiredRep, restarted, staleAccepted>>
     /// ```
-    static Result<Long> computeReclaimFloor(RetentionPolicy policy,
-                                            List<BlockIndexEntry> blocks,
-                                            Option<Long> entityCheckpointOffset,
-                                            Map<ConsumerGroupId, Long> committedCursors,
-                                            Map<ConsumerGroupId, Long> backedUpCursors,
-                                            boolean backupEnabled,
-                                            long sealedThrough,
-                                            long currentLow,
-                                            long now) {
-        return admitted(policy).map(admittedPolicy -> reclaimFloor(admittedPolicy,
-                                                                   blocks,
-                                                                   entityCheckpointOffset,
-                                                                   committedCursors,
-                                                                   backedUpCursors,
-                                                                   backupEnabled,
-                                                                   sealedThrough,
-                                                                   currentLow,
-                                                                   now));
-    }
-
     private static long reclaimFloor(RetentionPolicy policy,
                                      List<BlockIndexEntry> blocks,
                                      Option<Long> entityCheckpointOffset,
