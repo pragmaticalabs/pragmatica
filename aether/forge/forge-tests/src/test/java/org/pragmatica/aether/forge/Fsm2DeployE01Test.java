@@ -201,7 +201,8 @@ class Fsm2DeployE01Test {
         var outside = new TreeMap<>(submittedByKind());
 
         outside.keySet().removeAll(SPEC_KINDS);
-        assertThat(outside).as("design 7.1: leader transactions of a kind outside TARGETS/GOALS/SUCCEEDED/ROUTES, clean deploy" + ledger.render())
+        assertThat(outside).as("design 7.1: leader transactions of a kind outside TARGETS/GOALS/SUCCEEDED/ROUTES, clean deploy; warning keys raised or closed: "
+                               + ledger.warningKeys() + ledger.render())
                   .isEmpty();
     }
 

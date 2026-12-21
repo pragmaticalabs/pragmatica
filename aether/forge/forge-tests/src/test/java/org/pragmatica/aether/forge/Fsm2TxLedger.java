@@ -7,6 +7,8 @@ package org.pragmatica.aether.forge;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -14,6 +16,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.FsmWarningValue;
 import org.pragmatica.lang.Contract;
 
 import io.micrometer.core.instrument.Counter;
@@ -28,7 +32,11 @@ import io.micrometer.core.instrument.Counter;
 /// total after it. Marks (deploy sent, SUCCEEDED seen, stable) are rows too, so a row's place against the deploy window is readable.
 /// A counter that increases twice between two polls is one row with the combined increase; the period (25 ms) is far finer than a round.
 ///
-/// Instrumentation only: it reads meters and never touches the cluster. Start it once the nodes are running (the first poll records the totals so far).
+/// The WARNINGS kind tag cannot name a warning, so every poll also reads each node's `FsmWarningKey` rows and records each new
+/// (key, revision) once, open or closed, with the node that first showed it. Keys are kept as they appear: a warning the run opens and
+/// closes, or whose row is later removed, still names itself in [#warningKeys] and [#render].
+///
+/// Instrumentation only: it reads meters and KV rows and never touches the cluster. Start it once the nodes are running (the first poll records the totals so far).
 final class Fsm2TxLedger implements AutoCloseable {
     private static final long PERIOD_MS = 25;
 
@@ -39,6 +47,8 @@ final class Fsm2TxLedger implements AutoCloseable {
     private final Supplier<List<AetherNode>> nodes;
     private final List<String> rows = new CopyOnWriteArrayList<>();
     private final Map<String, Double> seen = new HashMap<>();
+    private final Map<String, Long> warningRevisions = new HashMap<>();
+    private final Set<String> warningKeys = new TreeSet<>();
 
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(runnable -> daemon(runnable));
 
@@ -69,6 +79,13 @@ final class Fsm2TxLedger implements AutoCloseable {
                                                                                                                                                       rows);
     }
 
+    /// Every `FsmWarningKey` the run has shown on any node so far, open or closed, removed rows included. Polls once more first.
+    synchronized String warningKeys() {
+        poll();
+
+        return warningKeys.toString();
+    }
+
     @Override
     public void close() {
         poller.shutdownNow();
@@ -80,6 +97,22 @@ final class Fsm2TxLedger implements AutoCloseable {
 
     private void pollNode(AetherNode node) {
         METRICS.forEach(metric -> pollMetric(node, metric));
+        node.kvStore().forEach(FsmWarningKey.class, FsmWarningValue.class, (key, value) -> recordWarning(node, key, value));
+    }
+
+    private void recordWarning(AetherNode node, FsmWarningKey key, FsmWarningValue value) {
+        var name = key.asString();
+
+        warningKeys.add(name);
+        if (warningRevisions.getOrDefault(name, Long.MIN_VALUE) < value.revision()) {
+            warningRevisions.put(name, value.revision());
+            rows.add("+%6d ms  node %s WARNING %s open=%s revision=%d message=%s".formatted(elapsedMs(),
+                                                                                           node.self().id(),
+                                                                                           name,
+                                                                                           value.open(),
+                                                                                           value.revision(),
+                                                                                           value.message()));
+        }
     }
 
     private void pollMetric(AetherNode node, String metric) {
