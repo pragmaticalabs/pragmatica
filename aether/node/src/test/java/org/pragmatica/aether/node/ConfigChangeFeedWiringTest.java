@@ -89,8 +89,10 @@ class ConfigChangeFeedWiringTest {
         assertThat(source).containsOnlyOnce("configChangeFeed.shutdown()")
                           .containsOnlyOnce("deploymentWiring.deactivateCluster(clusterDeploymentManager::deactivate)")
                           .containsOnlyOnce("() -> stopNodeComponents(backupFlushed), this::releaseWatchesThenDeactivate,");
-        assertThat(source).as("the first stop step is one chain: the deactivation runs in the shutdown's flatMap, so after it at runtime")
+        assertThat(source).as("the first stop step is one chain: the (bounded, #4232) release leads, the deactivation runs in its flatMap, so after it at runtime")
                           .containsOnlyOnce("private Promise<Unit> releaseWatchesThenDeactivate() { return configChangeFeed.shutdown()"
+                                            + " .timeout(CONFIG_FEED_RELEASE_BOUND)")
+                          .containsOnlyOnce(" .recover(_ -> Unit.unit())"
                                             + " .flatMap(() -> deploymentWiring.deactivateCluster(clusterDeploymentManager::deactivate)); }");
     }
 

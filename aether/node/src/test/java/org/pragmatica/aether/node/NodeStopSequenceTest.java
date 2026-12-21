@@ -87,8 +87,8 @@ class NodeStopSequenceTest {
             var outcome = NodeStopSequence.run(steps(Map.of(failing, STOP_TIMED_OUT)))
                                           .await();
 
-            // storage and deploymentWiring cannot fail (Supplier<Unit>): their failure entry is never consulted
-            var infallible = failing.equals("storage") || failing.equals("deploymentWiring");
+            // storage cannot fail (Supplier<Unit>): its failure entry is never consulted
+            var infallible = failing.equals("storage");
 
             assertThat(ran).as("steps run with %s failing", failing).containsExactlyElementsOf(EVERY_STEP);
             assertThat(outcome.isSuccess()).as("the stop completed with %s failing", failing).isTrue();
@@ -194,7 +194,7 @@ class NodeStopSequenceTest {
     void run_aStepSettlesLater_theNextOneWaitsForIt_thenTheRestRun() {
         var quorum = Promise.<Unit> promise();
         var steps = NodeStopSequence.Steps.steps(record("leaveQuorum", quorum),
-                                                 storage("deploymentWiring"),
+                                                 record("deploymentWiring", Promise.unitPromise()),
                                                  record("nodeComponents", Promise.unitPromise()),
                                                  record("deactivate", Promise.unitPromise()),
                                                  record("management", Promise.unitPromise()),
@@ -213,6 +213,38 @@ class NodeStopSequenceTest {
         assertThat(failuresOf(stop.await())).containsExactly("Leave quorum: " + QUORUM_NOT_LEFT.message());
     }
 
+    /// #4232 (C-4232-1.am2): the two HTTP listeners stop beside each other, so a slow management stop does not delay the app stop; the step after
+    /// them waits for BOTH, and each failure is still reported under its own step, in step order, whichever settled first.
+    @Test
+    void run_theTwoListeners_startTogether_theNextStepWaitsForBoth_andBothFailuresAreReportedInStepOrder() {
+        var management = Promise.<Unit> promise();
+        var appHttp = Promise.<Unit> promise();
+        var steps = NodeStopSequence.Steps.steps(record("leaveQuorum", Promise.unitPromise()),
+                                                 record("deploymentWiring", Promise.unitPromise()),
+                                                 record("nodeComponents", Promise.unitPromise()),
+                                                 record("deactivate", Promise.unitPromise()),
+                                                 record("management", management),
+                                                 record("appHttp", appHttp),
+                                                 record("sliceInvoker", Promise.unitPromise()),
+                                                 record("sharedResources", Promise.unitPromise()),
+                                                 storage("storage"),
+                                                 record("clusterNode", Promise.unitPromise()));
+        var stop = NodeStopSequence.run(steps);
+
+        assertThat(ran).as("the app listener's stop started while the management one is still stopping")
+                       .containsExactly("leaveQuorum", "deploymentWiring", "nodeComponents", "deactivate", "management", "appHttp");
+
+        appHttp.fail(STOP_TIMED_OUT);
+
+        assertThat(ran).as("the step after the listeners waits for the slower one").doesNotContain("sliceInvoker");
+
+        management.fail(QUORUM_NOT_LEFT);
+
+        assertThat(ran).containsExactlyElementsOf(EVERY_STEP);
+        assertThat(failuresOf(stop.await())).containsExactly("Management server: " + QUORUM_NOT_LEFT.message(),
+                                                             "App HTTP server: " + STOP_TIMED_OUT.message());
+    }
+
     /// The report of a stop that must have succeeded (a failed stop fails the calling assertion).
     private static StopReport reportOf(Result<StopReport> outcome) {
         return outcome.fold(cause -> fail("the stop must succeed with a report, failed: " + cause.message()),
@@ -229,7 +261,7 @@ class NodeStopSequenceTest {
 
     private NodeStopSequence.Steps steps(Map<String, Cause> failing) {
         return NodeStopSequence.Steps.steps(record("leaveQuorum", outcome(failing, "leaveQuorum")),
-                                            storage("deploymentWiring"),
+                                            record("deploymentWiring", outcome(failing, "deploymentWiring")),
                                             record("nodeComponents", outcome(failing, "nodeComponents")),
                                             record("deactivate", outcome(failing, "deactivate")),
                                             record("management", outcome(failing, "management")),
@@ -243,7 +275,7 @@ class NodeStopSequenceTest {
     /// The steps of the list, each recording that it ran, with the one named `thrower` throwing instead of returning.
     private NodeStopSequence.Steps stepsWhereThrows(String thrower) {
         return NodeStopSequence.Steps.steps(() -> promiseStep("leaveQuorum", thrower),
-                                            () -> unitStep("deploymentWiring", thrower),
+                                            () -> promiseStep("deploymentWiring", thrower),
                                             () -> promiseStep("nodeComponents", thrower),
                                             () -> promiseStep("deactivate", thrower),
                                             () -> promiseStep("management", thrower),
