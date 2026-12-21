@@ -4481,7 +4481,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
 
         var persisted = persistedMarks.get().get();
-        var nodes = new java.util.HashSet<>(unconfirmedReaps);
+        var tracked = Set.copyOf(unconfirmedReaps);
+        var nodes = new java.util.HashSet<>(tracked);
 
         nodes.addAll(persisted.keySet());
         // C-4186-F1: an ADOPTED entry whose mark this read finds gone is skipped. Every write of an adopted mark is a compare-and-set on the value read from
@@ -4490,14 +4491,27 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         nodes.removeIf(nodeId -> adoptedMarks.contains(nodeId) && !persisted.containsKey(nodeId));
         nodes.forEach(nodeId -> recheckMarked(epoch,
                                               nodeId,
-                                              Option.option(persisted.get(nodeId))));
+                                              Option.option(persisted.get(nodeId)),
+                                              tracked.contains(nodeId)));
         e4AfterTick();
     }
 
-    private void recheckMarked(long epoch, NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> persisted) {
+    private void recheckMarked(long epoch,
+                               NodeId nodeId,
+                               Option<AetherValue.UnconfirmedTerminationValue> persisted,
+                               boolean trackedAtTheCopy) {
         if (liveness.demonstrablyLive(nodeId)) {
             log.debug("CTM: unconfirmed mark of {} not re-checked — it shows life; a live node is never terminated",
                       nodeId);
+
+            return;
+        }
+        // R4-1: a node this tick copied from the unconfirmed set and no longer finds there was removed during the tick: the delete of its adopted mark was
+        // delivered ([#onUnconfirmedMarkRemove]) after the copy, before the C-4186-F1 filter or after it, or a confirmation or a clear closed it. It is no longer unconfirmed,
+        // so it is neither listed nor terminated. A node known only from the read (not in the copy) is re-checked as before. One window remains: a removal
+        // after this check and before the reap's provider call is not seen by this tick.
+        if (trackedAtTheCopy && !unconfirmedReaps.contains(nodeId)) {
+            log.debug("CTM: unconfirmed mark of {} not re-checked — it was removed during this re-check", nodeId);
 
             return;
         }
@@ -4577,7 +4591,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// C-4186-R3.am1: the committed delete of a mark key removes the node a tenure ADOPTED from that mark, so a clear whose delete committed after this tenure
     /// read its marks is not re-created by the re-check. Before the delete is delivered here, the re-check skips an ADOPTED entry whose mark its read finds gone
-    /// (C-4186-F1, [#recheckUnconfirmed]); the two together leave no window in which the re-check acts on a cleared adopted mark. Only an ADOPTED entry drops: an entry this tenure RAISED has its own mark write still in flight, and the
+    /// (C-4186-F1, [#recheckUnconfirmed]). A delete delivered here during a re-check tick, after its copy of the unconfirmed set and before its filter, or after
+    /// the filter and before the per-node act, removes a node the tick copied, and [#recheckMarked] skips such a node after its liveness check (R4-1). One window
+    /// remains: a delete delivered after that check and before the reap's provider call; that tick's listing, and a terminate it leads to, still run for the
+    /// cleared node (no mark is re-created: [#operatorWarned] returns once the node is no longer unconfirmed). Only an ADOPTED entry drops: an entry this tenure RAISED has its own mark write still in flight, and the
     /// delete does not describe it. A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
     /// its expected previous value, so it commits only while that mark stands, and a delete committed after it is a clear of that mark. Origin is memory only.
     /// Synchronized with the adoption so that a delete delivered while the adoption runs is applied after it. No async step, no other effect: the tenure's own
