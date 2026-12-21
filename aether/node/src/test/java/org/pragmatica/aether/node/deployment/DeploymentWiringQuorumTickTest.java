@@ -5,14 +5,22 @@
 package org.pragmatica.aether.node.deployment;
 
 import java.time.Duration;
+import java.util.List;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
@@ -33,7 +41,9 @@ class DeploymentWiringQuorumTickTest {
         try (var harness = Fsm2Harness.production(DeploymentEngine.FSM2).assembled()) {
             assertThat(harness.wiring.quorumTicks().isPresent()).as("start() under an FSM2 core arms the quorum tick")
                       .isTrue();
-            harness.put(NodeRecordKey.nodeRecordKey(SELF), activeRecord(2L));
+            plant(harness, NodeRecordKey.nodeRecordKey(SELF), activeRecord(2L));
+            await("the core's own ACTIVE record makes its quorum monitor's side running").atMost(TICK_BOUND)
+                 .until(() -> monitorSide(harness).running());
             await("the FSM2 core's quorum monitor receives onTick from the armed tick").atMost(TICK_BOUND)
                  .until(() -> noProgressTicks(harness) >= 1);
         }
@@ -78,11 +88,28 @@ class DeploymentWiringQuorumTickTest {
     }
 
     private static int noProgressTicks(Fsm2Harness harness) {
+        return monitorSide(harness).quorum()
+                          .noProgressTicks();
+    }
+
+    private static NodeSide monitorSide(Fsm2Harness harness) {
         return harness.wiring.quorumServingMonitor()
                              .unwrap()
-                             .nodeSide()
-                             .quorum()
-                             .noProgressTicks();
+                             .nodeSide();
+    }
+
+    /// A committed value as the leader's effect reaches the store (`DeploymentWiringQuorumMonitorTest`'s plant). Not `Fsm2Harness.put`:
+    /// a `NodeRecordKey` is leader-authorized, so the store drops a bare `Put` of it and the side would never run.
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void plant(Fsm2Harness harness, AetherKey key, AetherValue value) {
+        var raw = (KVStore) harness.store;
+        var revision = raw.committedRevision();
+
+        raw.applyEffects(new ReplicaEntry(IncarnationTag.NONE,
+                                          revision,
+                                          revision,
+                                          "plant",
+                                          List.of(new KVCommand.Put(key, value))));
     }
 
     private static NodeRecordValue activeRecord(long epoch) {
