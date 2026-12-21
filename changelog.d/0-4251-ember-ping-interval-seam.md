@@ -1,0 +1,2 @@
+### Added (2026-12-21 — #4251: flapping-peer self-fence test reached DEAD through the 3 s transport-hint floor)
+- **Ember: harness-only seam `withPingIntervalForNewNodes` for tests** (#4251). It sets the ClusterSync ping period of nodes created afterwards; production paths never call it. `EmberPartitionedCoreSelfFenceTest`'s flapping-peer test runs at 6 s so the leader's `PEER_UNRESPONSIVE` hint (3 missed pings, flooring a suspicion to 3 s) cannot land inside a flap. [mechanism: hint fires no earlier than blackhole + 2 x pingInterval = 12 s, past the 10 s arming bound]
