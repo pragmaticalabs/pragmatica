@@ -27,6 +27,15 @@
         "Fsm2RoutesTest$NodeRecords#ownRecordPuts_reachTheHolder_peerRecordsAndRemovesDoNot",
         "DeploymentWiringNodeSideTest#fsm2Core_holdsOneNodeSide_fedByItsOwnCommittedRecord"
       ]
+    },
+    {
+      "id": "v1-wiring-holder-off-global-ring",
+      "file": "aether/node/src/main/java/org/pragmatica/aether/node/deployment/DeploymentWiring.java",
+      "old_text": "MembershipSlice.GLOBAL_RING",
+      "new_text": "org.pragmatica.aether.deployment.membership.committed.RingId.ringId(2)",
+      "expect": [
+        "DeploymentWiringNodeSideTest#fsm2Core_holdsOneNodeSide_fedByItsOwnCommittedRecord"
+      ]
     }
   ]
 }
