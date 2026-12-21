@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.net.InboundMessageAuthority;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SystemTags;
 
@@ -59,5 +60,18 @@ class NodeReadyMessageCodecTest {
                                                        .isEqualTo(READY.from());
         assertThat(ByteBufUtil.getBytes(second)).isEqualTo(encoded);
         assertThat(first.readableBytes()).as("bytes left after decoding").isZero();
+    }
+
+    /// Lane L7c, must-fail (Q2): a `NodeReady` whose `from` is not the node on the other end of the connection is refused at the
+    /// transport (`QuicClusterNetwork.routeWired` drops what `InboundMessageAuthority.isBound` refuses), so one node cannot report
+    /// another's life. The leader's step then reads the record of `from` only (`NodeLifecycle.handleNodeReady`).
+    @Test
+    void nodeReadyMessage_claimingAnotherNode_isRefusedAtTheTransport() {
+        var otherPeer = NodeId.nodeId("core-5").unwrap();
+
+        assertThat(InboundMessageAuthority.isBound(otherPeer, MESSAGE, _ -> false)).as("a peer reporting another node's life")
+                                                                                 .isFalse();
+        assertThat(InboundMessageAuthority.isBound(READY.from(), MESSAGE, _ -> false)).as("the node reporting its own life")
+                                                                                    .isTrue();
     }
 }
