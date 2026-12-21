@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.membership.committed;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -88,24 +89,32 @@ public sealed interface NodeLifecycle {
                : Transition.unchanged(state);
     }
 
-    /// Gate (a): the attempting node is the committed `LeaderValue` holder.
-    private static boolean holdsLeaderValue(MembershipState state, Input.GenesisAttempt attempt) {
+    /// Gate (a): the attempting node is the committed `LeaderValue` holder. Also read by the slice's genesis alarms
+    /// (`MembershipSlice`, C-W1-GENESIS F1b/F1d), which only the leader raises.
+    static boolean holdsLeaderValue(MembershipState state, Input.GenesisAttempt attempt) {
         return state.leader()
                     .filter(attempt.self()::equals)
                     .isPresent();
     }
 
     /// Gate (c): the roster is the installed epoch-0 configuration. A later epoch is never a genesis roster: membership waits
-    /// rather than pick one.
-    private static boolean isRabiaEpochZero(Input.GenesisAttempt attempt) {
+    /// rather than pick one. Also read by the slice's refuse-and-alarm (C-W1-GENESIS F1b).
+    static boolean isRabiaEpochZero(Input.GenesisAttempt attempt) {
         return attempt.rabiaEpoch() == 0L;
     }
 
     /// Gate (d): a live (non-zero) boot token is known for every roster member.
     private static boolean knowsEveryBootToken(Input.GenesisAttempt attempt) {
+        return missingBootTokens(attempt).isEmpty();
+    }
+
+    /// The roster members gate (d) still waits for: those with no live (non-zero) boot token. The slice's liveness alarm
+    /// names them (C-W1-GENESIS F1d).
+    static Set<NodeId> missingBootTokens(Input.GenesisAttempt attempt) {
         return attempt.roster()
                       .stream()
-                      .allMatch(node -> liveToken(attempt, node) != 0L);
+                      .filter(node -> liveToken(attempt, node) == 0L)
+                      .collect(Collectors.toUnmodifiableSet());
     }
 
     private static long liveToken(Input.GenesisAttempt attempt, NodeId node) {

@@ -51,6 +51,7 @@ import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 
 import static org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue.nodeRecordValue;
 import static org.pragmatica.aether.slice.kvstore.DrainOutcome.AtRisk.atRisk;
@@ -77,6 +78,8 @@ import static org.pragmatica.lang.Option.some;
 ///   `state.ringEpoch` is NOT committed: GLOBAL's epoch is `GlobalRingAuthority`'s alone (C-L5B-3 am.1), so the in-process
 ///   GLOBAL `ringEpoch` is not authoritative and nothing reads it outside the step. `state.committedSlot` is at least the
 ///   committed heartbeat's slot ([#projectedFrom]).
+/// - `genesisWatch`: the leader's genesis alarm bookkeeping ([GenesisWatch], C-W1-GENESIS F1b/F1d), in-process only and
+///   never committed; every projection carries it unchanged.
 ///
 /// **Per-ring state (A-6).** A step that changes a ring's `(nextDrainSeq - 1, fence)` writes that ring's `RingStateKey` as a
 /// CAS on the committed value, in the SAME transaction as its record writes ([#drafts]); the value carries no `ringEpoch`.
@@ -98,7 +101,8 @@ import static org.pragmatica.lang.Option.some;
 public record MembershipSlice(MembershipState state,
                               Map<NodeId, NodeRecordValue> committed,
                               Map<RingStateKey, RingStateValue> committedRings,
-                              Option<QuorumHeartbeatValue> committedHeartbeat) {
+                              Option<QuorumHeartbeatValue> committedHeartbeat,
+                              GenesisWatch genesisWatch) {
     /// The ring of every core record: a record whose `communityId` is none is in the global ring (a core record carries no
     /// `communityId` by spec, membership.md:200-201, :220; worker records get their own codec in Wave 4).
     public static final RingId GLOBAL_RING = RingId.ringId(1);
@@ -121,6 +125,21 @@ public record MembershipSlice(MembershipState state,
     /// the step, which writes `AT_RISK` only on the exit of a `DRAINING` record (whose projection requires a drain).
     static final String UNRECORDED_REASON = "unrecorded";
 
+    /// The genesis alarms' channel (C-W1-GENESIS F1b/F1d, addendum 1 §2): the existing `GENESIS_SEAT_UNREACHABLE` operator
+    /// vocabulary, no new alert family. Each alarm has its own subject, so neither is taken for a Rabia seat's warning.
+    static final String GENESIS_ALARM_CODE = OperatorWarningCode.GENESIS_SEAT_UNREACHABLE.code();
+    /// The subject of the refuse-and-alarm (F1b): an installed Rabia epoch past 0 with no committed record.
+    static final String GENESIS_REFUSED_SUBJECT = "membership-genesis-epoch";
+    /// The subject of the liveness alarm (F1d): gate (d) unmet past [#genesisCommitAlarmAfterMs].
+    static final String GENESIS_TOKENS_SUBJECT = "membership-genesis-tokens";
+    /// The named log line of the refuse-and-alarm (F1b).
+    static final String GENESIS_REFUSED_LOG = "membership-genesis-refused: ";
+    /// `genesis_commit_alarm_after` in genesis rounds (the tick, [Timing#tick]). PROVISIONAL, a matter of taste (addendum 1 §2:
+    /// 3 x the genesis round interval); nothing derives it. What would settle it: an observed epoch-0-to-genesis latency.
+    static final long GENESIS_COMMIT_ALARM_ROUNDS = 3L;
+    private static final String GENESIS_RESET = "Recovery: the genesis reset; stop every core and every worker or governor connected"
+                                                + " to them, then start the cores (aether/docs/operators/durable-control-recovery.md)";
+
     /// The [NodeRecord] fields the membership step reads, each of which a record write must carry (LOSSLESS WRITE). The
     /// two others are excluded because nothing reads them: `term` is only stamped (the wire has no field for it), and
     /// `atRiskLives` is derived from the outcome and boot and has no reader outside [NodeRecord].
@@ -141,7 +160,33 @@ public record MembershipSlice(MembershipState state,
                                                   Map<NodeId, NodeRecordValue> committed,
                                                   Map<RingStateKey, RingStateValue> committedRings,
                                                   Option<QuorumHeartbeatValue> committedHeartbeat) {
-        return new MembershipSlice(state, committed, committedRings, committedHeartbeat);
+        return membershipSlice(state, committed, committedRings, committedHeartbeat, GenesisWatch.IDLE);
+    }
+
+    private static MembershipSlice membershipSlice(MembershipState state,
+                                                   Map<NodeId, NodeRecordValue> committed,
+                                                   Map<RingStateKey, RingStateValue> committedRings,
+                                                   Option<QuorumHeartbeatValue> committedHeartbeat,
+                                                   GenesisWatch genesisWatch) {
+        return new MembershipSlice(state, committed, committedRings, committedHeartbeat, genesisWatch);
+    }
+
+    /// The leader's genesis alarm bookkeeping (C-W1-GENESIS F1b/F1d, #4272): it makes each alarm fire once per ENTRY into its
+    /// condition, not on every attempt (activation, tick, seams refresh, ProcessKnown).
+    /// - `refusalRaised`: the refuse-and-alarm (installed Rabia epoch past 0, no committed record) fired in the current entry;
+    /// - `tokensAwaitedSinceMs`: when this leader first attempted with gate (d) unmet in the current entry;
+    /// - `tokensAlarmRaised`: the liveness alarm fired in the current entry.
+    ///
+    /// An attempt outside both conditions (not the `LeaderValue` holder, a committed record, gate (d) met) resets it to
+    /// [#IDLE], so a later entry alarms again. No recovery warning (`GENESIS_SEAT_REACHABLE`) is published on exit: the exit
+    /// is genesis committing or the reset procedure, and neither needs an all-clear (asymmetry deliberate; none was asked).
+    public record GenesisWatch(boolean refusalRaised, Option<Long> tokensAwaitedSinceMs, boolean tokensAlarmRaised) {
+        static final GenesisWatch IDLE = genesisWatch(false, none(), false);
+        static final GenesisWatch REFUSED = genesisWatch(true, none(), false);
+
+        static GenesisWatch genesisWatch(boolean refusalRaised, Option<Long> tokensAwaitedSinceMs, boolean tokensAlarmRaised) {
+            return new GenesisWatch(refusalRaised, tokensAwaitedSinceMs, tokensAlarmRaised);
+        }
     }
 
     /// The slice of a model with no committed record and no leader.
@@ -189,7 +234,8 @@ public record MembershipSlice(MembershipState state,
                                                                     value.viewSequence()),
                                                    committed,
                                                    committedRings,
-                                                   committedHeartbeat))
+                                                   committedHeartbeat,
+                                                   genesisWatch))
                      .or(this);
     }
 
@@ -252,13 +298,20 @@ public record MembershipSlice(MembershipState state,
     /// configuration ([Seams#rabiaVoters]); with none installed there is no roster and nothing to attempt.
     static ClusterModel attemptGenesis(ClusterModel m, Ctx ctx) {
         return m.seams.rabiaVoters()
-                      .map(voters -> onInput(m,
-                                             ctx,
-                                             genesisAttempt(m, ctx, voters)))
+                      .map(voters -> attemptGenesis(m,
+                                                    ctx,
+                                                    genesisAttempt(m, ctx, voters)))
                       .or(m);
     }
 
-    private static Input genesisAttempt(ClusterModel m, Ctx ctx, VoterConfiguration voters) {
+    /// One attempt: the genesis alarms advance over it first ([#watched]), then the step runs it.
+    private static ClusterModel attemptGenesis(ClusterModel m, Ctx ctx, Input.GenesisAttempt attempt) {
+        m.membership = m.membership.watched(attempt, ctx);
+
+        return onInput(m, ctx, attempt);
+    }
+
+    private static Input.GenesisAttempt genesisAttempt(ClusterModel m, Ctx ctx, VoterConfiguration voters) {
         var roster = Set.copyOf(voters.members());
 
         return Input.GenesisAttempt.genesisAttempt(ctx.self(),
@@ -287,6 +340,94 @@ public record MembershipSlice(MembershipState state,
                : m.admissions.get(node)
                              .map(Admission::token)
                              .or(0L);
+    }
+
+    // -- genesis alarms (C-W1-GENESIS F1b/F1d, #4272, addendum 1) ----------------------------------------------------
+    /// The slice with its [GenesisWatch] advanced over `attempt`, an alarm newly due emitted on `ctx`. Only the committed
+    /// `LeaderValue` holder (gate (a)) watches, and only while no record is committed (gate (b)): genesis is the leader's,
+    /// and once a record commits there is nothing left to wait for.
+    private MembershipSlice watched(Input.GenesisAttempt attempt, Ctx ctx) {
+        return withGenesisWatch(committed.isEmpty() && NodeLifecycle.holdsLeaderValue(state, attempt)
+                                ? watchedGenesis(attempt, ctx)
+                                : GenesisWatch.IDLE);
+    }
+
+    private GenesisWatch watchedGenesis(Input.GenesisAttempt attempt, Ctx ctx) {
+        return NodeLifecycle.isRabiaEpochZero(attempt)
+               ? awaitedTokens(attempt, ctx)
+               : refusedGenesis(attempt, ctx);
+    }
+
+    /// F1b, refuse-and-alarm: the installed Rabia epoch is past 0 and no record is committed. Genesis refuses (gate (c) is a
+    /// stutter, [NodeLifecycle#genesisAttempt]) and never picks a roster; the alarm fires on the first attempt of the entry.
+    private GenesisWatch refusedGenesis(Input.GenesisAttempt attempt, Ctx ctx) {
+        return genesisWatch.refusalRaised()
+               ? genesisWatch
+               : alarmRefusal(attempt, ctx);
+    }
+
+    private static GenesisWatch alarmRefusal(Input.GenesisAttempt attempt, Ctx ctx) {
+        var message = "Membership genesis refused: the installed Rabia configuration is epoch " + attempt.rabiaEpoch()
+                      + " (roster " + sortedIds(attempt.roster())
+                      + ") and no node record is committed; a later epoch is never a genesis roster. " + GENESIS_RESET;
+
+        ctx.emit(new ClusterEffect.Log(GENESIS_REFUSED_LOG + message));
+        ctx.warn(GENESIS_ALARM_CODE, GENESIS_REFUSED_SUBJECT, message);
+
+        return GenesisWatch.REFUSED;
+    }
+
+    /// F1d, liveness: gate (d) unmet. The wait starts at the first attempt of the entry; the alarm fires once the wait is
+    /// longer than [#genesisCommitAlarmAfterMs], on the first attempt past it (attempts ride activation, the tick, seams
+    /// refreshes and ProcessKnown, so the alarm is late by at most one tick).
+    private GenesisWatch awaitedTokens(Input.GenesisAttempt attempt, Ctx ctx) {
+        var missing = NodeLifecycle.missingBootTokens(attempt);
+
+        return missing.isEmpty()
+               ? GenesisWatch.IDLE
+               : unmetTokens(attempt, missing, ctx);
+    }
+
+    private GenesisWatch unmetTokens(Input.GenesisAttempt attempt, Set<NodeId> missing, Ctx ctx) {
+        var since = genesisWatch.tokensAwaitedSinceMs()
+                                .or(ctx.nowMs());
+        var waited = ctx.nowMs() - since;
+
+        return genesisWatch.tokensAlarmRaised() || waited <= genesisCommitAlarmAfterMs(ctx)
+               ? GenesisWatch.genesisWatch(false, some(since), genesisWatch.tokensAlarmRaised())
+               : alarmUnmetTokens(attempt, missing, since, waited, ctx);
+    }
+
+    private static GenesisWatch alarmUnmetTokens(Input.GenesisAttempt attempt,
+                                                 Set<NodeId> missing,
+                                                 long since,
+                                                 long waited,
+                                                 Ctx ctx) {
+        ctx.warn(GENESIS_ALARM_CODE,
+                 GENESIS_TOKENS_SUBJECT,
+                 "Membership genesis has waited " + waited + " ms (bound " + genesisCommitAlarmAfterMs(ctx)
+                 + " ms) for the live boot token of " + sortedIds(missing) + " in the epoch-0 roster "
+                 + sortedIds(attempt.roster()) + ". " + GENESIS_RESET);
+
+        return GenesisWatch.genesisWatch(false, some(since), true);
+    }
+
+    /// `genesis_commit_alarm_after`: [#GENESIS_COMMIT_ALARM_ROUNDS] genesis rounds (PROVISIONAL, a matter of taste).
+    static long genesisCommitAlarmAfterMs(Ctx ctx) {
+        return GENESIS_COMMIT_ALARM_ROUNDS * ctx.settings()
+                                                .timing()
+                                                .tick();
+    }
+
+    private static List<String> sortedIds(Set<NodeId> nodes) {
+        return nodes.stream()
+                    .map(NodeId::id)
+                    .sorted()
+                    .toList();
+    }
+
+    private MembershipSlice withGenesisWatch(GenesisWatch watch) {
+        return membershipSlice(state, committed, committedRings, committedHeartbeat, watch);
     }
 
     /// A step that wrote nothing and changed nothing: an input naming an unprojectable node, or a lossy record write.
@@ -557,10 +698,10 @@ public record MembershipSlice(MembershipState state,
     /// `committedRings` (A-6: never from the previous in-process state); `committedSlot` at least the committed heartbeat's
     /// slot, so a new leader's heartbeats advance the sequence nodes already observed (A-3); every other field is the
     /// step's own.
-    private static MembershipSlice projectedFrom(MembershipState state,
-                                                 Map<NodeId, NodeRecordValue> committed,
-                                                 Map<RingStateKey, RingStateValue> committedRings,
-                                                 Option<QuorumHeartbeatValue> committedHeartbeat) {
+    private MembershipSlice projectedFrom(MembershipState state,
+                                          Map<NodeId, NodeRecordValue> committed,
+                                          Map<RingStateKey, RingStateValue> committedRings,
+                                          Option<QuorumHeartbeatValue> committedHeartbeat) {
         return membershipSlice(MembershipState.membershipState(projection(committed),
                                                                state.deadLives(),
                                                                state.leader(),
@@ -573,7 +714,8 @@ public record MembershipSlice(MembershipState state,
                                                                state.replicaReported()),
                                committed,
                                committedRings,
-                               committedHeartbeat);
+                               committedHeartbeat,
+                               genesisWatch);
     }
 
     private static long committedSlot(MembershipState state, Option<QuorumHeartbeatValue> committedHeartbeat) {
