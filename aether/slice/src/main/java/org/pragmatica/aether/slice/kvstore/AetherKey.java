@@ -3340,7 +3340,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         /// Resolves a human address to the active stream uid (spec 3.2), whose value is [AetherValue.Streams.StreamNameIndexValue]. Cluster state,
         /// backed up. A [LeaderAuthorizedKey]: a bare `Put` is dropped, whatever its value, so only a leader transaction writes it.
-        record StreamNameIndexKey(ResourceAddress address) implements ClusterStateKey {
+        record StreamNameIndexKey(ResourceAddress address) implements ClusterStateKey, LeaderAuthorizedKey {
             private static final String PREFIX = ROOT + "name-index/";
 
             @Override
@@ -3369,7 +3369,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         /// The definition of one stream (spec 3.2), whose value is [AetherValue.Streams.StreamDefValue]. Cluster state, backed up. A
         /// [LeaderAuthorizedKey].
-        record StreamDefKey(StreamUid uid) implements ClusterStateKey {
+        record StreamDefKey(StreamUid uid) implements ClusterStateKey, LeaderAuthorizedKey {
             private static final String PREFIX = ROOT + "def/";
 
             @Override
@@ -3396,7 +3396,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         /// The committed placement of one partition of a stream (spec 3.2), whose value is [AetherValue.Streams.PartitionMetaValue]. Cluster state,
         /// backed up. A [LeaderAuthorizedKey].
-        record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey {
+        record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey, LeaderAuthorizedKey {
             private static final String PREFIX = ROOT + "partition-meta/";
 
             @Override
@@ -3437,7 +3437,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
             @Override
             public Object guardKey() {
-                return uid;
+                return Streams.ConsumerGroupKey.consumerGroupKey(uid, group);
             }
 
             @Override
@@ -3474,7 +3474,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         /// The committed state of one consumer group (spec 3.2), whose value is [AetherValue.Streams.ConsumerGroupValue]. Cluster state, backed up.
         /// A [LeaderAuthorizedKey]; its value's `generation` is the authority every [CursorKey] of the group is checked against.
-        record ConsumerGroupKey(StreamUid uid, ConsumerGroupId group) implements ClusterStateKey {
+        record ConsumerGroupKey(StreamUid uid, ConsumerGroupId group) implements ClusterStateKey, LeaderAuthorizedKey {
             private static final String PREFIX = ROOT + "group/";
 
             @Override
@@ -3545,12 +3545,12 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         /// node of the running cluster, so a backup never carries it. [FencedWriteOnly]: its puts are submitted as `KVCommand.FencedWrite`.
         /// [HolderGuarded] on the holder's [NodeRecordKey] (A-STR-1 Q14): a put bound to a superseded boot token is refused at apply (the value is
         /// [org.pragmatica.cluster.state.kvstore.HolderBound]).
-        record StreamHolderKey(StreamUid uid, NodeId node, Artifact artifact, long attempt) implements ClusterStateKey, FencedWriteOnly, HolderGuarded {
+        record StreamHolderKey(StreamUid uid, NodeId node, Artifact artifact, long attempt) implements RuntimeKey, FencedWriteOnly, HolderGuarded {
             private static final String PREFIX = ROOT + "holder/";
 
             @Override
             public Option<Object> holderKey() {
-                return none();
+                return some(NodeRecordKey.nodeRecordKey(node));
             }
 
             @Override
@@ -3674,7 +3674,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
 
         private static String escape(String text) {
-            return text;
+            return text.replace("%", "%25")
+                       .replace("/", "%2F");
         }
 
         private static Result<String> unescape(String text, Cause error) {

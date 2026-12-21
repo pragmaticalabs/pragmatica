@@ -46,8 +46,9 @@ public record StreamUid(long high, long low) implements Comparable<StreamUid> {
     /// The inverse of [#text], and only of it: uppercase, a short form, a wrong length or a stray character is refused, so the one rendering of a
     /// uid is the only one a key parser accepts.
     public static Result<StreamUid> streamUid(String text) {
-        return Result.lift(_ -> NOT_CANONICAL, () -> UUID.fromString(text))
-                     .map(uuid -> new StreamUid(uuid.getMostSignificantBits(), uuid.getLeastSignificantBits()));
+        return Verify.ensure(text, Verify.Is::matches, CANONICAL, NOT_CANONICAL)
+                     .map(StreamUid::stripDashes)
+                     .flatMap(StreamUid::fromHex);
     }
 
     private static String stripDashes(String text) {
