@@ -63,7 +63,7 @@ public final class MavenProtocolRoutes implements RouteHandler {
     /// explicitly, never inherited by a caller that simply did not know about it.
     private static final BooleanSupplier SECURITY_ENABLED = () -> true;
     /// #874/#875: `StorageError.TierNotAdmitted` means a request reached a DHT-backed tier before
-    /// its post-formation marker check ([org.pragmatica.aether.node.StorageFactory#verifyDhtMarker])
+    /// its post-formation marker check ([org.pragmatica.aether.node.StorageFactory#verifyKvMarker])
     /// resolved the admission gate -- transient by construction, not a server defect, and the check
     /// itself resolves in well under a second on a live cluster. `1` is a deliberately small,
     /// unmeasured retry hint [design intent — unverified]: it need only beat `mvn deploy`'s own

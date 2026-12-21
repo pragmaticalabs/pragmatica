@@ -51,7 +51,11 @@ class BackupKeyClassificationTest {
             "ConfigKey.nodeScope", "filtered per entry by ConfigKey#isBackedUp",
             // The engine marker names the leader that minted it (phase-3 design 8.2, H-5). It is history, not a reference: it is read only into
             // the text of the mismatch WARN, never looked up as a live node, so a restored name that no longer exists misleads nothing.
-            "DeploymentEngineValue.mintedBy", "a historical writer name, read only into the mismatch WARN and never dereferenced");
+            "DeploymentEngineValue.mintedBy", "a historical writer name, read only into the mismatch WARN and never dereferenced",
+            // Streams Wave 1 lane K, ruling C-K-GROUPBK (a), tracker #4246: ConsumerGroupValue is backed up so the group generation keeps rising across a
+            // cold restore and a stale client token cannot collide with a restored one. Its assignments name consumer nodes of the cluster that wrote the
+            // backup. Wave 3 obligation: on cold restore an assignment naming a non-member is reassigned at generation+1 before any cursor commit is admitted.
+            "GroupAssignment.consumer", "kept in the backup for generation monotonicity (C-K-GROUPBK); reassigned at generation+1 on cold restore (Wave 3, #4246)");
 
     @Test
     void everyKeyType_isExactlyOneOfClusterStateOrRuntime() {

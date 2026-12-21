@@ -75,6 +75,21 @@ class AetherNodeStopJoinTest {
                               .isLessThanOrEqualTo(JOIN_BOUND_NANOS);
     }
 
+    /// P1(ii), #4216: a stopped node is never restarted. `start()` on a node whose stop was claimed fails with a cause naming
+    /// the node, before any side effect (the start path is not entered).
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void start_afterStop_failsNamingTheNode() {
+        bootAndStart();
+
+        assertThat(node.stop().await(timeSpan(60).seconds()).isSuccess()).as("control: the stop succeeds").isTrue();
+
+        var restart = node.start().await(timeSpan(30).seconds());
+
+        assertThat(restart.isFailure()).as("a stopped node is never restarted: start() after stop() fails").isTrue();
+        restart.onFailure(cause -> assertThat(cause.message()).as("the cause names the node").contains(node.self().id()));
+    }
+
     private void bootAndStart() {
         node = AetherNode.aetherNode(AetherNodeContentStorageWarnBootTest.minimalConfig(Option.none(),
                                                                                         Option.none(),

@@ -89,6 +89,7 @@ import org.pragmatica.consensus.topology.BackoffConfig;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.net.tcp.security.CertificateProvider;
 import org.pragmatica.net.tcp.security.SelfSignedCertificateProvider;
+import org.pragmatica.storage.EncryptionError;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -105,6 +106,9 @@ public final class EmberCluster {
     public static final int DEFAULT_BASE_PORT = 6000;
     public static final int DEFAULT_BASE_MGMT_PORT = 6100;
     public static final int DEFAULT_BASE_APP_HTTP_PORT = 8070;
+    /// #4216, C-D6-1.am4: the exit code [#exitCodeOf] reports for a node fail-stopped on a terminal DHT marker refusal,
+    /// the code `Main#exitWithError` exits a process with (`System.exit(1)`).
+    static final int MAIN_EXIT_WITH_ERROR = 1;
     /// #4232: slack on top of the node's own stop budget, for the hop onto the stop thread and the stop's synchronous prologue.
     static final TimeSpan NODE_STOP_MARGIN = TimeSpan.timeSpan(5).seconds();
 
@@ -1075,6 +1079,7 @@ public final class EmberCluster {
             nodes.put(nodeIdStr, node);
             var recorded = recordFailureThenSignal(node.start(), nodeIdStr, startFailures, firstFailure);
 
+            signalOnMarkerRefusal(node.dhtMarkerCheck(), nodeIdStr, startFailures, firstFailure);
             startPromises.add(recorded.map(_ -> NodeStartResult.nodeStartResult(nodeIdStr,
                                                                                 port,
                                                                                 mgmtPort,
@@ -1105,6 +1110,55 @@ public final class EmberCluster {
                                                   Map<String, String> startFailures,
                                                   Promise<Unit> firstFailure) {
         return start.onFailure(cause -> recordThenSignal(cause, nodeIdStr, startFailures, firstFailure));
+    }
+
+    /// #4216, C-D6-1.am4: `AetherNode.start()` launches the DHT encryption-marker check and does not await it
+    /// (C-D6-1.am2), so a terminal refusal no longer fails `start()`. It reaches [#abortStart] through this observer, on
+    /// the same record-then-signal path a failed start takes, so the refusal text lands in [#lastStartFailure] and the
+    /// cluster is stopped, never left with a node `JOINING` forever. It can arrive after the cluster start has resolved;
+    /// [#abortStart] still stops the nodes and records it. The check resolves only on a terminal cause, so a retryable
+    /// one never signals. `DhtMarkerCheckAbandoned` is a stop's own cause (every node's check ends with it when the
+    /// cluster stops), not a refusal, and never signals. Package-visible so a test can drive it with a scripted check.
+    @Contract
+    static void signalOnMarkerRefusal(Promise<Unit> dhtMarkerCheck,
+                                      String nodeIdStr,
+                                      Map<String, String> startFailures,
+                                      Promise<Unit> firstFailure) {
+        // The promise recordThenSignal returns is `firstFailure` itself, which [#startNodes] already observes.
+        onMarkerRefusal(dhtMarkerCheck, cause -> recordThenSignal(cause, nodeIdStr, startFailures, firstFailure));
+    }
+
+    /// #4216, C-D6-1.am4: the one filter both fail-stop observers ([#signalOnMarkerRefusal], [#failStopOnMarkerRefusal])
+    /// share. Runs `failStop` on a terminal marker refusal. The check resolves only on a terminal cause, so a retryable
+    /// one never runs it; `DhtMarkerCheckAbandoned` is a stop's own cause, not a refusal, and never runs it either.
+    /// Package-visible so a test drives it with a scripted check.
+    @Contract
+    static void onMarkerRefusal(Promise<Unit> dhtMarkerCheck, Consumer<Cause> failStop) {
+        dhtMarkerCheck.onFailure(cause -> failStopUnlessStopped(cause, failStop));
+    }
+
+    @Contract
+    private static void failStopUnlessStopped(Cause cause, Consumer<Cause> failStop) {
+        if (! (cause instanceof EncryptionError.DhtMarkerCheckAbandoned)) {
+            failStop.accept(cause);
+        }
+    }
+
+    /// #4216, C-D6-1.am4: the per-node fail-stop for a node started outside the cluster start ([#registerStartedHeldBackNode],
+    /// [#addProvisionedNode], so also `addCoreNode` and `relaunchNode`). Before C-D6-1.am2 a terminal marker refusal failed
+    /// that node's `start()` and so the caller's promise; `start()` now resolves without it, so the refusal is handled as
+    /// `Main#exitWithError` handles it in a process: an ERROR with the refusal text, then the node's own exit path
+    /// ([#handleSelfDrain]: unregistered, stopped, [#exitCodeOf] reports [#MAIN_EXIT_WITH_ERROR]), never left `JOINING`
+    /// forever. The rest of the cluster keeps running, as a held-back start failure leaves it (#1308).
+    @Contract
+    private void failStopOnMarkerRefusal(String nodeIdStr, AetherNode node) {
+        onMarkerRefusal(node.dhtMarkerCheck(), cause -> exitRefusedNode(nodeIdStr, cause));
+    }
+
+    @Contract
+    private void exitRefusedNode(String nodeIdStr, Cause cause) {
+        log.error("Node {} refused by its DHT marker check, exiting it: {}", nodeIdStr, cause.message());
+        handleSelfDrain(nodeIdStr, MAIN_EXIT_WITH_ERROR);
     }
 
     private static Promise<Unit> recordThenSignal(Cause cause,
@@ -1242,6 +1296,8 @@ public final class EmberCluster {
     /// AFTER its dependent steps, so the outcome reached the caller first and `getNode` answered empty (the #1112 shape).
     private Promise<Unit> registerStartedHeldBackNode(String nodeIdStr, AetherNode node) {
         nodes.put(nodeIdStr, node);
+        // After the put, so a refusal that lands at once finds the node to exit (#4216, C-D6-1.am4).
+        failStopOnMarkerRefusal(nodeIdStr, node);
         log.info("Held-back node {} started and rejoined the cluster", nodeIdStr);
 
         return Promise.unitPromise();
@@ -1678,6 +1734,7 @@ public final class EmberCluster {
         var node = createNode(nodeId, port, mgmtPort, appHttpPort, allNodes, false);
 
         nodes.put(nodeId.id(), node);
+        failStopOnMarkerRefusal(nodeId.id(), node);
 
         return node.start()
                    .map(_ -> nodeId)
