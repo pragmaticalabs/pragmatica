@@ -329,7 +329,7 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
         var subjectLoops = newEventLoopThreadSet(before);
         var listeningBackend = connector.queryOne(LISTENING_BACKEND, COUNT).await(timeSpan(10).seconds()).unwrap();
 
-        subject.stop().await(timeSpan(5).seconds());
+        assertThat(subject.stop().await(timeSpan(5).seconds()).isSuccess()).as("stop of the subject connector").isTrue();
         connector.queryOne("SELECT pg_terminate_backend(" + listeningBackend + ")::int AS n", COUNT)
                  .await(timeSpan(10).seconds());
         // The per-test connector served only as the observer; its own pooled backend must not count as left open.

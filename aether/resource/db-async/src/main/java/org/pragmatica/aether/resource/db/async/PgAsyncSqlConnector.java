@@ -143,7 +143,7 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
     }
 
     /// Ends every live subscription, then closes both sources; each step runs whatever the earlier one did, and the first
-    /// failure is the result (ReleaseChain invariant, #3635). The order is the guarantee (#4261): both sources hold a
+    /// failure is the result (ReleaseChain invariant, #3635). The order is the design (#4261; the tests pin that stop ends subscriptions, not the order against `closeSources`): both sources hold a
     /// lease on the builder-owned event-loop group and the group goes down with the last close, so a subscription that
     /// outlived them would hold the last lease, and its own close would terminate the group under the listener that
     /// close waits on (Netty drops the notification, the close never resolves). Ending the subscriptions first closes
