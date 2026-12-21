@@ -1,13 +1,61 @@
 {
-  "mutants": [
-    {
-      "id": "v1-judge-every-string-parameter",
-      "file": "core/src/test/java/org/pragmatica/lang/CauseClientTextScanner.java",
-      "old_text": "if (parameter.matches() && reachesClientText(file, method, parameter.group(1), fields, index)) {",
-      "new_text": "if (parameter.matches()) {",
-      "expect": [
-        "CauseClientTextGuardTest#scanner_judgesOnlyTheHelperParameterThatReachesACause_control"
-      ]
-    }
-  ]
+ "mutants": [
+  {
+   "id": "m1",
+   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherKey.java",
+   "old_text": "record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey, LeaderAuthorizedKey {",
+   "new_text": "record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey {",
+   "expect": [
+    "StreamKeysFenceTest#bareNonLeaderAuthorizedPut_underAControlPlaneKey_isDropped_withNoNotification",
+    "StreamKeysCarryStreamUidTest#markers_arePinnedPerKey"
+   ]
+  },
+  {
+   "id": "m2",
+   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherKey.java",
+   "old_text": "return Streams.ConsumerGroupKey.consumerGroupKey(uid, group);",
+   "new_text": "return new AetherKey.ConsumerGroupKey(uid.text(), uid.text(), partition);",
+   "expect": [
+    "StreamKeysFenceTest#cursorGuardKey_isTheStreamsGroupKeyOfTheSameUidAndGroup",
+    "StreamKeysFenceTest#cursorPut_withTheCommittedGeneration_isAdmitted"
+   ]
+  },
+  {
+   "id": "m3",
+   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherKey.java",
+   "old_text": "long attempt) implements RuntimeKey, FencedWriteOnly, HolderGuarded {",
+   "new_text": "long attempt) implements ClusterStateKey, FencedWriteOnly, HolderGuarded {",
+   "expect": [
+    "StreamKeysCarryStreamUidTest#sixKeysAreClusterState_andTheHolderIsRuntime"
+   ]
+  },
+  {
+   "id": "m4",
+   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/stream/StreamUid.java",
+   "old_text": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+   "new_text": "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+   "expect": [
+    "StreamUidTextTest#parse_refusesEveryOtherSpelling"
+   ]
+  },
+  {
+   "id": "m5",
+   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherValue.java",
+   "old_text": "WitnessedRemoval, HolderBound {\n            public static StreamHolderValue streamHolderValue(",
+   "new_text": "WitnessedRemoval, HolderBound {\n            @Override\n            public Option<String> boundHolder() {\n                return Option.none();\n            }\n\n            public static StreamHolderValue streamHolderValue(",
+   "expect": [
+    "StreamKeysFenceTest#holderPut_boundToASupersededBootToken_isRefused"
+   ]
+  },
+  {
+   "id": "m6",
+   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherKey.java",
+   "old_text": "return some(NodeRecordKey.nodeRecordKey(node));",
+   "new_text": "return Option.none();",
+   "expect": [
+    "StreamKeysFenceTest#holderPut_boundToASupersededBootToken_isRefused",
+    "StreamKeysFenceTest#holderKey_namesTheNodeRecordOfItsNode"
+   ]
+  }
+ ]
 }
