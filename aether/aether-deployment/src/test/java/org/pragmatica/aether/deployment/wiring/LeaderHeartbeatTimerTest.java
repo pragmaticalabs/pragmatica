@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.active;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.commit;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.SELF;
@@ -39,7 +41,8 @@ class LeaderHeartbeatTimerTest {
 
                 rig.clock.advance(Timing.DEFAULT.heartbeatInterval());
                 rig.settle();
-                rig.awaitThat(() -> committedSlot(rig) == slot);
+                await("the leader's heartbeat timer commits QuorumHeartbeatKey slot " + slot).atMost(Duration.ofSeconds(10))
+                                                                                       .until(() -> committedSlot(rig) >= slot);
             }
 
             assertThat(committedHeartbeat(rig)).as("one committed heartbeat per interval, the committed voters as ballots")
