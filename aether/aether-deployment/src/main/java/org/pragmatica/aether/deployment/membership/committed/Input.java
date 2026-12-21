@@ -136,11 +136,7 @@ public sealed interface Input {
     /// installed configuration, and `rabiaEpoch` that configuration's epoch; membership never computes a roster of its own.
     /// `bootTokens` holds the live boot token the attempting node `self` knows for each node, absent while unknown. The
     /// model's `NodeVoteGenesis` is Rabia's own epoch-0 install: no message, no KV write, so it has no input here.
-    record GenesisAttempt(NodeId self,
-                          long rabiaEpoch,
-                          Set<NodeId> roster,
-                          Map<NodeId, Long> bootTokens,
-                          RingId ring) implements Input {
+    record GenesisAttempt(NodeId self, long rabiaEpoch, Set<NodeId> roster, Map<NodeId, Long> bootTokens, RingId ring) implements Input {
         public GenesisAttempt {
             roster = Set.copyOf(roster);
             bootTokens = Map.copyOf(bootTokens);

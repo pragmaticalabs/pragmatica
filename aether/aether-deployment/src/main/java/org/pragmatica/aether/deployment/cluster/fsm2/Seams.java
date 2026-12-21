@@ -80,7 +80,15 @@ public record Seams(Set<NodeId> countedCores,
     }
 
     public Seams withCountedCores(Set<NodeId> value) {
-        return new Seams(value, ready, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers, rabiaVoters);
+        return new Seams(value,
+                         ready,
+                         draining,
+                         coreView,
+                         localAlive,
+                         superseded,
+                         memberSource,
+                         coreRoleMembers,
+                         rabiaVoters);
     }
 
     /// A readiness view that exists and holds `value`.
@@ -89,34 +97,98 @@ public record Seams(Set<NodeId> countedCores,
     }
 
     public Seams withReady(Option<Set<NodeId>> value) {
-        return new Seams(countedCores, value, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers, rabiaVoters);
+        return new Seams(countedCores,
+                         value,
+                         draining,
+                         coreView,
+                         localAlive,
+                         superseded,
+                         memberSource,
+                         coreRoleMembers,
+                         rabiaVoters);
     }
 
     public Seams withDraining(Set<NodeId> value) {
-        return new Seams(countedCores, ready, value, coreView, localAlive, superseded, memberSource, coreRoleMembers, rabiaVoters);
+        return new Seams(countedCores,
+                         ready,
+                         value,
+                         coreView,
+                         localAlive,
+                         superseded,
+                         memberSource,
+                         coreRoleMembers,
+                         rabiaVoters);
     }
 
     public Seams withCoreView(Option<Set<NodeId>> value) {
-        return new Seams(countedCores, ready, draining, value, localAlive, superseded, memberSource, coreRoleMembers, rabiaVoters);
+        return new Seams(countedCores,
+                         ready,
+                         draining,
+                         value,
+                         localAlive,
+                         superseded,
+                         memberSource,
+                         coreRoleMembers,
+                         rabiaVoters);
     }
 
     public Seams withLocalAlive(Option<Set<NodeId>> value) {
-        return new Seams(countedCores, ready, draining, coreView, value, superseded, memberSource, coreRoleMembers, rabiaVoters);
+        return new Seams(countedCores,
+                         ready,
+                         draining,
+                         coreView,
+                         value,
+                         superseded,
+                         memberSource,
+                         coreRoleMembers,
+                         rabiaVoters);
     }
 
     public Seams withSuperseded(Set<NodeId> value) {
-        return new Seams(countedCores, ready, draining, coreView, localAlive, value, memberSource, coreRoleMembers, rabiaVoters);
+        return new Seams(countedCores,
+                         ready,
+                         draining,
+                         coreView,
+                         localAlive,
+                         value,
+                         memberSource,
+                         coreRoleMembers,
+                         rabiaVoters);
     }
 
     public Seams withMemberSource(Map<NodeId, String> value) {
-        return new Seams(countedCores, ready, draining, coreView, localAlive, superseded, value, coreRoleMembers, rabiaVoters);
+        return new Seams(countedCores,
+                         ready,
+                         draining,
+                         coreView,
+                         localAlive,
+                         superseded,
+                         value,
+                         coreRoleMembers,
+                         rabiaVoters);
     }
 
     public Seams withCoreRoleMembers(Set<NodeId> value) {
-        return new Seams(countedCores, ready, draining, coreView, localAlive, superseded, memberSource, value, rabiaVoters);
+        return new Seams(countedCores,
+                         ready,
+                         draining,
+                         coreView,
+                         localAlive,
+                         superseded,
+                         memberSource,
+                         value,
+                         rabiaVoters);
     }
 
     public Seams withRabiaVoters(Option<VoterConfiguration> value) {
-        return new Seams(countedCores, ready, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers, value);
+        return new Seams(countedCores,
+                         ready,
+                         draining,
+                         coreView,
+                         localAlive,
+                         superseded,
+                         memberSource,
+                         coreRoleMembers,
+                         value);
     }
 }

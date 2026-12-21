@@ -261,7 +261,11 @@ public record MembershipSlice(MembershipState state,
     private static Input genesisAttempt(ClusterModel m, Ctx ctx, VoterConfiguration voters) {
         var roster = Set.copyOf(voters.members());
 
-        return Input.GenesisAttempt.genesisAttempt(ctx.self(), voters.epoch(), roster, liveTokens(m, ctx, roster), GLOBAL_RING);
+        return Input.GenesisAttempt.genesisAttempt(ctx.self(),
+                                                   voters.epoch(),
+                                                   roster,
+                                                   liveTokens(m, ctx, roster),
+                                                   GLOBAL_RING);
     }
 
     /// The live boot token this leader knows for each roster member, an unknown (`0`) one left out: its own process's
@@ -277,8 +281,9 @@ public record MembershipSlice(MembershipState state,
 
     private static long tokenOf(ClusterModel m, Ctx ctx, NodeId node) {
         return node.equals(ctx.self())
-               ? ctx.settings().process()
-                        .bootToken()
+               ? ctx.settings()
+                    .process()
+                    .bootToken()
                : m.admissions.get(node)
                              .map(Admission::token)
                              .or(0L);

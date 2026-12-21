@@ -3882,7 +3882,6 @@ public interface AetherNode extends ManageableNode {
                                                                                                               () -> membershipFsm.memberDescriptors()
                                                                                                                                  .keySet(),
                                                                                                               admissionSeam::tokenOf,
-                                                                                                              // C-W1-GENESIS (#4268): the installed Rabia roster, membership genesis's only roster source.
                                                                                                               clusterNode::voterConfiguration),
                                                                                        admissionSeam,
                                                                                        () -> MembershipInputs.deadSet(membershipFsm.deadMembers()),
