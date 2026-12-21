@@ -462,6 +462,7 @@ class CtmTenureInterleavingTest {
         var outcome = world.committedMarkDeleteOfAnAdoptedAndOfARaisedEntry(PEER_D, PEER_E);
 
         assertSoftly(softly -> {
+            softly.assertThat(outcome.adopted()).as("precondition: the tenure adopted the mark before its delete was delivered").isTrue();
             softly.assertThat(outcome.adoptedEntryDropped())
                   .as("control: the delete of the adopted mark committed, so the adopted entry is dropped")
                   .isTrue();

@@ -1013,20 +1013,24 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// C-4186-R3.am1: what a committed delete of a mark key did to an entry the tenure ADOPTED (the control: it drops) and to one it RAISED itself, whose own mark
     /// write is still in flight (it stays).
-    record CommittedMarkDelete(boolean adoptedEntryDropped, boolean raisedEntryKept) {}
+    record CommittedMarkDelete(boolean adopted, boolean adoptedEntryDropped, boolean raisedEntryKept) {}
 
     CommittedMarkDelete committedMarkDeleteOfAnAdoptedAndOfARaisedEntry(NodeId adopted, NodeId raised) {
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.setUnconfirmedMarks(() -> Map.of(adopted, mark()));
         cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
-        ctm.activate();
+        // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed mark, so the control below
+        // reads a drop of a real adopted entry, not one that was never there.
+        reactivate();
         await().atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        var adoptedBefore = ctm.adoptedMarks().contains(adopted);
+
         scriptPendingCommit();
         ctm.markUnconfirmed(raised, "listing failed");
         ctm.onUnconfirmedMarkRemove(committedDeleteOf(adopted));
         ctm.onUnconfirmedMarkRemove(committedDeleteOf(raised));
 
-        var outcome = new CommittedMarkDelete(!ctm.unconfirmedReaps().contains(adopted), ctm.unconfirmedReaps().contains(raised));
+        var outcome = new CommittedMarkDelete(adoptedBefore, !ctm.unconfirmedReaps().contains(adopted), ctm.unconfirmedReaps().contains(raised));
 
         recheckReleased.set(true);
 
