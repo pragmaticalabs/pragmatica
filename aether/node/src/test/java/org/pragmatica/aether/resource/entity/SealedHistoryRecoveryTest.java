@@ -181,12 +181,12 @@ class SealedHistoryRecoveryTest {
         /// An upper bound, not a target: the appender runs until the READER stops it, so the two overlap
         /// however fast either side turns out to be.
         private static final long CONCURRENT_APPENDS_CAP = 2_000_000;
-        private static final long BOUNDARY_TARGET_READS = 500;
         private static final long APPEND_PACE_NANOS = 20_000;
         private static final int BOUNDARY_BATCH = 64;
         private static final long RECLAIM_AT_LEAST = 500;
-        /// The loop stops with the appender or at this bound, whichever comes first, and a read that waits
-        /// out an in-flight seal costs about 2 s — so a read count is not a time budget.
+        /// The loop stops once an eviction was observed under the reads (and BOUNDARY_MIN_READS ran), or at
+        /// this bound; a read that waits out an in-flight seal costs about 2 s — so a read count is not a
+        /// time budget, and it is not an exit condition either (#4262).
         private static final long BOUNDARY_LOOP_SECONDS = 20;
         /// Deliberately low: a boundary read that waits out an in-flight seal costs about 2 s, so the
         /// meaningful control is that the ring EVICTED under the reads, asserted separately below.
@@ -215,7 +215,8 @@ class SealedHistoryRecoveryTest {
             var transients = 0L;
             var misaligned = 0L;
 
-            while (reads < BOUNDARY_TARGET_READS && !done.get() && System.nanoTime() < deadline && refusals.length() < 2_000) {
+            while (!(reads >= BOUNDARY_MIN_READS && evictedSince(partitionManager, earliestBefore)) && !done.get()
+                   && System.nanoTime() < deadline && refusals.length() < 2_000) {
                 var from = Math.max(0, partitionManager.earliestRetainedOffset(STREAM, PARTITION) - (reads % 2));
                 var batch = substrate.read(KEYSPACE, PARTITION, from, BOUNDARY_BATCH).await();
 
@@ -229,9 +230,13 @@ class SealedHistoryRecoveryTest {
             System.out.println("boundary reads=" + reads
                               + " transients(in-flight seal)=" + transients
                               + " misaligned(ring torn, #1340)=" + misaligned);
+            assertThat(evictedSince(partitionManager, earliestBefore))
+                      .as("control: no eviction observed within " + BOUNDARY_LOOP_SECONDS + " s (reads=" + reads
+                          + ", earliestBefore=" + earliestBefore + ", earliestNow="
+                          + partitionManager.earliestRetainedOffset(STREAM, PARTITION)
+                          + ", appender stopped=" + done.get() + "): the race was never exercised")
+                      .isTrue();
             assertThat(reads).as("control: the boundary loop must have run").isGreaterThanOrEqualTo(BOUNDARY_MIN_READS);
-            assertThat(partitionManager.earliestRetainedOffset(STREAM, PARTITION)).as("control: the ring must have evicted UNDER the reads, or the race was never exercised")
-                      .isGreaterThan(earliestBefore);
             assertThat(refusals.toString()).as("a read at the boundary must reroute to sealed storage, never surface CursorExpired")
                       .isEmpty();
         }
@@ -326,6 +331,10 @@ class SealedHistoryRecoveryTest {
                                                                                             .map(EntityLogRecord::key)
                                                                                             .or("<undecodable>")))
                             .count();
+        }
+
+        private static boolean evictedSince(StreamPartitionManager partitionManager, long earliestBefore) {
+            return partitionManager.earliestRetainedOffset(STREAM, PARTITION) > earliestBefore;
         }
 
         /// Appends until the reader stops it (or the cap is reached), so eviction is still running under
