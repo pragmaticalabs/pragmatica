@@ -6,6 +6,7 @@ package org.pragmatica.aether.node.backup;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 
 import org.pragmatica.aether.config.AppHttpConfig;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,10 +50,12 @@ class AetherNodeStopBackupWedgeBootTest {
 
     private AetherNode node;
     private final CountDownLatch workerHeld = new CountDownLatch(1);
+    private final CompletableFuture<ProcessHandle> gitNeverExits = new CompletableFuture<>();
 
     @AfterEach
     void tearDown() {
         workerHeld.countDown();
+        gitNeverExits.complete(null);
         ConfigService.clear();
         ResourceProvider.clear();
     }
@@ -71,6 +75,36 @@ class AetherNodeStopBackupWedgeBootTest {
                              .isGreaterThanOrEqualTo(AetherNode.BACKUP_STOP_FLUSH_BOUND.nanos());
         assertThat(tookNanos).as("the stop settled within the declared stop budget %s, took %d ms", AetherNode.STOP_BUDGET, tookNanos / 1_000_000L)
                              .isLessThanOrEqualTo(AetherNode.STOP_BUDGET.nanos());
+    }
+
+    /// #4232 (C-4232-STOP, M-2): the backup stop is the flush AND the reap behind it, which kills the git trees still in flight for up to the repository's
+    /// own 60 s command bound. A git tree that cannot be killed is stood in by a registered process that never exits; only the stage's bound at the call
+    /// site ends the stop's wait for it.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_withABackupGitThatCannotBeKilled_settlesWithinTheDeclaredStopBudget() throws Exception {
+        bootAndStart();
+        registerGitThatNeverExits();
+
+        var startedAt = System.nanoTime();
+        var result = node.stop().await(timeSpan(100).seconds());
+        var tookNanos = System.nanoTime() - startedAt;
+
+        assertThat(result.isSuccess()).as("the stop completes, with the backup reported: %s", result).isTrue();
+        assertThat(tookNanos).as("the stop settled within the declared stop budget %s, took %d ms", AetherNode.STOP_BUDGET, tookNanos / 1_000_000L)
+                             .isLessThanOrEqualTo(AetherNode.STOP_BUDGET.nanos());
+    }
+
+    private void registerGitThatNeverExits() throws Exception {
+        var neverEnds = Mockito.mock(ProcessBuilder.class);
+
+        Mockito.doReturn(GitProcessesTest.undying(gitNeverExits)).when(neverEnds).start();
+        node.kvBackupService()
+            .unwrap()
+            .repository()
+            .processes()
+            .start(neverEnds)
+            .unwrap();
     }
 
     private void holdBackupWorker() {

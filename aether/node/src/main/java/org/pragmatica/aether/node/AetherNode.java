@@ -13,6 +13,8 @@ import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -383,6 +385,20 @@ public interface AetherNode extends ManageableNode {
     /// process kill with idle-timeout disabled. See [ClusterNetwork#blackhole(boolean)].
     @Contract
     default void blackhole(boolean enabled) {}
+
+    /// The stop stages a test can hold (#4232), see [#holdStop(StopStage, CountDownLatch)].
+    enum StopStage {
+        /// The deployment wiring's close (the FSM2 interpreters' close), which blocks its caller until each interpreter reaches `Close`.
+        DEPLOYMENT_WIRING,
+        /// The cluster node's stop (consensus engine, topology, QUIC network).
+        CLUSTER_NODE
+    }
+
+    /// Test-only fault injection (#4232): the stop's `stage` does not do its work until `release` is counted down, which stands in for the
+    /// stage's own wait never returning (a stalled FSM consumer; a consensus engine whose stop never runs). Only the stage's bound ends the
+    /// stop's wait for it. Not for production use; no hold is the default.
+    @Contract
+    default void holdStop(StopStage stage, CountDownLatch release) {}
 
     /// Test-only per-peer network partition (#1730): drop QUIC messages from, and SWIM datagrams to and from,
     /// `unreachable`. Applied on both sides of a cut it is a symmetric partition; an empty set heals. Unlike
@@ -1861,7 +1877,9 @@ public interface AetherNode extends ManageableNode {
                           // #4229: one stop per node. The first stop() claims it atomically before any step runs; every later stop() joins the
                           // completion that stop resolves, so a teardown of a node the abort path already stopped re-runs nothing and waits on no bound.
                           AtomicBoolean stopClaimed,
-                          Promise<StopReport> stopCompletion) implements AetherNode {
+                          Promise<StopReport> stopCompletion,
+                          // #4232: the holds a test put on stop stages ([AetherNode#holdStop]); empty in production.
+                          Map<StopStage, CountDownLatch> stopHolds) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
 
             @Override
@@ -2069,9 +2087,34 @@ public interface AetherNode extends ManageableNode {
 
             /// B13: the FSM2 interpreters close, after the quiesce that follows the delivery of the passive notification's `LeaderChange` reaction (#2688).
             private Unit stopDeploymentWiring() {
+                awaitStopHold(StopStage.DEPLOYMENT_WIRING);
                 deploymentWiring.stop();
 
                 return Unit.unit();
+            }
+
+            @Override
+            public void holdStop(StopStage stage, CountDownLatch release) {
+                stopHolds.put(stage, release);
+            }
+
+            /// #4232: blocks the calling thread while a test holds `stage` ([AetherNode#holdStop]); returns at once when none does.
+            @Contract
+            private void awaitStopHold(StopStage stage) {
+                Option.option(stopHolds.get(stage))
+                      .onPresent(this::awaitRelease);
+            }
+
+            @Contract
+            private void awaitRelease(CountDownLatch release) {
+                Result.lift(Causes::fromThrowable, release::await)
+                      .onFailure(cause -> log.warn("Held stop stage interrupted: {}", cause.message()));
+            }
+
+            private Result<Unit> stopHoldReleased(StopStage stage) {
+                awaitStopHold(stage);
+
+                return Result.unitResult();
             }
 
             /// The components' stops, after the quiesce and the FSM2 close (rc5's order, restored by #2688). Returns the backup's
@@ -2184,8 +2227,9 @@ public interface AetherNode extends ManageableNode {
             /// #4232: the cluster node's stop, cut at [#CLUSTER_NODE_STOP_BOUND]. The cut is reported as this step's failure and the stop
             /// ends (the sequence has no step after it but the KV store's close): the node is going down either way.
             private Promise<Unit> stopClusterNodeWithinBound() {
-                return clusterNode.stop()
-                                  .timeout(CLUSTER_NODE_STOP_BOUND);
+                return Promise.promise(() -> stopHoldReleased(StopStage.CLUSTER_NODE))
+                              .flatMap(() -> clusterNode.stop())
+                              .timeout(CLUSTER_NODE_STOP_BOUND);
             }
 
             /// #774: `Watched` subscriptions are released first of all: they read configuration and call slice code, and
@@ -3885,7 +3929,8 @@ public interface AetherNode extends ManageableNode {
                                   reactors,
                                   leaderDeactivation,
                                   new AtomicBoolean(),
-                                  Promise.promise());
+                                  Promise.promise(),
+                                  new ConcurrentHashMap<>());
 
         nodeDeploymentManager.setShutdownCallback(node::stop);
         StreamAssembly.retentionWatch(new StreamAssembly.RetentionWatchInputs(kvStore,
@@ -4108,7 +4153,8 @@ public interface AetherNode extends ManageableNode {
                                                                             reactors,
                                                                             leaderDeactivation,
                                                                             new AtomicBoolean(),
-                                                                            Promise.promise());
+                                                                            Promise.promise(),
+                                                                            new ConcurrentHashMap<>());
                                                   }
 
                                                   return node;
