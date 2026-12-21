@@ -59,14 +59,14 @@ class NodeSideHolderTripwireTest {
     /// holder's side: flip in L7c (NodeReady sender) / L7h (quorum monitor).
     @Test
     void productionSources_readNoNodeSideHolder() {
-        assertThat(productionFiles(code -> code.contains("NodeSideHolder"))).as("flip in L7c/L7h")
+        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).as("flip in L7c/L7h")
                   .isSubsetOf(HOLDER_AND_WIRING);
     }
 
     /// The scan is live: it finds the holder and its wiring site, so a subset of an empty result is not a scan of nothing.
     @Test
     void productionScan_findsTheHolderAndItsWiringSite() {
-        assertThat(productionFiles(code -> code.contains("NodeSideHolder"))).containsExactlyInAnyOrderElementsOf(HOLDER_AND_WIRING);
+        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).containsExactlyInAnyOrderElementsOf(HOLDER_AND_WIRING);
         assertThat(productionFiles(code -> code.contains("AtomicReference<"))).as("the scan reads code with atomic references")
                   .hasSizeGreaterThan(10);
     }
