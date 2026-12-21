@@ -397,8 +397,9 @@ public interface AetherNode extends ManageableNode {
     /// Test-only fault injection (#4232): the stop's `stage` does not do its work until `release` is counted down, which stands in for the
     /// stage's own wait never returning (a stalled FSM consumer; a consensus engine whose stop never runs). Only the stage's bound ends the
     /// stop's wait for it. Not for production use; no hold is the default.
-    @Contract
-    default void holdStop(StopStage stage, CountDownLatch release) {}
+    default Unit holdStop(StopStage stage, CountDownLatch release) {
+        return Unit.unit();
+    }
 
     /// Test-only per-peer network partition (#1730): drop QUIC messages from, and SWIM datagrams to and from,
     /// `unreachable`. Applied on both sides of a cut it is a symmetric partition; an empty set heals. Unlike
@@ -2059,8 +2060,7 @@ public interface AetherNode extends ManageableNode {
                 backupCoordinatorStop.run();
                 // Know 3b01e624f1: a GRACEFUL stop flushes the KV backup first (bounded); the stop below waits for it. Know 6ee3dc3f0d: every
                 // full-state node flushes, leader or not; a worker (partial replica) only stops.
-                var backupFlushed = kvBackupService.map(this::backupStopped)
-                                                   .or(Promise.unitPromise());
+                var backupFlushed = kvBackupService.map(this::backupStopped).or(Promise.unitPromise());
                 // B13 (design 7, 2a/2b): PASSIVE, then the FSM2 node's SUSPEND drain (a no-op under LEGACY), then the quiesce.
                 // #2688: the passive notification ends in LeaderChange(none), which the FSM routes onto the LeaderManager react
                 // executor (D1-react), so the leader-toggled components deactivate on that thread, after route() has returned.
@@ -2105,8 +2105,7 @@ public interface AetherNode extends ManageableNode {
             /// off the stop's thread and the wait for it is cut at [#DEPLOYMENT_WIRING_STOP_BOUND]. The cut is reported as this step's failure and the
             /// stop goes on; the close keeps running to its own end.
             private Promise<Unit> stopDeploymentWiring() {
-                return Promise.promise(this::deploymentWiringClosed)
-                              .timeout(DEPLOYMENT_WIRING_STOP_BOUND);
+                return Promise.promise(this::deploymentWiringClosed).timeout(DEPLOYMENT_WIRING_STOP_BOUND);
             }
 
             private Result<Unit> deploymentWiringClosed() {
@@ -2248,21 +2247,24 @@ public interface AetherNode extends ManageableNode {
             }
 
             @Override
-            public void holdStop(StopStage stage, CountDownLatch release) {
+            public Unit holdStop(StopStage stage, CountDownLatch release) {
                 stopHolds.put(stage, release);
+
+                return Unit.unit();
             }
 
             /// #4232: blocks the calling thread while a test holds `stage` ([AetherNode#holdStop]); returns at once when none does.
             @Contract
             private void awaitStopHold(StopStage stage) {
-                Option.option(stopHolds.get(stage))
-                      .onPresent(this::awaitRelease);
+                Option.option(stopHolds.get(stage)).onPresent(this::awaitRelease);
             }
 
             @Contract
             private void awaitRelease(CountDownLatch release) {
-                Result.lift(Causes::fromThrowable, () -> release.await())
-                      .onFailure(cause -> log.warn("Held stop stage interrupted: {}", cause.message()));
+                Result.lift(Causes::fromThrowable,
+                            () -> release.await())
+                      .onFailure(cause -> log.warn("Held stop stage interrupted: {}",
+                                                   cause.message()));
             }
 
             private Result<Unit> stopHoldReleased(StopStage stage) {

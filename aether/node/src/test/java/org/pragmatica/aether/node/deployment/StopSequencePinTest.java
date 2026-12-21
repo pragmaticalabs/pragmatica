@@ -185,7 +185,7 @@ class StopSequencePinTest {
 
         assertThat(fsm2Close(source)).as("the close runs off the stop's thread and is cut at its own bound (#4232)")
                                      .isEqualTo(FSM2_CLOSE
-                                                + " return Promise.promise(this::deploymentWiringClosed) .timeout(DEPLOYMENT_WIRING_STOP_BOUND); }"
+                                                + " return Promise.promise(this::deploymentWiringClosed).timeout(DEPLOYMENT_WIRING_STOP_BOUND); }"
                                                 + " private Result<Unit> deploymentWiringClosed() { awaitStopHold(StopStage.DEPLOYMENT_WIRING);"
                                                 + " return Result.lift(NodeStopSequence.Threw::threw, deploymentWiring::stop); }");
     }
