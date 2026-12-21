@@ -1,61 +1,41 @@
 {
- "mutants": [
-  {
-   "id": "m1",
-   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherKey.java",
-   "old_text": "record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey, LeaderAuthorizedKey {",
-   "new_text": "record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey {",
-   "expect": [
-    "StreamKeysFenceTest#bareNonLeaderAuthorizedPut_underAControlPlaneKey_isDropped_withNoNotification",
-    "StreamKeysCarryStreamUidTest#markers_arePinnedPerKey"
-   ]
-  },
-  {
-   "id": "m2",
-   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherKey.java",
-   "old_text": "return Streams.ConsumerGroupKey.consumerGroupKey(uid, group);",
-   "new_text": "return new AetherKey.ConsumerGroupKey(uid.text(), uid.text(), partition);",
-   "expect": [
-    "StreamKeysFenceTest#cursorGuardKey_isTheStreamsGroupKeyOfTheSameUidAndGroup",
-    "StreamKeysFenceTest#cursorPut_withTheCommittedGeneration_isAdmitted"
-   ]
-  },
-  {
-   "id": "m3",
-   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherKey.java",
-   "old_text": "long attempt) implements RuntimeKey, FencedWriteOnly, HolderGuarded {",
-   "new_text": "long attempt) implements ClusterStateKey, FencedWriteOnly, HolderGuarded {",
-   "expect": [
-    "StreamKeysCarryStreamUidTest#sixKeysAreClusterState_andTheHolderIsRuntime"
-   ]
-  },
-  {
-   "id": "m4",
-   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/stream/StreamUid.java",
-   "old_text": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
-   "new_text": "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-   "expect": [
-    "StreamUidTextTest#parse_refusesEveryOtherSpelling"
-   ]
-  },
-  {
-   "id": "m5",
-   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherValue.java",
-   "old_text": "WitnessedRemoval, HolderBound {\n            public static StreamHolderValue streamHolderValue(",
-   "new_text": "WitnessedRemoval, HolderBound {\n            @Override\n            public Option<String> boundHolder() {\n                return Option.none();\n            }\n\n            public static StreamHolderValue streamHolderValue(",
-   "expect": [
-    "StreamKeysFenceTest#holderPut_boundToASupersededBootToken_isRefused"
-   ]
-  },
-  {
-   "id": "m6",
-   "file": "aether/slice/src/main/java/org/pragmatica/aether/slice/kvstore/AetherKey.java",
-   "old_text": "return some(NodeRecordKey.nodeRecordKey(node));",
-   "new_text": "return Option.none();",
-   "expect": [
-    "StreamKeysFenceTest#holderPut_boundToASupersededBootToken_isRefused",
-    "StreamKeysFenceTest#holderKey_namesTheNodeRecordOfItsNode"
-   ]
-  }
- ]
+  "mutants": [
+    {
+      "id": "m1-holder-record-step-bypasses-accepts",
+      "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/membership/committed/NodeSideHolder.java",
+      "old_text": "return step(node -> NodeRecordApplier.applyRecord(node, update));",
+      "new_text": "return step(node -> NodeRecordApplier.applied(node, update.record()));",
+      "expect": [
+        "NodeSideHolderTest#onRecord_staleAfterNewer_leavesTheHolderUnchanged"
+      ]
+    },
+    {
+      "id": "m2-monitor-holds-its-own-copy",
+      "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/membership/committed/QuorumServingMonitor.java",
+      "old_text": "return new QuorumServingMonitor(side);",
+      "new_text": "return new QuorumServingMonitor(NodeSideHolder.nodeSideHolder(side.nodeSide()));",
+      "expect": [
+        "NodeSideHolderTest#onRecord_departedAfterServing_monitorOverTheHolderStopsServing"
+      ]
+    },
+    {
+      "id": "m3-route-drops-own-node-filter",
+      "file": "aether/node/src/main/java/org/pragmatica/aether/node/deployment/Fsm2Routes.java",
+      "old_text": ".filter(cause -> cause.key()\n                                           .nodeId()\n                                           .equals(targets.self()))",
+      "new_text": ".filter(cause -> true)",
+      "expect": [
+        "Fsm2RoutesTest$NodeRecords#ownRecordPuts_reachTheHolder_peerRecordsAndRemovesDoNot",
+        "DeploymentWiringNodeSideTest#fsm2Core_holdsOneNodeSide_fedByItsOwnCommittedRecord"
+      ]
+    },
+    {
+      "id": "v1-wiring-holder-off-global-ring",
+      "file": "aether/node/src/main/java/org/pragmatica/aether/node/deployment/DeploymentWiring.java",
+      "old_text": "MembershipSlice.GLOBAL_RING",
+      "new_text": "org.pragmatica.aether.deployment.membership.committed.RingId.ringId(2)",
+      "expect": [
+        "DeploymentWiringNodeSideTest#fsm2Core_holdsOneNodeSide_fedByItsOwnCommittedRecord"
+      ]
+    }
+  ]
 }
