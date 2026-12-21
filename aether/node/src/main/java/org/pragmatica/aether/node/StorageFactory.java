@@ -104,7 +104,7 @@ public final class StorageFactory {
     private static final long STREAM_SNAPSHOT_INTERVAL_MILLIS = 30_000L;
     private static final int STREAM_SNAPSHOT_RETENTION_COUNT = 5;
     /// #253 SHOULD-FIX #1 (2026-09-04 ruling): bounds the marker read precondition and the marker write that
-    /// [#refuseIfMarkedWithoutKeyring]/[#writeKvMarker] perform over Core KV (D6). Same value as `StorageEncryption.RESOLUTION_TIMEOUT`: a hung round trip must
+    /// [#openInOwnMode] performs over Core KV (D6, O-1219-ENC-A). Same value as `StorageEncryption.RESOLUTION_TIMEOUT`: a hung round trip must
     /// end, not hang. #1052: it bounds ONE attempt ([#attemptKvMarker]); a timed-out attempt is retried
     /// on [#DHT_MARKER_RETRY_BACKOFF], never fatal. Named `org.pragmatica.lang.io.TimeSpan` in full
     /// because this file already imports the unrelated `org.pragmatica.lang.parse.TimeSpan` under the
@@ -1678,9 +1678,12 @@ public final class StorageFactory {
 
     /// #858: runs post-formation (`AetherNode.start()`, via [#admitKvMarkers]), not inside the constructor path, so the
     /// check never blocks a boot on a cluster that has not formed yet. D6 (U5): the marker is Core KV state,
-    /// [EncryptionMarkerKey] of the DHT key prefix -> [EncryptionMarkerValue], backed up with the rest of cluster state. No
-    /// keyring: refuses if the marker says encrypted, with [EncryptionError.EncryptedTierRequiresKeyring] (fail-closed;
-    /// `start()` aborts and the node stops). Keyring present: commits `EncryptionMarkerValue(true)`.
+    /// [EncryptionMarkerKey] of the DHT key prefix -> [EncryptionMarkerValue], backed up with the rest of cluster state.
+    /// O-1219-ENC-A: one mode per namespace, decided by its first opener through the write-once marker. A voter or worker
+    /// writes its own mode (`true` with a keyring, `false` without) and opens iff the committed mode equals it; otherwise it
+    /// refuses terminally (fail-closed; `start()` aborts and the node stops): no keyring over encrypted with
+    /// [EncryptionError.EncryptedTierRequiresKeyring], a keyring over plaintext with [EncryptionMarkerKv.ModeMismatch]. An
+    /// observer only reads and stays gated until a voter decided the mode.
     ///
     /// #875: BOTH branches resolve `check.readGate()` -- success admits [DhtStorageTier]'s gated operations immediately;
     /// failure resolves the SAME gate WITH the refusal cause, so a caller racing this check fails with that cause right
@@ -1799,46 +1802,64 @@ public final class StorageFactory {
                                                  org.pragmatica.lang.io.TimeSpan timeout) {
         return kv.isObserving()
                ? observeKvMarker(kv, check, key)
-               : check.effectiveKeyring()
-                      .fold(() -> refuseIfMarkedWithoutKeyring(kv,
-                                                               key,
-                                                               check.instanceName(),
-                                                               timeout),
-                            _ -> writeKvMarker(kv,
-                                               key,
-                                               check.instanceName(),
-                                               timeout));
+               : openInOwnMode(kv, check, key, timeout);
     }
 
-    /// C-D6-1.am3 (as narrowed by .am5 for #4216): an observer's attempt reads only ([EncryptionMarkerKv#observedMarker]:
-    /// restore decided, then the frontier) and submits nothing. Without a keyring it opens on an absent marker and refuses
-    /// an encrypted one through the same [#refuseIfEncrypted] as the voter path (terminal, fail-stop per am4); with a
-    /// keyring it opens on an encrypted marker, stays gated (retryable) on an absent one since it cannot write one, and
-    /// refuses a plaintext one as a mode mismatch ([#requireEncryptedMark], C-D6-1.am7). A promoted observer takes the
-    /// voter branch on its next attempt.
+    /// O-1219-ENC-A, a voter or worker (architect answers :83-94): the read precondition, a fenced write of its own mode, then
+    /// the committed mode ([EncryptionMarkerKv#committedModeAfterWriting]); it opens iff that equals its own ([#requireOwnMode]).
+    /// The write is write-once, so the first opener's mode is the one committed and a later opener of the other mode reads it
+    /// back and refuses. An absent marker after its own write is retryable (C-D6MODE-1 Q6). On a backup-enabled cluster the
+    /// write before the restore decision is refused `RestoreGate.RestorePending`, which is retried.
+    private static Promise<Unit> openInOwnMode(EncryptionMarkerKv kv,
+                                               EncryptionMarkerCheck check,
+                                               EncryptionMarkerKey key,
+                                               org.pragmatica.lang.io.TimeSpan timeout) {
+        return kv.committedModeAfterWriting(key,
+                                            ownMode(check))
+                 .timeout(timeout)
+                 .mapError(cause -> remapMarkerTimeout(cause,
+                                                       check.instanceName(),
+                                                       timeout))
+                 .flatMap(committed -> committed.toResult(new EncryptionMarkerKv.MarkerReadPending.OwnWritePending())
+                                                .flatMap(value -> requireOwnMode(value, check))
+                                                .async());
+    }
+
+    private static EncryptionMarkerValue ownMode(EncryptionMarkerCheck check) {
+        return EncryptionMarkerValue.encryptionMarkerValue(check.effectiveKeyring().isPresent());
+    }
+
+    /// C-D6-1.am3 as amended by O-1219-ENC-A (replacing #4216's am5 open on absent): an observer's attempt reads only
+    /// ([EncryptionMarkerKv#observedMarker]: restore decided, then the frontier) and submits nothing. An absent marker means
+    /// the mode is not yet decided by a voter: retryable [EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark] for both
+    /// observer kinds (C-D6MODE-1 Q5), the tier gated and the node not ready. A committed marker admits it iff it equals the
+    /// observer's own mode ([#requireOwnMode], terminal otherwise, am4). A promoted observer takes the voter branch on its
+    /// next attempt.
     private static Promise<Unit> observeKvMarker(EncryptionMarkerKv kv,
                                                  EncryptionMarkerCheck check,
                                                  EncryptionMarkerKey key) {
         return kv.observedMarker(key)
-                 .flatMap(marker -> admitObservedMarker(marker, check))
+                 .flatMap(marker -> marker.toResult(new EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark()))
+                 .flatMap(value -> requireOwnMode(value, check))
                  .async();
     }
 
-    private static Result<Unit> admitObservedMarker(Option<EncryptionMarkerValue> marker, EncryptionMarkerCheck check) {
-        return check.effectiveKeyring()
-                    .fold(() -> refuseIfEncrypted(marker,
-                                                  check.instanceName()),
-                          _ -> requireEncryptedMark(marker,
-                                                    check.instanceName()));
+    /// O-1219-ENC-A, the one open rule of every branch: the committed mode equals this node's own. No keyring over encrypted
+    /// keeps [EncryptionError.EncryptedTierRequiresKeyring]; a keyring over plaintext is [EncryptionMarkerKv.ModeMismatch]
+    /// (C-D6MODE-1 Q4). Both are terminal: waiting cannot change a write-once mode.
+    ///
+    /// Loss record: the DHT marker held the active key id; the KV marker holds only "encrypted", so the keyless refusal names
+    /// no key id ([#KEY_ID_NOT_RECORDED]).
+    private static Result<Unit> requireOwnMode(EncryptionMarkerValue committed, EncryptionMarkerCheck check) {
+        return committed.equals(ownMode(check))
+               ? Result.unitResult()
+               : modeRefusal(committed, check.instanceName());
     }
 
-    /// C-D6-1.am7: a keyring observer's three cases. No marker: retryable, a voter will write it. An encrypted marker: opens.
-    /// A plaintext marker: [EncryptionMarkerKv.ModeMismatch], terminal, so am4 fail-stops it (waiting cannot resolve it).
-    private static Result<Unit> requireEncryptedMark(Option<EncryptionMarkerValue> marker, String instanceName) {
-        return marker.toResult(new EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark())
-                     .flatMap(value -> value.encrypted()
-                                       ? Result.unitResult()
-                                       : new EncryptionMarkerKv.ModeMismatch(instanceName).result());
+    private static Result<Unit> modeRefusal(EncryptionMarkerValue committed, String instanceName) {
+        return committed.encrypted()
+               ? new EncryptionError.EncryptedTierRequiresKeyring(instanceName, KEY_ID_NOT_RECORDED).result()
+               : new EncryptionMarkerKv.ModeMismatch(instanceName).result();
     }
 
     /// #858: fans [#verifyKvMarker] across every check in `checks` -- launched once, post-formation, by
@@ -1853,25 +1874,27 @@ public final class StorageFactory {
     /// resolves at once, but its retry loop keeps attempting until `stopped` fires, because core `Retry` does not observe
     /// its output. On a refusal that happens immediately: `Main#exitWithError` in production, `abortStart`'s stop in Ember.
     ///
-    /// #1170 round 2: two phases, the KV counterpart of [#createAll]'s guard-then-commit. A check with no keyring only READS
-    /// the namespace marker and can refuse; a check with a keyring WRITES it. Written alongside a sibling's refusal, the
-    /// marker outlives the refused boot, and backing that instance out to `encrypted = false` is then refused by it. So every
-    /// refusing check runs first and the writes follow only once all of them have admitted: design-out, nothing to take
-    /// back. BOUND: a write that itself fails terminally (the node stopping mid-way) can leave markers its earlier siblings
-    /// wrote. The writes' gates are resolved with the refusal, so a caller racing them fails with the real cause instead of
-    /// waiting out the admission timeout.
+    /// #1170 round 2: two phases, the KV counterpart of [#createAll]'s guard-then-commit: the checks with no keyring run
+    /// first, the checks with a keyring only once all of them have admitted, so an encrypted marker is never written
+    /// alongside a keyless sibling's refusal (backing that instance out to `encrypted = false` would then be refused by it).
+    /// BOUND (O-1219-ENC-A): every check now writes its own mode, so the design-out no longer covers the plaintext side: a
+    /// keyless check's committed `false` outlives a boot a sibling refused, and enabling encryption on that namespace is
+    /// then refused (operator remedy: migrate to a fresh namespace). Likewise a keyring check's `true` outlives a keyring
+    /// sibling's terminal refusal, and a write that itself fails terminally (the node stopping mid-way) can leave markers its
+    /// earlier siblings wrote. Nothing is taken back (#4228). The writes' gates are resolved
+    /// with the refusal, so a caller racing them fails with the real cause instead of waiting out the admission timeout.
     static Promise<Unit> verifyKvMarkers(EncryptionMarkerKv kv,
                                          List<EncryptionMarkerCheck> checks,
                                          BooleanSupplier stopped) {
-        var writes = checks.stream().filter(StorageFactory::writesMarker).toList();
-        var guards = checks.stream().filter(check -> !writesMarker(check)).toList();
+        var writes = checks.stream().filter(StorageFactory::encrypts).toList();
+        var guards = checks.stream().filter(check -> !encrypts(check)).toList();
 
         return verifyEach(kv, guards, stopped).flatMap(_ -> verifyEach(kv, writes, stopped))
                          .withFailure(cause -> writes.forEach(check -> check.readGate()
                                                                             .resolve(cause.result())));
     }
 
-    private static boolean writesMarker(EncryptionMarkerCheck check) {
+    private static boolean encrypts(EncryptionMarkerCheck check) {
         return check.effectiveKeyring()
                     .isPresent();
     }
@@ -1952,21 +1975,6 @@ public final class StorageFactory {
                      .toList();
     }
 
-    /// D6: the keyring branch commits `EncryptionMarkerValue(true)` unread, as the DHT marker was overwritten unread (#831).
-    /// It does not wait on [EncryptionMarkerKv#readable]: on a backup-enabled cluster the Put is refused
-    /// `RestoreGate.RestorePending` until the restore decision is terminal, and that cause is retried. Inverse of
-    /// [#refuseIfMarkedWithoutKeyring]; the asymmetry is deliberate: a write needs no fresh view, a refusal does. No writer
-    /// of `EncryptionMarkerValue(false)` exists (late enable, Q5, is held for a ruling).
-    private static Promise<Unit> writeKvMarker(EncryptionMarkerKv kv,
-                                               EncryptionMarkerKey key,
-                                               String instanceName,
-                                               org.pragmatica.lang.io.TimeSpan timeout) {
-        return kv.mark(key,
-                       EncryptionMarkerValue.encryptionMarkerValue(true))
-                 .timeout(timeout)
-                 .mapError(cause -> remapMarkerTimeout(cause, instanceName, timeout));
-    }
-
     /// #858 C2: `.timeout()` is safe on these chains because each attempt builds a fresh, single-use, non-shared promise;
     /// there is no second reader who could observe a timeout-vs-real-result race on the same promise.
     ///
@@ -1974,38 +1982,11 @@ public final class StorageFactory {
     /// whether a marker exists, so it fails on THIS cause (#1052: and is retried)
     /// ([EncryptionError.DhtMarkerCheckTimedOut]) -- never [EncryptionError.EncryptedTierRequiresKeyring], which means the
     /// opposite: the marker WAS read after the read precondition held, it says encrypted, and no keyring is configured for
-    /// the instance ([#refuseIfMarkedWithoutKeyring] -- the only branch that raises it here).
+    /// the instance ([#requireOwnMode] -- the only branch that raises it here).
     private static Cause remapMarkerTimeout(Cause cause, String instanceName, org.pragmatica.lang.io.TimeSpan timeout) {
         return cause instanceof CoreError.Timeout
                ? new EncryptionError.DhtMarkerCheckTimedOut(instanceName, timeout.millis())
                : cause;
-    }
-
-    /// D6 (C-D6-1, C-D6-1.am1): the ONE enforcer of "an encrypted namespace never opens without its keyring" on the voter
-    /// and worker branches; the observer branch ([#observeKvMarker], C-D6-1.am3) applies the same [#refuseIfEncrypted]. Mirrors
-    /// [EncryptingStorageTier#refuseIfEncryptedWithoutKeyring] for local disk. It reads the marker only after
-    /// [EncryptionMarkerKv#readable] holds (restore decision terminal with `[backup]` on, then the Noop barrier on a core
-    /// node, or replica readiness on a worker), so neither a cold restore still in progress nor a marker committed just
-    /// before this node's check reads as "never encrypted". An absent marker, or one that says plaintext, admits a bare
-    /// tier; a marker that says encrypted refuses it, since a bare tier would hand back framed `AEC1...` bytes as content.
-    ///
-    /// Loss record: the DHT marker held the active key id; the KV marker holds only "encrypted", so the refusal names no
-    /// key id ([#KEY_ID_NOT_RECORDED]).
-    private static Promise<Unit> refuseIfMarkedWithoutKeyring(EncryptionMarkerKv kv,
-                                                              EncryptionMarkerKey key,
-                                                              String instanceName,
-                                                              org.pragmatica.lang.io.TimeSpan timeout) {
-        return kv.readable(key)
-                 .timeout(timeout)
-                 .mapError(cause -> remapMarkerTimeout(cause, instanceName, timeout))
-                 .flatMap(_ -> refuseIfEncrypted(kv.marker(key),
-                                                 instanceName).async());
-    }
-
-    private static Result<Unit> refuseIfEncrypted(Option<EncryptionMarkerValue> marker, String instanceName) {
-        return marker.filter(EncryptionMarkerValue::encrypted)
-                     .fold(Result::unitResult,
-                           _ -> new EncryptionError.EncryptedTierRequiresKeyring(instanceName, KEY_ID_NOT_RECORDED).result());
     }
 
     /// A0b: the tier the operator asked for by writing `disk_path` fails the boot when it cannot be opened, and so does a
@@ -2138,7 +2119,7 @@ public final class StorageFactory {
     /// [EncryptingStorageTier#refuseIfEncryptedWithoutKeyring] before reaching the bare-disk-tier
     /// branch -- silently handing back framed `AEC1...` bytes as plaintext would otherwise be
     /// possible if `diskPath` was previously encrypted (marker present) and this boot supplies no
-    /// keyring for it. The DHT-side counterpart of that same guard ([#refuseIfMarkedWithoutKeyring])
+    /// keyring for it. The DHT-side counterpart of that same guard ([#requireOwnMode])
     /// no longer runs HERE (#858) -- [#maybeEncryptDht] only builds the (gated) tier and its
     /// [#EncryptionMarkerCheck]; the actual marker read/refuse runs post-formation, in `AetherNode.start()`.
     private static Result<TierBuild> buildTierList(String name,
