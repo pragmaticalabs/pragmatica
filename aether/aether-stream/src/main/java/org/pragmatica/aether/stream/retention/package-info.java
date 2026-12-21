@@ -6,8 +6,8 @@
 ///
 /// The TLA+ model `StreamCursorRetention` (streams spec 10.1, accepted at Round 005) lives in doc-comment fragments: this skeleton
 /// carries the state, the floor helpers (`UnbackedGroups`, `BackupIntervalFloor`, `CommittedMin`, `PolicyFloor`,
-/// `EffectiveReclaimFloor`, which are not actions), `Init`, `Next`, `Spec` and the properties; the action `RunRetentionReclaim`
-/// sits on [RetentionController#computeReclaimFloor]. `tools/tla/check.sh StreamCursorRetention <variant> aether/aether-stream/src/main/java`
+/// `EffectiveReclaimFloor`, which are not actions), `Init` and the properties; `Next` and `Spec` (`tail`) sit on the header of [RetentionController] and the action
+/// `RunRetentionReclaim` on [RetentionController#computeReclaimFloor] (`tools/tla/selftest.sh` needs a code file with two fragments). `tools/tla/check.sh StreamCursorRetention <variant> aether/aether-stream/src/main/java`
 /// extracts and checks one config; `tools/tla/run.sh` runs every config with its expected verdict (`tools/tla/models.tsv`). Results are
 /// bounds, not proofs: a passing config says no violation exists within its constants.
 ///
@@ -304,24 +304,6 @@
 ///   /\ UNCHANGED <<head, sealed, lowOffset, assignGen, backedUp, backupOutage,
 ///                  entityCkpt, expiredRep, countBlocked,
 ///                  stalledPinned, staleAccepted, backupLoss>>
-/// ```
-///
-/// ```tla StreamCursorRetention:tail
-/// Next ==
-///   \/ AppendRecord
-///   \/ SealBlock
-///   \/ AdvanceEntityCheckpoint
-///   \/ \E g \in Groups : ReassignGroup(g)
-///   \/ \E g \in Groups : ConsumeNext(g)
-///   \/ \E req \in inflight : ApplyCursorCommit(req)
-///   \/ \E g \in Groups, o \in 0..MaxOffset : ResetCursor(g, o)
-///   \/ \E g \in Groups : ReportCursorExpired(g)
-///   \/ ToggleBackupOutage
-///   \/ CompleteBackupSnapshot
-///   \/ RunRetentionReclaim
-///   \/ ColdRestart
-///
-/// Spec == Init /\ [][Next]_vars
 /// ```
 ///
 /// ```tlacfg StreamCursorRetention:bad_count_yields

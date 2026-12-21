@@ -25,6 +25,24 @@ import static org.pragmatica.lang.Option.some;
 /// takes it (a block that ends below it is dropped, a block that holds it stays whole). `sealedThrough` is exclusive: the
 /// offset after the last sealed record. A cursor is the lowest offset its group still needs `[marked guess: the model's
 /// cursor and floor share one unit]`.
+///
+/// ```tla StreamCursorRetention:tail
+/// Next ==
+///   \/ AppendRecord
+///   \/ SealBlock
+///   \/ AdvanceEntityCheckpoint
+///   \/ \E g \in Groups : ReassignGroup(g)
+///   \/ \E g \in Groups : ConsumeNext(g)
+///   \/ \E req \in inflight : ApplyCursorCommit(req)
+///   \/ \E g \in Groups, o \in 0..MaxOffset : ResetCursor(g, o)
+///   \/ \E g \in Groups : ReportCursorExpired(g)
+///   \/ ToggleBackupOutage
+///   \/ CompleteBackupSnapshot
+///   \/ RunRetentionReclaim
+///   \/ ColdRestart
+///
+/// Spec == Init /\ [][Next]_vars
+/// ```
 public sealed interface RetentionController {
     /// The floor below which sealed blocks may be reclaimed, following the spec 4.3 derivation steps 1-6 and the model's
     /// `RunRetentionReclaim`. Total: no exception path, and `now` is passed in, never read.
