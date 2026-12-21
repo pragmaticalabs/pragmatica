@@ -1225,13 +1225,19 @@ final class CtmTenureWorld implements AutoCloseable {
         var eventsBefore = unconfirmedEventsOf(node);
         var listingsBefore = countOf(listings, node);
         var readsBefore = markReads.get();
+        var tickEnds = new AtomicLong();
 
+        // The drain-ledger read is the last act of a re-check tick (`e4AfterTick`): counting it tells the tick has run to its end. The ticks are parked at
+        // their entry until the release below, so a counted end is of a tick that read the marks after the delete committed.
+        ctm.setDrainLedgerReader(() -> tickEnded(tickEnds));
         recheckReleased.set(true);
-        await("e+1 re-check ran (it reads the committed marks first)").atMost(Duration.ofSeconds(10)).until(() -> markReads.get() > readsBefore);
-        // With the entry dropped the re-check has nothing to list and settles at once; a kept entry is listed, and its effect (the event, or a second mark commit) follows.
-        await("e+1 re-check settled").atMost(Duration.ofSeconds(10))
-                                     .until(() -> !ctm.unconfirmedReaps().contains(node)
-                                                  || countOf(listings, node) > listingsBefore && (unconfirmedEventsOf(node) > eventsBefore || commitsOf(mark) >= 2));
+        // The tick settles on its last act whether it kept the entry or not: the assertions then read what it did (a kept entry fails `stillUnconfirmed`).
+        await("e+1 re-check read the committed marks and ran to its last act").atMost(Duration.ofSeconds(10))
+                                                                              .until(() -> markReads.get() > readsBefore && tickEnds.get() > 0);
+        // A listing the tick issued is answered at once; its effect (the event, or a second mark commit) follows. No listing: nothing follows.
+        await("a listing of the node, if any, has had its effect").atMost(Duration.ofSeconds(10))
+                                                                  .until(() -> countOf(listings, node) == listingsBefore
+                                                                               || unconfirmedEventsOf(node) > eventsBefore || commitsOf(mark) >= 2);
 
         return new AdoptionRace(commitsOf(mark), unconfirmedEventsOf(node) - eventsBefore, ctm.unconfirmedReaps().contains(node), adopted);
     }
