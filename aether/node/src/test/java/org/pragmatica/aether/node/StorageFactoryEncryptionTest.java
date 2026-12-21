@@ -1102,7 +1102,7 @@ class StorageFactoryEncryptionTest {
         var streamsRefusal = new EncryptionError.EncryptedTierRequiresKeyring(STREAMS, StorageFactory.KEY_ID_NOT_RECORDED);
         var artifactsRefusal = new EncryptionError.EncryptedTierRequiresKeyring(ARTIFACTS, "key-1");
         List<Result<Unit>> results = List.of(streamsRefusal.result(),
-                                             Result.success(unit),
+                                             Result.success(unit()),
                                              artifactsRefusal.result(),
                                              streamsRefusal.result());
 
