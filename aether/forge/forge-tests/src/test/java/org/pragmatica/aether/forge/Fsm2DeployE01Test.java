@@ -15,6 +15,7 @@ import java.util.TreeMap;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.ember.EmberCluster;
+import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -190,8 +191,9 @@ class Fsm2DeployE01Test {
     }
 
     /// #3870: a clean deploy's leader submits no transaction of a kind outside the amended 7.1 budget. WARNINGS in particular: a clean
-    /// deploy raises no operator warning (at 9b25af3f33 it submitted WARNINGS x2, `placement-audience-empty` and its
-    /// `placement-audience-available` close, from a pass on the `Rebuild` snapshot, before the readiness view had a sample).
+    /// deploy after readiness (the deploy is gated on the leader's readiness view listing a READY core, [#awaitLeaderReadiness]) raises no
+    /// operator warning. A deploy before readiness raises the true `placement-audience-empty` and its `placement-audience-available` close
+    /// (#4053, ruling C-E01-AUD: correct behaviour, not a defect), pinned by `EarlyDeployAudienceWarningTest` in aether/node.
     @Test
     void leaderTransactions_noKindOutsideTheSpec() {
         deployOnce(Artifact.artifact(TestArtifacts.ECHO_SLICE).unwrap(),
@@ -225,6 +227,7 @@ class Fsm2DeployE01Test {
     /// Deploys once per class and waits for the stable SUCCEEDED; returns the outcome version.
     private long deployOnce(Artifact artifact, BlueprintId id) {
         if (deployedVersion < 0) {
+            awaitLeaderReadiness();
             ledger.mark("deploy sent");
             deployBlueprint();
             await().atMost(DEPLOY_TIMEOUT).pollInterval(Duration.ofMillis(250)).until(() -> succeeded(id));
@@ -380,6 +383,34 @@ class Fsm2DeployE01Test {
                       .flatMap(cluster::getNode)
                       .or(() -> cluster.allNodes()
                                        .getFirst());
+    }
+
+    /// #4053, ruling C-E01-AUD: the deploy waits until the current leader's readiness view lists at least one READY core (the leader
+    /// itself when `isReady()`, plus the READY peers of `metricsCollector().reportedStates()`, as Fsm2EquivalenceRoundTest reads it). Quorum
+    /// ([#allNodesHealthy]) does not imply it: a deploy whose placement pass reads a wired view with no READY core meets a genuinely empty
+    /// audience and raises the true `placement-audience-empty` warning. The count seen when the gate holds is marked on the ledger.
+    private void awaitLeaderReadiness() {
+        var ready = await().atMost(WAIT_TIMEOUT)
+                           .pollInterval(Duration.ofMillis(100))
+                           .until(this::leaderReadyCores, count -> count > 0);
+
+        ledger.mark("leader " + leader().self().id() + " readiness view lists " + ready + " READY core(s)");
+    }
+
+    /// The READY cores of the current leader's readiness view: itself when ready, and every peer it holds READY.
+    private long leaderReadyCores() {
+        var leader = leader();
+        var self = leader.isReady()
+                   ? 1L
+                   : 0L;
+
+        return self + leader.metricsCollector()
+                            .reportedStates()
+                            .entrySet()
+                            .stream()
+                            .filter(entry -> !entry.getKey()
+                                                   .equals(leader.self()) && entry.getValue() == NodeReportedState.READY)
+                            .count();
     }
 
     private boolean allNodesHealthy() {
