@@ -6,7 +6,7 @@
   class and saying the router is not wired yet; `route` no longer throws before wiring. `quiesce` keeps its silent drop.
   [verified: integrations/messaging DelegateRouterUnwiredTest; aether-deployment
   MembershipDeltaProjectorTest$SinkThrowBeforeWiring]
-- A message routed before wiring is lost, loudly. No production path does that today: `AetherNode` wires the router
-  before anything routes. [mechanism: AetherNode wiring at :4071]
+- A message routed before wiring is lost, loudly. No production path routes before wiring today: `AetherNode` wires
+  its router through `RabiaNode.buildAndWireRouter` while assembling the node. [mechanism: AetherNode.java:4071]
 - The `MembershipAssemblyAlertWiringTest` harness, which handed an unwired router to the real `membershipJournal`,
   now wires it before emitting.
