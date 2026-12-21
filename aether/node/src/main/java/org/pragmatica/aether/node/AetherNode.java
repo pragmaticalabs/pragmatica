@@ -376,9 +376,6 @@ public interface AetherNode extends ManageableNode {
     Option<NodeId> leader();
     /// The KV backup service, present only when `[backup]` is enabled. Observation seam: a test holds the backup worker with it to stand in for a flush that never resolves (#4232).
     Option<KvBackupService> kvBackupService();
-    /// The node's deployment manager. Observation seam: a test delivers the SHUTTING_DOWN decision for this node through it, the operator
-    /// shutdown path that stops the node through its shutdown callback (#4241).
-    NodeDeploymentManager nodeDeploymentManager();
     <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands);
     int managementPort();
     long uptimeSeconds();

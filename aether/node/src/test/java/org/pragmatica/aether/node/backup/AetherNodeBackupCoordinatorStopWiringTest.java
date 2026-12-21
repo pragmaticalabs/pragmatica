@@ -57,11 +57,11 @@ class AetherNodeBackupCoordinatorStopWiringTest {
     }
 
     @Test
-    void bothNodeConstructions_handTheCoordinatorsStop() {
+    void theNodeConstruction_handsTheCoordinatorsStop() {
         var source = AssemblySource.spaced();
 
         assertThat(source.split("backupRestoreCoordinator::onNodeStopping", -1).length - 1)
-            .as("the primary and the delegating construction each pass the coordinator's stop")
-            .isEqualTo(2);
+            .as("the one node construction passes the coordinator's stop (#4241: there is no delegating construction)")
+            .isEqualTo(1);
     }
 }

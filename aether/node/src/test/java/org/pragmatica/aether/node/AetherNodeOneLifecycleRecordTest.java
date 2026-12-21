@@ -17,11 +17,13 @@ import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.config.ConfigService;
+import org.pragmatica.aether.deployment.node.NodeDeploymentManager;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.testlogging.LogCapture;
 
@@ -70,7 +72,7 @@ class AetherNodeOneLifecycleRecordTest {
     void shuttingDownDecision_forSelf_stopsTheManagementServer() {
         bootAndStart();
         assertThat(accepts(managementPort)).as("control: the management server listens before the stop").isTrue();
-        node.nodeDeploymentManager().onMembershipDecision(shuttingDownSelf());
+        deploymentManager().onMembershipDecision(shuttingDownSelf());
         awaitStopSequenceEnded();
         assertThat(accepts(managementPort)).as("a stop through the shutdown callback closes the management port %d",
                                                managementPort)
@@ -81,7 +83,7 @@ class AetherNodeOneLifecycleRecordTest {
     @Timeout(value = 120, unit = SECONDS)
     void shuttingDownDecision_andConcurrentStop_runOneStopSequence() {
         bootAndStart();
-        node.nodeDeploymentManager().onMembershipDecision(shuttingDownSelf());
+        deploymentManager().onMembershipDecision(shuttingDownSelf());
         var concurrent = node.stop();
         var concurrentResult = concurrent.await(timeSpan(60).seconds());
         var startedAt = System.nanoTime();
@@ -95,6 +97,20 @@ class AetherNodeOneLifecycleRecordTest {
                   .isSameAs(concurrentResult.unwrap());
         assertThat(againNanos).as("a stop after completion joins within 1 s, took %d ms", againNanos / 1_000_000L)
                   .isLessThanOrEqualTo(JOIN_BOUND_NANOS);
+    }
+
+    /// The node record's deployment manager, read through the record's component accessor (the precedent of `DrainGuardRowSourceBootTest`): no
+    /// accessor is added to `AetherNode`, whose references to the manager `WiringArchitectureTest` freezes.
+    private NodeDeploymentManager deploymentManager() {
+        return (NodeDeploymentManager) Result.lift(() -> recordAccessor("nodeDeploymentManager")).unwrap();
+    }
+
+    private Object recordAccessor(String name) throws ReflectiveOperationException {
+        var method = node.getClass().getDeclaredMethod(name);
+
+        method.setAccessible(true);
+
+        return method.invoke(node);
     }
 
     private MembershipDecision shuttingDownSelf() {
