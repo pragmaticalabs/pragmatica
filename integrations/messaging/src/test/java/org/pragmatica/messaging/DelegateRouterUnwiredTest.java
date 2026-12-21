@@ -15,25 +15,50 @@
  */
 package org.pragmatica.messaging;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.messaging.MessageRouter.DelegateRouter;
+import org.pragmatica.testlogging.LogCapture;
 
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
-/// #4280 tripwire: pins what `DelegateRouter.route` does before `replaceDelegate` — it throws an NPE on the
-/// caller's thread. A caller holding a single-flight flag (MembershipDeltaProjector.drainLoop) is left wedged
-/// by that throw. When the #4280 ruling changes pre-wiring semantics (drop, buffer or a named failure), this
-/// test fails: replace it with an assertion of the ruled behaviour.
+/// #4280 (ruling C-4280-FIX): `DelegateRouter.route` before `replaceDelegate` does not throw. Its initial delegate
+/// drops the message and logs exactly one ERROR naming the message class. Before the fix the `delegate` field was null
+/// and the route threw an NPE on the caller's thread, which wedged a sender holding a single-flight flag
+/// (MembershipDeltaProjector.drainLoop).
 class DelegateRouterUnwiredTest {
     record Probe() implements Message.Local {}
 
     @Test
-    void route_beforeReplaceDelegate_throwsNullPointerException() {
+    void route_beforeReplaceDelegate_dropsWithOneErrorLine() {
         var router = DelegateRouter.delegate();
 
-        assertThatThrownBy(() -> router.route(new Probe()))
-            .as("#4280 tripwire: an unwired DelegateRouter throws on route; update to the ruled semantics")
-            .isInstanceOf(NullPointerException.class)
-            .hasMessageContaining("this.delegate");
+        try (var capture = LogCapture.capture(DelegateRouter.class, Level.ERROR, false)) {
+            assertThatCode(() -> router.route(new Probe()))
+                .as("#4280: a route before wiring is a logged drop, never a throw")
+                .doesNotThrowAnyException();
+            assertThat(capture.messages(Level.ERROR))
+                .as("#4280: exactly one ERROR naming the message class and the unwired router")
+                .singleElement()
+                .asString()
+                .contains(Probe.class.getName())
+                .contains("not wired yet");
+        }
+    }
+
+    @Test
+    void route_afterQuiesce_dropsSilently() {
+        var router = DelegateRouter.delegate();
+        router.quiesce();
+
+        try (var capture = LogCapture.capture(DelegateRouter.class, Level.ERROR, false)) {
+            assertThatCode(() -> router.route(new Probe()))
+                .as("a quiesced router drops without a throw")
+                .doesNotThrowAnyException();
+            assertThat(capture.messages())
+                .as("quiesce's NO_OP stays silent; only the unwired drop is loud")
+                .isEmpty();
+        }
     }
 }
