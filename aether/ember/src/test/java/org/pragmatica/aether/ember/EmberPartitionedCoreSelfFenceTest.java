@@ -73,9 +73,16 @@ class EmberPartitionedCoreSelfFenceTest {
     /// running suspicion of the peer to 3 s (SwimProtocol.TRANSPORT_HINT_SUSPECT_FLOOR_MS), so a flap still armed
     /// 3 s after the leader suspects it reaches FAULTY, DEAD and a replacement (CI: armed after 3.7 s, FAULTY at
     /// exactly +3000 ms). At the 1 s default the hint lands about 2-3 s after the black-hole; at 6 s the third missed
-    /// ping is sent no earlier than about 12 s after it, past the whole [#SUSPECT_BOUND_MS] arming window, and the
-    /// first pong after the heal resets the count. The two black-hole tests keep the default.
+    /// ping is sent no earlier than about 12 s after it, past the whole [#SUSPECT_BOUND_MS] arming window, provided the
+    /// count starts each cycle at most 1, which [#PONG_RESET_WAIT_MS] secures. The two black-hole tests keep the default.
     private static final TimeSpan FLAP_PING_INTERVAL = TimeSpan.timeSpan(6).seconds();
+    /// #4251: how long a refuted flapper stays healed before the next black-hole. The leader's missed-pong count resets
+    /// only on a pong (or a link re-establish, or NodeGone), never on SWIM ALIVE or a refutation, and the black-hole keeps
+    /// the links open. Refutation can come 1-3 s after the heal, inside one ping period, so without this wait a tick
+    /// that falls in a black-hole counts up and the count carries into the next cycle, landing the hint about 3 s into
+    /// a later suspicion. One full period plus a margin lets one leader tick and its pong reset the count, so every
+    /// cycle starts from a count of at most 1.
+    private static final long PONG_RESET_WAIT_MS = FLAP_PING_INTERVAL.millis() + 1_000L;
     private static final int FLAP_CYCLES = 5;
 
     private EmberCluster cluster;
@@ -111,7 +118,7 @@ class EmberPartitionedCoreSelfFenceTest {
     }
 
     /// The false-fence guard for the #1560 re-check: a healthy five-core cluster in which ONE non-leader
-    /// flaps — black-holed until it is armed (bounded by [#SUSPECT_BOUND_MS]), then healed until every survivor sees it Member (bounded by [#REFUTE_BOUND_MS]),
+    /// flaps — black-holed until it is armed (bounded by [#SUSPECT_BOUND_MS]), then healed until every survivor sees it Member (bounded by [#REFUTE_BOUND_MS]) and for [#PONG_RESET_WAIT_MS] more,
     /// [#FLAP_CYCLES] times — must never fence any node. Armed on every cycle, and at the end by every
     /// survivor seeing it MEMBER again, so the test cannot pass by never disturbing the cluster. (Which survivor suspects it varies:
     /// SWIM probes a random member per interval, and the leader alone missed every flap in one run.) Partition mechanism: Ember `blackhole` (#1563: it still lets a
@@ -155,6 +162,8 @@ class EmberPartitionedCoreSelfFenceTest {
             assertThat(cluster.nodeCount()).as("node count after flap cycle %d (6 = a replacement was provisioned, 4 = a node fenced)",
                                                cycleNo)
                                            .isEqualTo(CLUSTER_SIZE);
+            // Only a pong resets the leader's missed-pong count, not SWIM ALIVE: wait for one tick and its pong.
+            sleep(PONG_RESET_WAIT_MS);
         }
         sleep(OBSERVE_MS);
 
