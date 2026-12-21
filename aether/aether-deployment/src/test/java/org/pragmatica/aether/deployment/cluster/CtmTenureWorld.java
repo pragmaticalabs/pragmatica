@@ -1051,7 +1051,8 @@ final class CtmTenureWorld implements AutoCloseable {
                                       ? Map.of()
                                       : Map.of(node, neverSeen));
         cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
-        ctm.activate();
+        // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
+        reactivate();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
         var adopted = ctm.adoptedMarks().contains(node);
 
@@ -1097,7 +1098,8 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.setUnconfirmedMarks(() -> markReadThenReplaced(replaceOnRead, node, adoptedValue, otherValue));
         cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
-        ctm.activate();
+        // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
+        reactivate();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
         var adopted = ctm.adoptedMarks().contains(node);
 
