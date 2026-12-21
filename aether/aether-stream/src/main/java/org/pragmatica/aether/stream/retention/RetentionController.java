@@ -6,7 +6,6 @@ package org.pragmatica.aether.stream.retention;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -177,15 +176,17 @@ public sealed interface RetentionController {
     /// the block count `[marked guess: a partition holds some thousands of blocks, so a pass is cheap]`.
     private static long keptFrom(List<BlockIndexEntry> blocks, long maxBytes) {
         return oldestKept(blocks, maxBytes).map(BlockIndexEntry::baseOffset)
-                         .orElseGet(() -> endOfNewest(blocks));
+                         .or(() -> endOfNewest(blocks));
     }
 
-    private static Optional<BlockIndexEntry> oldestKept(List<BlockIndexEntry> blocks, long maxBytes) {
+    private static Option<BlockIndexEntry> oldestKept(List<BlockIndexEntry> blocks, long maxBytes) {
         return IntStream.range(0,
                                blocks.size())
                         .filter(start -> bytesFrom(blocks, start) <= maxBytes)
                         .mapToObj(blocks::get)
-                        .findFirst();
+                        .findFirst()
+                        .map(Option::some)
+                        .orElseGet(Option::none);
     }
 
     private static long bytesFrom(List<BlockIndexEntry> blocks, int start) {
