@@ -32,6 +32,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UnconfirmedTerminationValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
@@ -1026,6 +1027,50 @@ final class CtmTenureWorld implements AutoCloseable {
         recheckReleased.set(true);
 
         return outcome;
+    }
+
+    /// C-4186-F1: what the re-check of a tenure did to a node it ADOPTED whose mark's delete has COMMITTED in the store while the delete's ValueRemove is not
+    /// delivered (the manager's `onUnconfirmedMarkRemove` is never called), the provider's listing showing no instance.
+    record UndeliveredMarkDelete(boolean adopted, boolean storeEmpty, long recheckTicks, long markCommits, long unconfirmedEvents) {}
+
+    UndeliveredMarkDelete recheckAfterAnUndeliveredDeleteOfAnAdoptedMark(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var deleted = new AtomicBoolean();
+        var markReads = new AtomicLong();
+        var tickEnds = new AtomicLong();
+        var neverSeen = new UnconfirmedTerminationValue("listing failed", false, false);
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        // The drain-ledger read is the last act of a re-check tick (`e4AfterTick`): counting it tells the tick has run to its end.
+        ctm.setDrainLedgerReader(() -> tickEnded(tickEnds));
+        ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && deleted.get()
+                                      ? Map.of()
+                                      : Map.of(node, neverSeen));
+        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        ctm.activate();
+        await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        var adopted = ctm.adoptedMarks().contains(node);
+
+        providerShowsNoInstance(node);
+        deleted.set(true);
+        var storeEmpty = ctm.persistedMarks().get().get().isEmpty();
+        var readsBefore = markReads.get();
+        var endsBefore = tickEnds.get();
+
+        recheckReleased.set(true);
+        await("the re-check read the marks and ran to its last act").atMost(Duration.ofSeconds(10))
+                                                                      .until(() -> markReads.get() > readsBefore && tickEnds.get() > endsBefore);
+        // A listing the tick issued is answered at once; its effect (the event, the mark write) follows. No listing: nothing follows.
+        await("a listing of the node, if any, has had its effect").atMost(Duration.ofSeconds(10))
+                                                                  .until(() -> countOf(listings, node) == 0 || unconfirmedEventsOf(node) > 0 || commitsOf(mark) > 0);
+
+        return new UndeliveredMarkDelete(adopted, storeEmpty, tickEnds.get() - endsBefore, commitsOf(mark), unconfirmedEventsOf(node));
+    }
+
+    private static Option<DrainLedger> tickEnded(AtomicLong tickEnds) {
+        tickEnds.incrementAndGet();
+
+        return Option.none();
     }
 
     private static ValueRemove<AetherKey.UnconfirmedTerminationKey, UnconfirmedTerminationValue> committedDeleteOf(NodeId node) {

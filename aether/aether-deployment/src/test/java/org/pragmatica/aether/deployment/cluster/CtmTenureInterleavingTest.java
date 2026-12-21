@@ -470,6 +470,25 @@ class CtmTenureInterleavingTest {
         });
     }
 
+    /// C-4186-F1: the delete of an ADOPTED mark has committed in the store, but its ValueRemove is not delivered yet (the manager's handler has not run); the
+    /// re-check of that window reads no mark and a listing that comes back empty. It must not write the mark back nor raise the warning again.
+    @Test
+    void chainG6_adoptedMarkDeletedButNotYetDelivered_isNotRecreatedByTheRecheck() {
+        var run = world.recheckAfterAnUndeliveredDeleteOfAnAdoptedMark(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.adopted()).as("precondition: the tenure adopted the mark").isTrue();
+            softly.assertThat(run.storeEmpty()).as("precondition: the store holds no mark of the node (its delete committed)").isTrue();
+            softly.assertThat(run.recheckTicks()).as("precondition: the re-check ran to its last act after the delete").isPositive();
+            softly.assertThat(run.markCommits())
+                  .as("no write of the mark after its committed delete: a put-if-absent from the re-check re-created the cleared mark")
+                  .isZero();
+            softly.assertThat(run.unconfirmedEvents())
+                  .as("no second UNCONFIRMED warning: the previous leader raised it, and the operator has cleared it since")
+                  .isZero();
+        });
+    }
+
     /// C-CTM4138-1.am2 (5), A2-1 (#4186 v4186e): a FORCED clear whose capacity return succeeded and whose identity retirement failed STOPS before the mark delete
     /// and says so; the retry after the fault clears completes it and returns no second capacity.
     @Test
