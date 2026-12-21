@@ -4507,9 +4507,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return;
         }
         // R4-1: a node this tick copied from the unconfirmed set and no longer finds there was removed during the tick: the delete of its adopted mark was
-        // delivered ([#onUnconfirmedMarkRemove]) after the copy, before the C-4186-F1 filter or after it, or a confirmation or a clear closed it. It is no longer unconfirmed,
-        // so it is neither listed nor terminated. A node known only from the read (not in the copy) is re-checked as before. One window remains: a removal
-        // after this check and before the reap's provider call is not seen by this tick.
+        // delivered ([#onUnconfirmedMarkRemove]) after the copy, before the C-4186-F1 filter or after it, or a confirmation, a clear, a rejoin ([#forgetIncarnation])
+        // or an adoption (the retainAll of [#adoptPersistedMarks]) closed it. It is no longer unconfirmed, so it is neither listed nor terminated. A node known only
+        // from the read (not in the copy) is re-checked as before. One window remains, from this check to the end of the reap chain this tick starts: no later step
+        // of that chain reads the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] only the tenure), so a removal
+        // inside it is not seen: the chain's listing if not yet issued, its terminate and its re-list still run. Only [#operatorWarned] reads the set again, so no
+        // mark is re-created. A rejoin is caught only by the incarnation check of [#reapListed], before the terminate is issued.
         if (trackedAtTheCopy && !unconfirmedReaps.contains(nodeId)) {
             log.debug("CTM: unconfirmed mark of {} not re-checked — it was removed during this re-check", nodeId);
 
@@ -4593,8 +4596,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// read its marks is not re-created by the re-check. Before the delete is delivered here, the re-check skips an ADOPTED entry whose mark its read finds gone
     /// (C-4186-F1, [#recheckUnconfirmed]). A delete delivered here during a re-check tick, after its copy of the unconfirmed set and before its filter, or after
     /// the filter and before the per-node act, removes a node the tick copied, and [#recheckMarked] skips such a node after its liveness check (R4-1). One window
-    /// remains: a delete delivered after that check and before the reap's provider call; that tick's listing, and a terminate it leads to, still run for the
-    /// cleared node (no mark is re-created: [#operatorWarned] returns once the node is no longer unconfirmed). Only an ADOPTED entry drops: an entry this tenure RAISED has its own mark write still in flight, and the
+    /// remains, from that check to the end of the reap chain that tick starts: a delete delivered inside it is not seen, because no later step of the chain reads
+    /// the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] only the tenure); the chain's listing if not yet issued,
+    /// its terminate and its re-list still run for the cleared node (no mark is re-created: [#operatorWarned] returns once the node is no longer unconfirmed, and
+    /// [#reapClosed] only deletes). Only an ADOPTED entry drops: an entry this tenure RAISED has its own mark write still in flight, and the
     /// delete does not describe it. A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
     /// its expected previous value, so it commits only while that mark stands, and a delete committed after it is a clear of that mark. Origin is memory only.
     /// Synchronized with the adoption so that a delete delivered while the adoption runs is applied after it. No async step, no other effect: the tenure's own
