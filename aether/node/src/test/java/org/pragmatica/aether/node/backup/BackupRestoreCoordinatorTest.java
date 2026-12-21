@@ -1688,7 +1688,7 @@ class BackupRestoreCoordinatorTest {
                        Map.<AetherKey, AetherValue> of(GROUP_KEY, group(RESTORED_GENERATION, consumer)));
             runToCompletion(coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO))));
 
-            assertThat(kvStore.get(GROUP_KEY)).as("precondition: the backed-up group is restored").isPresent();
+            assertThat(kvStore.get(GROUP_KEY)).as("precondition: the backed-up group is restored").isNotEqualTo(Option.none());
         }
 
         private long committedGeneration() {
