@@ -97,6 +97,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.membership.MembershipConfig.membershipConfig;
 import static org.pragmatica.aether.deployment.membership.fsm.MembershipFsm.membershipFsm;
+import static org.pragmatica.aether.deployment.membership.ntt.FsmCoreMembershipFixture.fsmCoreMembership;
 import static org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler.leaderReconciler;
 import static org.pragmatica.aether.deployment.membership.ntt.PresenceSampler.presenceSampler;
 import static org.pragmatica.lang.Unit.unit;
@@ -197,7 +198,7 @@ class LeaderReconcilerTest {
         observeCoreHealthy(SELF);
         reconciler = leaderReconciler(membershipConfig(),
                                       sampler,
-                                      membershipFsm,
+                                      fsmCoreMembership(membershipFsm),
                                       configuredCoreCount,
                                       leaderTerm,
                                       ctm,
