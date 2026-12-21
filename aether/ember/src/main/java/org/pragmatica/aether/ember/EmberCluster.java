@@ -145,6 +145,8 @@ public final class EmberCluster {
     private final Map<String, Integer> lastSlotByNodeId = new ConcurrentHashMap<>();
     /// Exit code each node exited with (see [#exitCodeOf]); the latest exit wins for a reused NodeId.
     private final Map<String, Integer> exitCodes = new ConcurrentHashMap<>();
+    /// TimeoutsConfig each node was created with (see [#timeoutsOf]); the latest creation wins for a reused NodeId.
+    private final Map<String, TimeoutsConfig> timeoutsByNodeId = new ConcurrentHashMap<>();
     /// #3173/#3174: every node stop that has been started and has not RESOLVED yet, however long ago it hit its bound. A stop
     /// that expired its bound is still running (QUIC port bound), so it stays here until it resolves; [#stop] awaits these
     /// alongside the registry, which a node removed by [#removeAndStop] has already left. The key is a per-stop token.
@@ -300,6 +302,9 @@ public final class EmberCluster {
     /// The `coreAbsence` window (the worker-side fence) every node created FROM NOW ON is configured with, in place of the
     /// default. [Option#none] keeps the default. Nodes already started keep theirs.
     private final AtomicReference<Option<TimeSpan>> coreAbsence = new AtomicReference<>(Option.none());
+    /// The `timeouts.cluster.pingInterval` (the leader's ClusterSync ping period) every node created FROM NOW ON is configured
+    /// with, in place of the default (#4251). [Option#none] keeps the default. Nodes already started keep theirs.
+    private final AtomicReference<Option<TimeSpan>> pingInterval = new AtomicReference<>(Option.none());
 
     /// The `[streaming]` section every node is created with. Defaults to [StreamingConfig#streamingConfig()];
     /// [#withStreamingConfig] overrides it (e.g. `reshuffle_concurrency = 1` to make a partition's
@@ -619,6 +624,14 @@ public final class EmberCluster {
     @Contract
     public void withCoreAbsenceForNewNodes(TimeSpan window) {
         coreAbsence.set(Option.some(window));
+    }
+
+    /// TEST SEAM (#4251) — the ClusterSync ping period (`timeouts.cluster.pingInterval`) of every node created after this call,
+    /// so a test can move the leader's missed-pong `PEER_UNRESPONSIVE` hint (three missed pings) past its own fault window. Nodes
+    /// already started keep their interval. Harness-scoped; production paths never call this.
+    @Contract
+    public void withPingIntervalForNewNodes(TimeSpan interval) {
+        pingInterval.set(Option.some(interval));
     }
 
     /// TEST SEAM (#1777) — the DHT replication EVERY node is created with, in place of FULL. MUST be called before
@@ -1856,6 +1869,14 @@ public final class EmberCluster {
         return Option.option(heldBackNodes.get(nodeIdStr));
     }
 
+    /// TEST SEAM (#4251) — the TimeoutsConfig this harness built for a node when it created it: the defaults plus every
+    /// `with*ForNewNodes` override in force at that moment, or none for an id it never created. Lets a test pin that a
+    /// seam such as [#withPingIntervalForNewNodes] reached the node it configures. Kept after the node is removed; the
+    /// latest creation wins for a reused NodeId. Harness-scoped; production paths never call this.
+    public Option<TimeoutsConfig> timeoutsOf(String nodeIdStr) {
+        return Option.option(timeoutsByNodeId.get(nodeIdStr));
+    }
+
     public List<AetherNode> allNodes() {
         return new ArrayList<>(nodes.values());
     }
@@ -1930,7 +1951,10 @@ public final class EmberCluster {
                                   defaults.storageMaintenance());
     }
 
-    private static TimeoutsConfig withAbsence(TimeoutsConfig base, Option<TimeSpan> core, Option<TimeSpan> community) {
+    private static TimeoutsConfig withAbsence(TimeoutsConfig base,
+                                              Option<TimeSpan> core,
+                                              Option<TimeSpan> community,
+                                              Option<TimeSpan> ping) {
         var cluster = base.cluster();
         var coreWindow = core.or(cluster.coreAbsence());
         var communityWindow = community.or(cluster.communityAbsence());
@@ -1941,7 +1965,7 @@ public final class EmberCluster {
                                   base.rollingUpdate(),
                                   new TimeoutsConfig.ClusterTimeouts(cluster.hello(),
                                                                      cluster.reconciliationInterval(),
-                                                                     cluster.pingInterval(),
+                                                                     ping.or(cluster.pingInterval()),
                                                                      cluster.channelProtection(),
                                                                      coreWindow,
                                                                      communityWindow,
@@ -2001,7 +2025,10 @@ public final class EmberCluster {
         var baseTimeouts = raised
                            ? RAISED_TIMEOUTS
                            : TimeoutsConfig.timeoutsConfig();
-        var nodeTimeouts = withReconciliation(withAbsence(baseTimeouts, coreAbsence.get(), communityAbsence.get()),
+        var nodeTimeouts = withReconciliation(withAbsence(baseTimeouts,
+                                                          coreAbsence.get(),
+                                                          communityAbsence.get(),
+                                                          pingInterval.get()),
                                               reconciliationInterval.get());
         Option<MembershipConfig> membership = raised
                                               ? RAISED_MEMBERSHIP
@@ -2063,6 +2090,7 @@ public final class EmberCluster {
                                           Option.some(new String(clusterSecret.get(), StandardCharsets.UTF_8))).withDeploymentEngine(engineOf(nodeId));
 
         lastNodeConfig.set(Option.some(config));
+        timeoutsByNodeId.put(nodeId.id(), nodeTimeouts);
         // Single-JVM hosting: when this node would exit (drain complete, or its identity refused by the
         // cluster), do NOT halt the JVM (would kill all other in-process nodes). Record the exit code
         // the process would have exited with, then stop the node gracefully and remove it from the
