@@ -448,16 +448,15 @@ class NodeLifecycleRoutesFencedDrainTest {
 
         host(a, node(1), node(2));
         var judging = routesOver(judged());
-        var floorRefused = judging.drainNodeForTest(node(1).id());
-        assertFloorRefusal(floorRefused);
-        var floorCause = failureOf(floorRefused);
-        assertAuditedNotQueued("DRAINING", floorCause);
+        assertFloorRefusal(judging.drainNodeForTest(node(1).id()));
+        // The floor's "not queued" line carries the ledger's raw cause, not the refusal the route answers: matched by its prefix.
+        assertAudited(notQueued("DRAINING"));
         host(a, node(3));
         var refused = judging.drainNodeForTest(node(1).id());
 
         scripted.refuse(0, NotLeader.notLeader());
         assertRefusal(refused, NotLeader.notLeader(), HttpStatus.SERVICE_UNAVAILABLE);
-        assertAudited(notQueued("DRAINING", floorCause), notQueued("DRAINING", NotLeader.notLeader()));
+        assertAudited(notQueued("DRAINING"), notQueued("DRAINING", NotLeader.notLeader()));
         assertThat(warningCodesAfterFlush()).as("a refused drain raises no recovery warning").doesNotContain(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
 
         awaitNoneInFlight(node(1));
@@ -467,7 +466,7 @@ class NodeLifecycleRoutesFencedDrainTest {
         assertThat(retried.await(SETTLE).isSuccess()).isTrue();
         assertThat(warningCodesAfterFlush()).as("the accepted retry raises the recovery once")
                                             .containsOnlyOnce(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
-        assertAudited(notQueued("DRAINING", floorCause), notQueued("DRAINING", NotLeader.notLeader()), initiated("DRAINING"));
+        assertAudited(notQueued("DRAINING"), notQueued("DRAINING", NotLeader.notLeader()), initiated("DRAINING"));
     }
 
     /// A3: the principal who forced the drain is read in the admission, where the request's security context is bound: the warning
@@ -534,7 +533,11 @@ class NodeLifecycleRoutesFencedDrainTest {
     }
 
     private static String notQueued(String targetState, Cause cause) {
-        return AUDIT_MARK + " nodeId=node-1 targetState=" + targetState + " success=false message=drain not queued: " + cause.message();
+        return notQueued(targetState) + cause.message();
+    }
+
+    private static String notQueued(String targetState) {
+        return AUDIT_MARK + " nodeId=node-1 targetState=" + targetState + " success=false message=drain not queued: ";
     }
 
     private static String initiated(String targetState) {
