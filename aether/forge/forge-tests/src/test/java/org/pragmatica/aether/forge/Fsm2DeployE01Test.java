@@ -399,11 +399,13 @@ class Fsm2DeployE01Test {
     /// deploy whose pass meets an empty audience raises the true `placement-audience-empty` warning. The leader's `isReady()` and its delivered
     /// audience at the first poll, and the audience when the gate holds, are marked on the ledger and printed as `E01 gate:` lines.
     private void awaitLeaderAudience() {
-        gateMark("first poll: leader " + leader().self().id() + " isReady()=" + leader().isReady() + ", delivered audience "
-                 + leaderAudience());
+        gateMark("first poll: leader " + leader().self().id()
+                + " isReady()=" + leader().isReady()
+                + ", delivered audience " + leaderAudience());
         var audience = await().atMost(WAIT_TIMEOUT)
-                              .pollInterval(Duration.ofMillis(100))
-                              .until(this::leaderAudience, cores -> !cores.isEmpty());
+                            .pollInterval(Duration.ofMillis(100))
+                            .until(this::leaderAudience,
+                                   cores -> !cores.isEmpty());
 
         gateMark("held: leader " + leader().self().id() + " delivered audience " + audience);
     }
@@ -417,9 +419,9 @@ class Fsm2DeployE01Test {
     /// active or no Fsm2 system is wired.
     private Set<NodeId> leaderAudience() {
         return leader().deploymentWiring()
-                       .system()
-                       .map(Fsm2DeployE01Test::audience)
-                       .or(Set.of());
+                     .system()
+                     .map(Fsm2DeployE01Test::audience)
+                     .or(Set.of());
     }
 
     private static Set<NodeId> audience(Fsm2System system) {
@@ -434,8 +436,7 @@ class Fsm2DeployE01Test {
     /// E01 runs three cores and no workers.
     private static Set<NodeId> placementAudience(ClusterModel model) {
         var seams = model.seams();
-        var ready = seams.ready()
-                         .or(Set.of());
+        var ready = seams.ready().or(Set.of());
 
         return seams.countedCores()
                     .stream()
