@@ -67,7 +67,10 @@ class EmberDeadVoterShrinkTest {
 
         disableAutoHeal();
 
-        var leaderId = cluster.currentLeader().unwrap();
+        PollUntil.pollUntil(() -> cluster.currentLeader().isPresent(), Boolean::booleanValue, Duration.ofSeconds(90))
+                 .assertMet("a leader holds after the auto-heal toggle committed");
+
+        var leaderId = cluster.currentLeader().or("");
         var killed = cluster.allNodes().stream().map(node -> node.self().id()).filter(id -> !id.equals(leaderId)).limit(2).toList();
 
         killed.forEach(id -> assertThat(cluster.blackhole(id).await(STOP_BOUND).isSuccess()).as("%s dies", id).isTrue());
