@@ -300,7 +300,6 @@ public final class EmberCluster {
     /// The `coreAbsence` window (the worker-side fence) every node created FROM NOW ON is configured with, in place of the
     /// default. [Option#none] keeps the default. Nodes already started keep theirs.
     private final AtomicReference<Option<TimeSpan>> coreAbsence = new AtomicReference<>(Option.none());
-
     /// The `timeouts.cluster.pingInterval` (the leader's ClusterSync ping period) every node created FROM NOW ON is configured
     /// with, in place of the default (#4251). [Option#none] keeps the default. Nodes already started keep theirs.
     private final AtomicReference<Option<TimeSpan>> pingInterval = new AtomicReference<>(Option.none());
