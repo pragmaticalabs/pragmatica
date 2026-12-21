@@ -1,0 +1,2 @@
+### Changed (2026-12-21 — #4269: `.temper/` no longer rides into pull requests)
+- **`.temper/mutants.json` is untracked and `/.temper/` is ignored.** A lane's local mutant spec was re-added by several PRs and made two of them conflict. New CI step "No .temper paths in the PR" (`tools/ci/check-no-temper-paths.sh`) fails a pull request whose diff adds or modifies a path under `.temper/`; deletions pass.

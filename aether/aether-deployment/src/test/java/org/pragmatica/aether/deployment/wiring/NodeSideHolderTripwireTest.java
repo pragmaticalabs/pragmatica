@@ -25,9 +25,9 @@ class NodeSideHolderTripwireTest {
     /// A field or local holding a `NodeSide` in an `AtomicReference`, simple or qualified.
     private static final Pattern ATOMIC_NODE_SIDE = Pattern.compile("AtomicReference\\s*<\\s*(?:[\\w$]+\\s*\\.\\s*)*NodeSide\\s*>");
 
-    /// The holder, the monitor that steps it (unconstructed in production: MSUT `productionSources_constructNoQuorumServingMonitor`),
-    /// the core's wiring site (the route that writes it and the wiring that constructs it), and its first reader, the NodeReady
-    /// sender (lane L7c, C-L5A-1).
+    /// The holder, the monitor that steps and reads it (lane L7h: constructed only by the wiring, MSUT
+    /// `productionSources_constructTheQuorumServingMonitorOnlyInTheWiring`), the core's wiring site (the route that writes it and
+    /// the wiring that constructs it and the monitor over it), and its second reader, the NodeReady sender (lane L7c, C-L5A-1).
     private static final Set<String> HOLDER_AND_WIRING = Set.of("NodeSideHolder.java",
                                                                "QuorumServingMonitor.java",
                                                                "Fsm2Routes.java",
@@ -56,12 +56,12 @@ class NodeSideHolderTripwireTest {
                   .containsExactly("NodeSideHolder.java");
     }
 
-    /// ENABLED tripwire: no production file outside the holder, the monitor, the wiring site and the NodeReady sender (its
-    /// reader since lane L7c) names the holder. When it fails, another production reader consumes the holder's side: flip in
-    /// L7h (quorum monitor).
+    /// ENABLED tripwire: no production file outside the holder, the monitor, the wiring site and the NodeReady sender names the
+    /// holder. Its production readers are the monitor (`QuorumServingMonitor`, lane L7h) and the NodeReady sender (lane L7c). When
+    /// it fails, another production reader consumes the holder's side: add it to the set with the lane that owns it.
     @Test
     void productionSources_readNoNodeSideHolder() {
-        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).as("flip in L7h")
+        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).as("a new NodeSideHolder reader: name it and its lane")
                   .isSubsetOf(HOLDER_AND_WIRING);
     }
 

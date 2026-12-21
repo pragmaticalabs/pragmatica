@@ -30,6 +30,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 ///   once and keeps the message until the leader consumes it; the code's transport drops it while no leader FSM is active, and
 ///   the resend stands in for that retention. The spec gives no value: 5 s is a marked guess, about 24 sends inside the 2 min
 ///   `joinTimeout`.
+/// - `heartbeatInterval` (ms, membership N-3): the leader's idle quorum heartbeat, one `HeartbeatTick` per interval (lane L7h).
 public record Timing(long postActivation,
                      long tick,
                      long retryBase,
@@ -44,7 +45,8 @@ public record Timing(long postActivation,
                      long drainTimeout,
                      long pushLeaseWindow,
                      long joinTimeout,
-                     long nodeReadyResend) {
+                     long nodeReadyResend,
+                     long heartbeatInterval) {
     public static final Timing DEFAULT = new Timing(2_000L,
                                                     30_000L,
                                                     1_000L,
@@ -59,7 +61,8 @@ public record Timing(long postActivation,
                                                     300_000L,
                                                     30_000L,
                                                     120_000L,
-                                                    5_000L);
+                                                    5_000L,
+                                                    1_000L);
 
     public static Timing timing() {
         return DEFAULT;
@@ -80,7 +83,8 @@ public record Timing(long postActivation,
                           drainTimeout,
                           pushLeaseWindow,
                           joinTimeout,
-                          nodeReadyResend);
+                          nodeReadyResend,
+                          heartbeatInterval);
     }
 
     public Timing withAwaitedTarget(long value) {
@@ -98,7 +102,8 @@ public record Timing(long postActivation,
                           drainTimeout,
                           pushLeaseWindow,
                           joinTimeout,
-                          nodeReadyResend);
+                          nodeReadyResend,
+                          heartbeatInterval);
     }
 
     public Timing withApplyDeadline(long value) {
@@ -116,7 +121,8 @@ public record Timing(long postActivation,
                           drainTimeout,
                           pushLeaseWindow,
                           joinTimeout,
-                          nodeReadyResend);
+                          nodeReadyResend,
+                          heartbeatInterval);
     }
 
     public Timing withApplySchemaPauseMax(long value) {
@@ -134,6 +140,26 @@ public record Timing(long postActivation,
                           drainTimeout,
                           pushLeaseWindow,
                           joinTimeout,
-                          nodeReadyResend);
+                          nodeReadyResend,
+                          heartbeatInterval);
+    }
+
+    public Timing withHeartbeatInterval(long value) {
+        return new Timing(postActivation,
+                          tick,
+                          retryBase,
+                          retryMax,
+                          maxRetries,
+                          awaitedTarget,
+                          departingReread,
+                          rebalanceHysteresisTicks,
+                          drainStep,
+                          applyDeadline,
+                          applySchemaPauseMax,
+                          drainTimeout,
+                          pushLeaseWindow,
+                          joinTimeout,
+                          nodeReadyResend,
+                          value);
     }
 }
