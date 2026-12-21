@@ -5,19 +5,23 @@
 package org.pragmatica.aether.ember;
 
 import java.util.List;
+import java.util.function.IntFunction;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossSnapshot;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.lang.Option.some;
 
 /// #1560 — a single black-holed core of a five-core cluster must fence itself (self-drain and leave the
 /// cluster) within a bounded interval, whether or not it is the leader. Before #1390 it self-drained about
@@ -60,7 +64,30 @@ class EmberPartitionedCoreSelfFenceTest {
     /// a peer. A fixed 4 s flap missed that in all five cycles of one CI run: the 12 s flap period is a
     /// multiple of the probe round, so every cycle landed on the same late phase.
     private static final long SUSPECT_BOUND_MS = 10_000L;
-    private static final long FLAP_OFF_MS = 8_000L;
+    /// Bound on a healed flapper being Member again on every survivor. Lifeguard suspicion windows run 10-40 s
+    /// (an effective window of 41.6 s was logged on a loaded host, #4235); a fixed sleep let the suspicion carry
+    /// into the next cycle, FAULTY follow, and LeaderReconciler provision a replacement. These windows hold only
+    /// while no transport death hint is current: the leader's ClusterSync `PEER_UNRESPONSIVE` hint floors a
+    /// suspicion to 3 s (SwimProtocol.TRANSPORT_HINT_SUSPECT_FLOOR_MS), which [#FLAP_PING_INTERVAL] keeps out of
+    /// every flap (#4251).
+    private static final long REFUTE_BOUND_MS = 60_000L;
+    /// #4251: the ClusterSync ping period of the flap test's cluster. While SWIM holds a peer non-ALIVE, the leader
+    /// records a `PEER_UNRESPONSIVE` transport hint after three consecutive missed pongs, and that hint floors every
+    /// running suspicion of the peer to 3 s (SwimProtocol.TRANSPORT_HINT_SUSPECT_FLOOR_MS), so a flap still armed
+    /// 3 s after the leader suspects it reaches FAULTY, DEAD and a replacement (CI: armed after 3.7 s, FAULTY at
+    /// exactly +3000 ms). At the 1 s default the hint lands about 2-3 s after the black-hole; at 6 s the third missed
+    /// ping is sent no earlier than about 12 s after it, past the whole [#SUSPECT_BOUND_MS] arming window, provided the
+    /// count starts each cycle at most 1, which [#PONG_RESET_WAIT_MS] secures. The two black-hole tests keep the default.
+    private static final TimeSpan FLAP_PING_INTERVAL = TimeSpan.timeSpan(6).seconds();
+    /// The ClusterSync ping period the harness gives a node no seam overrides; the black-hole tests run at it.
+    private static final TimeSpan DEFAULT_PING_INTERVAL = TimeoutsConfig.timeoutsConfig().cluster().pingInterval();
+    /// #4251: how long a refuted flapper stays healed before the next black-hole. The leader's missed-pong count resets
+    /// only on a pong (or a link re-establish, or NodeGone), never on SWIM ALIVE or a refutation, and the black-hole keeps
+    /// the links open. Refutation can come 1-3 s after the heal, inside one ping period, so without this wait a tick
+    /// that falls in a black-hole counts up and the count carries into the next cycle, landing the hint about 3 s into
+    /// a later suspicion. One full period plus a margin lets one leader tick and its pong reset the count, so every
+    /// cycle starts from a count of at most 1.
+    private static final long PONG_RESET_WAIT_MS = FLAP_PING_INTERVAL.millis() + 1_000L;
     private static final int FLAP_CYCLES = 5;
 
     private EmberCluster cluster;
@@ -73,9 +100,10 @@ class EmberPartitionedCoreSelfFenceTest {
     }
 
     @Test
-    @Timeout(420)
+    @Timeout(660)
     void blackholedNonLeaderCore_selfFences_withinBound() {
         startCluster();
+        assertPingInterval(DEFAULT_PING_INTERVAL);
         var leader = cluster.currentLeader().unwrap();
         var target = cluster.allNodes()
                             .stream()
@@ -88,7 +116,7 @@ class EmberPartitionedCoreSelfFenceTest {
     }
 
     @Test
-    @Timeout(420)
+    @Timeout(660)
     void blackholedLeaderCore_selfFences_withinBound() {
         startCluster();
 
@@ -96,15 +124,17 @@ class EmberPartitionedCoreSelfFenceTest {
     }
 
     /// The false-fence guard for the #1560 re-check: a healthy five-core cluster in which ONE non-leader
-    /// flaps — black-holed until it is armed (bounded by [#SUSPECT_BOUND_MS]), then healed for [#FLAP_OFF_MS],
+    /// flaps — black-holed until it is armed (bounded by [#SUSPECT_BOUND_MS]), then healed until every survivor sees it Member (bounded by [#REFUTE_BOUND_MS]) and for [#PONG_RESET_WAIT_MS] more,
     /// [#FLAP_CYCLES] times — must never fence any node. Armed on every cycle, and at the end by every
     /// survivor seeing it MEMBER again, so the test cannot pass by never disturbing the cluster. (Which survivor suspects it varies:
     /// SWIM probes a random member per interval, and the leader alone missed every flap in one run.) Partition mechanism: Ember `blackhole` (#1563: it still lets a
-    /// QUIC Hello through, which is irrelevant here because no flap is long enough to reach DEAD).
+    /// QUIC Hello through, which is irrelevant here). A flap CAN reach DEAD at the default ping period: the leader's
+    /// `PEER_UNRESPONSIVE` hint floors its suspicion to 3 s (#4251), so this cluster runs at [#FLAP_PING_INTERVAL].
     @Test
-    @Timeout(420)
+    @Timeout(660)
     void flappingPeer_suspectThenRefutes_noNodeFences() {
-        startCluster();
+        startCluster(EmberPartitionedCoreSelfFenceTest::flapCluster);
+        assertPingInterval(FLAP_PING_INTERVAL);
         var leaderId = cluster.currentLeader().unwrap();
         var flapper = cluster.allNodes()
                              .stream()
@@ -128,8 +158,19 @@ class EmberPartitionedCoreSelfFenceTest {
                     cycle,
                     SUSPECT_BOUND_MS)
                 .isTrue();
-            sleep(FLAP_OFF_MS);
-            assertThat(cluster.nodeCount()).as("no node fenced after flap cycle %d", cycle).isEqualTo(CLUSTER_SIZE);
+            var refuted = awaitRefuted(survivors, flapper, REFUTE_BOUND_MS);
+            var cycleNo = cycle;
+            assertThat(refuted).as("refutation, cycle %d: every survivor must see the flapper Member within %d ms; states %s, nodeCount %d",
+                                   cycleNo,
+                                   REFUTE_BOUND_MS,
+                                   survivorStates(survivors, flapper),
+                                   cluster.nodeCount())
+                               .isTrue();
+            assertThat(cluster.nodeCount()).as("node count after flap cycle %d (6 = a replacement was provisioned, 4 = a node fenced)",
+                                               cycleNo)
+                                           .isEqualTo(CLUSTER_SIZE);
+            // Only a pong resets the leader's missed-pong count, not SWIM ALIVE: wait for one tick and its pong.
+            sleep(PONG_RESET_WAIT_MS);
         }
         sleep(OBSERVE_MS);
 
@@ -138,6 +179,26 @@ class EmberPartitionedCoreSelfFenceTest {
                                       .isEqualTo("Member"));
         assertThat(cluster.nodeCount()).as("no node of a healthy cluster with one flapping peer fences")
                                        .isEqualTo(CLUSTER_SIZE);
+    }
+
+    private static boolean awaitRefuted(List<AetherNode> observers, AetherNode flapper, long boundMs) {
+        var deadline = System.currentTimeMillis() + boundMs;
+
+        while (System.currentTimeMillis() < deadline) {
+            if (observers.stream()
+                         .allMatch(observer -> "Member".equals(observer.membershipFsm().memberStates().get(flapper.self())))) {
+                return true;
+            }
+            sleep(250);
+        }
+        return false;
+    }
+
+    private static String survivorStates(List<AetherNode> observers, AetherNode flapper) {
+        return observers.stream()
+                        .map(observer -> observer.self().id() + "=" + observer.membershipFsm().memberStates().get(flapper.self()))
+                        .toList()
+                        .toString();
     }
 
     private record Armed(boolean suspectedBySurvivor, boolean flapperBelowThreshold) {}
@@ -160,19 +221,44 @@ class EmberPartitionedCoreSelfFenceTest {
     }
 
     private void startCluster() {
+        startCluster(EmberPartitionedCoreSelfFenceTest::defaultCluster);
+    }
+
+    private static EmberCluster defaultCluster(int basePort) {
+        return emberCluster(CLUSTER_SIZE, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "psf");
+    }
+
+    /// #4251: the default cluster with [#FLAP_PING_INTERVAL] as its ClusterSync ping period.
+    private static EmberCluster flapCluster(int basePort) {
+        var flapCluster = defaultCluster(basePort);
+
+        flapCluster.withPingIntervalForNewNodes(FLAP_PING_INTERVAL);
+
+        return flapCluster;
+    }
+
+    private void startCluster(IntFunction<EmberCluster> clusterAt) {
         var startedAt = System.currentTimeMillis();
 
         // #1667: a port lost between the probe and the bind moves the start to a fresh block instead of failing.
-        cluster = EmberTestPorts.startedCluster(PORTS,
-                                                basePort -> emberCluster(CLUSTER_SIZE,
-                                                                         basePort,
-                                                                         basePort + MGMT_OFFSET,
-                                                                         basePort + APP_HTTP_OFFSET,
-                                                                         "psf"),
-                                                START_BOUND);
+        cluster = EmberTestPorts.startedCluster(PORTS, clusterAt, START_BOUND);
         awaitCondition("a leader is elected", 60_000L, () -> cluster.currentLeader().isPresent());
         sleep(Math.max(0, COLD_BOOT_CLEARANCE_MS - (System.currentTimeMillis() - startedAt)));
         assertThat(cluster.nodeCount()).as("control: no node fenced before the black-hole").isEqualTo(CLUSTER_SIZE);
+    }
+
+    /// #4251: pins the ClusterSync ping period every node of the cluster was created with, read back from the harness, so
+    /// a seam that stops reaching the nodes fails here at once instead of as a rare flake.
+    private void assertPingInterval(TimeSpan expected) {
+        assertThat(cluster.allNodes()).as("nodes whose ping period is pinned").hasSize(CLUSTER_SIZE);
+        cluster.allNodes()
+               .forEach(node -> assertThat(pingIntervalOf(node)).as("ClusterSync ping period of %s", node.self().id())
+                                                                .isEqualTo(some(expected)));
+    }
+
+    private Option<TimeSpan> pingIntervalOf(AetherNode node) {
+        return cluster.timeoutsOf(node.self().id())
+                      .map(timeouts -> timeouts.cluster().pingInterval());
     }
 
     private void assertFences(String target) {

@@ -100,7 +100,7 @@ public record MembershipSlice(MembershipState state,
                               Option<QuorumHeartbeatValue> committedHeartbeat) {
     /// The ring of every core record: a record whose `communityId` is none is in the global ring (a core record carries no
     /// `communityId` by spec, membership.md:200-201, :220; worker records get their own codec in Wave 4).
-    static final RingId GLOBAL_RING = RingId.ringId(1);
+    public static final RingId GLOBAL_RING = RingId.ringId(1);
     /// The one `RingStateKey` core KV holds: [#GLOBAL_RING]'s (C-L5B-3, C-L5B-5).
     static final RingStateKey GLOBAL_RING_STATE = RingStateKey.ringStateKey(Global.global());
 
@@ -561,7 +561,7 @@ public record MembershipSlice(MembershipState state,
     /// no reader in the membership step, so it projects to 0; `drainSeq` is the drain's in `DRAINING` (a `DRAINING` value
     /// with no drain is unprojectable) and 0 in every other phase (the model zeroes it on every exit from `DRAINING`);
     /// `atRiskLives` is `{boot}` exactly when the outcome is `NONE_UNPLANNED_FAILURE` or `AT_RISK`.
-    static Result<NodeRecord> toRecord(NodeRecordValue value) {
+    public static Result<NodeRecord> toRecord(NodeRecordValue value) {
         return Result.all(phaseOf(value.phase()),
                           bootOf(value),
                           ringOf(value),
