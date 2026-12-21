@@ -152,6 +152,24 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
                                replicaReported);
     }
 
+    /// `[rec EXCEPT ![n] = added[n]]` for every `n` of `added`.
+    public MembershipState withRecords(Map<NodeId, NodeRecord> added) {
+        var next = new HashMap<>(records);
+
+        next.putAll(added);
+
+        return membershipState(next,
+                               deadLives,
+                               leader,
+                               leaderTerm,
+                               commanded,
+                               ringFenceHolder,
+                               ringEpoch,
+                               committedSlot,
+                               nextDrainSeq,
+                               replicaReported);
+    }
+
     /// `deadLives \cup {life}`.
     public MembershipState withDeadLife(Life life) {
         return membershipState(records,

@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.lang.Option;
 
 
@@ -26,6 +27,9 @@ import org.pragmatica.lang.Option;
 /// - `coreRoleMembers`: every member tracked with `role=core`, voter or not (#2887): a surplus core is never a voter, a swapped-out core stops being
 ///   one and a joining core is not yet one. `Absence.classOf` unions it with the boot-time `Settings.seedCores`, so a core absent from the boot
 ///   topology snapshot (cloud discovery) is classed CORE once the cluster admits it, and stays CORE after it departs (DEAD members stay tracked).
+/// - `rabiaVoters`: the voter configuration the consensus layer has installed (`RabiaNode.voterConfiguration()`), `none` while genesis is
+///   pending or the seam is unwired. Membership genesis reads its roster here and only here (C-W1-GENESIS, #4268: the epoch-0 roster, never
+///   one membership computes).
 public record Seams(Set<NodeId> countedCores,
                     Option<Set<NodeId>> ready,
                     Set<NodeId> draining,
@@ -33,7 +37,8 @@ public record Seams(Set<NodeId> countedCores,
                     Option<Set<NodeId>> localAlive,
                     Set<NodeId> superseded,
                     Map<NodeId, String> memberSource,
-                    Set<NodeId> coreRoleMembers) {
+                    Set<NodeId> coreRoleMembers,
+                    Option<VoterConfiguration> rabiaVoters) {
     public static final Seams UNWIRED = new Seams(Set.of(),
                                                   Option.none(),
                                                   Set.of(),
@@ -41,7 +46,8 @@ public record Seams(Set<NodeId> countedCores,
                                                   Option.none(),
                                                   Set.of(),
                                                   Map.of(),
-                                                  Set.of());
+                                                  Set.of(),
+                                                  Option.none());
 
     public Seams {
         countedCores = Set.copyOf(countedCores);
@@ -62,11 +68,19 @@ public record Seams(Set<NodeId> countedCores,
                               Set<NodeId> superseded,
                               Map<NodeId, String> memberSource,
                               Set<NodeId> coreRoleMembers) {
-        return new Seams(countedCores, ready, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers);
+        return new Seams(countedCores,
+                         ready,
+                         draining,
+                         coreView,
+                         localAlive,
+                         superseded,
+                         memberSource,
+                         coreRoleMembers,
+                         Option.none());
     }
 
     public Seams withCountedCores(Set<NodeId> value) {
-        return new Seams(value, ready, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers);
+        return new Seams(value, ready, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers, rabiaVoters);
     }
 
     /// A readiness view that exists and holds `value`.
@@ -75,30 +89,34 @@ public record Seams(Set<NodeId> countedCores,
     }
 
     public Seams withReady(Option<Set<NodeId>> value) {
-        return new Seams(countedCores, value, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers);
+        return new Seams(countedCores, value, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers, rabiaVoters);
     }
 
     public Seams withDraining(Set<NodeId> value) {
-        return new Seams(countedCores, ready, value, coreView, localAlive, superseded, memberSource, coreRoleMembers);
+        return new Seams(countedCores, ready, value, coreView, localAlive, superseded, memberSource, coreRoleMembers, rabiaVoters);
     }
 
     public Seams withCoreView(Option<Set<NodeId>> value) {
-        return new Seams(countedCores, ready, draining, value, localAlive, superseded, memberSource, coreRoleMembers);
+        return new Seams(countedCores, ready, draining, value, localAlive, superseded, memberSource, coreRoleMembers, rabiaVoters);
     }
 
     public Seams withLocalAlive(Option<Set<NodeId>> value) {
-        return new Seams(countedCores, ready, draining, coreView, value, superseded, memberSource, coreRoleMembers);
+        return new Seams(countedCores, ready, draining, coreView, value, superseded, memberSource, coreRoleMembers, rabiaVoters);
     }
 
     public Seams withSuperseded(Set<NodeId> value) {
-        return new Seams(countedCores, ready, draining, coreView, localAlive, value, memberSource, coreRoleMembers);
+        return new Seams(countedCores, ready, draining, coreView, localAlive, value, memberSource, coreRoleMembers, rabiaVoters);
     }
 
     public Seams withMemberSource(Map<NodeId, String> value) {
-        return new Seams(countedCores, ready, draining, coreView, localAlive, superseded, value, coreRoleMembers);
+        return new Seams(countedCores, ready, draining, coreView, localAlive, superseded, value, coreRoleMembers, rabiaVoters);
     }
 
     public Seams withCoreRoleMembers(Set<NodeId> value) {
-        return new Seams(countedCores, ready, draining, coreView, localAlive, superseded, memberSource, value);
+        return new Seams(countedCores, ready, draining, coreView, localAlive, superseded, memberSource, value, rabiaVoters);
+    }
+
+    public Seams withRabiaVoters(Option<VoterConfiguration> value) {
+        return new Seams(countedCores, ready, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers, value);
     }
 }

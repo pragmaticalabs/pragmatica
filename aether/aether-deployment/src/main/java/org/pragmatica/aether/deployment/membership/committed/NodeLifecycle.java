@@ -4,7 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.committed;
 
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.consensus.NodeId;
@@ -33,6 +36,7 @@ public sealed interface NodeLifecycle {
     /// One step: the input goes to the one action that consumes it.
     static Transition step(MembershipState state, Input input) {
         return switch (input) {
+            case Input.GenesisAttempt attempt -> genesisAttempt(state, attempt);
             case Input.AdmitStatic admit -> admitStatic(state, admit);
             case Input.NodeReady ready -> handleNodeReady(state, ready);
             case Input.JoinTimeout timeout -> admittedJoinTimeout(state, timeout);
@@ -50,6 +54,61 @@ public sealed interface NodeLifecycle {
             case Input.ReplicaReadyReport ready -> handleReplicaReady(state, ready);
             case Input.ElectReplacement elect -> electReplacement(state, elect);
         };
+    }
+
+    /// `∅ -> ACTIVE` for every member of the Rabia epoch-0 roster at once: `LeaderGenesisAttempt(agreeSet)` in
+    /// `GenesisMode = "full"` (`agreeSet = Nodes`; C-W1-GENESIS, #4268). The fragment stays in the package documentation with
+    /// `NodeVoteGenesis`, which is Rabia's own epoch-0 install and has no code here (no message, no KV write).
+    ///
+    /// The step is enabled by three gates, each false gate a stutter that a later attempt retries (`GenesisEventuallyCommits`:
+    /// the caller attempts on every activation and every tick):
+    /// - (a) [#holdsLeaderValue]: the attempting node holds the committed `LeaderValue`;
+    /// - (c) [#isRabiaEpochZero]: the installed Rabia configuration the roster was read from is epoch 0;
+    /// - (d) [#knowsEveryBootToken]: the attempting node knows a live boot token for every roster member.
+    ///
+    /// Gate (b), the committed slice has no `NodeRecordKey`, is the slice's (`MembershipSlice#step`): it reads the committed
+    /// rows verbatim, an unprojectable one included. The model has no `~genesisCommitted` gate: a second or concurrent
+    /// attempt is a stutter because the batch is one all-or-nothing transaction whose every record CAS expects no row, and
+    /// whose `recordEpoch` 1 the `VersionFenced` arm refuses over any committed row; once only is earned by that fence, not
+    /// by a flag.
+    ///
+    /// What the code changes from the fragment, and why no guarantee is lost:
+    /// - `term`: the model's term-1 leader is `min(agreeSet)`; the code's is the committed `LeaderValue` holder, and it stamps
+    ///   its own term. The refinement is the model's genesis followed by `LeaderFailover(holder)`, which is enabled right after
+    ///   genesis (`LeaderReady`, the holder is a committed voter, the term only rises): argued, not model-checked;
+    /// - `boot |-> 1`: the code writes each member's live boot token, the process the record names;
+    /// - `ringEpoch' = [r \in Rings |-> 1]`: one ring (the core ring) from 0 to 1, with its `RingViewUpdate`; GLOBAL's committed
+    ///   epoch is `GlobalRingAuthority`'s (C-L5B-3 am.1), so nothing of the view is committed here;
+    /// - `genesisCommitted`, `genesisIncarnations` are ghosts, and the `Heartbeat(slot=1)` is lane L9's tick.
+    static Transition genesisAttempt(MembershipState state, Input.GenesisAttempt attempt) {
+        return holdsLeaderValue(state, attempt) && isRabiaEpochZero(attempt) && knowsEveryBootToken(attempt)
+               ? genesis(state, attempt)
+               : Transition.unchanged(state);
+    }
+
+    /// Gate (a): the attempting node is the committed `LeaderValue` holder.
+    private static boolean holdsLeaderValue(MembershipState state, Input.GenesisAttempt attempt) {
+        return state.leader()
+                    .filter(attempt.self()::equals)
+                    .isPresent();
+    }
+
+    /// Gate (c): the roster is the installed epoch-0 configuration. A later epoch is never a genesis roster: membership waits
+    /// rather than pick one.
+    private static boolean isRabiaEpochZero(Input.GenesisAttempt attempt) {
+        return attempt.rabiaEpoch() == 0L;
+    }
+
+    /// Gate (d): a live (non-zero) boot token is known for every roster member.
+    private static boolean knowsEveryBootToken(Input.GenesisAttempt attempt) {
+        return attempt.roster()
+                      .stream()
+                      .allMatch(node -> liveToken(attempt, node) != 0L);
+    }
+
+    private static long liveToken(Input.GenesisAttempt attempt, NodeId node) {
+        return attempt.bootTokens()
+                      .getOrDefault(node, 0L);
     }
 
     /// `∅ -> ADMITTED` for a static seed. The guard is the ONE enforcer of amendment A-2 (a NodeId is never reused): a
@@ -843,6 +902,31 @@ public sealed interface NodeLifecycle {
                ? Transition.transition(state.withLeader(elect.newLeader(), state.leaderTerm() + 1).withProjectedPins(),
                                        List.of())
                : Transition.unchanged(state);
+    }
+
+    private static Transition genesis(MembershipState state, Input.GenesisAttempt attempt) {
+        var records = attempt.roster()
+                             .stream()
+                             .collect(Collectors.toUnmodifiableMap(node -> node,
+                                                                   node -> NodeRecord.genesis(liveToken(attempt, node),
+                                                                                              attempt.ring(),
+                                                                                              state.leaderTerm())));
+        var next = state.withRecords(records).withRingEpochBumped(attempt.ring()).withProjectedPins();
+
+        return Transition.transition(next,
+                                     effects(genesisRecordUpdates(records),
+                                             List.of(some(ringView(next, attempt.ring())))));
+    }
+
+    /// One `RecordUpdate` per genesis record, in NodeId order: the slice commits them in one transaction, keyed by the first.
+    private static List<Effect> genesisRecordUpdates(Map<NodeId, NodeRecord> records) {
+        return records.entrySet()
+                      .stream()
+                      .sorted(Comparator.comparing(entry -> entry.getKey()
+                                                                 .id()))
+                      .map(entry -> recordUpdate(entry.getKey(),
+                                                 entry.getValue()))
+                      .toList();
     }
 
     private static Transition admitted(MembershipState state, Input.AdmitStatic admit) {

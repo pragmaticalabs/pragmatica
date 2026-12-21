@@ -43,6 +43,7 @@ import org.pragmatica.aether.slice.kvstore.RingFence;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.dht.api.RingId.Global;
 import org.pragmatica.lang.Cause;
@@ -224,11 +225,63 @@ public record MembershipSlice(MembershipState state,
     /// record or ring state the step wrote is in the slice only once it commits and its put comes back, so the next CAS
     /// expects what the KV holds.
     Stepped step(Input input, long nowMs, Timing timing) {
+        return isRefusedBySlice(input)
+               ? unchanged()
+               : stepped(NodeLifecycle.step(state, input), nowMs, timing);
+    }
+
+    /// An input the slice refuses before the step sees it: one naming an unprojectable node, or a genesis attempt over committed
+    /// records ([#isGenesisOverCommittedRecords]).
+    private boolean isRefusedBySlice(Input input) {
         return subjectOf(input).filter(this::isUnprojectable)
-                        .map(_ -> unchanged())
-                        .or(() -> stepped(NodeLifecycle.step(state, input),
-                                          nowMs,
-                                          timing));
+                        .isPresent() || isGenesisOverCommittedRecords(input);
+    }
+
+    /// Gate (b) of genesis (C-W1-GENESIS, #4268): the committed slice already holds a `NodeRecordKey`. Read from `committed`
+    /// verbatim, so an unprojectable row counts too. Membership genesis runs once per cluster incarnation: a full restart starts
+    /// with no row (`NodeRecordKey` is a `RuntimeKey`, never backed up, `BackupEntryCodec.isBackedUp`), so a restore never holds it
+    /// back. Even without this gate a second batch would commit nothing (the fence, [NodeLifecycle#genesisAttempt]); the gate
+    /// keeps a formed cluster from submitting one on every tick.
+    private boolean isGenesisOverCommittedRecords(Input input) {
+        return input instanceof Input.GenesisAttempt && !committed.isEmpty();
+    }
+
+    /// `LeaderGenesisAttempt`'s trigger (C-W1-GENESIS, #4268). Fairness (`GenesisEventuallyCommits`): the cluster model calls it on
+    /// every activation (`Lifecycle.rebuild`, `Lifecycle.onLeader`), on every tick and on every seams refresh, so a false gate, a
+    /// refused batch or a lost one is attempted again, and no attempt is the last. The roster is the installed Rabia
+    /// configuration ([Seams#rabiaVoters]); with none installed there is no roster and nothing to attempt.
+    static ClusterModel attemptGenesis(ClusterModel m, Ctx ctx) {
+        return m.seams.rabiaVoters()
+                      .map(voters -> onInput(m,
+                                             ctx,
+                                             genesisAttempt(m, ctx, voters)))
+                      .or(m);
+    }
+
+    private static Input genesisAttempt(ClusterModel m, Ctx ctx, VoterConfiguration voters) {
+        var roster = Set.copyOf(voters.members());
+
+        return Input.GenesisAttempt.genesisAttempt(ctx.self(), voters.epoch(), roster, liveTokens(m, ctx, roster), GLOBAL_RING);
+    }
+
+    /// The live boot token this leader knows for each roster member, an unknown (`0`) one left out: its own process's
+    /// (`Settings.process`, the token `BootTokens.self()` holds), and each peer's as admitted (`Admission.token`, which
+    /// `AdmissionSeam` reads from `BootTokens.tokenOf`).
+    private static Map<NodeId, Long> liveTokens(ClusterModel m, Ctx ctx, Set<NodeId> roster) {
+        return roster.stream()
+                     .map(node -> Map.entry(node,
+                                            tokenOf(m, ctx, node)))
+                     .filter(entry -> entry.getValue() != 0L)
+                     .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    private static long tokenOf(ClusterModel m, Ctx ctx, NodeId node) {
+        return node.equals(ctx.self())
+               ? ctx.settings().process()
+                        .bootToken()
+               : m.admissions.get(node)
+                             .map(Admission::token)
+                             .or(0L);
     }
 
     /// A step that wrote nothing and changed nothing: an input naming an unprojectable node, or a lossy record write.
@@ -417,7 +470,7 @@ public record MembershipSlice(MembershipState state,
                                                     .containsKey(node);
     }
 
-    /// The node an input names. `Failover`, `ElectReplacement` and `HeartbeatTick` name none (a failover to an unprojectable
+    /// The node an input names. `Failover`, `ElectReplacement`, `HeartbeatTick` and `GenesisAttempt` name none (a failover to an unprojectable
     /// node is refused by the step itself: it is not a committed voter). `LeaseWindowElapsed` names none: it acts on its
     /// ring, and its node is the deposed head the fence identifies, so skipping it for that node would hold the ring's
     /// fence for ever.
@@ -439,6 +492,7 @@ public record MembershipSlice(MembershipState state,
             case Input.QueuedDrainFail fail -> some(fail.node());
             case Input.ReplicaReadyReport ready -> some(ready.from());
             case Input.ElectReplacement _ -> none();
+            case Input.GenesisAttempt _ -> none();
         };
     }
 

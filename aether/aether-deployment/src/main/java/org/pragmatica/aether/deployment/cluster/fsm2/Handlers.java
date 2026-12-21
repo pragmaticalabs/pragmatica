@@ -74,7 +74,12 @@ public sealed interface Handlers {
                                                                             ctx,
                                                                             gone.node(),
                                                                             DepartureCause.WORKER_LEAVE);
-            case ClusterInput.ProcessKnown known -> Joins.onProcessKnown(m, ctx, known.node(), known.token());
+            // C-W1-GENESIS (#4268): a newly known boot token may be the last one genesis gate (d) waits for.
+            case ClusterInput.ProcessKnown known -> MembershipSlice.attemptGenesis(Joins.onProcessKnown(m,
+                                                                                                        ctx,
+                                                                                                        known.node(),
+                                                                                                        known.token()),
+                                                                                   ctx);
             case ClusterInput.NodeDraining draining -> Drains.onDraining(m, ctx, draining.node());
             // Lane L5a: the node-originated membership inputs reach the step; nothing produces them until L7 (ruling C-L5A-1).
             case ClusterInput.NodeReady ready -> MembershipSlice.onInput(m,
