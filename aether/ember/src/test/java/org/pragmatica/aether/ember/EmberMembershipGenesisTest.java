@@ -4,11 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
@@ -21,6 +20,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.PollUntil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -47,9 +47,9 @@ class EmberMembershipGenesisTest {
                                                                                 APP_HTTP_OFFSET);
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
-    private static final long POLL_INTERVAL_MS = 250L;
+    private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
     /// 90 s: the activation attempt, a seams refresh (5 s) or the 30 s tick each retry genesis; three ticks is the margin.
-    private static final int GENESIS_POLLS = 360;
+    private static final Duration GENESIS_DEADLINE = Duration.ofSeconds(90);
 
     private Option<EmberCluster> cluster = none();
 
@@ -70,13 +70,11 @@ class EmberMembershipGenesisTest {
                                                     START_BOUND);
 
         cluster = some(running);
-        var genesisSeen = poll(() -> genesisCommittedOnEveryNode(running));
-
-        assertThat(genesisSeen).as("every node's KV holds an ACTIVE voter record for exactly the installed roster within %d polls of %d ms: %s",
-                                   GENESIS_POLLS,
-                                   POLL_INTERVAL_MS,
-                                   describe(running))
-                               .isTrue();
+        PollUntil.pollUntil(() -> describe(running),
+                            _ -> genesisCommittedOnEveryNode(running),
+                            GENESIS_DEADLINE,
+                            POLL_INTERVAL)
+                 .assertMet("every node's KV holds an ACTIVE voter record for exactly the installed roster");
 
         var roster = rosterOf(running.allNodes().getFirst());
 
@@ -157,22 +155,6 @@ class EmberMembershipGenesisTest {
                       .map(node -> node.self()
                                        .id() + " roster=" + rosterOf(node) + " records=" + records(node).keySet())
                       .collect(Collectors.joining("; "));
-    }
-
-    private static boolean poll(BooleanSupplier condition) {
-        return IntStream.range(0, GENESIS_POLLS)
-                        .mapToObj(_ -> condition.getAsBoolean() || sleptFalse())
-                        .anyMatch(Boolean::booleanValue);
-    }
-
-    private static boolean sleptFalse() {
-        try {
-            Thread.sleep(POLL_INTERVAL_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread()
-                  .interrupt();
-        }
-        return false;
     }
 
     private static void stopWithinBound(EmberCluster running) {
