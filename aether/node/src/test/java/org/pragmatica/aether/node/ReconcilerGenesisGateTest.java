@@ -58,14 +58,16 @@ class ReconcilerGenesisGateTest {
     private static final NodeId B = NodeId.nodeId("core-b").unwrap();
     private static final NodeId C = NodeId.nodeId("core-c").unwrap();
     private static final NodeId D = NodeId.nodeId("core-d").unwrap();
+    private static final NodeId E = NodeId.nodeId("core-e").unwrap();
     private static final int PASSES = 3;
 
-    /// Path (ii): a fresh boot, desired four over the epoch-0 roster {a,b,c}, with d admitted and READY before genesis.
+    /// Path (ii): a fresh boot, desired five (an odd count: the selection is empty for an even one) over the epoch-0 roster
+    /// {a,b,c}, with d and e admitted and READY before genesis.
     @Test
     void freshBoot_desiredAboveTheRosterWithAReadyCandidate_reconfiguresNothingBeforeGenesis_andGenesisThenCommits() {
         var store = new StubKvStore();
         var engine = new Engine(List.of(A, B, C));
-        var reconciler = reconciler(store, engine, 4, Set.of(D), Set::of);
+        var reconciler = reconciler(store, engine, 5, Set.of(D, E), Set::of);
 
         passes(reconciler);
 
@@ -82,8 +84,11 @@ class ReconcilerGenesisGateTest {
         commit(store, genesis);
         passes(reconciler);
 
-        assertThat(engine.requested).as("control: with the genesis records committed, the same pass adds the ready candidate")
-                                    .containsExactly(Set.of(A, B, C, D));
+        assertThat(engine.requested).as("control: with the genesis records committed, the same passes add the ready candidates")
+                                    .isNotEmpty();
+        assertThat(engine.requested.getFirst()).as("one voter per change: the first step adds one ready candidate to the roster")
+                                               .hasSize(4)
+                                               .containsAll(Set.of(A, B, C));
     }
 
     /// Path (i): the drain ledger commits a `Gone` for roster member c before genesis (the legacy SWIM-driven writer has no
