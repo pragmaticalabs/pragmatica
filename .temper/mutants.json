@@ -1,48 +1,30 @@
 {
  "mutants": [
   {
-   "id": "r1-time-drops-backup-clamp",
+   "id": "drop-negative_max_age",
    "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/retention/RetentionController.java",
-   "old_text": "Math.min(expiredThrough(blocks, now - maxAge),\n                                             backupFloor)",
-   "new_text": "expiredThrough(blocks, now - maxAge)",
+   "old_text": "nonNegative(policy.maxAgeMs(),\n                           RetentionError.NEGATIVE_MAX_AGE)",
+   "new_text": "Result.unitResult()",
    "expect": [
-    "RetentionControllerTest#timeRetentionStopsAtTheBackedUpCursor_r1"
+    "RetentionControllerTest#aNegativeMaxAgeIsRefused"
    ]
   },
   {
-   "id": "r4-until-consumed-drops-backup-clamp",
+   "id": "drop-negative_max_count",
    "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/retention/RetentionController.java",
-   "old_text": "Math.min(committedMin(committedCursors),\n                                             backupFloor)",
-   "new_text": "committedMin(committedCursors)",
+   "old_text": "nonNegative(policy.maxCount(),\n                                                                                     RetentionError.NEGATIVE_MAX_COUNT)",
+   "new_text": "Result.unitResult()",
    "expect": [
-    "RetentionControllerTest#untilConsumedStopsAtTheBackedUpCursor_r4"
+    "RetentionControllerTest#aNegativeMaxCountIsRefused"
    ]
   },
   {
-   "id": "r2-stalled-group-pins",
+   "id": "drop-negative_max_bytes",
    "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/retention/RetentionController.java",
-   "old_text": "backedUpOf(backedUpCursors,\n                                                           entry.getKey()) < entry.getValue()",
-   "new_text": "backedUpOf(backedUpCursors,\n                                                           entry.getKey()) <= entry.getValue()",
+   "old_text": "nonNegative(policy.maxBytes(),\n                                                    RetentionError.NEGATIVE_MAX_BYTES)",
+   "new_text": "Result.unitResult()",
    "expect": [
-    "RetentionControllerTest#stalledGroupDoesNotPinTimeRetention_r2"
-   ]
-  },
-  {
-   "id": "r3-count-yields-to-backup",
-   "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/retention/RetentionController.java",
-   "old_text": "countFloor(policy, sealedThrough),",
-   "new_text": "countFloor(policy, sealedThrough).map(floor -> Math.min(floor, backupFloor)),",
-   "expect": [
-    "RetentionControllerTest#countRetentionDuringAnOutageIsNotClamped_r3"
-   ]
-  },
-  {
-   "id": "e-entity-clamp-dropped",
-   "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/retention/RetentionController.java",
-   "old_text": "Math.min(sealedFloor, checkpoint)",
-   "new_text": "sealedFloor",
-   "expect": [
-    "RetentionControllerTest#entityCheckpointClampsThePolicyFloor"
+    "RetentionControllerTest#aNegativeMaxBytesIsRefused"
    ]
   }
  ]
