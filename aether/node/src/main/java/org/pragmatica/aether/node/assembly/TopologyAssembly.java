@@ -909,8 +909,7 @@ public sealed interface TopologyAssembly {
     static BooleanSupplier genesisCommitted(KVStore<AetherKey, AetherValue> kvStore) {
         var records = committedNodeRecords(kvStore);
 
-        return () -> !RecordBackedMembership.coreMembers(records.get())
-                                            .isEmpty();
+        return () -> ! RecordBackedMembership.coreMembers(records.get()).isEmpty();
     }
 
     private static Map<NodeId, NodeRecordValue> collectNodeRecords(KVStore<AetherKey, AetherValue> kvStore) {

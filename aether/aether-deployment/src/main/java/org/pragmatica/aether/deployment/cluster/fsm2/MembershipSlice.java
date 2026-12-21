@@ -124,7 +124,6 @@ public record MembershipSlice(MembershipState state,
     /// The reason an `AT_RISK` outcome is written with when the record it replaces holds no drain to name: unreachable from
     /// the step, which writes `AT_RISK` only on the exit of a `DRAINING` record (whose projection requires a drain).
     static final String UNRECORDED_REASON = "unrecorded";
-
     /// The genesis alarms' channel (C-W1-GENESIS F1b/F1d, addendum 1 §2): the existing `GENESIS_SEAT_UNREACHABLE` operator
     /// vocabulary, no new alert family. Each alarm has its own subject, so neither is taken for a Rabia seat's warning.
     static final String GENESIS_ALARM_CODE = OperatorWarningCode.GENESIS_SEAT_UNREACHABLE.code();
@@ -137,8 +136,9 @@ public record MembershipSlice(MembershipState state,
     /// `genesis_commit_alarm_after` in genesis rounds (the tick, [Timing#tick]). PROVISIONAL, a matter of taste (addendum 1 §2:
     /// 3 x the genesis round interval); nothing derives it. What would settle it: an observed epoch-0-to-genesis latency.
     static final long GENESIS_COMMIT_ALARM_ROUNDS = 3L;
+
     private static final String GENESIS_RESET = "Recovery: the genesis reset; stop every core and every worker or governor connected"
-                                                + " to them, then start the cores (aether/docs/operators/durable-control-recovery.md)";
+                                              + " to them, then start the cores (aether/docs/operators/durable-control-recovery.md)";
 
     /// The [NodeRecord] fields the membership step reads, each of which a record write must carry (LOSSLESS WRITE). The
     /// two others are excluded because nothing reads them: `term` is only stamped (the wire has no field for it), and
@@ -184,7 +184,9 @@ public record MembershipSlice(MembershipState state,
         static final GenesisWatch IDLE = genesisWatch(false, none(), false);
         static final GenesisWatch REFUSED = genesisWatch(true, none(), false);
 
-        static GenesisWatch genesisWatch(boolean refusalRaised, Option<Long> tokensAwaitedSinceMs, boolean tokensAlarmRaised) {
+        static GenesisWatch genesisWatch(boolean refusalRaised,
+                                         Option<Long> tokensAwaitedSinceMs,
+                                         boolean tokensAlarmRaised) {
             return new GenesisWatch(refusalRaised, tokensAwaitedSinceMs, tokensAlarmRaised);
         }
     }
@@ -368,8 +370,8 @@ public record MembershipSlice(MembershipState state,
 
     private static GenesisWatch alarmRefusal(Input.GenesisAttempt attempt, Ctx ctx) {
         var message = "Membership genesis refused: the installed Rabia configuration is epoch " + attempt.rabiaEpoch()
-                      + " (roster " + sortedIds(attempt.roster())
-                      + ") and no node record is committed; a later epoch is never a genesis roster. " + GENESIS_RESET;
+                    + " (roster " + sortedIds(attempt.roster())
+                    + ") and no node record is committed; a later epoch is never a genesis roster. " + GENESIS_RESET;
 
         ctx.emit(new ClusterEffect.Log(GENESIS_REFUSED_LOG + message));
         ctx.warn(GENESIS_ALARM_CODE, GENESIS_REFUSED_SUBJECT, message);
@@ -389,8 +391,7 @@ public record MembershipSlice(MembershipState state,
     }
 
     private GenesisWatch unmetTokens(Input.GenesisAttempt attempt, Set<NodeId> missing, Ctx ctx) {
-        var since = genesisWatch.tokensAwaitedSinceMs()
-                                .or(ctx.nowMs());
+        var since = genesisWatch.tokensAwaitedSinceMs().or(ctx.nowMs());
         var waited = ctx.nowMs() - since;
 
         return genesisWatch.tokensAlarmRaised() || waited <= genesisCommitAlarmAfterMs(ctx)
@@ -405,9 +406,11 @@ public record MembershipSlice(MembershipState state,
                                                  Ctx ctx) {
         ctx.warn(GENESIS_ALARM_CODE,
                  GENESIS_TOKENS_SUBJECT,
-                 "Membership genesis has waited " + waited + " ms (bound " + genesisCommitAlarmAfterMs(ctx)
-                 + " ms) for the live boot token of " + sortedIds(missing) + " in the epoch-0 roster "
-                 + sortedIds(attempt.roster()) + ". " + GENESIS_RESET);
+                 "Membership genesis has waited " + waited
+                + " ms (bound " + genesisCommitAlarmAfterMs(ctx)
+                + " ms) for the live boot token of " + sortedIds(missing)
+                + " in the epoch-0 roster " + sortedIds(attempt.roster())
+                + ". " + GENESIS_RESET);
 
         return GenesisWatch.genesisWatch(false, some(since), true);
     }
