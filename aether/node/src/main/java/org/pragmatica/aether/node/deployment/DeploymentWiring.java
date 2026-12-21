@@ -25,6 +25,9 @@ import org.pragmatica.aether.slice.kvstore.ObservedSliceListener;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
+import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerLeaveDecision;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
@@ -93,6 +96,7 @@ public final class DeploymentWiring {
     private final EngineMarkerGuard guard;
     private final AdmissionSeam admissions;
     private final Fsm2Routes routes;
+    private final Option<NodeSideHolder> nodeSide;
     private final Map<String, String> bindings = new ConcurrentSkipListMap<>();
     private volatile Option<Fsm2System> system = Option.none();
     private volatile Option<Runnable> legacyNodeStop = Option.none();
@@ -113,6 +117,21 @@ public final class DeploymentWiring {
         bindings.put("B20.LineageMint", "marker=" + engine);
         bindings.put("B21.SliceRows", nodeTarget("fsm2:SliceRowSource.observed"));
         this.routes = Fsm2Routes.fsm2Routes(routeTargets(node, this::deliverToNode, this::deliverToCluster));
+        this.nodeSide = nodeSideOf(worker, node.self());
+    }
+
+    /// The core's one [NodeSideHolder] (lane L7a, OneNodeSidePerNode), at the Init of its record on the global ring (a core record
+    /// is on the global ring, C-4137-1); a worker holds none (worker records wait for Q-D). UNARMED: only the core's record route
+    /// writes it and nothing in production reads it.
+    private static Option<NodeSideHolder> nodeSideOf(boolean worker, NodeId self) {
+        return worker
+               ? Option.none()
+               : Option.some(NodeSideHolder.nodeSideHolder(NodeSide.nodeSide(self, MembershipSlice.GLOBAL_RING)));
+    }
+
+    /// The core's node-side holder; none on a worker (tests).
+    Option<NodeSideHolder> nodeSideHolder() {
+        return nodeSide;
     }
 
     /// The FSM2 routes' targets: the node's stamp accessors and, for the writer's boot token, its admission seam (delta 7).
@@ -365,6 +384,7 @@ public final class DeploymentWiring {
 
     private void registerFsm2Kv(KVNotificationRouter.Builder<AetherKey, AetherValue> builder) {
         routes.register(builder);
+        nodeSide.onPresent(holder -> routes.registerNodeRecords(builder, holder));
         Fsm2Routes.CLUSTER_PUT_FAMILIES.forEach(type -> bindings.put("B1.cluster." + type.getSimpleName() + ".put",
                                                                      "fsm2:Fsm2Routes"));
         Fsm2Routes.CLUSTER_REMOVE_FAMILIES.forEach(type -> bindings.put("B1.cluster." + type.getSimpleName() + ".remove",

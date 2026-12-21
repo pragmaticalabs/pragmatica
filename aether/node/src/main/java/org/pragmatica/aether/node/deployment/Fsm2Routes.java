@@ -10,6 +10,9 @@ import java.util.function.LongSupplier;
 import java.util.function.ToLongFunction;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
+import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
+import org.pragmatica.aether.deployment.membership.committed.Effect;
+import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -39,6 +42,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.TopicPublisherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
@@ -50,6 +54,8 @@ import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 
 
@@ -146,6 +152,17 @@ public final class Fsm2Routes {
                .onRemove(VersionRoutingKey.class, this::routingRemove);
     }
 
+    /// Registers this core node's committed record route (lane L7a, UNARMED): a `NodeRecordKey` put for [Targets#self]
+    /// reaches `holder` as the `RecordUpdate` of `NodeApplyRecord`, committed and replayed alike (a snapshot install replays
+    /// the record as the same put, and the first one after the install applies). Removes are not routed: the model has no
+    /// node action for a removed record. Another node's record is not routed (`m.to = n`). The route reads only the
+    /// delivered value, never the store, so it adds no read on the delivering thread.
+    @Contract
+    public void registerNodeRecords(KVNotificationRouter.Builder<AetherKey, AetherValue> builder,
+                                    NodeSideHolder holder) {
+        builder.<NodeRecordKey, AetherValue> onPut(NodeRecordKey.class, put -> nodeRecordPut(holder, put));
+    }
+
     /// The route for the committed `LeaderValue` (B8): not an `AetherKey`, so it rides the plain notification channel.
     public List<MessageRouter.Entry<?>> leaderEntries() {
         return List.of(MessageRouter.Entry.route(ValuePut.class, this::leaderPut));
@@ -191,6 +208,29 @@ public final class Fsm2Routes {
                               targets.revision().getAsLong(),
                               targets.replaying().getAsBoolean());
         }
+    }
+
+    // -- the node side (L7a) -----------------------------------------------------------------------------------------
+    private Unit nodeRecordPut(NodeSideHolder holder, ValuePut<NodeRecordKey, AetherValue> put) {
+        return ownRecord(put).map(holder::onRecord)
+                        .or(Unit.unit());
+    }
+
+    /// This node's committed record as the model's `RecordUpdate`. Design-out, not a dropped failure: a value that does not
+    /// project ([MembershipSlice#toRecord]: a community record, a live phase without a boot token) is not a record of the
+    /// model, and the leader's own projection gives it no entry either, so leaving the holder unchanged applies exactly
+    /// what the model applies (nothing). Pinned by `Fsm2RoutesTest$NodeRecords`.
+    private Option<Effect.RecordUpdate> ownRecord(ValuePut<NodeRecordKey, AetherValue> put) {
+        return Option.some(put.cause())
+                     .filter(cause -> cause.key()
+                                           .nodeId()
+                                           .equals(targets.self()))
+                     .map(cause -> cause.value())
+                     .filter(NodeRecordValue.class::isInstance)
+                     .map(NodeRecordValue.class::cast)
+                     .flatMap(value -> MembershipSlice.toRecord(value).option())
+                     .map(record -> Effect.RecordUpdate.recordUpdate(targets.self(),
+                                                                     record));
     }
 
     // -- the node FSM ------------------------------------------------------------------------------------------------
