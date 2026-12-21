@@ -1047,10 +1047,12 @@ class StorageFactoryEncryptionTest {
     /// that is pinned on a real `start()` by `AetherNodeDhtMarkerPostFormationBootTest`'s streams
     /// cases (claim 6). What this one uniquely pins is the refusal's exact identity (`containsExactly`
     /// on the record: instance name AND key id) and the composite-cause shape readiness is withheld
-    /// with, while `artifacts`/`content` admit alongside. Over a marked
-    /// `stream-segments` namespace with `streams_encrypted = false`, readiness must be WITHHELD with
-    /// `EncryptedTierRequiresKeyring("streams", KEY_ID_NOT_RECORDED)` while the unmarked `artifacts`/`content`
-    /// namespaces in the same boot are admitted -- so the withheld readiness is streams' alone. Before
+    /// with. Over a marked `stream-segments` namespace with `streams_encrypted = false`, readiness must be
+    /// WITHHELD with `EncryptedTierRequiresKeyring("streams", KEY_ID_NOT_RECORDED)` and no other cause.
+    /// C-ENC-A-PHASES restate: the refusal is found in the read-only phase 1, so the unmarked
+    /// `artifacts`/`content` namespaces of the same boot are not admitted either -- their gates settle with
+    /// that same refusal (the sibling case in `StorageFactoryKvMarkerGateTest`), and the composite carries
+    /// the streams refusal once per gate, never a timeout or an unrelated cause. Before
     /// #849 `streams` contributed no check and no gate, so both loops ran over `artifacts`/`content`
     /// only and the node reported ready; mutating the streams check back out of the setup reproduces
     /// exactly that (`dhtAdmission` resolves) and this test goes red.
@@ -1070,18 +1072,20 @@ class StorageFactoryEncryptionTest {
         var admission = StorageFactory.dhtAdmission(plain)
                                       .await();
 
-        assertThat(plain.get(ARTIFACTS).dhtAdmissionPending()).as("artifacts' unmarked namespace is admitted in the same "
-                                                                   + "boot -- the withheld readiness below is streams' alone")
+        assertThat(plain.get(ARTIFACTS).dhtAdmissionPending()).as("C-ENC-A-PHASES: artifacts' gate is settled with the "
+                                                                   + "streams refusal, not left pending")
                                                                .isFalse();
         assertThat(plain.get(CONTENT).dhtAdmissionPending()).isFalse();
         admission.onSuccess(_ -> fail("the node reported ready (dhtAdmission resolved) over a marked stream-segments "
                                       + "namespace with streams_encrypted=false"))
                  // `dhtAdmission` folds every gate's result (`Result.allOf`), so the withheld readiness arrives
-                 // as a composite; its constituents must be the streams refusal and NOTHING else.
+                 // as a composite; its constituents must be the streams refusal and NOTHING else -- once per gate
+                 // (artifacts, content, streams), since C-ENC-A-PHASES settles every sibling gate with it.
                  .onFailure(cause -> assertThat(cause.stream().toList()).as("readiness must be withheld by the streams "
                                                                             + "refusal itself, not by a timeout or an "
-                                                                            + "unrelated gate")
-                                                                        .containsExactly(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS,
+                                                                            + "unrelated cause")
+                                                                        .hasSize(3)
+                                                                        .containsOnly(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS,
                                                                                                                                           StorageFactory.KEY_ID_NOT_RECORDED)));
         verification.onSuccess(_ -> fail("the post-formation marker loop admitted a plain boot over a marked "
                                          + "stream-segments namespace"))
