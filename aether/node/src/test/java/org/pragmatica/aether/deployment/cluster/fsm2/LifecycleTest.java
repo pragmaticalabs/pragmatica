@@ -94,9 +94,9 @@ class LifecycleTest {
     }
 
     // NT-07
-    // Red when: Rebuild does not schedule exactly one 2 s reconcile + one 30 s tick.
+    // Red when: Rebuild does not schedule exactly one 2 s reconcile + one 30 s tick + (lane L7h, C-L9-1) one 1 s leader heartbeat.
     @Test
-    void rebuild_schedulesExactlyOnePostActivationReconcile_andOneTick() {
+    void rebuild_schedulesExactlyOnePostActivationReconcile_oneTick_andOneHeartbeat() {
         var h = leader();
 
         h.activate();
@@ -108,7 +108,10 @@ class LifecycleTest {
         assertThat(schedules.stream().filter(s -> s.timer()
                                                    .kind() == TimerId.Kind.TICK).toList()).singleElement()
                   .satisfies(s -> assertThat(s.delayMs()).isEqualTo(30_000L));
-        assertThat(schedules).hasSize(2);
+        assertThat(schedules.stream().filter(s -> s.timer()
+                                                   .kind() == TimerId.Kind.HEARTBEAT).toList()).singleElement()
+                  .satisfies(s -> assertThat(s.delayMs()).isEqualTo(1_000L));
+        assertThat(schedules).hasSize(3);
     }
 
     // #3886: the recovery of a failed step is a Rebuild while Active (FsmRuntime.handle -> ClusterFsmInterpreter#rederive). `DepartureFlow#rereadLater` and

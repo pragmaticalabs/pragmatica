@@ -141,6 +141,8 @@ class MembershipStepUnarmedTripwireTest {
     /// it (`HeartbeatTick.heartbeatTick()`, `new HeartbeatTick()`, or the factory by a static import); the slice and the lifecycle
     /// handle the input by its pattern and never name the factory.
     private static final Set<String> HEARTBEAT_TICK_DECLARATIONS = Set.of("Input.java");
+    /// Lane L7h: the leader's `HEARTBEAT` timer arm, the one production producer of `HeartbeatTick`.
+    private static final String HEARTBEAT_TICK_PRODUCER = "Lifecycle.java";
 
     /// The production sources that may name the node-side quorum monitor: its own declaration. Every other mention constructs it.
     private static final Set<String> QUORUM_MONITOR_DECLARATIONS = Set.of("QuorumServingMonitor.java");
@@ -156,18 +158,18 @@ class MembershipStepUnarmedTripwireTest {
                                                                      "QuorumLossDetector",
                                                                      "QuorumLossIntent");
 
-    /// ENABLED tripwire (C-L9-1): no production path produces a heartbeat. When it fails, a production source constructs
-    /// `HeartbeatTick`: flip it in L7 with the leader's heartbeat timer.
+    /// Flipped in L7h (C-L9-1): the leader's `HEARTBEAT` timer (`Lifecycle.onTimer`) is the one production producer of
+    /// `HeartbeatTick`. When it fails, a second producer appeared or the timer arm was removed.
     @Test
-    void productionSources_constructNoHeartbeatTick() {
-        assertThat(productionFilesNaming("HeartbeatTick.heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
+    void productionSources_produceHeartbeatTickOnlyFromTheLeaderTimer() {
+        assertThat(productionFilesNaming("HeartbeatTick.heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("armed in L7h: the leader heartbeat timer")
+                  .containsExactly(HEARTBEAT_TICK_PRODUCER);
+        assertThat(productionFilesNaming("new HeartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("only the factory constructs it")
                   .isEmpty();
-        assertThat(productionFilesNaming("new HeartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
+        assertThat(productionFilesNaming("HeartbeatTick::", HEARTBEAT_TICK_DECLARATIONS)).as("only the factory constructs it")
                   .isEmpty();
-        assertThat(productionFilesNaming("HeartbeatTick::", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
-                  .isEmpty();
-        assertThat(productionFilesNaming("heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
-                  .isEmpty();
+        assertThat(productionFilesNaming("heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("armed in L7h: the leader heartbeat timer")
+                  .containsExactly(HEARTBEAT_TICK_PRODUCER);
     }
 
     /// ENABLED tripwire (C-L9-1): no production path reads a heartbeat, so the quorum-serving path has no production caller

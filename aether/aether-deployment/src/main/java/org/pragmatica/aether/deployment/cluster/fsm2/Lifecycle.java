@@ -89,6 +89,10 @@ public sealed interface Lifecycle {
                  ctx,
                  TimerId.timerId(Kind.TICK),
                  ctx.settings().timing().tick());
+        schedule(m,
+                 ctx,
+                 TimerId.timerId(Kind.HEARTBEAT),
+                 ctx.settings().timing().heartbeatInterval());
         Schemas.resumeMigrations(m, ctx);
         Slices.activateLoadedAtRebuild(m, ctx);
         Reconcile.request(m, ctx);
@@ -239,7 +243,20 @@ public sealed interface Lifecycle {
             case DEPARTING_REREAD -> DepartureFlow.reread(m, ctx, timer.subject());
             case DRAIN_STEP -> Drains.step(m, ctx, timer.subject());
             case JOIN_TIMEOUT -> joinTimedOut(m, ctx, timer.subject());
+            case HEARTBEAT -> heartbeat(m, ctx);
         };
+    }
+
+    /// Lane L7h (ruling C-L9-1): the leader's quorum heartbeat interval elapsed. The membership step commits the next
+    /// `QuorumHeartbeatKey` slot over the committed voters when the leader is ready, and nothing otherwise; the timer is
+    /// armed again either way, so the heartbeat runs for the whole activation (membership N-3, A-3).
+    private static ClusterModel heartbeat(ClusterModel m, Ctx ctx) {
+        schedule(m,
+                 ctx,
+                 TimerId.timerId(Kind.HEARTBEAT),
+                 ctx.settings().timing().heartbeatInterval());
+
+        return MembershipSlice.onInput(m, ctx, Input.HeartbeatTick.heartbeatTick());
     }
 
     /// Lane L5a: `join_timeout` fired for the node the timer names; the membership step decides (`ADMITTED` only). Nothing schedules
