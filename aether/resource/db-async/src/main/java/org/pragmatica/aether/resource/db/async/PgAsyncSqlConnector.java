@@ -327,10 +327,10 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
     /// (`endIfStopped`). Limit: an `unlisten` whose discard is in flight when `closeSources` runs, and a LISTEN that
     /// completes after `closeSources` released the leases, are not covered; their close can still be the last lease.
     static Promise<Listening> subscribeOwning(Connection conn,
-                                                      Set<LiveSubscription> live,
-                                                      AtomicBoolean stopped,
-                                                      String channel,
-                                                      Consumer<String> onNotification) {
+                                              Set<LiveSubscription> live,
+                                              AtomicBoolean stopped,
+                                              String channel,
+                                              Consumer<String> onNotification) {
         return conn.subscribe(channel, onNotification)
                    .map(listening -> releasingOnUnlisten(conn, live, stopped, listening))
                    .fold(result -> releaseOnFailure(conn, result));
