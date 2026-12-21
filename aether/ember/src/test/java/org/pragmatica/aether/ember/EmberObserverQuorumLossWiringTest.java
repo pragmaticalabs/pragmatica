@@ -125,7 +125,7 @@ class EmberObserverQuorumLossWiringTest {
         // per poll, not captured at the kill (#4281): the deficit provisioning adds a replacement core.
         awaitCondition(() -> "the heal settles: every live node installs exactly the live nodes; rosters " + installedByNode(cluster.allNodes()),
                        120_000L,
-                       () -> healed(installedByNode(cluster.allNodes()), observerId.id()));
+                       () -> healed(installedByNode(cluster.allNodes()), observerId));
         var settledAt = System.currentTimeMillis();
         var committed = survivors.stream()
                                  .filter(AetherNode::isLeader)
