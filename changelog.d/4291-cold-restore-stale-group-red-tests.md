@@ -1,4 +1,4 @@
-### Tests (2026-12-22 — #4291: cold-restore stale group assignments, red-first, and a node-scope tripwire)
+### Added (2026-12-22 — #4291: cold-restore stale group assignments, red-first, and a node-scope tripwire)
 - **A cursor commit under a restored consumer group's backed-up generation is pinned as refused** when the restored
   assignment names a node the restoring cluster does not have. The test is red by design until the Wave 3 consumer
   group service lands: today nothing reads a restored group, so the old generation is committed as backed up and the
