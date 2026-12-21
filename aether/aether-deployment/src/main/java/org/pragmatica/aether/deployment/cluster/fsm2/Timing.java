@@ -20,6 +20,12 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 ///   `deadlineMs` is the time it became head plus this. `pushLeaseWindow` (ms, membership A-6): the deposed head's push-lease
 ///   window, which a leader activating over a committed fence waits in full. The spec gives neither a value; both defaults are
 ///   marked guesses, and lane L7, which schedules the drain timers, owns their final values.
+/// - `joinTimeout` (ms, membership `join_timeout`, spec 7.2.1 rows `ADMITTED -> DEPARTED` and `-> ADMITTED`): how long an
+///   `ADMITTED` record waits for a valid `NodeReady` before the leader departs it `NONE_NEVER_JOINED`; the deadline is the
+///   record's `phaseEnteredAtMs` plus this (lane L7c). The spec gives no value: 2 min is a marked guess, one awaited-target
+///   bound. An admitted node is already running (it offered its boot token), so the window covers only storage and QUIC
+///   readiness and the NodeReady resends. It stays below `MembershipStepUnarmedTripwireTest`'s 5 min join span, which
+///   would otherwise pass without the timeout firing.
 public record Timing(long postActivation,
                      long tick,
                      long retryBase,
@@ -32,7 +38,8 @@ public record Timing(long postActivation,
                      long applyDeadline,
                      long applySchemaPauseMax,
                      long drainTimeout,
-                     long pushLeaseWindow) {
+                     long pushLeaseWindow,
+                     long joinTimeout) {
     public static final Timing DEFAULT = new Timing(2_000L,
                                                     30_000L,
                                                     1_000L,
@@ -45,7 +52,8 @@ public record Timing(long postActivation,
                                                     900_000L,
                                                     7_200_000L,
                                                     300_000L,
-                                                    30_000L);
+                                                    30_000L,
+                                                    120_000L);
 
     public static Timing timing() {
         return DEFAULT;
@@ -64,7 +72,8 @@ public record Timing(long postActivation,
                           applyDeadline,
                           applySchemaPauseMax,
                           drainTimeout,
-                          pushLeaseWindow);
+                          pushLeaseWindow,
+                          joinTimeout);
     }
 
     public Timing withAwaitedTarget(long value) {
@@ -80,7 +89,8 @@ public record Timing(long postActivation,
                           applyDeadline,
                           applySchemaPauseMax,
                           drainTimeout,
-                          pushLeaseWindow);
+                          pushLeaseWindow,
+                          joinTimeout);
     }
 
     public Timing withApplyDeadline(long value) {
@@ -96,7 +106,8 @@ public record Timing(long postActivation,
                           value,
                           applySchemaPauseMax,
                           drainTimeout,
-                          pushLeaseWindow);
+                          pushLeaseWindow,
+                          joinTimeout);
     }
 
     public Timing withApplySchemaPauseMax(long value) {
@@ -112,6 +123,7 @@ public record Timing(long postActivation,
                           applyDeadline,
                           value,
                           drainTimeout,
-                          pushLeaseWindow);
+                          pushLeaseWindow,
+                          joinTimeout);
     }
 }
