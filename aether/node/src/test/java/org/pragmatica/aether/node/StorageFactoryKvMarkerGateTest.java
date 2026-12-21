@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRestoreKey;
@@ -65,6 +66,7 @@ class StorageFactoryKvMarkerGateTest {
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final AtomicBoolean observing = new AtomicBoolean();
     private final AtomicBoolean pendingCatchUp = new AtomicBoolean();
+    private final AtomicLong slot = new AtomicLong();
     private volatile Map<AetherKey, AetherValue> appliedByBarrier = Map.of();
     private KVStore<AetherKey, AetherValue> kvStore;
 
@@ -180,17 +182,174 @@ class StorageFactoryKvMarkerGateTest {
                                                                                  EncryptionMarkerValue.encryptionMarkerValue(true)));
     }
 
+    /// Restated from `observer_withoutKeyring_opensOnAbsentMarker_afterTheFrontier_andSubmitsNothing` (#4216, C-D6-1.am5):
+    /// C-D6-1.am3 as amended for O-1219-ENC-A replaces am5's "a keyless observer opens on an absent marker". An observer never
+    /// writes, so on an absent marker the namespace's mode is not yet decided: retryable, tier gated, node not ready (am3 (a)).
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void observer_withoutKeyring_opensOnAbsentMarker_afterTheFrontier_andSubmitsNothing() {
+    void observer_withoutKeyring_staysGated_onAbsentMarker_afterTheFrontier_andSubmitsNothing() {
         var check = keylessCheck();
 
-        verify(observer(), check).await(SETTLE_BOUND)
-                                 .onFailure(cause -> fail("C-D6-1.am5: a no-keyring observer opens on an absent marker: "
-                                                          + cause.message()));
-        assertAdmitted(check);
+        verify(observer(), check);
+
+        awaitFirstFailedAttempt(check);
+        assertThat(check.readGate()
+                        .isResolved()).as("C-D6-1.am3 (a), O-1219-ENC-A: a keyless observer on an absent marker stays gated")
+                                      .isFalse();
         assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
                              .isEmpty();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void attemptKvMarker_observerOnAbsentMarker_failsRetryably_withTheUndecidedModeText() {
+        var outcome = StorageFactory.attemptKvMarker(observer(), keylessCheck(), ATTEMPT_TIMEOUT)
+                                    .await(SETTLE_BOUND);
+
+        outcome.onSuccess(_ -> fail("C-D6-1.am3 (a): an observer never opens on an absent marker"))
+               .onFailure(cause -> assertThat(cause.isTerminal()).as("am3 (a): retryable, not terminal: %s", cause.message())
+                                                                 .isFalse())
+               .onFailure(cause -> assertThat(cause.message()).as("C-D6MODE-1 Q5: one cause with the am3 text")
+                                                              .contains("namespace mode not yet decided by a voter"));
+        StorageFactory.attemptKvMarker(observer(), keyringCheck(), ATTEMPT_TIMEOUT)
+                      .await(SETTLE_BOUND)
+                      .onSuccess(_ -> fail("C-D6-1.am3: a keyring observer never opens on an absent marker"))
+                      .onFailure(cause -> assertThat(cause.message()).as("C-D6MODE-1 Q5: the keyring observer uses the same cause")
+                                                                     .contains("namespace mode not yet decided by a voter"));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void voter_withKeyring_overCommittedPlaintext_refusesTerminally_andTheGateFails() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(false)));
+        var check = keyringCheck();
+        var outcome = verify(core(false), check).await(SETTLE_BOUND);
+
+        outcome.onSuccess(_ -> fail("I2, O-1219-ENC-A: a keyring voter over a committed plaintext namespace must not open"))
+               .onFailure(cause -> assertModeRefusal(cause, check, "plaintext"));
+        check.readGate()
+             .await(SETTLE_BOUND)
+             .onSuccess(_ -> fail("I2: a refused check must resolve the gate to failure"))
+             .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionMarkerKv.ModeMismatch.class));
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).as("I1: the committed mode is unchanged")
+                                                                             .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void voter_withoutKeyring_onAbsentMarker_commitsPlaintext_andOpens() {
+        var check = keylessCheck();
+
+        verify(core(false), check).await(SETTLE_BOUND)
+                                  .onFailure(cause -> fail("I2: the first keyless opener decides plaintext and opens: "
+                                                           + cause.message()));
+        assertAdmitted(check);
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).as("O-1219-ENC-A: the first opener commits its own mode")
+                                                                             .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void voter_withoutKeyring_overCommittedEncrypted_refusesWithTheMigrateText() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var check = keylessCheck();
+
+        verify(core(false), check).await(SETTLE_BOUND)
+                                  .onSuccess(_ -> fail("I2: a keyless voter over an encrypted namespace must not open"))
+                                  .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class))
+                                  .onFailure(cause -> assertModeRefusal(cause, check, "encrypted"));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_withoutKeyring_onAbsentMarker_commitsPlaintext_andOpens() {
+        var check = keylessCheck();
+
+        verify(EncryptionMarkerKv.workerMarkerKv(kvStore, this::apply, () -> true, false), check).await(SETTLE_BOUND)
+                                                                                         .onFailure(cause -> fail("I2: a keyless worker first opener opens: "
+                                                                                                                  + cause.message()));
+        assertAdmitted(check);
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_withKeyring_onAbsentMarker_commitsEncrypted_andOpens() {
+        var check = keyringCheck();
+
+        verify(EncryptionMarkerKv.workerMarkerKv(kvStore, this::apply, () -> true, false), check).await(SETTLE_BOUND)
+                                                                                         .onFailure(cause -> fail("I2: a keyring worker first opener opens: "
+                                                                                                                  + cause.message()));
+        assertAdmitted(check);
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(true)));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_withKeyring_overCommittedPlaintext_refusesTerminally() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(false)));
+        var check = keyringCheck();
+
+        verify(EncryptionMarkerKv.workerMarkerKv(kvStore, this::apply, () -> true, false), check).await(SETTLE_BOUND)
+                                                                                         .onSuccess(_ -> fail("I2: a keyring worker over plaintext must not open"))
+                                                                                         .onFailure(cause -> assertModeRefusal(cause, check, "plaintext"));
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_withoutKeyring_overCommittedPlaintext_opens() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(false)));
+        var check = keylessCheck();
+
+        verify(EncryptionMarkerKv.workerMarkerKv(kvStore, this::apply, () -> true, false), check).await(SETTLE_BOUND)
+                                                                                         .onFailure(cause -> fail("I2: a keyless worker over plaintext opens: "
+                                                                                                                  + cause.message()));
+        assertAdmitted(check);
+    }
+
+    /// C-D6MODE-1 Q6: the worker's forwarded write has not reached its replica, so it re-reads absent after replica-ready:
+    /// retryable, gated, not ready.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_reReadingAbsent_afterItsForwardedWrite_staysGated() {
+        var check = keylessCheck();
+
+        verify(EncryptionMarkerKv.workerMarkerKv(kvStore, this::forwardOnly, () -> true, false), check);
+
+        awaitFirstFailedAttempt(check);
+        assertThat(check.readGate()
+                        .isResolved()).as("C-D6MODE-1 Q6: absent after the worker's write is retryable, never an open")
+                                      .isFalse();
+        assertThat(submitted).as("O-1219-ENC-A: the worker submitted its own mode as a fenced write")
+                             .anyMatch(KVCommand.FencedWrite.class::isInstance);
+    }
+
+    /// O-1219-ENC-A concurrency: two first openers of different modes over one total order. Exactly one value commits; the
+    /// loser reads the winner, refuses terminally and does not retry (one fenced write of its mode, C-D6-1.am4).
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void twoFirstOpeners_ofDifferentModes_commitExactlyOne_andTheLoserRefusesTerminally() {
+        var keyless = keylessCheck();
+        var keyring = keyringCheck();
+        var keylessOutcome = verify(core(false), keyless);
+        var keyringOutcome = verify(core(false), keyring);
+        var keylessResult = keylessOutcome.await(SETTLE_BOUND);
+        var keyringResult = keyringOutcome.await(SETTLE_BOUND);
+        var committed = kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class);
+
+        assertThat(committed).as("exactly one mode commits").isPresent();
+        var encryptedWon = committed.map(EncryptionMarkerValue::encrypted)
+                                    .or(false);
+
+        assertThat(keyringResult.isSuccess()).as("the keyring opener opens iff encrypted won").isEqualTo(encryptedWon);
+        assertThat(keylessResult.isSuccess()).as("the keyless opener opens iff plaintext won").isEqualTo(!encryptedWon);
+        (encryptedWon ? keylessResult : keyringResult).onFailure(cause -> assertThat(cause.isTerminal()).as("the loser is terminal: %s",
+                                                                                                             cause.message())
+                                                                                                         .isTrue());
+        assertThat(submitted.stream()
+                            .filter(command -> writesMode(command, !encryptedWon))
+                            .count()).as("C-D6-1.am4: the loser does not retry").isEqualTo(1);
     }
 
     @Test
@@ -319,6 +478,23 @@ class StorageFactoryKvMarkerGateTest {
                                    .containsIgnoringCase("plaintext");
     }
 
+    /// C-D6MODE-1 Q4: a mode refusal is terminal, names the instance and carries the operator remedy.
+    private static void assertModeRefusal(Cause cause, StorageFactory.EncryptionMarkerCheck check, String committedMode) {
+        assertThat(cause.isTerminal()).as("C-D6-1.am4: a mode refusal fail-stops: %s", cause.message())
+                                      .isTrue();
+        assertThat(cause.message()).as("C-D6MODE-1 Q4: the refusal text")
+                                   .contains(check.instanceName())
+                                   .contains("the namespace is " + committedMode + "; migrate to a fresh namespace");
+    }
+
+    /// Whether `command` is a fenced write of this namespace's marker in `encrypted` mode (its transaction id aside).
+    private static boolean writesMode(KVCommand<AetherKey> command, boolean encrypted) {
+        return command instanceof KVCommand.FencedWrite<AetherKey, ?> write
+               && write.puts()
+                       .equals(List.of(new KVCommand.Put<AetherKey, Object>(MARKER_KEY,
+                                                                            EncryptionMarkerValue.encryptionMarkerValue(encrypted))));
+    }
+
     private static void assertAdmitted(StorageFactory.EncryptionMarkerCheck check) {
         check.readGate()
              .await(SETTLE_BOUND)
@@ -382,13 +558,29 @@ class StorageFactoryKvMarkerGateTest {
     }
 
     /// The scripted consensus `apply`: records each batch; a Noop round first installs [#appliedByBarrier] -- decisions
-    /// committed before the round, applied locally before it, as Rabia's total order applies them.
+    /// committed before the round, applied locally before it, as Rabia's total order applies them. A [KVCommand.FencedWrite]
+    /// is committed through the store's real applier before the answer, as a voter's `apply` completes only after this node
+    /// applied it (RabiaEngine `commitChanges`), so a read after it sees the committed winner (O-1219-ENC-A).
     private Promise<List<Object>> apply(List<KVCommand<AetherKey>> commands) {
         submitted.addAll(commands);
         if (commands.stream()
                     .anyMatch(KVCommand.Noop.class::isInstance) && !appliedByBarrier.isEmpty()) {
             install(appliedByBarrier);
         }
+
+        return Promise.success(commitFencedWrites(commands));
+    }
+
+    private synchronized List<Object> commitFencedWrites(List<KVCommand<AetherKey>> commands) {
+        return commands.stream()
+                       .anyMatch(KVCommand.FencedWrite.class::isInstance)
+               ? kvStore.<Object> processCommitted(kvStore.createBatch(commands), slot.incrementAndGet())
+               : List.of();
+    }
+
+    /// A worker's forwarded `apply` that this node's replica has not applied yet: recorded, answered, never committed here.
+    private Promise<List<Object>> forwardOnly(List<KVCommand<AetherKey>> commands) {
+        submitted.addAll(commands);
 
         return Promise.success(List.of());
     }
