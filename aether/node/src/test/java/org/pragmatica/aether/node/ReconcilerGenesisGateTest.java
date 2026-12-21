@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.CoreVoterReconciler;
 import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
@@ -114,6 +115,42 @@ class ReconcilerGenesisGateTest {
                                                   .isZero();
     }
 
+    /// The gate as one table (v4272b F-A): every [NodePhase] x {`CORE`, `WORKER`}, one committed record of roster member a
+    /// each, over the path (ii) arming. The gate opens only for a `CORE` record in a voter phase (`ACTIVE` or `DRAINING`);
+    /// any other record alone, such as an `ADMITTED` or `DEPARTED` `CORE` record or a voter-phase `WORKER` record, keeps
+    /// it closed and the reconciler requests nothing. The open rows are the control: the same passes then reconfigure.
+    @Test
+    void genesisCommitted_oneCommittedRecordPerPhaseAndRole_opensOnlyForACoreVoterPhase() {
+        var softly = new SoftAssertions();
+
+        for (var role : List.of(NodeRecordRole.CORE, NodeRecordRole.WORKER)) {
+            for (var phase : NodePhase.values()) {
+                gateRow(softly, role, phase);
+            }
+        }
+
+        softly.assertAll();
+    }
+
+    private static void gateRow(SoftAssertions softly, NodeRecordRole role, NodePhase phase) {
+        var store = new StubKvStore();
+        var engine = new Engine(List.of(A, B, C));
+        var opens = role == NodeRecordRole.CORE && (phase == NodePhase.ACTIVE || phase == NodePhase.DRAINING);
+
+        store.put(NodeRecordKey.nodeRecordKey(A), nodeRecord(phase, role, token(A)));
+
+        softly.assertThat(TopologyAssembly.genesisCommitted(store)
+                                          .getAsBoolean())
+              .as("row %s/%s: the gate is %s", role, phase, opens ? "open" : "closed")
+              .isEqualTo(opens);
+
+        passes(reconciler(store, engine, 5, Set.of(D, E), Set::of));
+
+        softly.assertThat(engine.requested.isEmpty())
+              .as("row %s/%s: the reconciler %s", role, phase, opens ? "reconfigures" : "requests nothing")
+              .isEqualTo(!opens);
+    }
+
     // -- fixtures ------------------------------------------------------------------------------------------------------
     /// The production reconciler shape: leader, gated on the committed records of `store`, installed and settled the engine's
     /// roster, no swap, floor 3.
@@ -186,9 +223,13 @@ class ReconcilerGenesisGateTest {
     }
 
     private static NodeRecordValue activeCore(long token) {
+        return nodeRecord(NodePhase.ACTIVE, NodeRecordRole.CORE, token);
+    }
+
+    private static NodeRecordValue nodeRecord(NodePhase phase, NodeRecordRole role, long token) {
         return NodeRecordValue.nodeRecordValue(1L,
-                                               NodePhase.ACTIVE,
-                                               NodeRecordRole.CORE,
+                                               phase,
+                                               role,
                                                none(),
                                                none(),
                                                none(),
