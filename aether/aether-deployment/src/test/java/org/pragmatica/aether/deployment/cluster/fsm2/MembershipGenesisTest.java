@@ -260,6 +260,37 @@ class MembershipGenesisTest {
                                 .transaction()).accepted()).isTrue();
     }
 
+    /// F2: the model's `ringEpoch' = 1` happens once; an attempt that commits nothing must not move the in-process epoch past 1.
+    @Test
+    void theGlobalRingEpoch_staysOne_acrossALostAttempt_anAttemptInsideTheCommitWindow_andARefusedRetry() {
+        commitLeader(LeaderValue.leaderValue(N2, TERM - 1));
+        var m = ready();
+
+        assertThat(submits(MembershipSlice.attemptGenesis(m, ctx()))).as("the first batch, lost on the way")
+                                                                     .hasSize(1);
+        assertThat(ringEpoch(m)).as("the first attempt sets the GLOBAL ring epoch to 1")
+                                .isEqualTo(1L);
+
+        Lifecycle.onTimer(m, ctx(), TimerId.timerId(TimerId.Kind.TICK));
+
+        var inWindow = submits(m);
+
+        assertThat(inWindow).as("the tick attempts genesis inside the commit window")
+                            .hasSize(1);
+        assertThat(ringEpoch(m)).as("an attempt inside the commit window (nothing committed yet) leaves it at 1")
+                                .isEqualTo(1L);
+        assertThat(apply(inWindow.getFirst()
+                                 .transaction()).accepted()).as("refused: the committed leader is another node")
+                                                            .isFalse();
+
+        Lifecycle.onTimer(m, ctx(), TimerId.timerId(TimerId.Kind.TICK));
+
+        assertThat(submits(m)).as("the tick attempts genesis again after the refusal")
+                              .hasSize(1);
+        assertThat(ringEpoch(m)).as("a retry after the refusal leaves it at 1")
+                                .isEqualTo(1L);
+    }
+
     @Test
     void everyActivation_attemptsGenesis() {
         var snapshot = ClusterInput.Snapshot.snapshot(List.of(),
@@ -285,6 +316,11 @@ class MembershipGenesisTest {
         PEER_TOKENS.forEach((node, token) -> m.admissions = m.admissions.put(node, admission(token)));
 
         return m;
+    }
+
+    private static long ringEpoch(ClusterModel m) {
+        return m.membership.state()
+                           .ringEpochOf(MembershipSlice.GLOBAL_RING);
     }
 
     private static Seams seams(long epoch) {

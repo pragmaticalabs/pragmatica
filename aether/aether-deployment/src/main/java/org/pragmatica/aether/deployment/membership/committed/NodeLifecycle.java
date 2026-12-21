@@ -77,8 +77,10 @@ public sealed interface NodeLifecycle {
     ///   its own term. The refinement is the model's genesis followed by `LeaderFailover(holder)`, which is enabled right after
     ///   genesis (`LeaderReady`, the holder is a committed voter, the term only rises): argued, not model-checked;
     /// - `boot |-> 1`: the code writes each member's live boot token, the process the record names;
-    /// - `ringEpoch' = [r \in Rings |-> 1]`: one ring (the core ring) from 0 to 1, with its `RingViewUpdate`; GLOBAL's committed
-    ///   epoch is `GlobalRingAuthority`'s (C-L5B-3 am.1), so nothing of the view is committed here;
+    /// - `ringEpoch' = [r \in Rings |-> 1]`: one ring (the core ring) SET to 1, never bumped, with its `RingViewUpdate`; GLOBAL's
+    ///   committed epoch is `GlobalRingAuthority`'s (C-L5B-3 am.1), so nothing of the view is committed here. The slice keeps a
+    ///   step's in-process ring epoch even when its batch is refused or lost, so a set (not `+ 1`) is what keeps an attempt
+    ///   inside the commit window, or a retry of a refused or lost batch, at the model's single `ringEpoch' = 1`;
     /// - `genesisCommitted`, `genesisIncarnations` are ghosts, and the `Heartbeat(slot=1)` is lane L9's tick.
     static Transition genesisAttempt(MembershipState state, Input.GenesisAttempt attempt) {
         return holdsLeaderValue(state, attempt) && isRabiaEpochZero(attempt) && knowsEveryBootToken(attempt)
@@ -911,7 +913,7 @@ public sealed interface NodeLifecycle {
                                                                    node -> NodeRecord.genesis(liveToken(attempt, node),
                                                                                               attempt.ring(),
                                                                                               state.leaderTerm())));
-        var next = state.withRecords(records).withRingEpochBumped(attempt.ring()).withProjectedPins();
+        var next = state.withRecords(records).withRingEpoch(attempt.ring(), 1L).withProjectedPins();
 
         return Transition.transition(next,
                                      effects(genesisRecordUpdates(records),

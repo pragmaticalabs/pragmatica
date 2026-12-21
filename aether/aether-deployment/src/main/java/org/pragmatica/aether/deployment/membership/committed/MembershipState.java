@@ -188,9 +188,14 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
 
     /// `[ringEpoch EXCEPT ![r] = @ + 1]`.
     public MembershipState withRingEpochBumped(RingId ring) {
+        return withRingEpoch(ring, ringEpochOf(ring) + 1);
+    }
+
+    /// `[ringEpoch EXCEPT ![r] = epoch]`.
+    public MembershipState withRingEpoch(RingId ring, long epoch) {
         var next = new HashMap<>(ringEpoch);
 
-        next.put(ring, ringEpochOf(ring) + 1);
+        next.put(ring, epoch);
 
         return membershipState(records,
                                deadLives,
