@@ -112,6 +112,7 @@ class CoreVoterOneVoterPerChangeTest {
             this.committedDead = committedDead;
             reconciler = CoreVoterReconciler.coreVoterReconciler(self,
                                                                  () -> installed.get().contains(self),
+                                                                 () -> true,
                                                                  () -> Option.some(installed.get()),
                                                                  settled::get,
                                                                  () -> desired,

@@ -35,7 +35,7 @@ class CoreVoterReconcilerTest {
     private static final NodeId F = new NodeId("f");
 
     private static CoreVoterReconciler fiveVoterLeader(Set<NodeId> ready, Set<NodeId> failed, Map<NodeId, NodeId> swaps, List<List<NodeId>> requested) {
-        return CoreVoterReconciler.coreVoterReconciler(A, () -> true, () -> Option.some(FIVE), () -> Option.some(FIVE), () -> 5,
+        return CoreVoterReconciler.coreVoterReconciler(A, () -> true, () -> true, () -> Option.some(FIVE), () -> Option.some(FIVE), () -> 5,
             () -> ready, () -> swaps, Set::of, () -> failed, Set::of, () -> 3, roster -> { requested.add(roster.members()); return Promise.unitPromise(); });
     }
 
@@ -83,7 +83,7 @@ class CoreVoterReconcilerTest {
     void settledRosterRequestsTheChangeOnceWhileItIsInFlight() {
         var calls = new AtomicInteger();
         var pending = Promise.<Unit>promise();
-        var reconciler = CoreVoterReconciler.coreVoterReconciler(A, () -> true,
+        var reconciler = CoreVoterReconciler.coreVoterReconciler(A, () -> true, () -> true,
             () -> Option.some(CURRENT), () -> Option.some(CURRENT), () -> 3, () -> Set.of(A, B, D), Map::of, Set::of, () -> Set.of(C), Set::of, () -> 3,
             roster -> { calls.incrementAndGet(); return pending; });
         reconciler.reconcile();
@@ -95,7 +95,7 @@ class CoreVoterReconcilerTest {
     @Test
     void unsettledRosterWaitsInsteadOfRequestingAnotherChange() {
         var calls = new AtomicInteger();
-        var reconciler = CoreVoterReconciler.coreVoterReconciler(A, () -> true,
+        var reconciler = CoreVoterReconciler.coreVoterReconciler(A, () -> true, () -> true,
             () -> Option.some(CURRENT), Option::none, () -> 3, () -> Set.of(A, B, D), Map::of, Set::of, Set::of, Set::of, () -> 3,
             roster -> { calls.incrementAndGet(); return Promise.unitPromise(); });
         reconciler.reconcile().await();
@@ -105,7 +105,7 @@ class CoreVoterReconcilerTest {
     @Test
     void unchangedRosterRequestsNothing() {
         var calls = new AtomicInteger();
-        var reconciler = CoreVoterReconciler.coreVoterReconciler(A, () -> true,
+        var reconciler = CoreVoterReconciler.coreVoterReconciler(A, () -> true, () -> true,
             () -> Option.some(CURRENT), () -> Option.some(CURRENT), () -> 3, () -> Set.of(A, B, C), Map::of, Set::of, Set::of, Set::of, () -> 3,
             roster -> { calls.incrementAndGet(); return Promise.unitPromise(); });
         reconciler.reconcile().await();
@@ -185,7 +185,7 @@ class CoreVoterReconcilerTest {
     private static List<List<NodeId>> requestsOf(VoterConfiguration roster, int desired, Set<NodeId> ready, Set<NodeId> failed, Map<NodeId, NodeId> swaps) {
         var requested = new java.util.ArrayList<List<NodeId>>();
 
-        CoreVoterReconciler.coreVoterReconciler(A, () -> true, () -> Option.some(roster), () -> Option.some(roster), () -> desired,
+        CoreVoterReconciler.coreVoterReconciler(A, () -> true, () -> true, () -> Option.some(roster), () -> Option.some(roster), () -> desired,
             () -> ready, () -> swaps, Set::of, () -> failed, Set::of, () -> 3, config -> { requested.add(config.members()); return Promise.unitPromise(); }).reconcile().await();
 
         return requested;
@@ -203,7 +203,7 @@ class CoreVoterReconcilerTest {
                                                         Map<NodeId, NodeId> swaps) {
         var installed = new AtomicReference<>(roster);
         var commands = new ArrayList<Set<NodeId>>();
-        var reconciler = CoreVoterReconciler.coreVoterReconciler(A, () -> true, () -> Option.some(installed.get()),
+        var reconciler = CoreVoterReconciler.coreVoterReconciler(A, () -> true, () -> true, () -> Option.some(installed.get()),
             () -> Option.some(installed.get()), () -> desired, () -> ready, () -> swaps, Set::of, () -> failed, Set::of, () -> 3,
             config -> install(installed, commands, config));
 

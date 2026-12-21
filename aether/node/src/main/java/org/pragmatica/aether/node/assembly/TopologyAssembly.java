@@ -344,6 +344,7 @@ public sealed interface TopologyAssembly {
                                                                        System::nanoTime);
         var coreVoterReconciler = CoreVoterReconciler.coreVoterReconciler(config.self(),
                                                                           isLeaderSupplier,
+                                                                          genesisCommitted(kvStore),
                                                                           clusterNode::voterConfiguration,
                                                                           clusterNode::retirementSafeVoters,
                                                                           configuredCoreCountSupplier,
@@ -899,6 +900,17 @@ public sealed interface TopologyAssembly {
     /// wiring choice, not used here.
     static Supplier<Map<NodeId, NodeRecordValue>> committedNodeRecords(KVStore<AetherKey, AetherValue> kvStore) {
         return () -> collectNodeRecords(kvStore);
+    }
+
+    /// The core voter reconciler's genesis gate (C-W1-GENESIS F1a, #4272, ruling (a)): membership genesis has committed, read
+    /// per call from the committed node records ([#committedNodeRecords]), never from leader memory. True once a `CORE`-role
+    /// voter record (`ACTIVE` or `DRAINING`) exists, the record-backed counted-core set; every record Wave 1 writes is
+    /// `CORE`-role (`MembershipSlice` writes a new record as `CORE`), so this is the "any voter-phase record" of the ruling.
+    static BooleanSupplier genesisCommitted(KVStore<AetherKey, AetherValue> kvStore) {
+        var records = committedNodeRecords(kvStore);
+
+        return () -> !RecordBackedMembership.coreMembers(records.get())
+                                            .isEmpty();
     }
 
     private static Map<NodeId, NodeRecordValue> collectNodeRecords(KVStore<AetherKey, AetherValue> kvStore) {
