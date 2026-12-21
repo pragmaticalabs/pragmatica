@@ -493,9 +493,9 @@ class StorageFactoryKvMarkerGateTest {
                       .onSuccess(_ -> fail("C-ENC-A-PHASES: a boot with a refused instance must not open"))
                       .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class))
                       .onFailure(cause -> assertModeRefusal(cause, refused, "encrypted"));
-        assertThat(kvStore.getTyped(SIBLING_KEY, EncryptionMarkerValue.class)).as("C-ENC-A-PHASES: a phase-1 refusal commits "
-                                                                                  + "nothing; the sibling's namespace stays undecided")
-                                                                              .isEmpty();
+        assertThat(kvStore.getTyped(SIBLING_KEY, EncryptionMarkerValue.class)
+                          .isEmpty()).as("C-ENC-A-PHASES: a phase-1 refusal commits nothing; the sibling's namespace stays undecided")
+                                     .isTrue();
         assertThat(submitted.stream()
                             .filter(KVCommand.FencedWrite.class::isInstance)
                             .toList()).as("C-ENC-A-PHASES: no marker write is submitted before every read-only check passed")
@@ -527,7 +527,7 @@ class StorageFactoryKvMarkerGateTest {
              .onSuccess(_ -> fail("C-ENC-A-PHASES: the raced check's gate reports the refusal"))
              .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionMarkerKv.ModeMismatch.class));
         assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).as("the racer's mode is the committed one")
-                                                                             .contains(EncryptionMarkerValue.encryptionMarkerValue(false));
+                                                                             .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
     }
 
     private static void assertMismatchRefusal(Cause cause, StorageFactory.EncryptionMarkerCheck check) {
