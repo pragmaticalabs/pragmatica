@@ -162,6 +162,11 @@ public final class DeploymentWiring {
         return quorumMonitor;
     }
 
+    /// The core's armed quorum tick, from [#start] (v4271a F2): none on a worker, under LEGACY, or before [#start]; [#stop] cancels it (tests).
+    Option<ScheduledFuture<?>> quorumTicks() {
+        return quorumTicks;
+    }
+
     /// The FSM2 routes' targets: the node's stamp accessors and, for the writer's boot token, its admission seam (delta 7).
     static Fsm2Routes.Targets routeTargets(Node node,
                                            Fsm2Routes.Sink<NodeFsmInput> toNode,
