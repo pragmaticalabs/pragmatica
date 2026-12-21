@@ -1,13 +1,1 @@
-{
-  "mutants": [
-    {
-      "id": "v1-judge-every-string-parameter",
-      "file": "core/src/test/java/org/pragmatica/lang/CauseClientTextScanner.java",
-      "old_text": "if (parameter.matches() && reachesClientText(file, method, parameter.group(1), fields, index)) {",
-      "new_text": "if (parameter.matches()) {",
-      "expect": [
-        "CauseClientTextGuardTest#scanner_judgesOnlyTheHelperParameterThatReachesACause_control"
-      ]
-    }
-  ]
-}
+{"mutants":[{"id":"seam-ignored","file":"aether/ember/src/main/java/org/pragmatica/aether/ember/EmberCluster.java","old_text":"ping.or(cluster.pingInterval())","new_text":"cluster.pingInterval()","expect":["EmberPartitionedCoreSelfFenceTest#flappingPeer_suspectThenRefutes_noNodeFences"]}]}
