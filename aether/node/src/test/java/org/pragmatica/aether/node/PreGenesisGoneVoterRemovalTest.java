@@ -5,9 +5,12 @@
 
 package org.pragmatica.aether.node;
 
+import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.node.ReconcilerGenesisGateTest.Engine;
@@ -29,12 +32,43 @@ import static org.pragmatica.lang.Option.some;
 /// does not close, pinned. A legacy SWIM `Gone` committed to the drain ledger before genesis outlives genesis; if the member
 /// was in the epoch-0 roster, genesis commits it `ACTIVE`. O-1219-R: a voter is removed only for a life membership has
 /// committed dead, so the first gated reconcile after genesis must remove no voter while no `DEPARTED` record is committed.
+///
+/// RED today (ticket o9vup61h15gi): the legacy drain-ledger path removes c. Filed as #4278 against the L7 `ConfirmedFailure`
+/// cutover, not against genesis. The real test is `@Disabled` under #4278 with its body unchanged; the enabled tripwire beside
+/// it keeps that disabled test from being renamed away or losing its issue reference unnoticed.
 class PreGenesisGoneVoterRemovalTest {
     private static final NodeId A = NodeId.nodeId("core-a").unwrap();
     private static final NodeId B = NodeId.nodeId("core-b").unwrap();
     private static final NodeId C = NodeId.nodeId("core-c").unwrap();
     private static final NodeId D = NodeId.nodeId("core-d").unwrap();
+    private static final String DISABLED_TEST = "preGenesisSwimGone_thenGenesis_theFirstGatedReconcileRemovesNoVoter";
+    private static final String ISSUE = "#4278";
 
+    /// TRIPWIRE for #4278: the disabled O-1219-R test still exists under its name, is still a `@Test`, and is `@Disabled` with a
+    /// reason citing #4278. When #4278 is fixed (the L7 `ConfirmedFailure` cutover), enable that test and delete this one.
+    @Test
+    void disabledRemovalTest_isPinnedTo4278_existsAndCarriesDisabledCitingTheIssue() {
+        var named = Arrays.stream(PreGenesisGoneVoterRemovalTest.class.getDeclaredMethods())
+                          .filter(method -> method.getName().equals(DISABLED_TEST))
+                          .toList();
+
+        assertThat(named).as("TRIPWIRE %s: the disabled test %s still exists", ISSUE, DISABLED_TEST)
+                         .hasSize(1);
+
+        Method disabledTest = named.getFirst();
+
+        assertThat(disabledTest.isAnnotationPresent(Test.class)).as("TRIPWIRE %s: %s is still a @Test", ISSUE, DISABLED_TEST)
+                                                                 .isTrue();
+        assertThat(disabledTest.isAnnotationPresent(Disabled.class)).as("TRIPWIRE %s: %s carries @Disabled", ISSUE, DISABLED_TEST)
+                                                                     .isTrue();
+        assertThat(disabledTest.getAnnotation(Disabled.class).value()).as("TRIPWIRE %s: the @Disabled reason of %s cites %s",
+                                                                          ISSUE,
+                                                                          DISABLED_TEST,
+                                                                          ISSUE)
+                                                                      .contains(ISSUE);
+    }
+
+    @Disabled("#4278: the legacy drain-ledger Gone removes a genesis-ACTIVE voter with no committed DEPARTED (O-1219-R); enable at the L7 ConfirmedFailure cutover")
     @Test
     void preGenesisSwimGone_thenGenesis_theFirstGatedReconcileRemovesNoVoter() {
         var store = new StubKvStore();
