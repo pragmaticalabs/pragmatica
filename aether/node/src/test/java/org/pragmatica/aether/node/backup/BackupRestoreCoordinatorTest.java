@@ -54,6 +54,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.GossipKeyRotationValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
+import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
@@ -1618,6 +1621,112 @@ class BackupRestoreCoordinatorTest {
             fireRetries(3);
 
             return coordinator;
+        }
+    }
+
+    /// Streams Wave 3, obligation C-K-GROUPBK (#4246, #4255; `BackupKeyClassificationTest` "Wave 3 obligation"). Invariant: after a cold
+    /// restore no cursor commit is admitted under a generation the backup's cluster minted against an assignment naming a non-member.
+    /// Seam: THE restore normalisation, [BackupRestoreCoordinator#normalised], installs a restored group above its
+    /// backed-up generation, so the live cluster never commits that generation and the applier's token-equality arm refuses it. Failing
+    /// input: a backup whose group sits at generation G with partition 0 assigned to a node the restoring cluster does not have, then a
+    /// cursor put at G, the commit of a client of the old cluster that outlived it. The restore and every later write are driven in
+    /// production order through the gated submit path.
+    @Nested
+    class ColdRestoreStaleAssignmentTest {
+        private static final long RESTORED_GENERATION = 4L;
+        private static final NodeId LIVE = NodeId.nodeId("node-1")
+                                                 .unwrap();
+        private static final NodeId STALE = NodeId.nodeId("core-old-9")
+                                                  .unwrap();
+        private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
+        private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
+        private static final OwnerEpoch OWNER = OwnerEpoch.ownerEpoch(1, 2)
+                                                          .unwrap();
+        private static final AetherKey.Streams.ConsumerGroupKey GROUP_KEY = AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(UID,
+                                                                                                                                  GROUP);
+        private static final AetherKey.Streams.CursorKey CURSOR_KEY = AetherKey.Streams.CursorKey.cursorKey(UID, GROUP, 0)
+                                                                                               .unwrap();
+
+        /// RED at the base: nothing reads a restored group, so the restored generation is committed as it was backed up and the
+        /// stale client's commit at it is admitted. Turns green when the restore installs the group above G.
+        @Test
+        void aCursorCommitAtTheRestoredGeneration_isRefused_whileTheAssignmentNamesANonMember() {
+            restoreGroupAssignedTo(STALE);
+
+            submit(new KVCommand.Put<>(CURSOR_KEY, cursor(RESTORED_GENERATION)));
+
+            assertThat(kvStore.get(CURSOR_KEY)).as("a cursor commit under the backup cluster's generation G, whose assignment names %s, "
+                                                   + "a node the restored cluster does not have, is refused",
+                                                   STALE)
+                                               .isEqualTo(Option.none());
+        }
+
+        /// Control, green at the base: once the leader reassigns the partition to a live node at the next generation, a commit at that
+        /// generation is admitted and one at the restored generation is still refused.
+        @Test
+        void afterReassignment_aCommitAtTheReassignedGeneration_isAdmitted_andOneAtTheRestoredGenerationIsRefused() {
+            restoreGroupAssignedTo(STALE);
+            var reassigned = committedGeneration() + 1;
+
+            assertThat(reassign(reassigned)).as("fixture: the leader's reassignment commits").isTrue();
+
+            submit(new KVCommand.Put<>(CURSOR_KEY, cursor(RESTORED_GENERATION)));
+
+            assertThat(kvStore.get(CURSOR_KEY)).as("a commit at the restored generation after the reassignment").isEqualTo(Option.none());
+
+            submit(new KVCommand.Put<>(CURSOR_KEY, cursor(reassigned)));
+
+            assertThat(kvStore.get(CURSOR_KEY)).as("a commit at the reassigned generation")
+                                               .isEqualTo(Option.some(cursor(reassigned)));
+        }
+
+        private void restoreGroupAssignedTo(NodeId consumer) {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedRemote(remote,
+                       BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40),
+                       Map.<AetherKey, AetherValue> of(GROUP_KEY, group(RESTORED_GENERATION, consumer)));
+            runToCompletion(coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO))));
+
+            assertThat(kvStore.get(GROUP_KEY)).as("precondition: the backed-up group is restored").isPresent();
+        }
+
+        private long committedGeneration() {
+            return kvStore.getTyped(GROUP_KEY, AetherValue.Streams.ConsumerGroupValue.class)
+                          .map(AetherValue.Streams.ConsumerGroupValue::generation)
+                          .unwrap();
+        }
+
+        /// The leader's reassignment of partition 0 to the live node, a leader transaction over the committed group value.
+        private boolean reassign(long generation) {
+            var mutation = new KVCommand.Mutation<AetherKey, AetherValue>(GROUP_KEY,
+                                                                          kvStore.get(GROUP_KEY),
+                                                                          Option.some(group(generation, LIVE)));
+            var transaction = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(GROUP_KEY,
+                                                                                      "test-reassign:" + slot,
+                                                                                      kvStore.getTyped(LeaderKey.INSTANCE,
+                                                                                                       LeaderValue.class)
+                                                                                             .unwrap(),
+                                                                                      List.of(),
+                                                                                      List.of(mutation));
+
+            return ((KVCommand.TransactionResult) submit(transaction).getFirst()).accepted();
+        }
+
+        private List<Object> submit(KVCommand<AetherKey> command) {
+            return gatedApply(List.of(command)).await()
+                                               .unwrap();
+        }
+
+        private static AetherValue.Streams.ConsumerGroupValue group(long generation, NodeId consumer) {
+            return AetherValue.Streams.ConsumerGroupValue.consumerGroupValue(generation,
+                                                                             Map.of(0,
+                                                                                    AetherValue.Streams.GroupAssignment.groupAssignment(consumer)),
+                                                                             AetherValue.Streams.GroupKind.DECLARATIVE);
+        }
+
+        private static AetherValue.Streams.CursorValue cursor(long groupGeneration) {
+            return AetherValue.Streams.CursorValue.cursorValue(5L, OWNER, 0L, 1_000L, groupGeneration);
         }
     }
 
