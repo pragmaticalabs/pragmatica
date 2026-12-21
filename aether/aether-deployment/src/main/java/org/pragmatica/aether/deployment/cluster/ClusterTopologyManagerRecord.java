@@ -4577,11 +4577,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// its expected previous value, so it commits only while that mark stands, and a delete committed after it is a clear of that mark. Origin is memory only.
     /// Synchronized with the adoption so that a delete delivered while the adoption runs is applied after it. No async step, no other effect: the tenure's own
     /// clear keeps [#forgotten], and no second CLEARED event is raised here.
+    @Contract
     @Override
     public synchronized void onUnconfirmedMarkRemove(ValueRemove<AetherKey.UnconfirmedTerminationKey, AetherValue.UnconfirmedTerminationValue> valueRemove) {
-        var nodeId = valueRemove.cause()
-                                .key()
-                                .nodeId();
+        var nodeId = valueRemove.cause().key().nodeId();
 
         if (adoptedMarks.remove(nodeId)) {
             unconfirmedReaps.remove(nodeId);
