@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
@@ -35,6 +37,10 @@ class DeploymentWiringNodeSideTest {
     void fsm2Core_holdsOneNodeSide_fedByItsOwnCommittedRecord() {
         try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false)) {
             registerRoutes(harness);
+
+            assertThat(harness.wiring.nodeSideHolder()
+                                     .map(holder -> holder.nodeSide())).as("Init on the global ring")
+                      .isEqualTo(Option.some(NodeSide.nodeSide(SELF, MembershipSlice.GLOBAL_RING)));
 
             plant(harness, AetherKey.NodeRecordKey.nodeRecordKey(PEER), nodeRecord(5L));
             assertThat(harness.wiring.nodeSideHolder()
