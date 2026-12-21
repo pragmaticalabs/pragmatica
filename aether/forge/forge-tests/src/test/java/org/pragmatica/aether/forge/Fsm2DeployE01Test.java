@@ -201,8 +201,7 @@ class Fsm2DeployE01Test {
         var outside = new TreeMap<>(submittedByKind());
 
         outside.keySet().removeAll(SPEC_KINDS);
-        assertThat(outside).as("design 7.1: leader transactions of a kind outside TARGETS/GOALS/SUCCEEDED/ROUTES, clean deploy; warning keys raised or closed: "
-                               + ledger.warningKeys() + ledger.render())
+        assertThat(outside).as("design 7.1: leader transactions of a kind outside TARGETS/GOALS/SUCCEEDED/ROUTES, clean deploy; warning keys raised or closed: " + ledger.warningKeys() + ledger.render())
                   .isEmpty();
     }
 
@@ -392,8 +391,8 @@ class Fsm2DeployE01Test {
     /// audience and raises the true `placement-audience-empty` warning. The count seen when the gate holds is marked on the ledger.
     private void awaitLeaderReadiness() {
         var ready = await().atMost(WAIT_TIMEOUT)
-                           .pollInterval(Duration.ofMillis(100))
-                           .until(this::leaderReadyCores, count -> count > 0);
+                         .pollInterval(Duration.ofMillis(100))
+                         .until(this::leaderReadyCores, count -> count > 0);
 
         ledger.mark("leader " + leader().self().id() + " readiness view lists " + ready + " READY core(s)");
     }

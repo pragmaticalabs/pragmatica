@@ -97,7 +97,10 @@ final class Fsm2TxLedger implements AutoCloseable {
 
     private void pollNode(AetherNode node) {
         METRICS.forEach(metric -> pollMetric(node, metric));
-        node.kvStore().forEach(FsmWarningKey.class, FsmWarningValue.class, (key, value) -> recordWarning(node, key, value));
+        node.kvStore()
+            .forEach(FsmWarningKey.class,
+                     FsmWarningValue.class,
+                     (key, value) -> recordWarning(node, key, value));
     }
 
     private void recordWarning(AetherNode node, FsmWarningKey key, FsmWarningValue value) {
@@ -107,11 +110,11 @@ final class Fsm2TxLedger implements AutoCloseable {
         if (warningRevisions.getOrDefault(name, Long.MIN_VALUE) < value.revision()) {
             warningRevisions.put(name, value.revision());
             rows.add("+%6d ms  node %s WARNING %s open=%s revision=%d message=%s".formatted(elapsedMs(),
-                                                                                           node.self().id(),
-                                                                                           name,
-                                                                                           value.open(),
-                                                                                           value.revision(),
-                                                                                           value.message()));
+                                                                                            node.self().id(),
+                                                                                            name,
+                                                                                            value.open(),
+                                                                                            value.revision(),
+                                                                                            value.message()));
         }
     }
 
