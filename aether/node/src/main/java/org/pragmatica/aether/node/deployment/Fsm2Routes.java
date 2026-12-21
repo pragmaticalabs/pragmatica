@@ -13,6 +13,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
 import org.pragmatica.aether.deployment.membership.committed.Effect;
 import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
+import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -43,6 +44,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
@@ -163,6 +165,16 @@ public final class Fsm2Routes {
         builder.<NodeRecordKey, AetherValue> onPut(NodeRecordKey.class, put -> nodeRecordPut(holder, put));
     }
 
+    /// Registers this core node's committed quorum heartbeat route (lane L7h, C-L9-1): every committed `QuorumHeartbeatKey`
+    /// put reaches `monitor` as the model's delivered `Heartbeat`, committed and replayed alike (a snapshot install replays the
+    /// value as the same put; one that does not advance the slot changes nothing, C-L9-2). Removes are not routed: the model
+    /// has no node action for a removed heartbeat. Like the record route, it reads only the delivered value.
+    @Contract
+    public void registerQuorumHeartbeats(KVNotificationRouter.Builder<AetherKey, AetherValue> builder,
+                                         QuorumServingMonitor monitor) {
+        builder.<QuorumHeartbeatKey, AetherValue> onPut(QuorumHeartbeatKey.class, put -> quorumHeartbeatPut(monitor, put));
+    }
+
     /// The route for the committed `LeaderValue` (B8): not an `AetherKey`, so it rides the plain notification channel.
     public List<MessageRouter.Entry<?>> leaderEntries() {
         return List.of(MessageRouter.Entry.route(ValuePut.class, this::leaderPut));
@@ -214,6 +226,17 @@ public final class Fsm2Routes {
     private Unit nodeRecordPut(NodeSideHolder holder, ValuePut<NodeRecordKey, AetherValue> put) {
         return ownRecord(put).map(holder::onRecord)
                         .or(Unit.unit());
+    }
+
+    /// Design-out, not a dropped failure: the only value a `QuorumHeartbeatKey` put carries is a `QuorumHeartbeatValue` (the
+    /// leader's CAS writes nothing else under the key), so any other value names no heartbeat and the monitor is left unchanged.
+    private Unit quorumHeartbeatPut(QuorumServingMonitor monitor, ValuePut<QuorumHeartbeatKey, AetherValue> put) {
+        return Option.some(put.cause()
+                              .value())
+                     .filter(QuorumHeartbeatValue.class::isInstance)
+                     .map(QuorumHeartbeatValue.class::cast)
+                     .map(monitor::onDelivered)
+                     .or(Unit.unit());
     }
 
     /// This node's committed record as the model's `RecordUpdate`. Design-out, not a dropped failure: a value that does not

@@ -146,6 +146,10 @@ class MembershipStepUnarmedTripwireTest {
 
     /// The production sources that may name the node-side quorum monitor: its own declaration. Every other mention constructs it.
     private static final Set<String> QUORUM_MONITOR_DECLARATIONS = Set.of("QuorumServingMonitor.java");
+    /// Lane L7h: the core's wiring, the one production constructor of the monitor.
+    private static final String QUORUM_MONITOR_CONSTRUCTOR = "DeploymentWiring.java";
+    /// Lane L7h: the production sources naming the monitor: its constructor and the heartbeat route it registers.
+    private static final Set<String> QUORUM_MONITOR_READERS = Set.of("DeploymentWiring.java", "Fsm2Routes.java");
 
     /// The node-side quorum path: the monitor and the pure rule it drives.
     private static final List<String> QUORUM_PATH_SOURCES = List.of("QuorumServingMonitor.java", "QuorumServingRule.java");
@@ -172,13 +176,15 @@ class MembershipStepUnarmedTripwireTest {
                   .containsExactly(HEARTBEAT_TICK_PRODUCER);
     }
 
-    /// ENABLED tripwire (C-L9-1): no production path reads a heartbeat, so the quorum-serving path has no production caller
-    /// (`onDelivered`, `onTick` and `serves` are reachable only through an instance). When it fails, a production assembly
-    /// constructs `QuorumServingMonitor`: flip it in L7 with the switch from `QuorumLossDetector`.
+    /// Flipped in L7h (C-L9-1): the core's deployment wiring is the one production constructor of `QuorumServingMonitor`
+    /// (over its one `NodeSideHolder`), and the KV routes that deliver the committed heartbeat are the only other production
+    /// source naming it. When it fails, a second monitor (a second node side) or an unlisted reader appeared.
     @Test
-    void productionSources_constructNoQuorumServingMonitor() {
-        assertThat(productionFilesNaming("QuorumServingMonitor", QUORUM_MONITOR_DECLARATIONS)).as("flip in L7 with the QuorumLossDetector switch")
-                  .isEmpty();
+    void productionSources_constructTheQuorumServingMonitorOnlyInTheWiring() {
+        assertThat(productionFilesNaming("QuorumServingMonitor.quorumServingMonitor(", QUORUM_MONITOR_DECLARATIONS)).as("armed in L7h: one monitor per core")
+                  .containsExactly(QUORUM_MONITOR_CONSTRUCTOR);
+        assertThat(productionFilesNaming("QuorumServingMonitor", QUORUM_MONITOR_DECLARATIONS)).as("armed in L7h: the wiring and its heartbeat route")
+                  .containsExactlyInAnyOrderElementsOf(QUORUM_MONITOR_READERS);
     }
 
     /// ENABLED tripwire (C-L9-1): the quorum-serving path reaches no serving halt, so even a constructed monitor halts nothing
