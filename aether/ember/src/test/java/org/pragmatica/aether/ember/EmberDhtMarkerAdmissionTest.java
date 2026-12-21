@@ -57,8 +57,10 @@ import static org.pragmatica.testing.PollUntil.pollUntil;
 ///   so the cluster start never settled (bounded here by [#START_BOUND]: red is a failure, not a job timeout).
 /// - **am2 + am3/am5, observer (o3).** Once the decision is FRESH, a fourth core added after formation joins as an
 ///   observer; its `start()` settles, and its check takes the observer branch: restore decided, then the frontier
-///   (`isPendingCatchUp()` false), then a read only. The cluster is plaintext and Ember nodes have no keyring, so the
-///   absent marker opens it (C-D6-1.am5): a DHT-tier put and get succeed and the node becomes ready. Before am3 the
+///   (`isPendingCatchUp()` false), then a read only. The cluster is plaintext and Ember nodes have no keyring: under
+///   O-1219-ENC-A the voters, opening first, committed the namespace's plaintext marker, so the observer reads `false`,
+///   its own mode, and opens: a DHT-tier put and get succeed and the node becomes ready. (An observer reading an ABSENT
+///   marker stays gated, C-D6-1.am3 (a); that row is pinned by `StorageFactoryKvMarkerGateTest`.) Before am3 the
 ///   observer's check retried `NodeInactive` forever (the CI shape of `EmberInstanceTagRoundTripTest` tag-5). The fourth
 ///   core is surplus to the three configured cores, so the leader drains it once the drain-safety grace (twice the
 ///   membership split timeout) has passed; the case raises the split timeout ([EmberCluster#withRaisedSwimTimeouts]:
@@ -119,7 +121,7 @@ class EmberDhtMarkerAdmissionTest {
 
     @Test
     @Timeout(600)
-    void o3_observer_withoutKeyring_opensOnAbsentMarker_afterTheFrontier_putGetSucceed_andBecomesReady() {
+    void o3_observer_withoutKeyring_opensOnThePlaintextMarkerTheVotersCommitted_afterTheFrontier_putGetSucceed_andBecomesReady() {
         var remote = temp.resolve("remote.git");
 
         // C-D6-1.am2: the grace raised past the observer's operations, so the surplus drain cannot end it (see the class doc).
@@ -139,7 +141,9 @@ class EmberDhtMarkerAdmissionTest {
         var observer = cluster.getNode(OBSERVER_ID)
                               .unwrap();
 
-        awaitTrue("C-D6-1.am5: the no-keyring observer's check opens on the absent marker after the frontier",
+        // Restated (#4228): C-D6-1.am3 as amended for O-1219-ENC-A replaces am5's open on an absent marker; the voters
+        // committed plaintext before this observer joined, so it opens on its own mode, never on absence.
+        awaitTrue("O-1219-ENC-A: the no-keyring observer's check opens on the voters' committed plaintext marker after the frontier",
                   () -> StorageFactory.pendingDhtAdmissions(observer.storageSetups())
                                       .isEmpty());
         var content = randomContent();

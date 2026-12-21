@@ -163,6 +163,9 @@ class StorageFactoryKvMarkerGateTest {
         check.readGate()
              .await(SETTLE_BOUND)
              .onFailure(cause -> fail("FRESH with no marker must admit the tier: " + cause.message()));
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).as("O-1219-ENC-A (restated): the keyless first opener "
+                                                                                 + "commits plaintext")
+                                                                             .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
     }
 
     @Test
@@ -177,9 +180,10 @@ class StorageFactoryKvMarkerGateTest {
         verify(core(false), check).await(SETTLE_BOUND)
                                   .onFailure(cause -> fail("a keyring node must write its marker: " + cause.message()));
 
-        assertThat(submitted).as("a keyring node commits EncryptionMarkerValue(true) under its namespace's key")
-                             .contains(new KVCommand.Put<AetherKey, AetherValue>(MARKER_KEY,
-                                                                                 EncryptionMarkerValue.encryptionMarkerValue(true)));
+        // Restated (#4228, C-D6MODE-1 Q3): the marker's one write path is a fenced write, no longer a bare Put.
+        assertThat(submitted).as("a keyring node commits EncryptionMarkerValue(true) under its namespace's key as a fenced write")
+                             .anyMatch(command -> writesMode(command, true));
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(true)));
     }
 
     /// Restated from `observer_withoutKeyring_opensOnAbsentMarker_afterTheFrontier_andSubmitsNothing` (#4216, C-D6-1.am5):

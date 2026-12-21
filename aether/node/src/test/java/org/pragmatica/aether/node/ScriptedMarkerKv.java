@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
@@ -69,8 +70,11 @@ final class ScriptedMarkerKv {
                                                                   EncryptionMarkerValue.encryptionMarkerValue(true))));
     }
 
-    boolean marked(String dhtKeyPrefix) {
+    /// Whether `dhtKeyPrefix`'s namespace is committed ENCRYPTED. O-1219-ENC-A: a keyless first opener now commits plaintext,
+    /// so "stamped" in the restated tests means stamped encrypted (renamed from `marked`).
+    boolean markedEncrypted(String dhtKeyPrefix) {
         return kvStore.getTyped(keyOf(dhtKeyPrefix), EncryptionMarkerValue.class)
+                      .filter(EncryptionMarkerValue::encrypted)
                       .isPresent();
     }
 
@@ -122,9 +126,8 @@ final class ScriptedMarkerKv {
 
     private synchronized void commit(List<KVCommand<AetherKey>> commands) {
         commands.stream()
-                .filter(KVCommand.Put.class::isInstance)
-                .map(command -> (KVCommand.Put<?, ?>) command)
-                .forEach(put -> committed.put((AetherKey) put.key(), (AetherValue) put.value()));
+                .flatMap(ScriptedMarkerKv::puts)
+                .forEach(put -> committed.putIfAbsent((AetherKey) put.key(), (AetherValue) put.value()));
         assertThat(kvStore.restoreSnapshot(NODE_CODEC.canonical()
                                                      .encode(Map.copyOf(committed)))
                           .isSuccess()).as("the scripted KV must install its committed state")
@@ -142,6 +145,18 @@ final class ScriptedMarkerKv {
 
     private void answerLater(Promise<List<Object>> promise, List<KVCommand<AetherKey>> commands) {
         apply(commands).onResult(promise::resolve);
+    }
+
+    /// The puts a command commits: a bare `Put`, or every put of a fenced write (the marker's one write path, C-D6MODE-1 Q3).
+    /// Committed with `putIfAbsent`: the marker key is write-once (O-1219-ENC-A), so the first committed mode wins.
+    private static Stream<KVCommand.Put<?, ?>> puts(KVCommand<AetherKey> command) {
+        return switch (command) {
+            case KVCommand.Put<?, ?> put -> Stream.of(put);
+            case KVCommand.FencedWrite<?, ?> write -> write.puts()
+                                                          .stream()
+                                                          .map(put -> (KVCommand.Put<?, ?>) put);
+            default -> Stream.empty();
+        };
     }
 
     private static boolean isBarrier(List<KVCommand<AetherKey>> commands) {

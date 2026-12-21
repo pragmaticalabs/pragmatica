@@ -664,7 +664,7 @@ class StorageFactoryEncryptionTest {
                                          .isTrue();
         firstBoot.onFailure(cause -> assertThat(cause.source().unwrap()).isInstanceOf(EncryptionError.EnablingOverExistingPlaintext.class));
 
-        assertThat(markers.marked(INSTANCE + "-blocks")).as("a boot refused by the disk-side guard must "
+        assertThat(markers.markedEncrypted(INSTANCE + "-blocks")).as("a boot refused by the disk-side guard must "
                                                                         + "not have written the Core KV marker first -- "
                                                                         + "the ordering bug this test pins would have "
                                                                         + "stamped the namespace as encrypted with no "
@@ -1262,7 +1262,7 @@ class StorageFactoryEncryptionTest {
 
         StorageFactory.admitKvMarkers(markers.core(), boot, () -> false).await();
 
-        assertThat(markers.marked("vault-blocks"))
+        assertThat(markers.markedEncrypted("vault-blocks"))
                 .as("a refused boot must not stamp the DHT namespace of a sibling")
                 .isFalse();
         boot.get("vault").dhtMarkerCheck().onPresent(check -> assertThat(check.readGate().isResolved())
@@ -1370,7 +1370,7 @@ class StorageFactoryEncryptionTest {
                           .onFailure(cause -> fail("writing the streams DHT marker on first enable failed: " + cause.message()));
         });
 
-        assertThat(markers.marked(STREAM_SEGMENTS_PREFIX)).as("admitting an encrypted streams boot must stamp the stream-segments namespace")
+        assertThat(markers.markedEncrypted(STREAM_SEGMENTS_PREFIX)).as("admitting an encrypted streams boot must stamp the stream-segments namespace")
                                                          .isTrue();
 
         // rev1413 MEDIUM-1: the production configuration -- encrypted, segments dir writable -- must
@@ -1409,8 +1409,8 @@ class StorageFactoryEncryptionTest {
 
         assertThat(stored.isPresent()).isTrue();
         stored.onPresent(raw -> assertPlaintextAtRest(raw, "the stream-segments DHT namespace"));
-        assertThat(markers.marked(STREAM_SEGMENTS_PREFIX))
-                .as("a plain boot must not stamp the namespace")
+        assertThat(markers.markedEncrypted(STREAM_SEGMENTS_PREFIX))
+                .as("a plain boot must not stamp the namespace encrypted (O-1219-ENC-A: it commits plaintext)")
                 .isFalse();
     }
 
