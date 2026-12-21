@@ -21,6 +21,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.AfterAll;
@@ -329,9 +330,9 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
         var subjectLoops = newEventLoopThreadSet(before);
         var listeningBackend = connector.queryOne(LISTENING_BACKEND, COUNT).await(timeSpan(10).seconds()).unwrap();
 
-        // The stop outcome is not asserted: with a live subscription CI (#4265 g3) showed `stop()` resolving to a
-        // Composite failure with a null message although everything is released; reported to the manager as a finding.
-        subject.stop().await(timeSpan(5).seconds());
+        var stopped = subject.stop().await(timeSpan(5).seconds());
+
+        assertThat(stopped.isSuccess()).as("stop of the subject connector: %s", describe(stopped)).isTrue();
         connector.queryOne("SELECT pg_terminate_backend(" + listeningBackend + ")::int AS n", COUNT)
                  .await(timeSpan(10).seconds());
         // The per-test connector served only as the observer; its own pooled backend must not count as left open.
@@ -383,6 +384,13 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
         assertThat(PollUntil.pollUntil(() -> newEventLoopThreads(before), List::isEmpty, BACKENDS_GONE).finalValue())
             .as("event-loop threads started by the failed provision and still alive")
             .isEmpty();
+    }
+
+    private static String describe(Result<Unit> outcome) {
+        return outcome.fold(cause -> cause.stream()
+                                          .map(inner -> inner.getClass().getName() + " | " + inner + " | source=" + inner.source())
+                                          .collect(Collectors.joining("; ", "[", "]")),
+                            _ -> "success");
     }
 
     /// Backend exit is asynchronous on the server: the count is polled until it reaches zero within the bound.
