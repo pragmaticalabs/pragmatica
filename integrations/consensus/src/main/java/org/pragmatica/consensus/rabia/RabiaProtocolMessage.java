@@ -15,15 +15,25 @@
  */
 package org.pragmatica.consensus.rabia;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.IntStream;
 
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaPersistence.SavedState;
+import org.pragmatica.consensus.rabia.engine.EngineIncarnationId;
+import org.pragmatica.consensus.rabia.engine.Roster;
+import org.pragmatica.consensus.rabia.engine.VoterId;
 import org.pragmatica.messaging.StreamType;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.Codec;
 
 
@@ -145,5 +155,331 @@ public sealed interface RabiaProtocolMessage extends ProtocolMessage {
         /// again. The proposer records the ids and drops them from its queue. Not offline-buffered: a lost answer is
         /// re-sent on the next proposal of the same batch.
         record BatchCommitted(NodeId sender, Batch.Id batchId, List<CorrelationId> correlationIds) implements Asynchronous, org.pragmatica.consensus.net.NoOfflineBuffering {}
+
+        /// Rabia W1 RG (R-I13): a voter's beat, independent of FSM state. `sender` with `senderBootToken` is the voter id;
+        /// the incarnation travels as its two halves. Records only until the engine wave routes it.
+        record VoterHeartbeat(long incarnationMsb,
+                              long incarnationLsb,
+                              long epoch,
+                              NodeId sender,
+                              long senderBootToken,
+                              long beat) implements Asynchronous {
+            public static VoterHeartbeat voterHeartbeat(EngineIncarnationId incarnation,
+                                                        long epoch,
+                                                        VoterId voter,
+                                                        long beat) {
+                return new VoterHeartbeat(incarnation.msb(),
+                                          incarnation.lsb(),
+                                          epoch,
+                                          voter.nodeId(),
+                                          voter.bootToken(),
+                                          beat);
+            }
+
+            public EngineIncarnationId incarnation() {
+                return EngineIncarnationId.engineIncarnationId(incarnationMsb, incarnationLsb);
+            }
+
+            public Result<VoterId> voter() {
+                return VoterId.voterId(sender, senderBootToken);
+            }
+        }
+
+        /// Rabia W1 RG (T-03, T-23a, T-23b): the round-tagged metadata request. Records only until the engine wave routes it.
+        record SyncMetaReq(long roundId,
+                           long incarnationMsb,
+                           long incarnationLsb,
+                           long epoch,
+                           NodeId sender,
+                           long senderBootToken) implements Asynchronous {
+            public static SyncMetaReq syncMetaReq(long roundId,
+                                                  EngineIncarnationId incarnation,
+                                                  long epoch,
+                                                  VoterId requester) {
+                return new SyncMetaReq(roundId,
+                                       incarnation.msb(),
+                                       incarnation.lsb(),
+                                       epoch,
+                                       requester.nodeId(),
+                                       requester.bootToken());
+            }
+
+            public EngineIncarnationId incarnation() {
+                return EngineIncarnationId.engineIncarnationId(incarnationMsb, incarnationLsb);
+            }
+
+            public Result<VoterId> requester() {
+                return VoterId.voterId(sender, senderBootToken);
+            }
+        }
+
+        /// Rabia W1 RG (T-23a, R-I10d): the metadata answer. The responder's voter configuration travels as primitive columns:
+        /// its incarnation halves, its epoch, and the roster as two parallel columns (seat nodeIds, seat boot tokens) in
+        /// canonical seat order, rebuilt by [#roster()]. `snapshotDigest` is the SHA-256 of the snapshot up to `currentPhase`.
+        record SyncMetaResp(long roundId,
+                            long incarnationMsb,
+                            long incarnationLsb,
+                            NodeId sender,
+                            long senderBootToken,
+                            long configIncarnationMsb,
+                            long configIncarnationLsb,
+                            long configEpoch,
+                            List<NodeId> rosterNodeIds,
+                            List<Long> rosterBootTokens,
+                            long currentPhase,
+                            byte[] snapshotDigest) implements Asynchronous {
+            public SyncMetaResp {
+                snapshotDigest = snapshotDigest.clone();
+            }
+
+            public static SyncMetaResp syncMetaResp(long roundId,
+                                                    EngineIncarnationId incarnation,
+                                                    VoterId responder,
+                                                    EngineIncarnationId configIncarnation,
+                                                    long configEpoch,
+                                                    Roster roster,
+                                                    long currentPhase,
+                                                    byte[] snapshotDigest) {
+                return new SyncMetaResp(roundId,
+                                        incarnation.msb(),
+                                        incarnation.lsb(),
+                                        responder.nodeId(),
+                                        responder.bootToken(),
+                                        configIncarnation.msb(),
+                                        configIncarnation.lsb(),
+                                        configEpoch,
+                                        seatNodeIds(roster),
+                                        seatBootTokens(roster),
+                                        currentPhase,
+                                        snapshotDigest);
+            }
+
+            @Override
+            public byte[] snapshotDigest() {
+                return snapshotDigest.clone();
+            }
+
+            public EngineIncarnationId incarnation() {
+                return EngineIncarnationId.engineIncarnationId(incarnationMsb, incarnationLsb);
+            }
+
+            public Result<VoterId> responder() {
+                return VoterId.voterId(sender, senderBootToken);
+            }
+
+            public EngineIncarnationId configIncarnation() {
+                return EngineIncarnationId.engineIncarnationId(configIncarnationMsb, configIncarnationLsb);
+            }
+
+            public Result<Roster> roster() {
+                return rebuildRoster(rosterNodeIds, rosterBootTokens);
+            }
+
+            @Override
+            public boolean equals(Object other) {
+                return other instanceof SyncMetaResp that
+                       && roundId == that.roundId
+                       && incarnationMsb == that.incarnationMsb
+                       && incarnationLsb == that.incarnationLsb
+                       && sender.equals(that.sender)
+                       && senderBootToken == that.senderBootToken
+                       && configIncarnationMsb == that.configIncarnationMsb
+                       && configIncarnationLsb == that.configIncarnationLsb
+                       && configEpoch == that.configEpoch
+                       && rosterNodeIds.equals(that.rosterNodeIds)
+                       && rosterBootTokens.equals(that.rosterBootTokens)
+                       && currentPhase == that.currentPhase
+                       && Arrays.equals(snapshotDigest, that.snapshotDigest);
+            }
+
+            @Override
+            public int hashCode() {
+                return 31 * Objects.hash(roundId,
+                                         incarnationMsb,
+                                         incarnationLsb,
+                                         sender,
+                                         senderBootToken,
+                                         configIncarnationMsb,
+                                         configIncarnationLsb,
+                                         configEpoch,
+                                         rosterNodeIds,
+                                         rosterBootTokens,
+                                         currentPhase) + Arrays.hashCode(snapshotDigest);
+            }
+
+            @Override
+            public String toString() {
+                return "SyncMetaResp[roundId=" + roundId
+                     + ", sender=" + sender
+                     + ", configEpoch=" + configEpoch
+                     + ", seats=" + rosterNodeIds.size()
+                     + ", currentPhase=" + currentPhase
+                     + "]";
+            }
+        }
+
+        /// Rabia W1 RG: the single-frame snapshot request to one donor, in sync round `roundId`. Wave 1 marked deviation:
+        /// one frame, not the chunked pair of R-I10b/RCD-01 (Wave 2). Records only until the engine wave routes it.
+        record SnapshotReq(long roundId,
+                           long incarnationMsb,
+                           long incarnationLsb,
+                           NodeId sender,
+                           long senderBootToken) implements Asynchronous {
+            public static SnapshotReq snapshotReq(long roundId, EngineIncarnationId incarnation, VoterId requester) {
+                return new SnapshotReq(roundId,
+                                       incarnation.msb(),
+                                       incarnation.lsb(),
+                                       requester.nodeId(),
+                                       requester.bootToken());
+            }
+
+            public EngineIncarnationId incarnation() {
+                return EngineIncarnationId.engineIncarnationId(incarnationMsb, incarnationLsb);
+            }
+
+            public Result<VoterId> requester() {
+                return VoterId.voterId(sender, senderBootToken);
+            }
+        }
+
+        /// Rabia W1 RG (T-09a..T-09c, T-10): the single-frame snapshot answer: the encoded snapshot up to `snapshotPhase`,
+        /// its SHA-256 digest, and the configuration it was taken under, as the same primitive columns as [SyncMetaResp].
+        /// Wave 1 marked deviation: one frame, not the chunked pair (Wave 2).
+        record SnapshotResp(long roundId,
+                            NodeId sender,
+                            long senderBootToken,
+                            long snapshotPhase,
+                            long configIncarnationMsb,
+                            long configIncarnationLsb,
+                            long configEpoch,
+                            List<NodeId> rosterNodeIds,
+                            List<Long> rosterBootTokens,
+                            byte[] snapshotDigest,
+                            byte[] snapshot) implements Asynchronous {
+            public SnapshotResp {
+                snapshotDigest = snapshotDigest.clone();
+                snapshot = snapshot.clone();
+            }
+
+            public static SnapshotResp snapshotResp(long roundId,
+                                                    VoterId donor,
+                                                    long snapshotPhase,
+                                                    EngineIncarnationId configIncarnation,
+                                                    long configEpoch,
+                                                    Roster roster,
+                                                    byte[] snapshotDigest,
+                                                    byte[] snapshot) {
+                return new SnapshotResp(roundId,
+                                        donor.nodeId(),
+                                        donor.bootToken(),
+                                        snapshotPhase,
+                                        configIncarnation.msb(),
+                                        configIncarnation.lsb(),
+                                        configEpoch,
+                                        seatNodeIds(roster),
+                                        seatBootTokens(roster),
+                                        snapshotDigest,
+                                        snapshot);
+            }
+
+            @Override
+            public byte[] snapshotDigest() {
+                return snapshotDigest.clone();
+            }
+
+            @Override
+            public byte[] snapshot() {
+                return snapshot.clone();
+            }
+
+            public Result<VoterId> donor() {
+                return VoterId.voterId(sender, senderBootToken);
+            }
+
+            public EngineIncarnationId configIncarnation() {
+                return EngineIncarnationId.engineIncarnationId(configIncarnationMsb, configIncarnationLsb);
+            }
+
+            public Result<Roster> roster() {
+                return rebuildRoster(rosterNodeIds, rosterBootTokens);
+            }
+
+            @Override
+            public boolean equals(Object other) {
+                return other instanceof SnapshotResp that
+                       && roundId == that.roundId
+                       && sender.equals(that.sender)
+                       && senderBootToken == that.senderBootToken
+                       && snapshotPhase == that.snapshotPhase
+                       && configIncarnationMsb == that.configIncarnationMsb
+                       && configIncarnationLsb == that.configIncarnationLsb
+                       && configEpoch == that.configEpoch
+                       && rosterNodeIds.equals(that.rosterNodeIds)
+                       && rosterBootTokens.equals(that.rosterBootTokens)
+                       && Arrays.equals(snapshotDigest, that.snapshotDigest)
+                       && Arrays.equals(snapshot, that.snapshot);
+            }
+
+            @Override
+            public int hashCode() {
+                return 31 * (31 * Objects.hash(roundId,
+                                               sender,
+                                               senderBootToken,
+                                               snapshotPhase,
+                                               configIncarnationMsb,
+                                               configIncarnationLsb,
+                                               configEpoch,
+                                               rosterNodeIds,
+                                               rosterBootTokens) + Arrays.hashCode(snapshotDigest)) + Arrays.hashCode(snapshot);
+            }
+
+            @Override
+            public String toString() {
+                return "SnapshotResp[roundId=" + roundId
+                     + ", sender=" + sender
+                     + ", snapshotPhase=" + snapshotPhase
+                     + ", configEpoch=" + configEpoch
+                     + ", seats=" + rosterNodeIds.size()
+                     + ", bytes=" + snapshot.length
+                     + "]";
+            }
+        }
+
+        /// The roster's seat nodeIds, in canonical seat order (one column of the RG roster encoding).
+        private static List<NodeId> seatNodeIds(Roster roster) {
+            return roster.seats()
+                         .stream()
+                         .map(VoterId::nodeId)
+                         .toList();
+        }
+
+        /// The roster's seat boot tokens, in the same order as [#seatNodeIds(Roster)].
+        private static List<Long> seatBootTokens(Roster roster) {
+            return roster.seats()
+                         .stream()
+                         .map(VoterId::bootToken)
+                         .toList();
+        }
+
+        /// Rebuilds a roster from its two columns through `VoterId.voterId` and `Roster.roster`; columns of different
+        /// lengths fail instead of truncating.
+        private static Result<Roster> rebuildRoster(List<NodeId> nodeIds, List<Long> bootTokens) {
+            return Verify.ensure(bootTokens.size(),
+                                 Verify.Is::equalTo,
+                                 nodeIds.size(),
+                                 ROSTER_COLUMNS_MISMATCH)
+                         .flatMap(_ -> seats(nodeIds, bootTokens))
+                         .flatMap(Roster::roster);
+        }
+
+        private static Result<List<VoterId>> seats(List<NodeId> nodeIds, List<Long> bootTokens) {
+            return Result.allOf(IntStream.range(0,
+                                                nodeIds.size())
+                                         .mapToObj(index -> VoterId.voterId(nodeIds.get(index),
+                                                                            bootTokens.get(index))));
+        }
+
+        /// The roster columns of a decoded RG message differ in length.
+        Cause ROSTER_COLUMNS_MISMATCH = Causes.cause("Roster columns differ in length");
     }
 }
