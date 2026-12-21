@@ -973,6 +973,18 @@ public interface AetherNode extends ManageableNode {
         }
     }
 
+    /// P1(ii), #4216: `start()` on a node whose stop was claimed; a stopped node is never restarted.
+    record StartAfterStop(NodeId node) implements Cause {
+        static StartAfterStop startAfterStop(NodeId node) {
+            return new StartAfterStop(node);
+        }
+
+        @Override
+        public String message() {
+            return "node " + node.id() + " was stopped and is never restarted; build a new node";
+        }
+    }
+
     /// #957/#969 — the node's alert config, or the shipped defaults when no `[alerts]` section was
     /// loaded. Validation already happened at boot in `Main.resolveAlertConfig`, so anything arriving
     /// here has passed [org.pragmatica.aether.config.AlertConfig#check]; an absent section needs none.
@@ -1866,8 +1878,15 @@ public interface AetherNode extends ManageableNode {
                 return clusterNode.topologyManager();
             }
 
+            // P1(ii), #4216: a stopped node is never restarted. The claim made by stop() is read BEFORE any start side effect.
             @Override
             public Promise<Unit> start() {
+                return stopClaimed.get()
+                       ? StartAfterStop.startAfterStop(self()).promise()
+                       : runStart();
+            }
+
+            private Promise<Unit> runStart() {
                 log.info("Starting Aether node {}", self());
                 // #642: anchor the SWIM cold-boot convergence window HERE, so it measures this node's
                 // RUNNING life. Assembly-anchored, a node held back and started later than
