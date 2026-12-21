@@ -270,6 +270,7 @@ public sealed interface Lifecycle {
                  ctx.settings().timing().tick());
         // C-W1-GENESIS (#4268): the tick re-attempts membership genesis (fairness, GenesisEventuallyCommits; the leader heartbeat timer of
         // lane L7h is not wired yet, so this 30 s tick is the leader's periodic attempt).
+        // STAND-IN for the L7h heartbeat timer (PR #4271): whichever of #4271 and #4272 lands second moves this retry onto that tick.
         MembershipSlice.attemptGenesis(m, ctx);
         // Lane L6b (C-L6B-1): the tick is the DrainCommand retry interval; a dropped send is repeated here.
         return Reconcile.request(DrainCommands.send(m, ctx), ctx);
