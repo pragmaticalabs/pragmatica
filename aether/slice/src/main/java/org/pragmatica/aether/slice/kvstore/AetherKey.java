@@ -3523,7 +3523,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
             public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(StreamUid uid, int partition) {
                 return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE).map(checked -> new Streams.EntityCheckpointKey(uid,
-                                                                                                                                   checked));
+                                                                                                                                           checked));
             }
 
             public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(String key) {
