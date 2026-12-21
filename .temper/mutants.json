@@ -21,7 +21,7 @@
     {
       "id": "m3-route-drops-own-node-filter",
       "file": "aether/node/src/main/java/org/pragmatica/aether/node/deployment/Fsm2Routes.java",
-      "old_text": ".filter(cause -> cause.key().nodeId().equals(targets.self()))",
+      "old_text": ".filter(cause -> cause.key()\n                                           .nodeId()\n                                           .equals(targets.self()))",
       "new_text": ".filter(cause -> true)",
       "expect": [
         "Fsm2RoutesTest$NodeRecords#ownRecordPuts_reachTheHolder_peerRecordsAndRemovesDoNot",

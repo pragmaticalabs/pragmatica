@@ -158,7 +158,8 @@ public final class Fsm2Routes {
     /// node action for a removed record. Another node's record is not routed (`m.to = n`). The route reads only the
     /// delivered value, never the store, so it adds no read on the delivering thread.
     @Contract
-    public void registerNodeRecords(KVNotificationRouter.Builder<AetherKey, AetherValue> builder, NodeSideHolder holder) {
+    public void registerNodeRecords(KVNotificationRouter.Builder<AetherKey, AetherValue> builder,
+                                    NodeSideHolder holder) {
         builder.<NodeRecordKey, AetherValue> onPut(NodeRecordKey.class, put -> nodeRecordPut(holder, put));
     }
 
@@ -212,7 +213,7 @@ public final class Fsm2Routes {
     // -- the node side (L7a) -----------------------------------------------------------------------------------------
     private Unit nodeRecordPut(NodeSideHolder holder, ValuePut<NodeRecordKey, AetherValue> put) {
         return ownRecord(put).map(holder::onRecord)
-                             .or(Unit.unit());
+                        .or(Unit.unit());
     }
 
     /// This node's committed record as the model's `RecordUpdate`. Design-out, not a dropped failure: a value that does not
@@ -221,12 +222,15 @@ public final class Fsm2Routes {
     /// what the model applies (nothing). Pinned by `Fsm2RoutesTest$NodeRecords`.
     private Option<Effect.RecordUpdate> ownRecord(ValuePut<NodeRecordKey, AetherValue> put) {
         return Option.some(put.cause())
-                     .filter(cause -> cause.key().nodeId().equals(targets.self()))
+                     .filter(cause -> cause.key()
+                                           .nodeId()
+                                           .equals(targets.self()))
                      .map(cause -> cause.value())
                      .filter(NodeRecordValue.class::isInstance)
                      .map(NodeRecordValue.class::cast)
                      .flatMap(value -> MembershipSlice.toRecord(value).option())
-                     .map(record -> Effect.RecordUpdate.recordUpdate(targets.self(), record));
+                     .map(record -> Effect.RecordUpdate.recordUpdate(targets.self(),
+                                                                     record));
     }
 
     // -- the node FSM ------------------------------------------------------------------------------------------------
