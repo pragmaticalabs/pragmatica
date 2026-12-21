@@ -14,6 +14,7 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.messaging.MessageRouter;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,8 +23,10 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.pragmatica.aether.deployment.membership.fsm.MembershipDeltaProjector.membershipDeltaProjector;
 
 /// Verifies the Wave-4 [`MembershipDeltaProjector`] — the SOLE emitter of `MembershipDecision`,
@@ -479,6 +482,43 @@ class MembershipDeltaProjectorTest {
             assertThat(retryScheduler.scheduledCount())
                 .as("an immediately-drained edge must never touch the retry scheduler")
                 .isZero();
+        }
+    }
+
+    /// #4280 red-first: a sink that throws mid-drain (here the shared bus `DelegateRouter` before
+    /// `replaceDelegate`, as the MembershipAssemblyAlertWiringTest harness does) must not leave the
+    /// single-flight `draining` flag set. At base the throw skips `draining.set(false)`, so every later
+    /// `scheduleDrain` loses its CAS and the projector never drains again.
+    @Nested
+    class SinkThrowBeforeWiring {
+        @Test
+        void onDelta_edgeAfterUnwiredRouterThrowAndWiring_isEmitted() {
+            var bus = MessageRouter.DelegateRouter.delegate();
+            var busProjector = membershipDeltaProjector(quorate::get,
+                                                        logIndex::get,
+                                                        () -> HLC,
+                                                        bus::route,
+                                                        bus::route,
+                                                        bus::route,
+                                                        pruned::add,
+                                                        Runnable::run,
+                                                        retryScheduler);
+
+            assertThatThrownBy(() -> busProjector.onDelta(joined(A, "core")))
+                .as("control: the unwired bus throws from the drain")
+                .isInstanceOf(NullPointerException.class);
+
+            Consumer<MembershipDecision.NodeJoined> joinedSink = decisions::add;
+            var wired = MessageRouter.mutable();
+            wired.addRoute(MembershipDecision.NodeJoined.class, joinedSink);
+            bus.replaceDelegate(wired);
+
+            busProjector.onDelta(joined(B, "core"));
+
+            assertThat(decisions)
+                .as("#4280: after wiring, a new edge must drain; a set-and-never-reset draining flag wedges the projector")
+                .extracting(MembershipDecision::nodeId)
+                .contains(B);
         }
     }
 
