@@ -156,6 +156,10 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// What the recording writer's commits left in the KV, by key, served to its reads.
     private final Map<AetherKey, AetherValue> committedValues = new ConcurrentHashMap<>();
+    /// C-4186-F1: the store refuses a transaction whose mutation expects a value other than the one it holds, as the replicated store does, and keeps the
+    /// refused mutations. Armed by one row only; inert otherwise (the recording writer then accepts every commit).
+    private final AtomicBoolean compareAndSetStore = new AtomicBoolean();
+    private final Queue<KVCommand.Mutation<?, ?>> refusedMutations = new ConcurrentLinkedQueue<>();
     /// The inventories the next worker listings answer with, in order; an empty queue answers with no instance.
     private final Queue<List<InstanceInfo>> workerInventories = new ConcurrentLinkedQueue<>();
     /// Whether the lifecycle double provisions (an instance of the node it was asked for) instead of refusing the operation.
@@ -1073,6 +1077,60 @@ final class CtmTenureWorld implements AutoCloseable {
         return Option.none();
     }
 
+    /// C-4186-F1 condition 1: the rewrite of an ADOPTED mark against a store whose value changed right after the re-check read it. The store compares each
+    /// mutation's expected value with what it holds ([#compareAndSetStore], armed by this row only).
+    record AdoptedMarkRewrite(boolean adopted,
+                              UnconfirmedTerminationValue adoptedValue,
+                              UnconfirmedTerminationValue otherValue,
+                              List<Option<?>> refusedExpected,
+                              long markCommits,
+                              Option<AetherValue> storedAfter) {}
+
+    AdoptedMarkRewrite rewriteOfAnAdoptedMarkReplacedAfterTheRecheckRead(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var adoptedValue = new UnconfirmedTerminationValue("listing failed", false, false);
+        var otherValue = new UnconfirmedTerminationValue("written by another leader", true, false);
+        var replaceOnRead = new AtomicBoolean();
+
+        compareAndSetStore.set(true);
+        committedValues.put(mark, adoptedValue);
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.setUnconfirmedMarks(() -> markReadThenReplaced(replaceOnRead, node, adoptedValue, otherValue));
+        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        ctm.activate();
+        await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        var adopted = ctm.adoptedMarks().contains(node);
+
+        providerShowsNoInstance(node);
+        replaceOnRead.set(true);
+        recheckReleased.set(true);
+        await("the rewrite of the adopted mark reached the store").atMost(Duration.ofSeconds(10))
+                                                                    .until(() -> refusedMutations.stream().anyMatch(mutation -> mark.equals(mutation.key()))
+                                                                                 || commitsOf(mark) > 0);
+
+        return new AdoptedMarkRewrite(adopted,
+                                      adoptedValue,
+                                      otherValue,
+                                      refusedMutations.stream()
+                                                      .filter(mutation -> mark.equals(mutation.key()))
+                                                      .<Option<?>> map(KVCommand.Mutation::expected)
+                                                      .toList(),
+                                      commitsOf(mark),
+                                      Option.option(committedValues.get(mark)));
+    }
+
+    /// The re-check reads the adopted value; another leader's write then replaces it in the store before the re-check's own write arrives.
+    private Map<NodeId, UnconfirmedTerminationValue> markReadThenReplaced(AtomicBoolean replaceOnRead,
+                                                                          NodeId node,
+                                                                          UnconfirmedTerminationValue adoptedValue,
+                                                                          UnconfirmedTerminationValue otherValue) {
+        if (replaceOnRead.getAndSet(false)) {
+            committedValues.put(new AetherKey.UnconfirmedTerminationKey(node), otherValue);
+        }
+
+        return Map.of(node, adoptedValue);
+    }
+
     private static ValueRemove<AetherKey.UnconfirmedTerminationKey, UnconfirmedTerminationValue> committedDeleteOf(NodeId node) {
         return new ValueRemove<>(new KVCommand.Remove<>(new AetherKey.UnconfirmedTerminationKey(node)), Option.some(mark()));
     }
@@ -1486,13 +1544,27 @@ final class CtmTenureWorld implements AutoCloseable {
         var accepted = commands.stream()
                                .filter(KVCommand.LeaderTransaction.class::isInstance)
                                .map(KVCommand.LeaderTransaction.class::cast)
-                               .peek(this::recordCommit)
-                               .map(transaction -> (Object) new KVCommand.TransactionResult(transaction.transactionId(),
-                                                                                            true))
+                               .map(this::appliedOrRefused)
                                .toList();
 
         return Option.option(pendingCommits.poll()).fold(() -> Promise.success(accepted),
                                                          gate -> gate.map(_ -> accepted));
+    }
+
+    private Object appliedOrRefused(KVCommand.LeaderTransaction<?, ?> transaction) {
+        var accepted = !compareAndSetStore.get() || transaction.mutations().stream().allMatch(this::expectedHolds);
+
+        if (accepted) {
+            recordCommit(transaction);
+        } else {
+            refusedMutations.addAll(transaction.mutations());
+        }
+
+        return new KVCommand.TransactionResult(transaction.transactionId(), accepted);
+    }
+
+    private boolean expectedHolds(KVCommand.Mutation<?, ?> mutation) {
+        return mutation.expected().equals(Option.option(committedValues.get((AetherKey) mutation.key())));
     }
 
     @Contract

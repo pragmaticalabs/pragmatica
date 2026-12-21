@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.cluster;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.Option;
 
 import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.ClearOutcome.clearOutcome;
 import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.Fence;
@@ -486,6 +487,23 @@ class CtmTenureInterleavingTest {
             softly.assertThat(run.unconfirmedEvents())
                   .as("no second UNCONFIRMED warning: the previous leader raised it, and the operator has cleared it since")
                   .isZero();
+        });
+    }
+
+    /// C-4186-F1 condition 1, the premise of the re-check's skip: every write of an ADOPTED mark is a compare-and-set on the value read from the store, so only
+    /// a committed delete empties it. The adopted mark is replaced in the store right after the re-check read it; the rewrite (`operatorWarned`) carries the
+    /// value it read as its expected value, the store refuses it, and the other value stands. A future write that does not carry the read value breaks this row.
+    @Test
+    void chainG6_rewriteOfAnAdoptedMark_isACompareAndSetOnTheValueRead() {
+        var run = world.rewriteOfAnAdoptedMarkReplacedAfterTheRecheckRead(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.adopted()).as("precondition: the tenure adopted the mark").isTrue();
+            softly.assertThat(run.refusedExpected())
+                  .as("the rewrite of the adopted mark was attempted with the value the re-check read as its expected previous value")
+                  .containsExactly(Option.some(run.adoptedValue()));
+            softly.assertThat(run.markCommits()).as("the store refused it: no write of the mark committed").isZero();
+            softly.assertThat(run.storedAfter()).as("the other value stands in the store").isEqualTo(Option.some(run.otherValue()));
         });
     }
 
