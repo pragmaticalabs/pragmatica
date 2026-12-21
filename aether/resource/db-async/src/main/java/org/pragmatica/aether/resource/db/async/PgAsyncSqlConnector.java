@@ -6,6 +6,8 @@ package org.pragmatica.aether.resource.db.async;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -27,6 +29,7 @@ import org.pragmatica.postgres.PgRow;
 import org.pragmatica.postgres.net.Connectible;
 import org.pragmatica.postgres.net.Connection;
 import org.pragmatica.postgres.net.Listening;
+import org.pragmatica.postgres.net.ReleaseChain;
 import org.pragmatica.postgres.net.Transaction;
 
 import org.slf4j.Logger;
@@ -44,6 +47,7 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
     private final Connectible connectible;
     private final Connectible dedicated;
     private final AtomicBoolean stopped = new AtomicBoolean(false);
+    private final Set<LiveSubscription> live = ConcurrentHashMap.newKeySet();
 
     private PgAsyncSqlConnector(DatabaseConnectorConfig config, Connectible connectible, Connectible dedicated) {
         this.config = config;
@@ -117,7 +121,7 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
     @Override
     public Promise<Listening> subscribe(String channel, Consumer<String> onNotification) {
         return connectible.getConnection()
-                          .flatMap(conn -> subscribeOwning(conn, stopped, channel, onNotification));
+                          .flatMap(conn -> subscribeOwning(conn, live, stopped, channel, onNotification));
     }
 
     @Override
@@ -137,10 +141,30 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
                           .recover(_ -> false);
     }
 
+    /// Ends every live subscription, then closes both sources; each step runs whatever the earlier one did, and the first
+    /// failure is the result (ReleaseChain invariant, #3635). The order is the guarantee (#4261): both sources hold a
+    /// lease on the builder-owned event-loop group and the group goes down with the last close, so a subscription that
+    /// outlived them would hold the last lease, and its own close would terminate the group under the listener that
+    /// close waits on (Netty drops the notification, the close never resolves). Ending the subscriptions first closes
+    /// their sockets while the sources' leases still keep the group alive; a later `unlisten` is a no-op success.
     @Override
     public Promise<Unit> stop() {
         stopped.set(true);
-        // Both hold a lease on the builder-owned event-loop group (#3635): the group goes down with the last close.
+
+        return ReleaseChain.releaseAll(this::endSubscriptions, this::closeSources);
+    }
+
+    private Promise<Unit> endSubscriptions() {
+        return Promise.allOf(live.stream().map(LiveSubscription::end).toList()).flatMap(PgAsyncSqlConnector::allEnded);
+    }
+
+    private static Promise<Unit> allEnded(List<Result<Unit>> ended) {
+        return Result.allOf(ended)
+                     .mapToUnit()
+                     .async();
+    }
+
+    private Promise<Unit> closeSources() {
         return Promise.all(connectible.close(),
                            dedicated.close())
                       .map((_, _) -> Unit.unit());
@@ -293,18 +317,21 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
     }
 
     /// A subscription pins its pooled connection for as long as it listens (LISTEN is session state), so the connection
-    /// goes back when the subscription ends: on a failed subscribe at once, otherwise on the first `unlisten` (after `stop()` the connection is closed instead, because the closed pool would keep it) (a repeated
-    /// `unlisten` is a no-op success, so the pool never receives the same connection twice). A failed `unlisten` DISCARDS
+    /// goes back when the subscription ends: on a failed subscribe at once, otherwise on the first `unlisten` or on
+    /// `stop()`, whichever comes first (the other is then a no-op success, so the pool never receives the same
+    /// connection twice). `stop()` DISCARDS it before closing the pool (#4261, see `stop`). A failed `unlisten` DISCARDS
     /// the connection (closes its socket, which ends its LISTEN registrations, then hands the dead connection to the pool,
     /// which drops it and frees the slot): a connection that may still be listening must not be handed to another
-    /// borrower, and a dead one must not hold a slot. Limit: a subscription dropped without `unlisten` still holds its
-    /// connection, also across `stop()` (`PgConnectionPool.close` only shuts down idle connections).
+    /// borrower, and a dead one must not hold a slot. Limit: a subscribe or an `unlisten` still in flight when `stop()`
+    /// runs is not ended by it; its `unlisten` closes the connection instead (the closed pool would keep it), without the
+    /// ordering `stop` guarantees.
     private static Promise<Listening> subscribeOwning(Connection conn,
+                                                      Set<LiveSubscription> live,
                                                       AtomicBoolean stopped,
                                                       String channel,
                                                       Consumer<String> onNotification) {
         return conn.subscribe(channel, onNotification)
-                   .map(listening -> releasingOnUnlisten(conn, stopped, listening))
+                   .map(listening -> releasingOnUnlisten(conn, live, stopped, listening))
                    .fold(result -> releaseOnFailure(conn, result));
     }
 
@@ -312,22 +339,31 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
         return result.fold(_ -> closeAndResolve(conn, result), Promise::success);
     }
 
-    private static Listening releasingOnUnlisten(Connection conn, AtomicBoolean stopped, Listening listening) {
-        var released = new AtomicBoolean(false);
+    private static Listening releasingOnUnlisten(Connection conn,
+                                                 Set<LiveSubscription> live,
+                                                 AtomicBoolean stopped,
+                                                 Listening listening) {
+        var subscription = LiveSubscription.liveSubscription(conn);
 
-        return () -> unlistenOnce(released, stopped, conn, listening);
+        live.add(subscription);
+
+        return () -> unlistenOnce(subscription, live, stopped, listening);
     }
 
-    private static Promise<Unit> unlistenOnce(AtomicBoolean released,
+    private static Promise<Unit> unlistenOnce(LiveSubscription subscription,
+                                              Set<LiveSubscription> live,
                                               AtomicBoolean stopped,
-                                              Connection conn,
                                               Listening listening) {
-        if (!released.compareAndSet(false, true)) {
+        if (!subscription.claim()) {
             return Promise.unitPromise();
         }
 
+        live.remove(subscription);
+
         return listening.unlisten()
-                        .fold(result -> releaseAfterUnlisten(conn, stopped, result));
+                        .fold(result -> releaseAfterUnlisten(subscription.conn(),
+                                                             stopped,
+                                                             result));
     }
 
     private static Promise<Unit> releaseAfterUnlisten(Connection conn, AtomicBoolean stopped, Result<Unit> result) {
@@ -353,6 +389,24 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
         return (conn instanceof PgConnection pg
                 ? pg.shutdown()
                 : Promise.unitPromise()).fold(_ -> conn.close());
+    }
+
+    /// A subscription's connection with its once-guard: whichever of `unlisten` and `stop()` claims it first ends it.
+    private record LiveSubscription(Connection conn, AtomicBoolean released) {
+        static LiveSubscription liveSubscription(Connection conn) {
+            return new LiveSubscription(conn, new AtomicBoolean(false));
+        }
+
+        boolean claim() {
+            return released.compareAndSet(false, true);
+        }
+
+        /// Ending by `stop()` skips UNLISTEN: closing the socket ends every LISTEN registration of the session.
+        Promise<Unit> end() {
+            return claim()
+                   ? discard(conn)
+                   : Promise.unitPromise();
+        }
     }
 
     private static <T> Promise<T> closeAndResolve(Connection conn, Result<T> bodyResult) {
