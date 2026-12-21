@@ -13,6 +13,7 @@ import java.util.stream.Stream;
 import org.pragmatica.lang.Option;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Snapshot;
 import org.pragmatica.aether.deployment.membership.committed.Input;
+import org.pragmatica.aether.deployment.membership.committed.NodePhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.consensus.NodeId;
@@ -89,6 +90,7 @@ public sealed interface Lifecycle {
                  ctx,
                  TimerId.timerId(Kind.TICK),
                  ctx.settings().timing().tick());
+        armJoinTimeouts(m, ctx);
         Schemas.resumeMigrations(m, ctx);
         Slices.activateLoadedAtRebuild(m, ctx);
         Reconcile.request(m, ctx);
@@ -242,8 +244,47 @@ public sealed interface Lifecycle {
         };
     }
 
-    /// Lane L5a: `join_timeout` fired for the node the timer names; the membership step decides (`ADMITTED` only). Nothing schedules
-    /// the timer until lane L7 (ruling C-L5A-1).
+    /// Lane L7c (C-L5A-1): arms `node`'s `join_timeout` while its committed record is `ADMITTED`, due at the record's
+    /// `phaseEnteredAtMs + join_timeout` (membership spec 7.2.1, row `ADMITTED -> DEPARTED`); a deadline already past fires at
+    /// once. Called on every committed put of the record and, for every committed record, at `Rebuild`: a new leader inherits
+    /// no timer, so it re-arms each admitted record from what the KV holds. Arming replaces the node's live timer
+    /// (`FsmTimers.schedule`), so a newer admitted life is timed from its own `phaseEnteredAtMs`. A record in any other phase
+    /// arms nothing; a timer it left armed fires into the step, which departs only an `ADMITTED` record.
+    static ClusterModel armJoinTimeout(ClusterModel m, Ctx ctx, NodeId node) {
+        return joinDeadline(m, ctx, node).map(deadline -> schedule(m,
+                                                                   ctx,
+                                                                   TimerId.timerId(Kind.JOIN_TIMEOUT,
+                                                                                   node.id()),
+                                                                   Math.max(0L,
+                                                                            deadline - ctx.nowMs())))
+                           .or(m);
+    }
+
+    /// `Rebuild`'s arming: every committed record, in id order (a deterministic `Rebuild`).
+    private static ClusterModel armJoinTimeouts(ClusterModel m, Ctx ctx) {
+        m.membership.committed()
+                    .keySet()
+                    .stream()
+                    .sorted(Comparator.comparing(NodeId::id))
+                    .forEach(node -> armJoinTimeout(m, ctx, node));
+
+        return m;
+    }
+
+    /// `phaseEnteredAtMs + join_timeout` of `node`'s committed record when its projection is `ADMITTED`; none otherwise (no
+    /// record, an unprojectable one, or another phase).
+    private static Option<Long> joinDeadline(ClusterModel m, Ctx ctx, NodeId node) {
+        return m.membership.state()
+                           .recordOf(node)
+                           .filter(record -> record.phase() == NodePhase.ADMITTED)
+                           .flatMap(_ -> m.membership.committed(node))
+                           .map(value -> value.phaseEnteredAtMs() + ctx.settings()
+                                                                       .timing()
+                                                                       .joinTimeout());
+    }
+
+    /// Lane L5a: `join_timeout` fired for the node the timer names; the membership step decides (`ADMITTED` only). Lane L7c
+    /// arms the timer ([#armJoinTimeout]).
     // Design-out: the timer's subject is written from a `NodeId`'s own id, so the parse cannot fail; an unparsable subject names no
     // node, and a timeout for no node changes nothing. Mechanism: `TimerId.timerId(JOIN_TIMEOUT, node.id())` is the only naming.
     private static ClusterModel joinTimedOut(ClusterModel m, Ctx ctx, String subject) {

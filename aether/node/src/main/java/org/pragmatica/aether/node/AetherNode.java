@@ -3887,6 +3887,7 @@ public interface AetherNode extends ManageableNode {
                                                                                        deploymentWiring.guard(),
                                                                                        FsmTimers.sharedScheduler(),
                                                                                        configuredWorker(config))));
+            deploymentWiring.bindNodeReady(clusterNode.network()::broadcast, delegateRouter::route);
         }
         // Activation level-heal: a cold-start `restart_all_nodes` can drop the single CAS-latched
         // ClusterStateNotification.ACTIVE edge while the router delegate is being rebuilt, leaving NDM
