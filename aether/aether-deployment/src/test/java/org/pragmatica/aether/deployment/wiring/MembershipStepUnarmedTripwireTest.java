@@ -163,6 +163,27 @@ class MembershipStepUnarmedTripwireTest {
         }
     }
 
+    /// Lane L7c, must-fail (Q3 iii), through the production assembly: the resend means a leader can receive the same `NodeReady`
+    /// after it has already activated that life. The duplicate is refused (`isCurrentAdmittedLife`): the record stays ACTIVE and no
+    /// second node-record commit is written.
+    @Test
+    void productionAssembly_duplicateNodeReadyAfterActive_writesNoSecondCommit() {
+        try (var rig = new ClusterRig()) {
+            commit(rig, SELF, none(), some(active(7L)));
+            commit(rig, JOINER, none(), some(admitted(41L)));
+            rig.activate();
+
+            report(rig, 41L, 1L);
+            await().untilAsserted(() -> assertThat(recordOf(rig, JOINER).map(NodeRecordValue::phase)).isEqualTo(some(NodePhase.ACTIVE)));
+            assertThat(nodeRecordTransactions(rig)).as("the first report activates the admitted life").hasSize(1);
+
+            report(rig, 41L, 1L);
+
+            assertThat(recordOf(rig, JOINER).map(NodeRecordValue::phase)).isEqualTo(some(NodePhase.ACTIVE));
+            assertThat(nodeRecordTransactions(rig)).as("a duplicate report of an already-ACTIVE life commits nothing").hasSize(1);
+        }
+    }
+
     /// A4 (v4174a): the join span reaches past `join_timeout`, so the departure the first test asserts is the armed timer's, and
     /// the twin's ACTIVE record has outlived the timer.
     @Test
