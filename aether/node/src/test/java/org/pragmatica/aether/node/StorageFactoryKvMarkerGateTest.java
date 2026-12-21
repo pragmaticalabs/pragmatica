@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRestoreKey;
@@ -57,6 +58,9 @@ class StorageFactoryKvMarkerGateTest {
     private static final String PREFIX = "vault-blocks";
     private static final EncryptionMarkerKey MARKER_KEY = EncryptionMarkerKey.forNamespace(PREFIX)
                                                                              .unwrap();
+    private static final String SIBLING_INSTANCE = "archive";
+    private static final EncryptionMarkerKey SIBLING_KEY = EncryptionMarkerKey.forNamespace("archive-blocks")
+                                                                              .unwrap();
     private static final TimeSpan ATTEMPT_TIMEOUT = timeSpan(150).millis();
     private static final BackoffStrategy FAST_BACKOFF = BackoffStrategy.fixed()
                                                                        .interval(timeSpan(20).millis());
@@ -68,6 +72,7 @@ class StorageFactoryKvMarkerGateTest {
     private final AtomicBoolean pendingCatchUp = new AtomicBoolean();
     private final AtomicLong slot = new AtomicLong();
     private volatile Map<AetherKey, AetherValue> appliedByBarrier = Map.of();
+    private final AtomicReference<List<KVCommand<AetherKey>>> racer = new AtomicReference<>(List.of());
     private KVStore<AetherKey, AetherValue> kvStore;
 
     @BeforeEach
@@ -472,6 +477,59 @@ class StorageFactoryKvMarkerGateTest {
                              .isEmpty();
     }
 
+    /// C-ENC-A-PHASES, red first: a boot whose sibling instance is refused commits nothing. A (keyless, absent marker) and
+    /// B (keyless over a committed encrypted marker) are checked together; B's refusal is found by the read-only phase 1,
+    /// before any write, so A's namespace stays undecided and a retry after the operator's fix is not pinned to A's mode.
+    /// Without phase 1, A's check commits its plaintext marker alongside B's refusal (#1170's no-marker-after-refusal).
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarkers_siblingRefusedInPhaseOne_reportsTheRefusal_andCommitsNoMarker() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var sibling = siblingKeylessCheck();
+        var refused = keylessCheck();
+
+        StorageFactory.verifyKvMarkers(core(false), List.of(sibling, refused), stopped::get)
+                      .await(SETTLE_BOUND)
+                      .onSuccess(_ -> fail("C-ENC-A-PHASES: a boot with a refused instance must not open"))
+                      .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class))
+                      .onFailure(cause -> assertModeRefusal(cause, refused, "encrypted"));
+        assertThat(kvStore.getTyped(SIBLING_KEY, EncryptionMarkerValue.class)).as("C-ENC-A-PHASES: a phase-1 refusal commits "
+                                                                                  + "nothing; the sibling's namespace stays undecided")
+                                                                              .isEmpty();
+        assertThat(submitted.stream()
+                            .filter(KVCommand.FencedWrite.class::isInstance)
+                            .toList()).as("C-ENC-A-PHASES: no marker write is submitted before every read-only check passed")
+                                      .isEmpty();
+        sibling.readGate()
+               .await(SETTLE_BOUND)
+               .onSuccess(_ -> fail("C-ENC-A-PHASES: the sibling's gate settles with the refusal, it never opens"));
+    }
+
+    /// C-ENC-A-PHASES, the BOUND: a concurrent first opener of the other mode commits between this boot's phase-1 read
+    /// (absent) and its phase-2 write. The boot's write is then refused (write-once, I1) and it refuses with the committed
+    /// mode. The guarantee is that the refusal is reported; markers committed in that window (the racer's, and any this
+    /// boot's siblings wrote in phase 2) are not taken back, so this test asserts no absence.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarkers_otherModeCommitsBetweenThePhases_reportsTheRefusal() {
+        racer.set(List.of(KVCommand.FencedWrite.fencedWrite(List.of(new KVCommand.Put<AetherKey, AetherValue>(MARKER_KEY,
+                                                                                                         EncryptionMarkerValue.encryptionMarkerValue(false))))));
+        var sibling = siblingKeylessCheck();
+        var raced = keyringCheck();
+
+        StorageFactory.verifyKvMarkers(core(false), List.of(sibling, raced), stopped::get)
+                      .await(SETTLE_BOUND)
+                      .onSuccess(_ -> fail("C-ENC-A-PHASES: a boot that lost the race between its phases must not open"))
+                      .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionMarkerKv.ModeMismatch.class))
+                      .onFailure(cause -> assertModeRefusal(cause, raced, "plaintext"));
+        raced.readGate()
+             .await(SETTLE_BOUND)
+             .onSuccess(_ -> fail("C-ENC-A-PHASES: the raced check's gate reports the refusal"))
+             .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionMarkerKv.ModeMismatch.class));
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).as("the racer's mode is the committed one")
+                                                                             .contains(EncryptionMarkerValue.encryptionMarkerValue(false));
+    }
+
     private static void assertMismatchRefusal(Cause cause, StorageFactory.EncryptionMarkerCheck check) {
         assertThat(cause.isTerminal()).as("C-D6-1.am7: the mode mismatch is terminal (am4 fail-stop), not retried: %s",
                                           cause.message())
@@ -578,8 +636,20 @@ class StorageFactoryKvMarkerGateTest {
     private synchronized List<Object> commitFencedWrites(List<KVCommand<AetherKey>> commands) {
         return commands.stream()
                        .anyMatch(KVCommand.FencedWrite.class::isInstance)
-               ? kvStore.<Object> processCommitted(kvStore.createBatch(commands), slot.incrementAndGet())
+               ? commitAfterRacer(commands)
                : List.of();
+    }
+
+    /// The other mode's first opener ([#racer]), ordered by consensus after this boot's phase-1 read and before its first
+    /// fenced write: committed once, just ahead of that write.
+    private List<Object> commitAfterRacer(List<KVCommand<AetherKey>> commands) {
+        var raced = racer.getAndSet(List.of());
+
+        if (!raced.isEmpty()) {
+            kvStore.processCommitted(kvStore.createBatch(raced), slot.incrementAndGet());
+        }
+
+        return kvStore.<Object> processCommitted(kvStore.createBatch(commands), slot.incrementAndGet());
     }
 
     /// A worker's forwarded `apply` that this node's replica has not applied yet: recorded, answered, never committed here.
@@ -598,6 +668,14 @@ class StorageFactoryKvMarkerGateTest {
     private static StorageFactory.EncryptionMarkerCheck keylessCheck() {
         return new StorageFactory.EncryptionMarkerCheck(INSTANCE,
                                                  PREFIX,
+                                                 Option.none(),
+                                                 Promise.promise(),
+                                                 DegradeReporter.degradeReporter("test"));
+    }
+
+    private static StorageFactory.EncryptionMarkerCheck siblingKeylessCheck() {
+        return new StorageFactory.EncryptionMarkerCheck(SIBLING_INSTANCE,
+                                                 "archive-blocks",
                                                  Option.none(),
                                                  Promise.promise(),
                                                  DegradeReporter.degradeReporter("test"));
