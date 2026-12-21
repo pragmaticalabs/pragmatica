@@ -324,7 +324,7 @@ class NodeLifecycleRoutesFencedDrainTest {
     void replacementDrain_joinedWitnessRefused_answersTheSameHttpErrorAsAnOpenedOne() {
         var cause = new ConsensusError.ApplyTimeout(APPLY_TIMEOUT_MILLIS);
 
-        routes.drainNodeForTest(node(1).id());
+        var operator = routes.drainNodeForTest(node(1).id());
         var joined = routes.admitReplacementDrain(node(1));
 
         assertThat(scripted.submitted()).as("the replacement joined, it opened no witness").isEqualTo(1);
@@ -335,6 +335,8 @@ class NodeLifecycleRoutesFencedDrainTest {
         assertThat(refusal).as("an explicit HttpError, never the raw cause").isInstanceOf(HttpError.class);
         assertThat(((HttpStatusAware) refusal).httpStatus()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
         assertThat(refusal.message()).isEqualTo(HttpError.httpError(HttpStatus.GATEWAY_TIMEOUT, cause).message());
+        // #4247: the operator's own refusal audits "not queued" on its continuation; settle it before the row ends so the line cannot land in a later row's capture.
+        assertThat(failureOf(operator)).isInstanceOf(HttpError.class);
     }
 
     /// A2 (P2): another caller's witness is accepted and its gate writes: the replacement that joined it is admitted. Red mutant: the

@@ -1,0 +1,2 @@
+### Fixed (2026-12-21 — #4247: NodeLifecycleRoutesFencedDrainTest audit capture saw a sibling row's line)
+- **Test-only.** `replacementDrain_joinedWitnessRefused_answersTheSameHttpErrorAsAnOpenedOne` dropped the operator drain's promise, so its "drain not queued" audit could be emitted after the row ended and land in the next row's open capture (the default-row test then saw two lines). The row now awaits the operator's refusal before it ends. [verified: `NodeLifecycleRoutesFencedDrainTest` x10]
