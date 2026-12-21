@@ -301,6 +301,10 @@ public final class EmberCluster {
     /// default. [Option#none] keeps the default. Nodes already started keep theirs.
     private final AtomicReference<Option<TimeSpan>> coreAbsence = new AtomicReference<>(Option.none());
 
+    /// The `timeouts.cluster.pingInterval` (the leader's ClusterSync ping period) every node created FROM NOW ON is configured
+    /// with, in place of the default (#4251). [Option#none] keeps the default. Nodes already started keep theirs.
+    private final AtomicReference<Option<TimeSpan>> pingInterval = new AtomicReference<>(Option.none());
+
     /// The `[streaming]` section every node is created with. Defaults to [StreamingConfig#streamingConfig()];
     /// [#withStreamingConfig] overrides it (e.g. `reshuffle_concurrency = 1` to make a partition's
     /// materialization queue behind another).
@@ -619,6 +623,14 @@ public final class EmberCluster {
     @Contract
     public void withCoreAbsenceForNewNodes(TimeSpan window) {
         coreAbsence.set(Option.some(window));
+    }
+
+    /// TEST SEAM (#4251) — the ClusterSync ping period (`timeouts.cluster.pingInterval`) of every node created after this call,
+    /// so a test can move the leader's missed-pong `PEER_UNRESPONSIVE` hint (three missed pings) past its own fault window. Nodes
+    /// already started keep their interval. Harness-scoped; production paths never call this.
+    @Contract
+    public void withPingIntervalForNewNodes(TimeSpan interval) {
+        pingInterval.set(Option.some(interval));
     }
 
     /// TEST SEAM (#1777) — the DHT replication EVERY node is created with, in place of FULL. MUST be called before
@@ -1930,7 +1942,10 @@ public final class EmberCluster {
                                   defaults.storageMaintenance());
     }
 
-    private static TimeoutsConfig withAbsence(TimeoutsConfig base, Option<TimeSpan> core, Option<TimeSpan> community) {
+    private static TimeoutsConfig withAbsence(TimeoutsConfig base,
+                                              Option<TimeSpan> core,
+                                              Option<TimeSpan> community,
+                                              Option<TimeSpan> ping) {
         var cluster = base.cluster();
         var coreWindow = core.or(cluster.coreAbsence());
         var communityWindow = community.or(cluster.communityAbsence());
@@ -1941,7 +1956,7 @@ public final class EmberCluster {
                                   base.rollingUpdate(),
                                   new TimeoutsConfig.ClusterTimeouts(cluster.hello(),
                                                                      cluster.reconciliationInterval(),
-                                                                     cluster.pingInterval(),
+                                                                     ping.or(cluster.pingInterval()),
                                                                      cluster.channelProtection(),
                                                                      coreWindow,
                                                                      communityWindow,
@@ -2001,7 +2016,10 @@ public final class EmberCluster {
         var baseTimeouts = raised
                            ? RAISED_TIMEOUTS
                            : TimeoutsConfig.timeoutsConfig();
-        var nodeTimeouts = withReconciliation(withAbsence(baseTimeouts, coreAbsence.get(), communityAbsence.get()),
+        var nodeTimeouts = withReconciliation(withAbsence(baseTimeouts,
+                                                          coreAbsence.get(),
+                                                          communityAbsence.get(),
+                                                          pingInterval.get()),
                                               reconciliationInterval.get());
         Option<MembershipConfig> membership = raised
                                               ? RAISED_MEMBERSHIP
