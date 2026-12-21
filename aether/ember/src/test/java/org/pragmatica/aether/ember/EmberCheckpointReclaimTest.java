@@ -319,7 +319,7 @@ class EmberCheckpointReclaimTest {
     /// With auto-heal on, the leader provisions a replacement core once the Dead replica's absence outlasts its deficit debounce, and then
     /// scales the returned replica away as the excess, so it is never a member again (CI ember-shard-2 at 3f6814b5d3, and run 1 on the
     /// shared cluster: a race between that debounce and the return). Arm b is about the DHT tombstone, not auto-heal: its cluster runs
-    /// with auto-heal off, through the consensus-backed switch, and every node must read it off before the cut. The toggle is retried while the leader refuses it as CONFLICT, as the cluster's configuration seed is still settling (#2939).
+    /// with auto-heal off, through the consensus-backed switch, and every node must read it off before the cut. The toggle is retried within the replication budget while the leader refuses it as CONFLICT (the cluster's configuration seed is still settling, #2939) or INACTIVE (its topology manager has not activated, #4244), and while no node is leader; the leader is re-resolved on each attempt.
     private static void disableAutoHeal(List<AetherNode> nodes) {
         assertThat(AutoHealToggle.disable(() -> AutoHealToggle.disableOnCurrentLeader(nodes, "NT-63 arm b"), SAVE_BOUND, REPLICATION_BUDGET_MS)).as("auto-heal is disabled for arm b's cluster")
                                                                                                                   .isEqualTo(AutoHealToggle.DISABLED);
