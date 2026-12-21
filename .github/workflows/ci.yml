@@ -919,6 +919,12 @@ jobs:
         if: github.event_name == 'pull_request'
         run: tools/ci/check-flake-allowlist-growth.sh "origin/${{ github.base_ref }}" "${{ github.event.pull_request.head.sha }}"
 
+      # .temper/mutants.json is a lane's local mutant spec: committed only on a throwaway detached worktree commit, never pushed
+      # (ruling C-MUT-BRANCH, #4269). A PR diff touching .temper/ is a defect; deletions pass.
+      - name: No .temper paths in the PR
+        if: github.event_name == 'pull_request'
+        run: tools/ci/check-no-temper-paths.sh "origin/${{ github.base_ref }}" "${{ github.event.pull_request.head.sha }}"
+
       - name: Run harness stub suites
         env:
           STUB_SUITE_PGID_FILE: ${{ runner.temp }}/stub-suite-pgids.txt
