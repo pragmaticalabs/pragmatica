@@ -20,6 +20,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 ///   `deadlineMs` is the time it became head plus this. `pushLeaseWindow` (ms, membership A-6): the deposed head's push-lease
 ///   window, which a leader activating over a committed fence waits in full. The spec gives neither a value; both defaults are
 ///   marked guesses, and lane L7, which schedules the drain timers, owns their final values.
+/// - `heartbeatInterval` (ms, membership N-3): the leader's idle quorum heartbeat, one `HeartbeatTick` per interval (lane L7h).
 public record Timing(long postActivation,
                      long tick,
                      long retryBase,
@@ -32,7 +33,8 @@ public record Timing(long postActivation,
                      long applyDeadline,
                      long applySchemaPauseMax,
                      long drainTimeout,
-                     long pushLeaseWindow) {
+                     long pushLeaseWindow,
+                     long heartbeatInterval) {
     public static final Timing DEFAULT = new Timing(2_000L,
                                                     30_000L,
                                                     1_000L,
@@ -45,7 +47,8 @@ public record Timing(long postActivation,
                                                     900_000L,
                                                     7_200_000L,
                                                     300_000L,
-                                                    30_000L);
+                                                    30_000L,
+                                                    1_000L);
 
     public static Timing timing() {
         return DEFAULT;
@@ -64,7 +67,8 @@ public record Timing(long postActivation,
                           applyDeadline,
                           applySchemaPauseMax,
                           drainTimeout,
-                          pushLeaseWindow);
+                          pushLeaseWindow,
+                          heartbeatInterval);
     }
 
     public Timing withAwaitedTarget(long value) {
@@ -80,7 +84,8 @@ public record Timing(long postActivation,
                           applyDeadline,
                           applySchemaPauseMax,
                           drainTimeout,
-                          pushLeaseWindow);
+                          pushLeaseWindow,
+                          heartbeatInterval);
     }
 
     public Timing withApplyDeadline(long value) {
@@ -96,7 +101,8 @@ public record Timing(long postActivation,
                           value,
                           applySchemaPauseMax,
                           drainTimeout,
-                          pushLeaseWindow);
+                          pushLeaseWindow,
+                          heartbeatInterval);
     }
 
     public Timing withApplySchemaPauseMax(long value) {
@@ -112,6 +118,24 @@ public record Timing(long postActivation,
                           applyDeadline,
                           value,
                           drainTimeout,
-                          pushLeaseWindow);
+                          pushLeaseWindow,
+                          heartbeatInterval);
+    }
+
+    public Timing withHeartbeatInterval(long value) {
+        return new Timing(postActivation,
+                          tick,
+                          retryBase,
+                          retryMax,
+                          maxRetries,
+                          awaitedTarget,
+                          departingReread,
+                          rebalanceHysteresisTicks,
+                          drainStep,
+                          applyDeadline,
+                          applySchemaPauseMax,
+                          drainTimeout,
+                          pushLeaseWindow,
+                          value);
     }
 }

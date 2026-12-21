@@ -12,10 +12,10 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
 import org.pragmatica.lang.Unit;
 
 
-/// The node side of the quorum monitor (lane L9), UNARMED: it holds this node's [NodeSide] and drives the pure
-/// [QuorumServingRule] with what the node applies and with its timer. Nothing in the production node assembly constructs
-/// it, and it reaches no serving halt: `QuorumLossDetector` stays the only production halt authority until lane L7 makes
-/// the switch (C-L9-1).
+/// The node side of the quorum monitor (lane L9): it holds this node's [NodeSide] and drives the pure
+/// [QuorumServingRule] with what the node applies and with its timer. The core's deployment wiring constructs it over the
+/// node's one [NodeSideHolder] and feeds it the committed heartbeat and the node's quorum tick (lane L7h). It reaches no
+/// serving halt: `QuorumLossDetector` stays the only production halt authority until the switch (C-L9-1).
 ///
 /// - A delivered [QuorumHeartbeatValue] ([#onDelivered]) is the model's delivered `Heartbeat`: its slot, its committed
 ///   voters and the ballots it CARRIES. Ballots are read from the value, never from its voters, so a heartbeat counts as a
