@@ -1711,22 +1711,40 @@ public final class StorageFactory {
                                         org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                         BackoffStrategy backoff,
                                         BooleanSupplier stopped) {
+        return settleGateWith(retryKvMarker(kv, check, attemptTimeout, backoff, stopped, MarkerPass.OPEN),
+                              check.readGate());
+    }
+
+    /// C-ENC-A-PHASES: the two passes of [#verifyKvMarkers]. `READ_ONLY` (phase 1) reads and submits nothing; `OPEN`
+    /// (phase 2) is the ruled O-1219-ENC-A sequence. An observer's attempt is read-only in both.
+    enum MarkerPass {
+        READ_ONLY,
+        OPEN
+    }
+
+    /// #1052: the retry loop of one check in one `pass`, without touching `readGate` ([#verifyKvMarker] settles it).
+    private static Promise<Unit> retryKvMarker(EncryptionMarkerKv kv,
+                                               EncryptionMarkerCheck check,
+                                               org.pragmatica.lang.io.TimeSpan attemptTimeout,
+                                               BackoffStrategy backoff,
+                                               BooleanSupplier stopped,
+                                               MarkerPass pass) {
         var attempts = new AtomicInteger();
 
-        return settleGateWith(Retry.retry()
-                                   .attempts(Integer.MAX_VALUE)
-                                   .strategy(backoff)
-                                   .execute(() -> attemptUnlessStopped(kv,
-                                                                       check,
-                                                                       attemptTimeout,
-                                                                       stopped,
-                                                                       attempts.incrementAndGet())),
-                              check.readGate());
+        return Retry.retry()
+                    .attempts(Integer.MAX_VALUE)
+                    .strategy(backoff)
+                    .execute(() -> attemptUnlessStopped(kv,
+                                                        check,
+                                                        attemptTimeout,
+                                                        stopped,
+                                                        pass,
+                                                        attempts.incrementAndGet()));
     }
 
     /// Settles `gate` with the outcome in chain order (`withResult`), before any dependent of `outcome` runs: a caller
     /// that continues past the check sees `dhtAdmissionPending()` already false. Returns `outcome` itself, not the
-    /// derived promise `withResult` yields, because `verifyEach` cancels it (`allOfOrCancel`) and the cancellation must
+    /// derived promise `withResult` yields, because `allPass` cancels it (`allOfOrCancel`) and the cancellation must
     /// still settle the gate.
     private static Promise<Unit> settleGateWith(Promise<Unit> outcome, Promise<Unit> gate) {
         outcome.withResult(gate::resolve);
@@ -1738,10 +1756,11 @@ public final class StorageFactory {
                                                       EncryptionMarkerCheck check,
                                                       org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                                       BooleanSupplier stopped,
+                                                      MarkerPass pass,
                                                       int attempt) {
         return stopped.getAsBoolean()
                ? new EncryptionError.DhtMarkerCheckAbandoned(check.instanceName()).promise()
-               : attemptAndReport(kv, check, attemptTimeout, attempt);
+               : attemptAndReport(kv, check, attemptTimeout, pass, attempt);
     }
 
     /// #1052: one WARN per failed attempt, naming the instance and the attempt number (1-based, counted per
@@ -1753,9 +1772,17 @@ public final class StorageFactory {
     private static Promise<Unit> attemptAndReport(EncryptionMarkerKv kv,
                                                   EncryptionMarkerCheck check,
                                                   org.pragmatica.lang.io.TimeSpan attemptTimeout,
+                                                  MarkerPass pass,
                                                   int attempt) {
-        return attemptKvMarker(kv, check, attemptTimeout).onSuccess(_ -> reportMarkerVerified(check))
+        return attemptKvMarker(kv, check, attemptTimeout, pass).onSuccess(_ -> reportPassed(check, pass))
                               .onFailure(cause -> reportMarkerAttemptFailed(check, attempt, cause));
+    }
+
+    /// A passed phase-1 read admits nothing, so only the `OPEN` pass closes the warning (C-ENC-A-PHASES).
+    private static void reportPassed(EncryptionMarkerCheck check, MarkerPass pass) {
+        if (pass == MarkerPass.OPEN) {
+            reportMarkerVerified(check);
+        }
     }
 
     /// A0b: the first failed attempt of an instance raises ONE operator warning (a later attempt that fails the same way is the
@@ -1791,18 +1818,60 @@ public final class StorageFactory {
     static Promise<Unit> attemptKvMarker(EncryptionMarkerKv kv,
                                          EncryptionMarkerCheck check,
                                          org.pragmatica.lang.io.TimeSpan timeout) {
+        return attemptKvMarker(kv, check, timeout, MarkerPass.OPEN);
+    }
+
+    private static Promise<Unit> attemptKvMarker(EncryptionMarkerKv kv,
+                                                 EncryptionMarkerCheck check,
+                                                 org.pragmatica.lang.io.TimeSpan timeout,
+                                                 MarkerPass pass) {
         return EncryptionMarkerKey.forNamespace(check.dhtKeyPrefix())
                                   .async()
-                                  .flatMap(key -> attemptKvMarker(kv, check, key, timeout));
+                                  .flatMap(key -> attemptKvMarker(kv, check, key, timeout, pass));
     }
 
     private static Promise<Unit> attemptKvMarker(EncryptionMarkerKv kv,
                                                  EncryptionMarkerCheck check,
                                                  EncryptionMarkerKey key,
-                                                 org.pragmatica.lang.io.TimeSpan timeout) {
+                                                 org.pragmatica.lang.io.TimeSpan timeout,
+                                                 MarkerPass pass) {
         return kv.isObserving()
                ? observeKvMarker(kv, check, key)
-               : openInOwnMode(kv, check, key, timeout);
+               : voterAttempt(kv, check, key, timeout, pass);
+    }
+
+    private static Promise<Unit> voterAttempt(EncryptionMarkerKv kv,
+                                              EncryptionMarkerCheck check,
+                                              EncryptionMarkerKey key,
+                                              org.pragmatica.lang.io.TimeSpan timeout,
+                                              MarkerPass pass) {
+        return switch (pass) {
+            case READ_ONLY -> readOwnMode(kv, check, key, timeout);
+            case OPEN -> openInOwnMode(kv, check, key, timeout);
+        };
+    }
+
+    /// C-ENC-A-PHASES phase 1, a voter or worker: the read precondition ([EncryptionMarkerKv#readable]), then the marker
+    /// as this node holds it; it submits no write. A committed marker must equal the own mode ([#requireOwnMode], terminal
+    /// otherwise); an absent one passes, because phase 2's write decides it.
+    private static Promise<Unit> readOwnMode(EncryptionMarkerKv kv,
+                                             EncryptionMarkerCheck check,
+                                             EncryptionMarkerKey key,
+                                             org.pragmatica.lang.io.TimeSpan timeout) {
+        return kv.readable(key)
+                 .timeout(timeout)
+                 .mapError(cause -> remapMarkerTimeout(cause,
+                                                       check.instanceName(),
+                                                       timeout))
+                 .flatMap(_ -> requireOwnModeIfMarked(kv, key, check).async());
+    }
+
+    private static Result<Unit> requireOwnModeIfMarked(EncryptionMarkerKv kv,
+                                                       EncryptionMarkerKey key,
+                                                       EncryptionMarkerCheck check) {
+        return kv.marker(key)
+                 .map(value -> requireOwnMode(value, check))
+                 .or(Result.unitResult());
     }
 
     /// O-1219-ENC-A, a voter or worker (architect answers :83-94): the read precondition, a fenced write of its own mode, then
@@ -1874,24 +1943,47 @@ public final class StorageFactory {
     /// resolves at once, but its retry loop keeps attempting until `stopped` fires, because core `Retry` does not observe
     /// its output. On a refusal that happens immediately: `Main#exitWithError` in production, `abortStart`'s stop in Ember.
     ///
-    /// #1170 round 2: two phases, the KV counterpart of [#createAll]'s guard-then-commit: the checks with no keyring run
-    /// first, the checks with a keyring only once all of them have admitted, so an encrypted marker is never written
-    /// alongside a keyless sibling's refusal (backing that instance out to `encrypted = false` would then be refused by it).
-    /// BOUND (O-1219-ENC-A): every check now writes its own mode, so the design-out no longer covers the plaintext side: a
-    /// keyless check's committed `false` outlives a boot a sibling refused, and enabling encryption on that namespace is
-    /// then refused (operator remedy: migrate to a fresh namespace). Likewise a keyring check's `true` outlives a keyring
-    /// sibling's terminal refusal, and a write that itself fails terminally (the node stopping mid-way) can leave markers its
-    /// earlier siblings wrote. Nothing is taken back (#4228). The writes' gates are resolved
-    /// with the refusal, so a caller racing them fails with the real cause instead of waiting out the admission timeout.
+    /// C-ENC-A-PHASES (CTO 2026-12-21, superseding #1170 round 2's keyless-then-keyring text): two phases.
+    /// - Phase 1 is read-only over ALL checks ([MarkerPass#READ_ONLY]): every refusal a committed marker can cause (a
+    ///   keyless check over `true`, a keyring check over `false`, the observer rules) is found before any write. A phase-1
+    ///   refusal commits nothing, so a retry after the operator's fix is not pinned to a sibling's mode (#1170's
+    ///   no-marker-after-refusal).
+    /// - Phase 2 is the ruled O-1219-ENC-A sequence, unchanged ([#verifyKvMarker]: fenced write of the own mode, re-read,
+    ///   open iff equal), keyless checks before keyring ones.
+    ///
+    /// BOUND: a phase-2 refusal can leave markers only when a concurrent first opener of the other mode commits between this
+    /// boot's phase-1 read and its phase-2 write; the refusal is then reported, and the markers this boot's siblings
+    /// committed in phase 2 are not taken back (#4228). A write that itself fails terminally (the node stopping mid-way)
+    /// can likewise leave its earlier siblings' markers. On any failure every check's gate is resolved with the refusal,
+    /// so a caller racing them fails with the real cause instead of waiting out the admission timeout.
     static Promise<Unit> verifyKvMarkers(EncryptionMarkerKv kv,
                                          List<EncryptionMarkerCheck> checks,
                                          BooleanSupplier stopped) {
         var writes = checks.stream().filter(StorageFactory::encrypts).toList();
         var guards = checks.stream().filter(check -> !encrypts(check)).toList();
 
-        return verifyEach(kv, guards, stopped).flatMap(_ -> verifyEach(kv, writes, stopped))
-                         .withFailure(cause -> writes.forEach(check -> check.readGate()
-                                                                            .resolve(cause.result())));
+        return allPass(checks,
+                       check -> readKvMarker(kv, check, stopped)).flatMap(_ -> allPass(guards,
+                                                                                       check -> openKvMarker(kv,
+                                                                                                             check,
+                                                                                                             stopped)))
+                      .flatMap(_ -> allPass(writes,
+                                            check -> openKvMarker(kv, check, stopped)))
+                      .withFailure(cause -> checks.forEach(check -> check.readGate()
+                                                                         .resolve(cause.result())));
+    }
+
+    /// Phase 1 of one check at the production bound and cadence; it never touches `readGate`.
+    private static Promise<Unit> readKvMarker(EncryptionMarkerKv kv,
+                                              EncryptionMarkerCheck check,
+                                              BooleanSupplier stopped) {
+        return retryKvMarker(kv, check, DHT_MARKER_TIMEOUT, DHT_MARKER_RETRY_BACKOFF, stopped, MarkerPass.READ_ONLY);
+    }
+
+    private static Promise<Unit> openKvMarker(EncryptionMarkerKv kv,
+                                              EncryptionMarkerCheck check,
+                                              BooleanSupplier stopped) {
+        return verifyKvMarker(kv, check, DHT_MARKER_TIMEOUT, DHT_MARKER_RETRY_BACKOFF, stopped);
     }
 
     private static boolean encrypts(EncryptionMarkerCheck check) {
@@ -1899,20 +1991,13 @@ public final class StorageFactory {
                     .isPresent();
     }
 
-    private static Promise<Unit> verifyEach(EncryptionMarkerKv kv,
-                                            List<EncryptionMarkerCheck> checks,
-                                            BooleanSupplier stopped) {
+    private static Promise<Unit> allPass(List<EncryptionMarkerCheck> checks,
+                                         Fn1<Promise<Unit>, EncryptionMarkerCheck> pass) {
         if (checks.isEmpty()) {
             return Promise.UNIT;
         }
 
-        var verifications = checks.stream()
-                                  .map(check -> verifyKvMarker(kv,
-                                                               check,
-                                                               DHT_MARKER_TIMEOUT,
-                                                               DHT_MARKER_RETRY_BACKOFF,
-                                                               stopped))
-                                  .toList();
+        var verifications = checks.stream().map(pass::apply).toList();
 
         return Promise.allOfOrCancel(verifications).flatMap(results -> Result.firstFailureOf(results).fold(cause -> Promise.<Unit> failure(cause),
                                                                                                            _ -> Promise.UNIT));
