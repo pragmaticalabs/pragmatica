@@ -40,7 +40,7 @@ class StopSequencePinTest {
     private static final Pattern RECORDED = Pattern.compile("MessageRouter\\.Entry\\.route\\(LeaderNotification\\.LeaderChange\\.class,\\s*leaderDeactivation::onLeaderChange\\)");
     private static final Pattern CHAIN_HEAD = Pattern.compile("return NodeStopSequence\\.run\\(NodeStopSequence\\.Steps\\.steps\\(\\(\\) -> quorumLeft,\\s*this::stopDeploymentWiring,\\s*\\(\\) -> stopNodeComponents\\(backupFlushed\\),\\s*this::releaseWatchesThenDeactivate,");
     private static final String STOP = "public Promise<StopReport> stop() {";
-    private static final String FSM2_CLOSE = "private Unit stopDeploymentWiring() {";
+    private static final String FSM2_CLOSE = "private Promise<Unit> stopDeploymentWiring() {";
     private static final String COMPONENTS = "private Promise<Unit> stopNodeComponents(Promise<Unit> backupFlushed) {";
     private static final String COMPONENTS_END = "return backupFlushed.flatMap(() -> streamsStopped);";
     /// The whole stop, in the order the ruling fixes (route(passive) -> drained -> quiesce -> FSM2 close -> the remaining teardown ->
@@ -62,7 +62,8 @@ class StopSequencePinTest {
                                                                "sliceInvoker::stop,",
                                                                "this::closeSharedResources,",
                                                                "this::shutdownStorage,",
-                                                               "this::stopClusterNodeWithinBound))");
+                                                               "this::stopClusterNodeWithinBound))",
+                                                               ".withResult(_ -> closeKvStore())");
 
     /// The occurrences of `quiesce` in `source` and of the sanctioned form of the stop.
     private record Scan(long length, long quiesces, long sanctioned) {}
@@ -182,7 +183,11 @@ class StopSequencePinTest {
     void theFsm2Close_isTheNodesStepBetweenTheQuiesceAndTheComponents() {
         var source = read(NODE_SOURCE);
 
-        assertThat(fsm2Close(source)).isEqualTo(FSM2_CLOSE + " deploymentWiring.stop(); return Unit.unit(); }");
+        assertThat(fsm2Close(source)).as("the close runs off the stop's thread and is cut at its own bound (#4232)")
+                                     .isEqualTo(FSM2_CLOSE
+                                                + " return Promise.promise(this::deploymentWiringClosed) .timeout(DEPLOYMENT_WIRING_STOP_BOUND); }"
+                                                + " private Result<Unit> deploymentWiringClosed() { awaitStopHold(StopStage.DEPLOYMENT_WIRING);"
+                                                + " return Result.lift(NodeStopSequence.Threw::threw, deploymentWiring::stop); }");
     }
 
     /// b06 (#3776 review): `deploymentWiring.stop()` ends the FSM2 interpreters and runs the legacy node FSM's stop, and the ruled order puts it AFTER `leaveQuorum` (R-3776-1):
@@ -192,7 +197,7 @@ class StopSequencePinTest {
     @Test
     void theWiringsStop_isCalledOnce_andOnlyByTheFsm2Close() {
         var source = read(NODE_SOURCE);
-        var calls = Pattern.compile(Pattern.quote("deploymentWiring.stop()"));
+        var calls = Pattern.compile("deploymentWiring(?:\\.stop\\(\\)|::stop)\\b");
 
         assertThat(count(calls, source)).as("the node calls the wiring's stop once").isEqualTo(1L);
         assertThat(count(calls, fsm2Close(source))).as("and that call is the FSM2 close, which the stop sequence runs after leaveQuorum").isEqualTo(1L);
@@ -260,7 +265,7 @@ class StopSequencePinTest {
     }
 
     private static String skeleton(String planted) {
-        return STOP + " reactors.markStopping(); " + planted + " var quorumLeft = x; return NodeStopSequence.run(y); } " + FSM2_CLOSE + " deploymentWiring.stop(); return Unit.unit(); } "
+        return STOP + " reactors.markStopping(); " + planted + " var quorumLeft = x; return NodeStopSequence.run(y); } " + FSM2_CLOSE + " return Promise.unitPromise(); } "
                + COMPONENTS + " controlLoop.stop(); metricsScheduler.stop(); " + COMPONENTS_END + " }";
     }
 

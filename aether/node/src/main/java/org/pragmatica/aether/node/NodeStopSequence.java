@@ -32,8 +32,8 @@ import org.slf4j.LoggerFactory;
 ///
 /// A step that THROWS is a failure like a returned one: the runner is the enforcer of "a failing step never skips a later one", so it catches
 /// the throw, logs it at ERROR under the step's name, records it in the report and runs the next step. This holds for every step, including the
-/// ones typed as returning no failure (the FSM2 close dispatches the node deployment FSM's `Shutdown`, which from `Active` can reach
-/// `suspendSlices` and the route publisher).
+/// ones typed as returning no failure (the storage drain). The FSM2 close dispatches the node deployment FSM's `Shutdown`, which from `Active` can reach
+/// `suspendSlices` and the route publisher; it is a step of its own (bounded at its call site, #4232), whose throw is a failure like any step's.
 sealed interface NodeStopSequence {
     Logger LOG = LoggerFactory.getLogger(NodeStopSequence.class);
 
@@ -43,7 +43,7 @@ sealed interface NodeStopSequence {
             return new Step(name, action);
         }
 
-        /// A step that returns no failure (the FSM2 close, the storage drain), as an action of the list. It may still throw; the runner catches that.
+        /// A step that returns no failure (the storage drain), as an action of the list. It may still throw; the runner catches that.
         static Step completing(String name, Supplier<Unit> action) {
             return step(name,
                         () -> Promise.success(action.get()));
@@ -54,10 +54,10 @@ sealed interface NodeStopSequence {
     /// router's quiesce); `deploymentWiring` the FSM2 close after it; `nodeComponents` the components' stops and the
     /// backup and sealer flushes (rc5's order, #2688); then the deployment deactivation, the listeners, the slice
     /// invoker, `sharedResources` (#903, closed once the slice invoker has stopped), `storage` and the cluster node.
-    /// `deploymentWiring` and `storage` return no failure by design (see `AetherNode.stopDeploymentWiring`,
-    /// `AetherNode.shutdownStorage`); a throw from either is still caught by the runner like any step's.
+    /// `storage` returns no failure by design (see `AetherNode.shutdownStorage`); a throw from it is still caught by the runner like any step's.
+    /// `deploymentWiring` is bounded at its call site (`AetherNode.stopDeploymentWiring`, #4232).
     record Steps(Supplier<Promise<Unit>> leaveQuorum,
-                 Supplier<Unit> deploymentWiring,
+                 Supplier<Promise<Unit>> deploymentWiring,
                  Supplier<Promise<Unit>> nodeComponents,
                  Supplier<Promise<Unit>> deactivateDeployment,
                  Supplier<Promise<Unit>> managementServer,
@@ -67,7 +67,7 @@ sealed interface NodeStopSequence {
                  Supplier<Unit> storage,
                  Supplier<Promise<Unit>> clusterNode) {
         static Steps steps(Supplier<Promise<Unit>> leaveQuorum,
-                           Supplier<Unit> deploymentWiring,
+                           Supplier<Promise<Unit>> deploymentWiring,
                            Supplier<Promise<Unit>> nodeComponents,
                            Supplier<Promise<Unit>> deactivateDeployment,
                            Supplier<Promise<Unit>> managementServer,
@@ -90,10 +90,10 @@ sealed interface NodeStopSequence {
 
         /// The one ordering of the stop, as stages: the steps of a stage start together and the next stage starts when every step of
         /// this one has settled. Every stage is one step but the HTTP listeners (#4232, C-4232-1.am2): the management server and the app
-        /// HTTP server stop beside each other, because they share nothing (each owns its Netty groups and ports).
+        /// HTTP server stop beside each other, because they share nothing (each closes only its own channels and ports; both BORROW the cluster server's Netty groups, which neither stop shuts).
         List<List<Step>> stages() {
             return List.of(List.of(Step.step("Leave quorum", leaveQuorum)),
-                           List.of(Step.completing("Deployment wiring", deploymentWiring)),
+                           List.of(Step.step("Deployment wiring", deploymentWiring)),
                            List.of(Step.step("Node components", nodeComponents)),
                            List.of(Step.step("Deployment deactivation", deactivateDeployment)),
                            List.of(Step.step("Management server", managementServer),

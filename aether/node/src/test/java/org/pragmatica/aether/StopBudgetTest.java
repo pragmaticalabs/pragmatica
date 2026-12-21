@@ -31,12 +31,16 @@ class StopBudgetTest {
                                                                         "_STOP_BOUND",
                                                                         "_CLOSE_BOUND",
                                                                         "_RELEASE_BOUND",
+                                                                        "_REAP_BOUND",
                                                                         "LEADER_DEACTIVATION_BOUND");
 
     @Test
-    void stopBudget_coversTheSumOfTheEnumeratedBounds_withTheLeaveAndSealerBesideTheBackupFlush() {
-        var beside = Math.max(AetherNode.BACKUP_STOP_FLUSH_BOUND.millis(),
-                              AetherNode.LEADER_DEACTIVATION_BOUND.millis() + AetherNode.SEALER_STOP_FLUSH_BOUND.millis());
+    void stopBudget_coversTheSumOfTheEnumeratedBounds_withTheLeaveWiringCloseAndSealerBesideTheBackupFlushAndReap() {
+        var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
+        var leave = AetherNode.LEADER_DEACTIVATION_BOUND.millis()
+                    + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
+                    + AetherNode.SEALER_STOP_FLUSH_BOUND.millis();
+        var beside = Math.max(backup, leave);
         var sequential = AetherNode.CONFIG_FEED_RELEASE_BOUND.millis()
                          + AetherNode.HTTP_LISTENER_STOP_BOUND.millis()
                          + AetherNode.SHARED_SCOPE_CLOSE_BOUND.millis()
@@ -51,6 +55,18 @@ class StopBudgetTest {
     @Test
     void backupFlushBound_staysTenSeconds() {
         assertThat(AetherNode.BACKUP_STOP_FLUSH_BOUND).isEqualTo(timeSpan(10).seconds());
+    }
+
+    /// C-4232-STOP: the wiring close sits in the branch beside the backup's, so its bound costs the budget nothing only while the leave, the close
+    /// and the sealer fit within the flush plus the reap.
+    @Test
+    void deploymentWiringBound_costsNoBudget_whileTheLeaveBranchFitsTheBackupBranch() {
+        var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
+        var leave = AetherNode.LEADER_DEACTIVATION_BOUND.millis()
+                    + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
+                    + AetherNode.SEALER_STOP_FLUSH_BOUND.millis();
+
+        assertThat(leave).as("the leave branch fits inside the backup branch").isLessThanOrEqualTo(backup);
     }
 
     /// `NotificationDispatcher.JOIN_TIMEOUT_MILLIS` (cluster module, package-private) is 5 s; `DispatcherCloseJoinTest` pins that one.
@@ -72,6 +88,8 @@ class StopBudgetTest {
     @Test
     void everyDeclaredStopPathBound_isOneTheBudgetKnows() {
         var known = List.of("BACKUP_STOP_FLUSH_BOUND",
+                            "BACKUP_STOP_REAP_BOUND",
+                            "DEPLOYMENT_WIRING_STOP_BOUND",
                             "SEALER_STOP_FLUSH_BOUND",
                             "LEADER_DEACTIVATION_BOUND",
                             "CONFIG_FEED_RELEASE_BOUND",

@@ -1142,6 +1142,16 @@ public interface AetherNode extends ManageableNode {
     /// flush is the crash-survival path (C-4232-1), so no fit of [#STOP_BUDGET] shortens it: it starts first of all and settles before
     /// the first release-only step, running beside the quorum leave and the sealer flush.
     TimeSpan BACKUP_STOP_FLUSH_BOUND = TimeSpan.timeSpan(10).seconds();
+    /// #4232 (C-4232-STOP, M-2): how long the backup stop waits for the reap behind the flush, [#BACKUP_STOP_FLUSH_BOUND] excluded. After the flush the
+    /// service closes the repository to git and kills the git trees still in flight (`GitProcesses.kill`), which is within the repository's own 60 s
+    /// command bound; this bound cuts that wait at the call site, so the whole backup stop ends at flush plus reap. The cut is logged and the stop
+    /// goes on, the kill past it running to its own end. Paid for by [#CLUSTER_NODE_STOP_BOUND]. [guess: 1 s, nothing measured it]
+    TimeSpan BACKUP_STOP_REAP_BOUND = TimeSpan.timeSpan(1).seconds();
+    /// #4232 (C-4232-STOP, M-1): how long a stop waits for the deployment wiring's close (the FSM2 interpreters: the cluster interpreter's, then the node
+    /// interpreter's, each waits up to `FsmRuntime.STOP_WAIT_MS` = 10 s for a consumer stalled inside an input). The close is synchronous, so it runs off
+    /// the stop's thread and is cut here; the stop goes on, the close running to its own end. It sits in the branch beside the backup stop (quorum
+    /// leave, this, then the sealer flush), where it costs no budget while that branch stays within the backup's. [guess: 3 s, nothing measured it]
+    TimeSpan DEPLOYMENT_WIRING_STOP_BOUND = TimeSpan.timeSpan(3).seconds();
     /// Know 73fd8d9759: how long a graceful stop waits for the stream segment sealer to seal what it holds before it reports
     /// the unsealed ranges and stops anyway. It starts after the quorum leave and runs beside the backup flush ([#STOP_BUDGET]); one
     /// seal is one local write and one DHT put. [guess: 5 s, nothing measured it]
@@ -1163,21 +1173,26 @@ public interface AetherNode extends ManageableNode {
     /// #4232: how long a stop waits for the cluster node (consensus engine, topology, QUIC network) to stop. Its parts have no bound
     /// of their own (the engine's stop is queued on its apply worker, a peer connection's close is a blocking `sync`, the QUIC server's
     /// group shutdown has no caller-side bound), so a wedged one held the stop forever; past this bound the step is reported and the
-    /// stop ends. Covers the groups' 2 s quiet period with margin. [guess: 5 s, nothing measured it]
-    TimeSpan CLUSTER_NODE_STOP_BOUND = TimeSpan.timeSpan(5).seconds();
+    /// stop ends. Covers the groups' 2 s quiet period with a 2 s margin; tightened from 5 s to pay for [#BACKUP_STOP_REAP_BOUND] (C-4232-STOP), it is a
+    /// release-only bound, which the backup flush is not. [guess: 4 s, nothing measured it]
+    TimeSpan CLUSTER_NODE_STOP_BOUND = TimeSpan.timeSpan(4).seconds();
     /// #4232: the KV store's close joins its dispatcher thread for at most this long, `NotificationDispatcher.JOIN_TIMEOUT_MILLIS`
     /// (pinned by `StopBudgetTest`).
     TimeSpan KV_STORE_CLOSE_BOUND = TimeSpan.timeSpan(5).seconds();
 
     /// #4232: the declared worst case of `stop()`, derived from the bounds above, never a literal of its own. Beside each other run the
-    /// backup flush (started before the quorum is left) and the leave followed by the sealer flush (started when the leave is done,
-    /// `stopNodeComponents`): the longer of the two counts once, and the step that waits for both ends after it. Every other bounded wait
-    /// runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP listeners (beside each other: their bound counts
-    /// once), `closeShared`, the cluster node and the KV store's close. The synchronous prologue and the FSM2 close are in-memory and
-    /// unbounded; the margin of each consumer covers them. `Main`'s stop bound and Ember's per-node bound derive from this plus a margin, and
-    /// `StopBudgetTest` pins both and that this fits `Main`'s 30 s envelope.
-    TimeSpan STOP_BUDGET = StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(BACKUP_STOP_FLUSH_BOUND,
+    /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave followed by the deployment wiring's
+    /// close and the sealer flush (started one after the other, `stopNodeComponents`): the longer of the two counts once, and the step that waits
+    /// for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
+    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. Only the synchronous
+    /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits up to
+    /// 10 s per interpreter for a stalled consumer, and is bounded by [#DEPLOYMENT_WIRING_STOP_BOUND]. A wait cut by its bound may keep running
+    /// past the end of `stop()` (the FSM2 close's own waits, the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
+    /// per-node bound derive from this plus a margin, and `StopBudgetTest` pins both and that this fits `Main`'s 30 s envelope.
+    TimeSpan STOP_BUDGET = StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(StopBudget.oneAfterAnother(List.of(BACKUP_STOP_FLUSH_BOUND,
+                                                                                                                                    BACKUP_STOP_REAP_BOUND)),
                                                                                                  StopBudget.oneAfterAnother(List.of(LEADER_DEACTIVATION_BOUND,
+                                                                                                                                    DEPLOYMENT_WIRING_STOP_BOUND,
                                                                                                                                     SEALER_STOP_FLUSH_BOUND)))),
                                                               CONFIG_FEED_RELEASE_BOUND,
                                                               StopBudget.besideEachOther(List.of(HTTP_LISTENER_STOP_BOUND,
@@ -2044,8 +2059,7 @@ public interface AetherNode extends ManageableNode {
                 backupCoordinatorStop.run();
                 // Know 3b01e624f1: a GRACEFUL stop flushes the KV backup first (bounded); the stop below waits for it. Know 6ee3dc3f0d: every
                 // full-state node flushes, leader or not; a worker (partial replica) only stops.
-                var backupFlushed = kvBackupService.map(service -> service.stopFlushed(BACKUP_STOP_FLUSH_BOUND,
-                                                                                       backupReplica()))
+                var backupFlushed = kvBackupService.map(this::backupStopped)
                                                    .or(Promise.unitPromise());
                 // B13 (design 7, 2a/2b): PASSIVE, then the FSM2 node's SUSPEND drain (a no-op under LEGACY), then the quiesce.
                 // #2688: the passive notification ends in LeaderChange(none), which the FSM routes onto the LeaderManager react
@@ -2086,35 +2100,19 @@ public interface AetherNode extends ManageableNode {
             }
 
             /// B13: the FSM2 interpreters close, after the quiesce that follows the delivery of the passive notification's `LeaderChange` reaction (#2688).
-            private Unit stopDeploymentWiring() {
+            ///
+            /// #4232 (C-4232-STOP, M-1): the close is synchronous (it blocks its caller up to `FsmRuntime.STOP_WAIT_MS` per interpreter), so it runs
+            /// off the stop's thread and the wait for it is cut at [#DEPLOYMENT_WIRING_STOP_BOUND]. The cut is reported as this step's failure and the
+            /// stop goes on; the close keeps running to its own end.
+            private Promise<Unit> stopDeploymentWiring() {
+                return Promise.promise(this::deploymentWiringClosed)
+                              .timeout(DEPLOYMENT_WIRING_STOP_BOUND);
+            }
+
+            private Result<Unit> deploymentWiringClosed() {
                 awaitStopHold(StopStage.DEPLOYMENT_WIRING);
-                deploymentWiring.stop();
 
-                return Unit.unit();
-            }
-
-            @Override
-            public void holdStop(StopStage stage, CountDownLatch release) {
-                stopHolds.put(stage, release);
-            }
-
-            /// #4232: blocks the calling thread while a test holds `stage` ([AetherNode#holdStop]); returns at once when none does.
-            @Contract
-            private void awaitStopHold(StopStage stage) {
-                Option.option(stopHolds.get(stage))
-                      .onPresent(this::awaitRelease);
-            }
-
-            @Contract
-            private void awaitRelease(CountDownLatch release) {
-                Result.lift(Causes::fromThrowable, release::await)
-                      .onFailure(cause -> log.warn("Held stop stage interrupted: {}", cause.message()));
-            }
-
-            private Result<Unit> stopHoldReleased(StopStage stage) {
-                awaitStopHold(stage);
-
-                return Result.unitResult();
+                return Result.lift(NodeStopSequence.Threw::threw, deploymentWiring::stop);
             }
 
             /// The components' stops, after the quiesce and the FSM2 close (rc5's order, restored by #2688). Returns the backup's
@@ -2230,6 +2228,47 @@ public interface AetherNode extends ManageableNode {
                 return Promise.promise(() -> stopHoldReleased(StopStage.CLUSTER_NODE))
                               .flatMap(() -> clusterNode.stop())
                               .timeout(CLUSTER_NODE_STOP_BOUND);
+            }
+
+            /// #4232 (C-4232-STOP, M-2): the backup's stop, the flush and the reap behind it (`KvBackupService.stopFlushed`), cut at the flush bound plus
+            /// [#BACKUP_STOP_REAP_BOUND]. FER (the stop goes ahead): a flush that hangs is already cut at [#BACKUP_STOP_FLUSH_BOUND] inside the service; a
+            /// reap that outlives its bound is logged here and the stop goes on. Guarantee earned: this wait ends within flush plus reap; the git kill
+            /// behind a cut keeps running to its own bound (60 s) and a backup push may still land after the stop. Mechanism: the cut is recovered to
+            /// success before the sealer's wait is chained (`stopNodeComponents` joins the two), so a cut backup does not skip it.
+            private Promise<Unit> backupStopped(KvBackupService service) {
+                return service.stopFlushed(BACKUP_STOP_FLUSH_BOUND,
+                                           backupReplica())
+                              .timeout(BACKUP_STOP_FLUSH_BOUND.plus(BACKUP_STOP_REAP_BOUND))
+                              .onFailure(cause -> log.warn("KV backup stop did not finish within {} (flush {} and reap {}); stopping anyway: {}",
+                                                           BACKUP_STOP_FLUSH_BOUND.plus(BACKUP_STOP_REAP_BOUND),
+                                                           BACKUP_STOP_FLUSH_BOUND,
+                                                           BACKUP_STOP_REAP_BOUND,
+                                                           cause.message()))
+                              .recover(_ -> Unit.unit());
+            }
+
+            @Override
+            public void holdStop(StopStage stage, CountDownLatch release) {
+                stopHolds.put(stage, release);
+            }
+
+            /// #4232: blocks the calling thread while a test holds `stage` ([AetherNode#holdStop]); returns at once when none does.
+            @Contract
+            private void awaitStopHold(StopStage stage) {
+                Option.option(stopHolds.get(stage))
+                      .onPresent(this::awaitRelease);
+            }
+
+            @Contract
+            private void awaitRelease(CountDownLatch release) {
+                Result.lift(Causes::fromThrowable, release::await)
+                      .onFailure(cause -> log.warn("Held stop stage interrupted: {}", cause.message()));
+            }
+
+            private Result<Unit> stopHoldReleased(StopStage stage) {
+                awaitStopHold(stage);
+
+                return Result.unitResult();
             }
 
             /// #774: `Watched` subscriptions are released first of all: they read configuration and call slice code, and
