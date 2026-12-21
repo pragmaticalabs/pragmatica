@@ -73,4 +73,39 @@ class AutoHealToggleTest {
 
         assertThat(outcome).isEqualTo(HierarchyStateWriter.Refusal.CONFLICT.message());
     }
+
+    @Test
+    void noLeaderObserved_isRetriedUntilTheToggleCommits() {
+        var calls = new AtomicInteger();
+
+        var outcome = AutoHealToggle.disable(() -> calls.incrementAndGet() <= 2
+                                                    ? AutoHealToggle.NO_LEADER.<Boolean>promise()
+                                                    : Promise.success(true),
+                                             ATTEMPT,
+                                             10_000L);
+
+        assertThat(outcome).isEqualTo(AutoHealToggle.DISABLED);
+        assertThat(calls).hasValue(3);
+    }
+
+    @Test
+    void noLeaderThatOutlastsTheBudget_isNamedAndNeverReportedAsAWriterRefusal() {
+        var outcome = AutoHealToggle.disable(() -> AutoHealToggle.NO_LEADER.<Boolean>promise(), ATTEMPT, 300L);
+
+        assertThat(outcome).isEqualTo(AutoHealToggle.NO_LEADER.message())
+                           .isNotEqualTo(HierarchyStateWriter.Refusal.INACTIVE.message());
+    }
+
+    @Test
+    void noTopologyManager_isNotRetried_andIsNamed() {
+        var calls = new AtomicInteger();
+
+        var outcome = AutoHealToggle.disable(() -> {
+            calls.incrementAndGet();
+            return AutoHealToggle.NO_TOPOLOGY_MANAGER.<Boolean>promise();
+        }, ATTEMPT, 10_000L);
+
+        assertThat(outcome).isEqualTo(AutoHealToggle.NO_TOPOLOGY_MANAGER.message());
+        assertThat(calls).hasValue(1);
+    }
 }

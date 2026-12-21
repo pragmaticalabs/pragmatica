@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 
-import org.pragmatica.aether.deployment.cluster.HierarchyStateWriter;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.StorageFactory;
 import org.pragmatica.aether.node.StreamEntityLogSubstrate;
@@ -30,7 +29,6 @@ import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.dht.DHTMessage;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Retry;
 import org.pragmatica.lang.utils.Retry.BackoffStrategy;
@@ -323,20 +321,9 @@ class EmberCheckpointReclaimTest {
     /// shared cluster: a race between that debounce and the return). Arm b is about the DHT tombstone, not auto-heal: its cluster runs
     /// with auto-heal off, through the consensus-backed switch, and every node must read it off before the cut. The toggle is retried while the leader refuses it as CONFLICT, as the cluster's configuration seed is still settling (#2939).
     private static void disableAutoHeal(List<AetherNode> nodes) {
-        assertThat(AutoHealToggle.disable(() -> disableOnCurrentLeader(nodes), SAVE_BOUND, REPLICATION_BUDGET_MS)).as("auto-heal is disabled for arm b's cluster")
+        assertThat(AutoHealToggle.disable(() -> AutoHealToggle.disableOnCurrentLeader(nodes, "NT-63 arm b"), SAVE_BOUND, REPLICATION_BUDGET_MS)).as("auto-heal is disabled for arm b's cluster")
                                                                                                                   .isEqualTo(AutoHealToggle.DISABLED);
         awaitCondition("every node reads auto-heal disabled", REPLICATION_BUDGET_MS, () -> nodes.stream().allMatch(EmberCheckpointReclaimTest::autoHealDisabled));
-    }
-
-    /// The toggle goes to whichever node is the leader at this attempt (#4244): a claimant seconds old, or one just replaced, refuses it as INACTIVE.
-    private static Promise<Boolean> disableOnCurrentLeader(List<AetherNode> nodes) {
-        return nodes.stream()
-                    .filter(AetherNode::isLeader)
-                    .findFirst()
-                    .map(node -> node.clusterTopologyManager()
-                                     .fold(() -> HierarchyStateWriter.Refusal.INACTIVE.<Boolean>promise(),
-                                           ctm -> ctm.setAutoHealEnabled(false, "NT-63 arm b")))
-                    .orElseGet(() -> HierarchyStateWriter.Refusal.INACTIVE.<Boolean>promise());
     }
 
     /// Nodes in the cluster now that are not among `original`: a replacement core the leader provisioned.

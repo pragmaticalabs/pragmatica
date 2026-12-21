@@ -4,12 +4,15 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.util.List;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.deployment.cluster.HierarchyStateWriter;
+import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 
 /// Switches auto-heal off through the leader's consensus-backed toggle, the way an operator retries it (#2939).
 ///
@@ -19,15 +22,33 @@ import org.pragmatica.lang.io.TimeSpan;
 /// state changed before conditional commit"). The refusal is the fence doing its job; the retry reads the settled state. The same holds for
 /// [HierarchyStateWriter.Refusal#INACTIVE] on a cluster seconds old: a node whose `isLeader()` is already true can hold no committed core
 /// authority until its topology manager activates (#4244). That retry only helps when the supplier re-resolves the current leader on each attempt.
-/// Only [HierarchyStateWriter.Refusal#CONFLICT] and [HierarchyStateWriter.Refusal#INACTIVE] are retried, both named, so a refusal added later is not retried
+/// Only [HierarchyStateWriter.Refusal#CONFLICT] and [HierarchyStateWriter.Refusal#INACTIVE] are retried, both named, as is [#NO_LEADER], so a refusal added later is not retried
 /// silently. Any other cause is not retried, and a refusal that outlasts the budget is reported with its cause.
 final class AutoHealToggle {
     static final String DISABLED = "disabled";
     private static final long RETRY_PAUSE_MS = 50L;
 
+    /// No node reports leadership at this attempt. Retried within the budget: leadership can settle, or move, while the cluster is young.
+    static final Cause NO_LEADER = Causes.cause("no leader observed to take the auto-heal toggle");
+    /// The leader has no topology manager. Not retried: that is the node's wiring, not a settling state.
+    static final Cause NO_TOPOLOGY_MANAGER = Causes.cause("the leader has no cluster topology manager");
+
     private AutoHealToggle() {}
 
-    /// Calls `toggle` until it commits, or until `budgetMs` has passed while it keeps refusing with CONFLICT or INACTIVE.
+    /// Asks the node that is the leader at this attempt to switch auto-heal off; the caller passes this as the supplier of [#disable], so the leader is
+    /// re-resolved on each attempt (#4244). With no leader or no topology manager the answer is [#NO_LEADER] or [#NO_TOPOLOGY_MANAGER], never a refusal
+    /// the writer did not make.
+    static Promise<Boolean> disableOnCurrentLeader(List<AetherNode> nodes, String reason) {
+        return nodes.stream()
+                    .filter(AetherNode::isLeader)
+                    .findFirst()
+                    .map(node -> node.clusterTopologyManager()
+                                     .fold(() -> NO_TOPOLOGY_MANAGER.<Boolean>promise(),
+                                           ctm -> ctm.setAutoHealEnabled(false, reason)))
+                    .orElseGet(() -> NO_LEADER.<Boolean>promise());
+    }
+
+    /// Calls `toggle` until it commits, or until `budgetMs` has passed while it keeps refusing with CONFLICT or INACTIVE, or finds no leader.
     ///
     /// @return [#DISABLED], or the message of the cause that ended the attempts
     @SuppressWarnings("JBCT-EX-01")
@@ -44,7 +65,7 @@ final class AutoHealToggle {
     }
 
     private static boolean retried(Cause cause) {
-        return cause == HierarchyStateWriter.Refusal.CONFLICT || cause == HierarchyStateWriter.Refusal.INACTIVE;
+        return cause == HierarchyStateWriter.Refusal.CONFLICT || cause == HierarchyStateWriter.Refusal.INACTIVE || cause == NO_LEADER;
     }
 
     private static void pause() {
