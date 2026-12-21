@@ -261,9 +261,7 @@ public sealed interface Lifecycle {
     /// by the committing leader's wall clock, so a new leader whose clock runs ahead would otherwise depart a joiner at once, before
     /// its next `NodeReady` can arrive (v4275a F1), and in W1 that departure is permanent for the NodeId (v4275a F2).
     private static ClusterModel armJoinTimeouts(ClusterModel m, Ctx ctx) {
-        var floor = 2 * ctx.settings()
-                           .timing()
-                           .nodeReadyResend();
+        var floor = 2 * ctx.settings().timing().nodeReadyResend();
 
         m.membership.committed()
                     .keySet()
