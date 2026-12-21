@@ -87,7 +87,7 @@ class StorageFactoryPrefetchWiringTest {
     /// `AetherNode.start()` uses: verify markers, then serve.
     private static void admitDht(DHTClient dht, StorageFactory.StorageSetup setup) {
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dht, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(ScriptedMarkerKv.scriptedMarkerKv().core(), check)
                                                .await()
                                                .onFailure(cause -> fail("admitting " + setup.name() + "'s DHT tier failed: " + cause.message())));
     }
