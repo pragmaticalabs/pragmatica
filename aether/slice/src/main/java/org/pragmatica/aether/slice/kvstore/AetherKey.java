@@ -3487,11 +3487,11 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return asString();
             }
 
-            public static ConsumerGroupKey consumerGroupKey(StreamUid uid, ConsumerGroupId group) {
-                return new ConsumerGroupKey(uid, group);
+            public static Streams.ConsumerGroupKey consumerGroupKey(StreamUid uid, ConsumerGroupId group) {
+                return new Streams.ConsumerGroupKey(uid, group);
             }
 
-            public static Result<ConsumerGroupKey> consumerGroupKey(String key) {
+            public static Result<Streams.ConsumerGroupKey> consumerGroupKey(String key) {
                 var error = CONSUMER_GROUP_KEY_FORMAT_ERROR.apply(key);
 
                 return Streams.body(key, PREFIX, CONSUMER_GROUP_KEY_FORMAT_ERROR)
@@ -3499,10 +3499,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                               .flatMap(parts -> fromParts(parts, error));
             }
 
-            private static Result<ConsumerGroupKey> fromParts(String[] parts, Cause error) {
+            private static Result<Streams.ConsumerGroupKey> fromParts(String[] parts, Cause error) {
                 return Result.all(Streams.uid(parts[0], error),
                                   Streams.group(parts[1], parts[2], parts[3], error))
-                             .map(ConsumerGroupKey::new);
+                             .map(Streams.ConsumerGroupKey::new);
             }
         }
 
@@ -3521,12 +3521,12 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return asString();
             }
 
-            public static Result<EntityCheckpointKey> entityCheckpointKey(StreamUid uid, int partition) {
-                return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE).map(checked -> new EntityCheckpointKey(uid,
+            public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(StreamUid uid, int partition) {
+                return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE).map(checked -> new Streams.EntityCheckpointKey(uid,
                                                                                                                                    checked));
             }
 
-            public static Result<EntityCheckpointKey> entityCheckpointKey(String key) {
+            public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(String key) {
                 var error = ENTITY_CHECKPOINT_KEY_FORMAT_ERROR.apply(key);
 
                 return Streams.body(key, PREFIX, ENTITY_CHECKPOINT_KEY_FORMAT_ERROR)
@@ -3534,10 +3534,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                               .flatMap(parts -> fromParts(parts, error));
             }
 
-            private static Result<EntityCheckpointKey> fromParts(String[] parts, Cause error) {
+            private static Result<Streams.EntityCheckpointKey> fromParts(String[] parts, Cause error) {
                 return Result.all(Streams.uid(parts[0], error),
                                   Streams.number(parts[1], error))
-                             .map(EntityCheckpointKey::new);
+                             .map(Streams.EntityCheckpointKey::new);
             }
         }
 
