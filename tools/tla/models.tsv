@@ -268,3 +268,13 @@ DhtDataPlane	integrations/dht/src/main/java	reach_repair	fail	ProbeNeverRepaired
 DhtDataPlane	integrations/dht/src/main/java	reach_repair_gc	fail	ProbeNeverRepairedAllRF	-	reach probe of code_repair_gc: red proves code_repair_gc reaches its scenario; the design run: 00s, 1302 distinct
 DhtDataPlane	integrations/dht/src/main/java	reach_restore_collect	fail	ProbeNeverCollectedAfterRestore	-	reach probe of live_restore_collect: red proves live_restore_collect reaches its scenario; the design run: 02s, 77951 distinct
 DhtDataPlane	integrations/dht/src/main/java	reach_stale_digest	fail	ProbeNeverCollected	-	reach probe of code_stale_digest: red proves code_stale_digest reaches its scenario; the design run: 01s, 7707 distinct
+StreamCursorRetention	aether/aether-stream/src/main/java	code	pass	-	-	the code: until_consumed with the entity floor, backup, S-6(b), P-7(a) and cold restart
+StreamCursorRetention	aether/aether-stream/src/main/java	code_time	pass	-	-	time retention: R1, R2 and the P-6/R-2 CursorExpiredReported property
+StreamCursorRetention	aether/aether-stream/src/main/java	code_count	pass	-	-	count retention: R3, never blocked by a backup outage
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_until_consumed	fail	BackupIntervalProtected	-	R4: until_consumed ignores the unbacked interval [backedUp, committed)
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_until_consumed_cold	fail	ColdRestartNoSilentSkip	-	S-10 / R4: the same mutant, the config lists only ColdRestartNoSilentSkip
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_no_entity_floor	fail	EntityCheckpointProtected	-	S-10: the reclaim floor ignores the entity checkpoint
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_no_rewind_fence	fail	NoStaleAssignmentOrRewindCommit	-	a stale old-rewindGen commit overwrites ResetCursor
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_count_yields	fail	CountSizeNotBlockedByOutage	-	R3: count retention yields to the backup floor during an outage
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_stalled_pins	fail	TimeReclaimsPastStalled	-	R2: a stalled group (backedUp == committed) pins time retention
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_silent_skip	fail	CursorExpiredReported	-	N-11 / P-6: the consumer silently advances past lowOffset

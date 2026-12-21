@@ -6,15 +6,60 @@ package org.pragmatica.aether.stream.retention;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.stream.storage.BlockIndexEntry;
 import org.pragmatica.lang.Option;
 
+import static org.pragmatica.lang.Option.some;
 
-/// The retention reclaim floor of one partition (streams spec 4.3, `OQ-3(a)`): one pure function, not wired yet.
+
+/// The retention reclaim floor of one partition (streams spec 4.3, `OQ-3(a)`, I-10): one pure function, model-checked as
+/// `StreamCursorRetention` (see the package). It is not wired yet: nothing reads the KV, calls storage or reads a clock here.
+///
+/// Units: a floor is the lowest offset to retain, as [org.pragmatica.aether.stream.storage.PartitionStorage#reclaimBefore]
+/// takes it (a block that ends below it is dropped, a block that holds it stays whole). `sealedThrough` is exclusive: the
+/// offset after the last sealed record. A cursor is the lowest offset its group still needs `[marked guess: the model's
+/// cursor and floor share one unit]`.
 public sealed interface RetentionController {
+    /// The floor below which sealed blocks may be reclaimed, following the spec 4.3 derivation steps 1-6 and the model's
+    /// `RunRetentionReclaim`. Total: no exception path, and `now` is passed in, never read.
+    ///
+    /// Defined for empty inputs: an empty block list gives no `time`, `size` floor (nothing is reclaimable by them), an
+    /// empty `committedCursors` gives no `until_consumed` floor (nothing is known to be consumed), and a policy that
+    /// declares nothing reclaims nothing, so each yields `currentLow` (never below it). Timestamps and offsets are
+    /// non-negative. A group missing from `backedUpCursors` counts as backed up to offset 0 (the safe direction); a group
+    /// only in `backedUpCursors` is ignored. The combinator `UNKNOWN` is read as `ALL` (the lowest floor, the safe direction).
+    ///
+    /// ```tla StreamCursorRetention:RunRetentionReclaim
+    /// RunRetentionReclaim ==
+    ///   /\ LET nextLow == EffectiveReclaimFloor
+    ///          realUnbacked == { g \in Groups : backedUp[g].off < cursor[g].off }
+    ///          \* R-1: Flag only records that THIS reclaim actually removes from [backedUp, cursor)
+    ///          violatedBackup ==
+    ///            /\ BackupEnabled
+    ///            /\ RetKind \in {"time", "until_consumed"}
+    ///            /\ \E g \in Groups :
+    ///                 (IF lowOffset >= backedUp[g].off THEN lowOffset ELSE backedUp[g].off) < Min2(nextLow, cursor[g].off)
+    ///          expectedCountFloor ==
+    ///            IF RetKind = "count" /\ ~IsEntityStream /\ sealed > CountLimit
+    ///            THEN sealed - CountLimit ELSE 0
+    ///          violatedCount == (RetKind = "count" /\ ~IsEntityStream /\ nextLow < expectedCountFloor)
+    ///          violatedStalled ==
+    ///            /\ RetKind = "time" /\ ~IsEntityStream /\ realUnbacked = {} /\ sealed > 0
+    ///            /\ nextLow < sealed
+    ///      IN /\ lowOffset' = nextLow
+    ///         /\ backupLoss' = (backupLoss \/ violatedBackup)
+    ///         /\ countBlocked' = (countBlocked \/ violatedCount)
+    ///         /\ stalledPinned' = (stalledPinned \/ violatedStalled)
+    ///   /\ UNCHANGED <<head, sealed, assignGen, cursor, backedUp, backupOutage,
+    ///                  entityCkpt, inflight, expiredRep, restarted, staleAccepted>>
+    /// ```
     static long computeReclaimFloor(RetentionPolicy policy,
                                     List<BlockIndexEntry> blocks,
                                     Option<Long> entityCheckpointOffset,
@@ -24,8 +69,165 @@ public sealed interface RetentionController {
                                     long sealedThrough,
                                     long currentLow,
                                     long now) {
-        return currentLow;
+        var backupFloor = backupIntervalFloor(committedCursors, backedUpCursors, sealedThrough);
+
+        return effectiveReclaimFloor(policyFloor(policy,
+                                                 blocks,
+                                                 committedCursors,
+                                                 backupEnabled
+                                                 ? backupFloor
+                                                 : Long.MAX_VALUE,
+                                                 sealedThrough,
+                                                 now),
+                                     entityCheckpointOffset,
+                                     sealedThrough,
+                                     currentLow);
     }
+
+    /// Model `EffectiveReclaimFloor`: the policy floor, never above `sealedThrough`, clamped unconditionally to the entity
+    /// checkpoint, and never below the current low offset.
+    private static long effectiveReclaimFloor(long policyFloor,
+                                              Option<Long> entityCheckpointOffset,
+                                              long sealedThrough,
+                                              long currentLow) {
+        var sealedFloor = Math.min(policyFloor, sealedThrough);
+
+        return Math.max(currentLow,
+                        entityCheckpointOffset.map(checkpoint -> Math.min(sealedFloor, checkpoint)).or(sealedFloor));
+    }
+
+    /// Model `PolicyFloor` over the declared dimensions (spec step 6): `ANY` takes the highest, `ALL` the lowest, none
+    /// declared reclaims nothing. `time` and `until_consumed` yield to `backupFloor`, `count` and `size` do not (R3).
+    private static long policyFloor(RetentionPolicy policy,
+                                    List<BlockIndexEntry> blocks,
+                                    Map<ConsumerGroupId, Long> committedCursors,
+                                    long backupFloor,
+                                    long sealedThrough,
+                                    long now) {
+        return combine(policy.combinator(),
+                       Stream.of(timeFloor(policy, blocks, backupFloor, now),
+                                 untilConsumedFloor(policy, committedCursors, backupFloor),
+                                 countFloor(policy, sealedThrough),
+                                 sizeFloor(policy, blocks))
+                             .flatMap(Option::stream)
+                             .toList());
+    }
+
+    private static long combine(RetentionCombinator combinator, List<Long> floors) {
+        var values = floors.stream().mapToLong(Long::longValue);
+
+        return combinator == RetentionCombinator.ANY
+               ? values.max()
+                       .orElse(NOTHING)
+               : values.min()
+                       .orElse(NOTHING);
+    }
+
+    /// Spec step 2: the end of the newest sealed block older than `now - maxAge`, clamped to the backup floor (R1).
+    private static Option<Long> timeFloor(RetentionPolicy policy,
+                                          List<BlockIndexEntry> blocks,
+                                          long backupFloor,
+                                          long now) {
+        return policy.maxAgeMs()
+                     .map(maxAge -> Math.min(expiredThrough(blocks, now - maxAge),
+                                             backupFloor));
+    }
+
+    private static long expiredThrough(List<BlockIndexEntry> blocks, long threshold) {
+        return blocks.stream()
+                     .filter(block -> block.maxTimestampMs() < threshold)
+                     .mapToLong(block -> block.endOffset() + 1)
+                     .max()
+                     .orElse(NOTHING);
+    }
+
+    /// Spec step 3: the slowest committed cursor (model `CommittedMin`), clamped to the backup floor (R4).
+    private static Option<Long> untilConsumedFloor(RetentionPolicy policy,
+                                                   Map<ConsumerGroupId, Long> committedCursors,
+                                                   long backupFloor) {
+        return some(policy).filter(RetentionPolicy::untilConsumed)
+                   .map(declared -> Math.min(committedMin(committedCursors),
+                                             backupFloor));
+    }
+
+    private static long committedMin(Map<ConsumerGroupId, Long> committedCursors) {
+        return committedCursors.values()
+                               .stream()
+                               .mapToLong(Long::longValue)
+                               .min()
+                               .orElse(NOTHING);
+    }
+
+    /// Spec step 4: the offset that leaves at most `maxCount` records below `sealedThrough`; never clamped (R3).
+    private static Option<Long> countFloor(RetentionPolicy policy, long sealedThrough) {
+        return policy.maxCount()
+                     .map(maxCount -> Math.max(NOTHING,
+                                               sealedThrough - Math.max(maxCount, NOTHING)));
+    }
+
+    /// Spec step 5: the base of the oldest block of the newest run whose `blockBytes` sum to at most `maxBytes`, from the
+    /// index alone (C-STR-P1-1); never clamped (R3).
+    private static Option<Long> sizeFloor(RetentionPolicy policy, List<BlockIndexEntry> blocks) {
+        return policy.maxBytes()
+                     .map(maxBytes -> keptFrom(blocks, maxBytes));
+    }
+
+    /// The suffix sums only fall as the start moves up, so the first start that fits is the oldest kept block; none fits
+    /// (the newest block alone is over the budget) drops every block, as `Reclaim` keeps the last one regardless. Quadratic in
+    /// the block count `[marked guess: a partition holds some thousands of blocks, so a pass is cheap]`.
+    private static long keptFrom(List<BlockIndexEntry> blocks, long maxBytes) {
+        return oldestKept(blocks, maxBytes).map(BlockIndexEntry::baseOffset)
+                         .orElseGet(() -> endOfNewest(blocks));
+    }
+
+    private static Optional<BlockIndexEntry> oldestKept(List<BlockIndexEntry> blocks, long maxBytes) {
+        return IntStream.range(0,
+                               blocks.size())
+                        .filter(start -> bytesFrom(blocks, start) <= maxBytes)
+                        .mapToObj(blocks::get)
+                        .findFirst();
+    }
+
+    private static long bytesFrom(List<BlockIndexEntry> blocks, int start) {
+        return blocks.subList(start,
+                              blocks.size())
+                     .stream()
+                     .mapToLong(BlockIndexEntry::blockBytes)
+                     .sum();
+    }
+
+    private static long endOfNewest(List<BlockIndexEntry> blocks) {
+        return blocks.isEmpty()
+               ? NOTHING
+               : blocks.getLast()
+                       .endOffset() + 1;
+    }
+
+    /// Model `BackupIntervalFloor`: the lowest backed-up cursor among the unbacked groups, or `sealedThrough` when none is.
+    private static long backupIntervalFloor(Map<ConsumerGroupId, Long> committedCursors,
+                                            Map<ConsumerGroupId, Long> backedUpCursors,
+                                            long sealedThrough) {
+        return unbackedGroups(committedCursors, backedUpCursors).mapToLong(group -> backedUpOf(backedUpCursors, group))
+                             .min()
+                             .orElse(sealedThrough);
+    }
+
+    /// Model `UnbackedGroups`: groups whose last backed-up cursor is below the committed one. A group with
+    /// `backedUp == committed` is not one, so a stalled group does not pin the floor (R2).
+    private static Stream<ConsumerGroupId> unbackedGroups(Map<ConsumerGroupId, Long> committedCursors,
+                                                          Map<ConsumerGroupId, Long> backedUpCursors) {
+        return committedCursors.entrySet()
+                               .stream()
+                               .filter(entry -> backedUpOf(backedUpCursors,
+                                                           entry.getKey()) < entry.getValue())
+                               .map(Map.Entry::getKey);
+    }
+
+    private static long backedUpOf(Map<ConsumerGroupId, Long> backedUpCursors, ConsumerGroupId group) {
+        return backedUpCursors.getOrDefault(group, NOTHING);
+    }
+
+    long NOTHING = 0L;
 
     record unused() implements RetentionController {}
 }
