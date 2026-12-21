@@ -141,9 +141,15 @@ class MembershipStepUnarmedTripwireTest {
     /// it (`HeartbeatTick.heartbeatTick()`, `new HeartbeatTick()`, or the factory by a static import); the slice and the lifecycle
     /// handle the input by its pattern and never name the factory.
     private static final Set<String> HEARTBEAT_TICK_DECLARATIONS = Set.of("Input.java");
+    /// Lane L7h: the leader's `HEARTBEAT` timer arm, the one production producer of `HeartbeatTick`.
+    private static final String HEARTBEAT_TICK_PRODUCER = "Lifecycle.java";
 
     /// The production sources that may name the node-side quorum monitor: its own declaration. Every other mention constructs it.
     private static final Set<String> QUORUM_MONITOR_DECLARATIONS = Set.of("QuorumServingMonitor.java");
+    /// Lane L7h: the core's wiring, the one production constructor of the monitor.
+    private static final String QUORUM_MONITOR_CONSTRUCTOR = "DeploymentWiring.java";
+    /// Lane L7h: the production sources naming the monitor: its constructor and the heartbeat route it registers.
+    private static final Set<String> QUORUM_MONITOR_READERS = Set.of("DeploymentWiring.java", "Fsm2Routes.java");
 
     /// The node-side quorum path: the monitor and the pure rule it drives.
     private static final List<String> QUORUM_PATH_SOURCES = List.of("QuorumServingMonitor.java", "QuorumServingRule.java");
@@ -156,27 +162,29 @@ class MembershipStepUnarmedTripwireTest {
                                                                      "QuorumLossDetector",
                                                                      "QuorumLossIntent");
 
-    /// ENABLED tripwire (C-L9-1): no production path produces a heartbeat. When it fails, a production source constructs
-    /// `HeartbeatTick`: flip it in L7 with the leader's heartbeat timer.
+    /// Flipped in L7h (C-L9-1): the leader's `HEARTBEAT` timer (`Lifecycle.onTimer`) is the one production producer of
+    /// `HeartbeatTick`. When it fails, a second producer appeared or the timer arm was removed.
     @Test
-    void productionSources_constructNoHeartbeatTick() {
-        assertThat(productionFilesNaming("HeartbeatTick.heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
+    void productionSources_produceHeartbeatTickOnlyFromTheLeaderTimer() {
+        assertThat(productionFilesNaming("HeartbeatTick.heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("armed in L7h: the leader heartbeat timer")
+                  .containsExactly(HEARTBEAT_TICK_PRODUCER);
+        assertThat(productionFilesNaming("new HeartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("only the factory constructs it")
                   .isEmpty();
-        assertThat(productionFilesNaming("new HeartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
+        assertThat(productionFilesNaming("HeartbeatTick::", HEARTBEAT_TICK_DECLARATIONS)).as("only the factory constructs it")
                   .isEmpty();
-        assertThat(productionFilesNaming("HeartbeatTick::", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
-                  .isEmpty();
-        assertThat(productionFilesNaming("heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("flip in L7 with the leader heartbeat timer")
-                  .isEmpty();
+        assertThat(productionFilesNaming("heartbeatTick(", HEARTBEAT_TICK_DECLARATIONS)).as("armed in L7h: the leader heartbeat timer")
+                  .containsExactly(HEARTBEAT_TICK_PRODUCER);
     }
 
-    /// ENABLED tripwire (C-L9-1): no production path reads a heartbeat, so the quorum-serving path has no production caller
-    /// (`onDelivered`, `onTick` and `serves` are reachable only through an instance). When it fails, a production assembly
-    /// constructs `QuorumServingMonitor`: flip it in L7 with the switch from `QuorumLossDetector`.
+    /// Flipped in L7h (C-L9-1): the core's deployment wiring is the one production constructor of `QuorumServingMonitor`
+    /// (over its one `NodeSideHolder`), and the KV routes that deliver the committed heartbeat are the only other production
+    /// source naming it. When it fails, a second monitor (a second node side) or an unlisted reader appeared.
     @Test
-    void productionSources_constructNoQuorumServingMonitor() {
-        assertThat(productionFilesNaming("QuorumServingMonitor", QUORUM_MONITOR_DECLARATIONS)).as("flip in L7 with the QuorumLossDetector switch")
-                  .isEmpty();
+    void productionSources_constructTheQuorumServingMonitorOnlyInTheWiring() {
+        assertThat(productionFilesNaming("QuorumServingMonitor.quorumServingMonitor(", QUORUM_MONITOR_DECLARATIONS)).as("armed in L7h: one monitor per core")
+                  .containsExactly(QUORUM_MONITOR_CONSTRUCTOR);
+        assertThat(productionFilesNaming("QuorumServingMonitor", QUORUM_MONITOR_DECLARATIONS)).as("armed in L7h: the wiring and its heartbeat route")
+                  .containsExactlyInAnyOrderElementsOf(QUORUM_MONITOR_READERS);
     }
 
     /// ENABLED tripwire (C-L9-1): the quorum-serving path reaches no serving halt, so even a constructed monitor halts nothing

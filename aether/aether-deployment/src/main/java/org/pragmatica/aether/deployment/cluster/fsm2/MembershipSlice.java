@@ -492,7 +492,7 @@ public record MembershipSlice(MembershipState state,
             // (it also covers the post-lease promotion, which emits no RingViewUpdate). GLOBAL's views and epoch are
             // GlobalRingAuthority's (C-L5B-3 am.1): nothing else of the view is committed here.
             case Effect.RingViewUpdate _ -> Stream.empty();
-            // Lane L9: the QuorumHeartbeatKey commit. Nothing produces HeartbeatTick until lane L7 (C-L9-1).
+            // Lane L9: the QuorumHeartbeatKey commit; lane L7h produces HeartbeatTick from the leader's HEARTBEAT timer (C-L9-1).
             case Effect.Heartbeat heartbeat -> Stream.of(some(heartbeatCas(heartbeat)));
             // Lane L10: the lease removal, atomic with the record.
             case Effect.RemoveNodeLease _ -> Stream.empty();

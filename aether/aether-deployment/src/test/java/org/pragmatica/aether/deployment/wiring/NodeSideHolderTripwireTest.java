@@ -25,8 +25,9 @@ class NodeSideHolderTripwireTest {
     /// A field or local holding a `NodeSide` in an `AtomicReference`, simple or qualified.
     private static final Pattern ATOMIC_NODE_SIDE = Pattern.compile("AtomicReference\\s*<\\s*(?:[\\w$]+\\s*\\.\\s*)*NodeSide\\s*>");
 
-    /// The holder, the monitor that steps it (unconstructed in production: MSUT `productionSources_constructNoQuorumServingMonitor`),
-    /// and the core's wiring site: the route that writes it and the wiring that constructs it.
+    /// The holder, the monitor that steps and reads it (lane L7h: constructed only by the wiring, MSUT
+    /// `productionSources_constructTheQuorumServingMonitorOnlyInTheWiring`), and the core's wiring site: the route that writes it
+    /// and the wiring that constructs it and the monitor over it.
     private static final Set<String> HOLDER_AND_WIRING = Set.of("NodeSideHolder.java",
                                                                "QuorumServingMonitor.java",
                                                                "Fsm2Routes.java",
@@ -54,12 +55,12 @@ class NodeSideHolderTripwireTest {
                   .containsExactly("NodeSideHolder.java");
     }
 
-    /// ENABLED tripwire (L7a unarmed): no production file outside the holder, the monitor and the wiring site names the
-    /// holder, so nothing reads the node's committed record state. When it fails, a production reader consumes the
-    /// holder's side: flip in L7c (NodeReady sender) / L7h (quorum monitor).
+    /// ENABLED tripwire: no production file outside the holder, the monitor and the wiring site names the holder. Since L7h
+    /// the monitor (`QuorumServingMonitor`, already in the set) is the holder's one production reader. When it fails, another
+    /// production reader consumes the holder's side: flip in L7c (NodeReady sender).
     @Test
     void productionSources_readNoNodeSideHolder() {
-        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).as("flip in L7c/L7h")
+        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).as("flip in L7c")
                   .isSubsetOf(HOLDER_AND_WIRING);
     }
 
