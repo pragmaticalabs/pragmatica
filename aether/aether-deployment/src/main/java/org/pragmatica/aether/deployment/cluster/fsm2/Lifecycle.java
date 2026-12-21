@@ -28,7 +28,7 @@ public sealed interface Lifecycle {
     /// `announcementSeenAt` start **empty** (R-2.14c, R-2.15), `joined` starts **empty** (R-2.11, D-4 (ii): the seed never
     /// supersedes a committed DEPARTED), `inherited` is seeded from the snapshot's non-STALE DEPARTED records (H-1), and
     /// `incarnationStart` is taken from the monotonic clock. The `coreView` of the snapshot only starts the liveness clocks
-    /// (R-2.11 (b)). Then schedule the two timers (NT-07) and queue the first reconcile; strays, intake re-drive and departed rows are
+    /// (R-2.11 (b)). Then schedule the two timers (NT-07) and the leader's quorum heartbeat (lane L7h) and queue the first reconcile; strays, intake re-drive and departed rows are
     /// handled by that reconcile. `inherit` seeds the family state from the committed rows (#3274, rule O); a family warning the rebuild
     /// raises after it is announced when the WARNINGS row recording it commits (`Warnings.accepted`), as a step's is.
     ///
