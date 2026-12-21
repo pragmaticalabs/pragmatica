@@ -4,8 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.storage;
 
-import java.util.UUID;
-
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
@@ -25,9 +23,9 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.General
 public final class StreamNames {
     private StreamNames() {}
 
-    /// The uid text of a stream: the canonical 8-4-4-4-12 lowercase hex form of its 128 bits, 36 characters.
+    /// The uid text of a stream: the canonical 8-4-4-4-12 lowercase hex form of its 128 bits, 36 characters, rendered by [StreamUid#text] (one formatter for the anchor, the refs and the KV keys).
     static String uidText(StreamUid streamUid) {
-        return new UUID(streamUid.high(), streamUid.low()).toString();
+        return streamUid.text();
     }
 
     /// `streams/<streamUid>/p<partition>`: the name a partition's append log is opened under. It fits the one `openLog`

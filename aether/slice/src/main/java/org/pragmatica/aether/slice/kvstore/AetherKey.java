@@ -12,7 +12,10 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
+import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
 import org.pragmatica.cluster.state.kvstore.HolderGuarded;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
@@ -3302,6 +3305,382 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return Number.parseInt(identity.substring(lastSep + 1))
                          .mapError(_ -> ENTITY_ARC_WAIVER_KEY_FORMAT_ERROR.apply(PREFIX + identity))
                          .map(child -> new EntityArcWaiverKey(keyspace, child));
+        }
+    }
+
+    /// The stream control-plane keys of the streams redesign (spec 3.2; ruling C-STR-1 Q5): one namespace so the stream keys cannot be confused with
+    /// the legacy ones of the same name above ([ConsumerGroupKey], [EntityCheckpointKey]). A plain interface, not a permitted subtype: the records
+    /// below implement [ClusterStateKey] or [RuntimeKey] themselves, the same shape as [AetherValue.Streams] (the codec processor reaches a nested
+    /// record through the sealed root it implements, not through the plain interface that holds it).
+    ///
+    /// Every key text starts `streams/`, which no live key text does, so no parser can accept another key's text. Each parser accepts exactly the
+    /// image of its `asString` (one rendering per key): the uid is [StreamUid#text], a number has no sign and no leading zero, and a free-text
+    /// component is percent-escaped for `%` and `/` only. A key that carries a partition or an attempt is built by a factory that refuses a negative
+    /// one, because its text could not be read back.
+    interface Streams {
+        String ROOT = "streams/";
+        Pattern ESCAPED = Pattern.compile("(?:[^%]|%25|%2F)*");
+        Pattern CANONICAL_NUMBER = Pattern.compile("0|[1-9][0-9]*");
+        Cause PARTITION_NEGATIVE = Causes.cause("A stream partition is not negative");
+        Cause ATTEMPT_NEGATIVE = Causes.cause("A stream holder attempt is not negative");
+
+        Fn1<Cause, String> STREAM_NAME_INDEX_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams name-index key format: %s");
+
+        Fn1<Cause, String> STREAM_DEF_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams def key format: %s");
+
+        Fn1<Cause, String> PARTITION_META_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams partition-meta key format: %s");
+
+        Fn1<Cause, String> CURSOR_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams cursor key format: %s");
+
+        Fn1<Cause, String> CONSUMER_GROUP_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams group key format: %s");
+
+        Fn1<Cause, String> ENTITY_CHECKPOINT_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams entity-checkpoint key format: %s");
+
+        Fn1<Cause, String> STREAM_HOLDER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams holder key format: %s");
+
+        /// Resolves a human address to the active stream uid (spec 3.2), whose value is [AetherValue.Streams.StreamNameIndexValue]. Cluster state,
+        /// backed up. A [LeaderAuthorizedKey]: a bare `Put` is dropped, whatever its value, so only a leader transaction writes it.
+        record StreamNameIndexKey(ResourceAddress address) implements ClusterStateKey, LeaderAuthorizedKey {
+            private static final String PREFIX = ROOT + "name-index/";
+
+            @Override
+            public String asString() {
+                return PREFIX + address.asString();
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static StreamNameIndexKey streamNameIndexKey(ResourceAddress address) {
+                return new StreamNameIndexKey(address);
+            }
+
+            public static Result<StreamNameIndexKey> streamNameIndexKey(String key) {
+                var error = STREAM_NAME_INDEX_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, STREAM_NAME_INDEX_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.address(text, error))
+                              .map(StreamNameIndexKey::new)
+                              .flatMap(parsed -> Streams.canonical(parsed, key, error));
+            }
+        }
+
+        /// The definition of one stream (spec 3.2), whose value is [AetherValue.Streams.StreamDefValue]. Cluster state, backed up. A
+        /// [LeaderAuthorizedKey].
+        record StreamDefKey(StreamUid uid) implements ClusterStateKey, LeaderAuthorizedKey {
+            private static final String PREFIX = ROOT + "def/";
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text();
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static StreamDefKey streamDefKey(StreamUid uid) {
+                return new StreamDefKey(uid);
+            }
+
+            public static Result<StreamDefKey> streamDefKey(String key) {
+                return Streams.body(key, PREFIX, STREAM_DEF_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.uid(text,
+                                                           STREAM_DEF_KEY_FORMAT_ERROR.apply(key)))
+                              .map(StreamDefKey::new);
+            }
+        }
+
+        /// The committed placement of one partition of a stream (spec 3.2), whose value is [AetherValue.Streams.PartitionMetaValue]. Cluster state,
+        /// backed up. A [LeaderAuthorizedKey].
+        record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey, LeaderAuthorizedKey {
+            private static final String PREFIX = ROOT + "partition-meta/";
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + partition;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static Result<PartitionMetaKey> partitionMetaKey(StreamUid uid, int partition) {
+                return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE).map(checked -> new PartitionMetaKey(uid,
+                                                                                                                                checked));
+            }
+
+            public static Result<PartitionMetaKey> partitionMetaKey(String key) {
+                var error = PARTITION_META_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, PARTITION_META_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 2, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<PartitionMetaKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.number(parts[1], error))
+                             .map(PartitionMetaKey::new);
+            }
+        }
+
+        /// The cursor of one consumer group on one partition (spec 3.2), whose value is [AetherValue.Streams.CursorValue]. Cluster state, backed up.
+        /// An [AssignmentGuarded] key (A-STR-1 Q6): the applier admits a put only while the committed [AetherValue.Streams.ConsumerGroupValue] under
+        /// [Streams.ConsumerGroupKey] of THIS uid and group carries the same `generation` as the value's `groupGeneration`.
+        record CursorKey(StreamUid uid, ConsumerGroupId group, int partition) implements ClusterStateKey, AssignmentGuarded {
+            private static final String PREFIX = ROOT + "cursor/";
+
+            @Override
+            public Object guardKey() {
+                return Streams.ConsumerGroupKey.consumerGroupKey(uid, group);
+            }
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + Streams.groupText(group) + "/" + partition;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static Result<CursorKey> cursorKey(StreamUid uid, ConsumerGroupId group, int partition) {
+                return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE).map(checked -> new CursorKey(uid,
+                                                                                                                         group,
+                                                                                                                         checked));
+            }
+
+            public static Result<CursorKey> cursorKey(String key) {
+                var error = CURSOR_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, CURSOR_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 5, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<CursorKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.group(parts[1], parts[2], parts[3], error),
+                                  Streams.number(parts[4], error))
+                             .map(CursorKey::new);
+            }
+        }
+
+        /// The committed state of one consumer group (spec 3.2), whose value is [AetherValue.Streams.ConsumerGroupValue]. Cluster state, backed up.
+        /// A [LeaderAuthorizedKey]; its value's `generation` is the authority every [CursorKey] of the group is checked against.
+        record ConsumerGroupKey(StreamUid uid, ConsumerGroupId group) implements ClusterStateKey, LeaderAuthorizedKey {
+            private static final String PREFIX = ROOT + "group/";
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + Streams.groupText(group);
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static Streams.ConsumerGroupKey consumerGroupKey(StreamUid uid, ConsumerGroupId group) {
+                return new Streams.ConsumerGroupKey(uid, group);
+            }
+
+            public static Result<Streams.ConsumerGroupKey> consumerGroupKey(String key) {
+                var error = CONSUMER_GROUP_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, CONSUMER_GROUP_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 4, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<Streams.ConsumerGroupKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.group(parts[1], parts[2], parts[3], error))
+                             .map(Streams.ConsumerGroupKey::new);
+            }
+        }
+
+        /// The durable fold checkpoint of one entity partition (spec 3.2), whose value is [AetherValue.Streams.EntityCheckpointValue]. Cluster
+        /// state, backed up. No key marker: the value is `MonotonicFenced`, so the fence is the value's.
+        record EntityCheckpointKey(StreamUid uid, int partition) implements ClusterStateKey {
+            private static final String PREFIX = ROOT + "entity-checkpoint/";
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + partition;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(StreamUid uid, int partition) {
+                return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE).map(checked -> new Streams.EntityCheckpointKey(uid,
+                                                                                                                                           checked));
+            }
+
+            public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(String key) {
+                var error = ENTITY_CHECKPOINT_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, ENTITY_CHECKPOINT_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 2, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<Streams.EntityCheckpointKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.number(parts[1], error))
+                             .map(Streams.EntityCheckpointKey::new);
+            }
+        }
+
+        /// One reference-counting holder of a stream (spec 3.2), whose value is [AetherValue.Streams.StreamHolderValue]. Runtime state: it names a
+        /// node of the running cluster, so a backup never carries it. [FencedWriteOnly]: its puts are submitted as `KVCommand.FencedWrite`.
+        /// [HolderGuarded] on the holder's [NodeRecordKey] (A-STR-1 Q14): a put bound to a superseded boot token is refused at apply (the value is
+        /// [org.pragmatica.cluster.state.kvstore.HolderBound]).
+        record StreamHolderKey(StreamUid uid, NodeId node, Artifact artifact, long attempt) implements RuntimeKey, FencedWriteOnly, HolderGuarded {
+            private static final String PREFIX = ROOT + "holder/";
+
+            @Override
+            public Option<Object> holderKey() {
+                return some(NodeRecordKey.nodeRecordKey(node));
+            }
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text()
+                     + "/" + Streams.escape(node.id())
+                     + "/" + Streams.escape(artifact.asString())
+                     + "/" + attempt;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static Result<StreamHolderKey> streamHolderKey(StreamUid uid,
+                                                                  NodeId node,
+                                                                  Artifact artifact,
+                                                                  long attempt) {
+                return Verify.ensure(attempt, Verify.Is::nonNegative, ATTEMPT_NEGATIVE).map(checked -> new StreamHolderKey(uid,
+                                                                                                                           node,
+                                                                                                                           artifact,
+                                                                                                                           checked));
+            }
+
+            public static Result<StreamHolderKey> streamHolderKey(String key) {
+                var error = STREAM_HOLDER_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, STREAM_HOLDER_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 4, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<StreamHolderKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.node(parts[1], error),
+                                  Streams.artifactPart(parts[2], error),
+                                  Streams.attempt(parts[3], error))
+                             .map(StreamHolderKey::new);
+            }
+        }
+
+        private static Result<String> body(String key, String prefix, Fn1<Cause, String> format) {
+            return key.startsWith(prefix)
+                   ? success(key.substring(prefix.length()))
+                   : format.apply(key)
+                           .result();
+        }
+
+        private static Result<String[]> segments(String text, int count, Cause error) {
+            var parts = text.split("/", -1);
+
+            return parts.length == count
+                   ? success(parts)
+                   : error.result();
+        }
+
+        private static Result<StreamUid> uid(String text, Cause error) {
+            return StreamUid.streamUid(text).mapError(_ -> error);
+        }
+
+        private static Result<Integer> number(String text, Cause error) {
+            return Verify.ensure(text, Verify.Is::matches, CANONICAL_NUMBER, error).flatMap(digits -> Number.parseInt(digits).mapError(_ -> error));
+        }
+
+        private static Result<Long> attempt(String text, Cause error) {
+            return Verify.ensure(text, Verify.Is::matches, CANONICAL_NUMBER, error).flatMap(digits -> Number.parseLong(digits).mapError(_ -> error));
+        }
+
+        private static Result<ResourceAddress> address(String text, Cause error) {
+            return ResourceAddress.resourceAddress(text).mapError(_ -> error);
+        }
+
+        private static Result<NodeId> node(String escaped, Cause error) {
+            return unescape(escaped, error).flatMap(NodeId::nodeId)
+                           .mapError(_ -> error);
+        }
+
+        private static Result<Artifact> artifactPart(String escaped, Cause error) {
+            return unescape(escaped, error).flatMap(text -> artifact(text, error));
+        }
+
+        private static Result<Artifact> artifact(String text, Cause error) {
+            return Artifact.artifact(text)
+                           .mapError(_ -> error)
+                           .flatMap(parsed -> Verify.ensure(parsed,
+                                                            found -> found.asString()
+                                                                          .equals(text),
+                                                            error));
+        }
+
+        private static <K extends AetherKey> Result<K> canonical(K parsed, String key, Cause error) {
+            return Verify.ensure(parsed,
+                                 found -> found.asString()
+                                               .equals(key),
+                                 error);
+        }
+
+        /// `<namespace>/<name>/<blueprint version>` with each free-text component escaped: `-` is no version, `v:<escaped>` is one (so no version and
+        /// an empty one stay distinct).
+        private static String groupText(ConsumerGroupId group) {
+            return escape(group.namespace())
+                 + "/" + escape(group.name())
+                 + "/" + group.blueprintVersion()
+                              .map(version -> "v:" + escape(version))
+                              .or("-");
+        }
+
+        private static Result<ConsumerGroupId> group(String namespace, String name, String version, Cause error) {
+            return Result.all(unescape(namespace, error), unescape(name, error), blueprintVersion(version, error)).map(ConsumerGroupId::new);
+        }
+
+        private static Result<Option<String>> blueprintVersion(String text, Cause error) {
+            if (text.equals("-")) {
+                return success(none());
+            }
+
+            return text.startsWith("v:")
+                   ? unescape(text.substring(2), error).map(Option::some)
+                   : error.result();
+        }
+
+        private static String escape(String text) {
+            return text.replace("%", "%25")
+                       .replace("/", "%2F");
+        }
+
+        private static Result<String> unescape(String text, Cause error) {
+            return Verify.ensure(text, Verify.Is::matches, ESCAPED, error).map(escaped -> escaped.replace("%2F", "/")
+                                                                                                 .replace("%25", "%"));
         }
     }
 }

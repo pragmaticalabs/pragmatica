@@ -230,13 +230,14 @@ class StorageFactoryS3SharedTierTest {
     @Test
     void dhtRefusedBoot_rollsBackTheDiskMarker_andKeepsTheBucketMarker() throws IOException {
         var dht = new InMemoryDHTClient();
+        var markers = ScriptedMarkerKv.scriptedMarkerKv();
         var ring = keyring("k1");
         var plainDisk = tempDir.resolve("plain-disk");
         Files.writeString(plainDisk, "a plain file here forces LocalDiskTier construction to fail");
         var prior = StorageFactory.createAll(Map.of("plain", plainAt(plainDisk, true)), NODE_ID, Option.some(dht), Option.some(ring),
                                              defaultsInFreshDir())
                                   .fold(cause -> fail(cause.message()), setups -> setups);
-        prior.get("plain").dhtMarkerCheck().onPresent(check -> StorageFactory.verifyDhtMarker(dht, check)
+        prior.get("plain").dhtMarkerCheck().onPresent(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                                              .await()
                                                                              .onFailure(cause -> fail(cause.message())));
         var derived = StorageFactory.withDerivedPaths(Map.of("plain", plainAt(plainDisk, false),
@@ -250,7 +251,7 @@ class StorageFactoryS3SharedTierTest {
         assertThat(Files.exists(contentDiskMarker)).as("precondition: the boot stamped content's disk").isTrue();
         assertThat(markerPresent()).as("precondition: the boot stamped the bucket").isTrue();
 
-        StorageFactory.admitDhtMarkers(dht, boot, () -> false)
+        StorageFactory.admitKvMarkers(markers.core(), boot, () -> false)
                       .await()
                       .onSuccess(_ -> fail("the DHT check must refuse an unencrypted boot over an encrypted namespace"))
                       .onFailure(cause -> assertThat(chainHas(cause, EncryptionError.EncryptedTierRequiresKeyring.class)).as(cause.message())

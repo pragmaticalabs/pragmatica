@@ -59,6 +59,7 @@ import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupError;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.aether.slice.kvstore.BackupFixtures.Fixture;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
@@ -839,7 +840,9 @@ class BackupEntryCodecTest {
                       ConfigKey.forKey("orders.banner", NODE),
                       ConfigValue.configValue("orders.banner", "node override"),
                       GossipKeyRotationKey.gossipKeyRotationKey(),
-                      GossipKeyRotationValue.gossipKeyRotationValue(2, "k2", 1, "k1"));
+                      GossipKeyRotationValue.gossipKeyRotationValue(2, "k2", 1, "k1"),
+                      AetherKey.Streams.StreamHolderKey.streamHolderKey(StreamUid.streamUid(1L, 2L), NODE, Artifact.artifact("org.example:orders-slice:1.2.3").unwrap(), 1L).unwrap(),
+                      AetherValue.Streams.StreamHolderValue.streamHolderValue(5L, 1L, Option.some("7")));
     }
 
     private static TopicSubscriptionKey topicSubscriptionKey() {

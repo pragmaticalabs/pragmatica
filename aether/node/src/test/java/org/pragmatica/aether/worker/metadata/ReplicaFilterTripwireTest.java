@@ -17,6 +17,9 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
+import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -281,6 +284,34 @@ class ReplicaFilterTripwireTest {
         assertThat(keys).as("each is replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
     }
 
+    /// Streams Wave 1 lane K: `Streams.CursorKey` is EXCLUDED as the legacy cursor checkpoint is (declarative consumers are core-only); the other six
+    /// `Streams` keys are INCLUDED, and none enters a worker scope (no worker reads them yet).
+    @Test
+    void streamsKeys_areIncluded_exceptTheCursor_andEnterNoWorkerScope() {
+        var index = WorkerMetadataIndex.workerMetadataIndex();
+        var control = new AetherKey.LogLevelKey("org.example");
+
+        index.put(control, OPAQUE);
+        var before = index.revision();
+        var uid = StreamUid.streamUid(11L, 22L);
+        var group = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
+        var included = List.<AetherKey>of(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap()),
+                                          AetherKey.Streams.StreamDefKey.streamDefKey(uid),
+                                          AetherKey.Streams.PartitionMetaKey.partitionMetaKey(uid, 0).unwrap(),
+                                          AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(uid, group),
+                                          AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(uid, 0).unwrap(),
+                                          AetherKey.Streams.StreamHolderKey.streamHolderKey(uid, NodeId.nodeId("core-1").unwrap(), Artifact.artifact("org.example:orders:1.0.0").unwrap(), 0L).unwrap());
+        var cursor = AetherKey.Streams.CursorKey.cursorKey(uid, group, 0).unwrap();
+
+        included.forEach(key -> index.put(key, OPAQUE));
+        index.put(cursor, OPAQUE);
+
+        assertThat(workerView(index)).as("control: a scoped key reaches the worker").contains(control);
+        assertThat(index.revision()).as("none of the seven moves a scope revision").isEqualTo(before);
+        assertThat(included).as("six are replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
+        assertThat(ReplicaFilter.replicaFilter().excludes(cursor)).as("the cursor is EXCLUDED").isTrue();
+    }
+
     /// Every concrete `AetherKey` class, found by walking the sealed hierarchy from `AetherKey.getPermittedSubclasses()`.
     private static List<Class<?>> everyAetherKeyClass() {
         var classes = new java.util.ArrayList<Class<?>>();
@@ -331,7 +362,7 @@ class ReplicaFilterTripwireTest {
                            .hasSizeGreaterThan(60)
                            .extracting(Class::getSimpleName)
                            .containsAll(unscopedKeys().keySet());
-        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey", "QuorumHeartbeatKey", "RingStateKey");
+        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey", "QuorumHeartbeatKey", "RingStateKey", "CursorKey");
     }
 
     /// The ring's byte measure sizes a key by `asString()` (R-07). `StructuredKey` gives a default for key families with no canonical text;

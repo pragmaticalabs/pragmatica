@@ -6,7 +6,9 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -93,6 +95,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopologyEntry;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.slice.resource.ResourceCodecsSliceApi;
 import org.pragmatica.aether.slice.stream.StreamCodecsSliceApi;
 import org.pragmatica.cluster.state.kvstore.KvstoreCodecs;
@@ -113,7 +118,8 @@ import org.pragmatica.serialization.SliceCodec.TypeCodec;
 final class BackupFixtures {
     static final String AWKWARD = "a|b=c \"quoted\" 'single'\nsecond line\r\\back\\slash ünïcødé 日本 🚀";
 
-    static final List<Fixture> FIXTURES = fixtures();
+    static final List<Fixture> FIXTURES = Stream.concat(fixtures().stream(), streamFixtures().stream())
+                                                .toList();
 
     private BackupFixtures() {}
 
@@ -282,6 +288,53 @@ final class BackupFixtures {
                                                                                    "1.0.0",
                                                                                    "slice.jar").unwrap(),
                                    AetherValue.ArtifactPointerValue.artifactPointerValue(blockId(9), Option.some(1_700_000_000_000L))));
+    }
+
+    /// One (key, value) pair per backed-up key of `AetherKey.Streams` (streams Wave 1, lane K). The group id carries `/` and `%` so the key text's
+    /// escaping is exercised through the backup grammar, and a present blueprint version.
+    private static List<Fixture> streamFixtures() {
+        var uid = StreamUid.streamUid(0x0123_4567_89ab_cdefL, 0x8765_4321_0fed_cba9L);
+        var group = ConsumerGroupId.consumerGroupId("orders/eu", "100%-fold", Option.some("1.2.3"));
+        var node = NodeId.nodeId("core-3").unwrap();
+        var epoch = OwnerEpoch.ownerEpoch(1, 2).unwrap();
+        var storage = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
+        var address = ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap();
+        var retention = AetherValue.Streams.RetentionPolicy.retentionPolicy(Option.some(5L),
+                                                                            Option.none(),
+                                                                            Option.some(7L),
+                                                                            true,
+                                                                            AetherValue.Streams.RetentionCombinator.ALL);
+
+        return List.of(new Fixture(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(address),
+                                   AetherValue.Streams.StreamNameIndexValue.streamNameIndexValue(uid)),
+                       new Fixture(AetherKey.Streams.StreamDefKey.streamDefKey(uid),
+                                   AetherValue.Streams.StreamDefValue.streamDefValue(address,
+                                                                                     4,
+                                                                                     3,
+                                                                                     2,
+                                                                                     "streams",
+                                                                                     retention,
+                                                                                     AetherValue.Streams.StreamLifecycleState.ACTIVE,
+                                                                                     17L)),
+                       new Fixture(AetherKey.Streams.PartitionMetaKey.partitionMetaKey(uid, 2).unwrap(),
+                                   AetherValue.Streams.PartitionMetaValue.partitionMetaValue(storage,
+                                                                                             storage,
+                                                                                             epoch,
+                                                                                             Set.of(storage),
+                                                                                             Set.of(storage),
+                                                                                             List.of(AetherValue.Streams.PartitionEpochStart.partitionEpochStart(epoch, 9L)),
+                                                                                             Option.none(),
+                                                                                             1)),
+                       new Fixture(AetherKey.Streams.CursorKey.cursorKey(uid, group, 2).unwrap(),
+                                   AetherValue.Streams.CursorValue.cursorValue(10L, epoch, 3L, 1_000L, 4L)),
+                       new Fixture(AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(uid, group),
+                                   AetherValue.Streams.ConsumerGroupValue.consumerGroupValue(4L,
+                                                                                             Map.of(0, AetherValue.Streams.GroupAssignment.groupAssignment(node)),
+                                                                                             AetherValue.Streams.GroupKind.DECLARATIVE)),
+                       new Fixture(AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(uid, 1).unwrap(),
+                                   AetherValue.Streams.EntityCheckpointValue.entityCheckpointValue(12L,
+                                                                                                   AetherValue.Streams.CheckpointBlockId.checkpointBlockId("ab".repeat(32)).unwrap(),
+                                                                                                   99L)));
     }
 
     /// A 32-byte block id (SHA-256 width) filled with `fill`.
