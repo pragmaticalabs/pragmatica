@@ -12,11 +12,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.ember.EmberCluster;
-import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.node.deployment.Fsm2System;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
@@ -25,6 +29,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.lang.Option;
@@ -191,9 +196,10 @@ class Fsm2DeployE01Test {
     }
 
     /// #3870: a clean deploy's leader submits no transaction of a kind outside the amended 7.1 budget. WARNINGS in particular: a clean
-    /// deploy after readiness (the deploy is gated on the leader's readiness view listing a READY core, [#awaitLeaderReadiness]) raises no
-    /// operator warning. A deploy before readiness raises the true `placement-audience-empty` and its `placement-audience-available` close
-    /// (#4053, ruling C-E01-AUD: correct behaviour, not a defect), pinned by `EarlyDeployAudienceWarningTest` in aether/node.
+    /// deploy after readiness (gated on a seam sample delivered to the leader's cluster FSM giving a non-empty placement audience,
+    /// [#awaitLeaderAudience]) raises no operator warning. A deploy before readiness raises the true `placement-audience-empty` and its
+    /// `placement-audience-available` close (#4053, ruling C-E01-AUD: correct behaviour, not a defect), pinned by
+    /// `EarlyDeployAudienceWarningTest` in aether/node.
     @Test
     void leaderTransactions_noKindOutsideTheSpec() {
         deployOnce(Artifact.artifact(TestArtifacts.ECHO_SLICE).unwrap(),
@@ -227,7 +233,7 @@ class Fsm2DeployE01Test {
     /// Deploys once per class and waits for the stable SUCCEEDED; returns the outcome version.
     private long deployOnce(Artifact artifact, BlueprintId id) {
         if (deployedVersion < 0) {
-            awaitLeaderReadiness();
+            awaitLeaderAudience();
             ledger.mark("deploy sent");
             deployBlueprint();
             await().atMost(DEPLOY_TIMEOUT).pollInterval(Duration.ofMillis(250)).until(() -> succeeded(id));
@@ -385,32 +391,59 @@ class Fsm2DeployE01Test {
                                        .getFirst());
     }
 
-    /// #4053, ruling C-E01-AUD: the deploy waits until the current leader's readiness view lists at least one READY core (the leader
-    /// itself when `isReady()`, plus the READY peers of `metricsCollector().reportedStates()`, as Fsm2EquivalenceRoundTest reads it). Quorum
-    /// ([#allNodesHealthy]) does not imply it: a deploy whose placement pass reads a wired view with no READY core meets a genuinely empty
-    /// audience and raises the true `placement-audience-empty` warning. The count seen when the gate holds is marked on the ledger.
-    private void awaitLeaderReadiness() {
-        var ready = await().atMost(WAIT_TIMEOUT)
-                         .pollInterval(Duration.ofMillis(100))
-                         .until(this::leaderReadyCores, count -> count > 0);
+    /// #4053, ruling C-E01-AUD: the deploy waits until a seam sample DELIVERED to the current leader's cluster FSM has a non-empty placement
+    /// audience ([#leaderAudience]). The gate reads the source the deploy's placement pass reads, the leader model's `seams`, which SeamPoller
+    /// replaces only by delivering a sample (SeamPoller.java:150-155), so no sampling interval (`INTERVAL_MS`, SeamPoller.java:45) separates
+    /// what the gate saw from what the pass reads, and the self term is the node's reported READY as `readyView` builds it, not `isReady()`
+    /// (a Rabia-active leader is `isReady()` before DHT admission sets its READY latch). Quorum ([#allNodesHealthy]) implies none of this: a
+    /// deploy whose pass meets an empty audience raises the true `placement-audience-empty` warning. The leader's `isReady()` and its delivered
+    /// audience at the first poll, and the audience when the gate holds, are marked on the ledger and printed as `E01 gate:` lines.
+    private void awaitLeaderAudience() {
+        gateMark("first poll: leader " + leader().self().id() + " isReady()=" + leader().isReady() + ", delivered audience "
+                 + leaderAudience());
+        var audience = await().atMost(WAIT_TIMEOUT)
+                              .pollInterval(Duration.ofMillis(100))
+                              .until(this::leaderAudience, cores -> !cores.isEmpty());
 
-        ledger.mark("leader " + leader().self().id() + " readiness view lists " + ready + " READY core(s)");
+        gateMark("held: leader " + leader().self().id() + " delivered audience " + audience);
     }
 
-    /// The READY cores of the current leader's readiness view: itself when ready, and every peer it holds READY.
-    private long leaderReadyCores() {
-        var leader = leader();
-        var self = leader.isReady()
-                   ? 1L
-                   : 0L;
+    private void gateMark(String observation) {
+        ledger.mark("gate " + observation);
+        System.out.println("E01 gate: " + observation);
+    }
 
-        return self + leader.metricsCollector()
-                            .reportedStates()
-                            .entrySet()
-                            .stream()
-                            .filter(entry -> !entry.getKey()
-                                                   .equals(leader.self()) && entry.getValue() == NodeReportedState.READY)
-                            .count();
+    /// The placement audience of the current leader's cluster FSM, from the seams last delivered to it: empty while its cluster FSM is not
+    /// active or no Fsm2 system is wired.
+    private Set<NodeId> leaderAudience() {
+        return leader().deploymentWiring()
+                       .system()
+                       .map(Fsm2DeployE01Test::audience)
+                       .or(Set.of());
+    }
+
+    private static Set<NodeId> audience(Fsm2System system) {
+        return system.clusterInterpreter()
+                     .state() instanceof ClusterState.Active active
+               ? placementAudience(active.model())
+               : Set.of();
+    }
+
+    /// `Placement.cores` (Placement.java:334-343) over the counted cores: counted, in the delivered readiness view, not draining, and counting
+    /// (for a counted core `Rows.counts` is "not departed, not departing", Rows.java:205-212). The worker branch of `Rows.counts` is out of scope:
+    /// E01 runs three cores and no workers.
+    private static Set<NodeId> placementAudience(ClusterModel model) {
+        var seams = model.seams();
+        var ready = seams.ready()
+                         .or(Set.of());
+
+        return seams.countedCores()
+                    .stream()
+                    .filter(ready::contains)
+                    .filter(node -> !seams.draining()
+                                          .contains(node))
+                    .filter(node -> !model.isDeparted(node) && !model.isDeparting(node))
+                    .collect(Collectors.toCollection(TreeSet::new));
     }
 
     private boolean allNodesHealthy() {
