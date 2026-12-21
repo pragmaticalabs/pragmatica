@@ -242,7 +242,8 @@ class MembershipGenesisTest {
 
     @Test
     void aRefusedFirstBatch_isAttemptedAgainOnTheNextTick_andCommits() {
-        commitLeader(LeaderValue.leaderValue(N2, TERM));
+        // The earlier view: the LeaderValue fence admits only a later view sequence, so the holder's commit below supersedes it.
+        commitLeader(LeaderValue.leaderValue(N2, TERM - 1));
         var m = ready();
 
         assertThat(apply(genesisTransaction(m)).accepted()).as("refused: the committed leader is another node")
