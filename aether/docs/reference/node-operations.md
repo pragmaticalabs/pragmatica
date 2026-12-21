@@ -83,7 +83,7 @@ hooks and flushing no log appenders on its own, both of which `Main#shutdownNode
 explicitly, synchronously, immediately before the halt call.
 
 **Why 30 seconds:** the bound is not a free-standing number. It is the node's declared worst-case stop
-(`AetherNode#STOP_BUDGET`, 28 s: the backup flush beside the quorum leave and sealer flush, then the config feed
+(`AetherNode#STOP_BUDGET`, 28 s: the backup flush and the reap behind it beside the quorum leave, the deployment wiring close and the sealer flush, then the config feed
 release, the HTTP listeners beside each other, the shared resource scope, the cluster node and the KV store close,
 each at its own bound) plus a 2 s margin (`Main#SHUTDOWN_MARGIN`), and `StopBudgetTest` pins that sum to at most the
 30 s envelope operators size their orchestrator grace period to. Ember's per-node stop bound derives from the same

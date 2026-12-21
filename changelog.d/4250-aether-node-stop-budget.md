@@ -1,2 +1,3 @@
 ### Fixed (2026-12-21 — #4232: a quorum-lost node's stop outlived Ember's per-node bound)
 - **One declared node stop budget** (#4232). The sum of the stop stages' bounds is a single 28 s budget; Ember's and Main's per-node bounds derive from it, so a stop inside its declared bounds settles before either.
+- **The stop's last two unbounded waits are bounded** (#4232, C-4232-STOP). The deployment wiring's close (the FSM2 interpreters, up to 10 s each on a stalled consumer) and the backup stop's reap behind the flush (up to 60 s) are cut at the call site, each with its own row in the 28 s budget; the cluster node's bound is 4 s (was 5 s) to pay for the reap. The 10 s backup flush is unchanged.
