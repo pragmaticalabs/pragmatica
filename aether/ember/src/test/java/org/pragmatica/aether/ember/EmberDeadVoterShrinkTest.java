@@ -10,10 +10,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.pragmatica.aether.deployment.cluster.HierarchyStateWriter;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testing.PollUntil;
 
@@ -64,10 +66,10 @@ class EmberDeadVoterShrinkTest {
                                                                          "dvs"),
                                                 START_BOUND);
         PollUntil.pollUntil(() -> cluster.currentLeader().isPresent(), Boolean::booleanValue, Duration.ofSeconds(90)).assertMet("a leader is elected");
+
+        disableAutoHeal();
+
         var leaderId = cluster.currentLeader().unwrap();
-
-        disableAutoHeal(leaderId);
-
         var killed = cluster.allNodes().stream().map(node -> node.self().id()).filter(id -> !id.equals(leaderId)).limit(2).toList();
 
         killed.forEach(id -> assertThat(cluster.blackhole(id).await(STOP_BOUND).isSuccess()).as("%s dies", id).isTrue());
@@ -86,17 +88,26 @@ class EmberDeadVoterShrinkTest {
         assertThat(committed.isSuccess()).as("3 live voters of 3: a write after the shrink commits; " + committed).isTrue();
     }
 
-    private void disableAutoHeal(String leaderId) {
-        var leader = cluster.allNodes().stream().filter(node -> node.self().id().equals(leaderId)).findFirst().orElseThrow();
-
-        assertThat(leader.clusterTopologyManager()
-                         .map(ctm -> AutoHealToggle.disable(() -> ctm.setAutoHealEnabled(false, "O-1219-R no spare core"), SAVE_BOUND, REPLICATION_BUDGET_MS))
-                         .or("no cluster topology manager")).as("auto-heal off: no spare core is provisioned")
-                                                            .isEqualTo(AutoHealToggle.DISABLED);
+    /// The leader is re-resolved on each attempt: a claimant seconds old can answer INACTIVE until its topology manager activates, and a leader replaced
+    /// meanwhile is not the node to ask (#4244).
+    private void disableAutoHeal() {
+        assertThat(AutoHealToggle.disable(this::disableOnCurrentLeader, SAVE_BOUND, REPLICATION_BUDGET_MS)).as("auto-heal off: no spare core is provisioned")
+                                                                                                           .isEqualTo(AutoHealToggle.DISABLED);
         PollUntil.pollUntil(() -> cluster.allNodes().stream().allMatch(EmberDeadVoterShrinkTest::autoHealDisabled),
                             Boolean::booleanValue,
                             Duration.ofMillis(REPLICATION_BUDGET_MS))
                  .assertMet("every node reads auto-heal disabled");
+    }
+
+    private Promise<Boolean> disableOnCurrentLeader() {
+        return cluster.allNodes()
+                      .stream()
+                      .filter(AetherNode::isLeader)
+                      .findFirst()
+                      .map(node -> node.clusterTopologyManager()
+                                       .fold(() -> HierarchyStateWriter.Refusal.INACTIVE.<Boolean>promise(),
+                                             ctm -> ctm.setAutoHealEnabled(false, "O-1219-R no spare core")))
+                      .orElseGet(() -> HierarchyStateWriter.Refusal.INACTIVE.<Boolean>promise());
     }
 
     private static boolean autoHealDisabled(AetherNode node) {

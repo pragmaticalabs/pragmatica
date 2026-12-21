@@ -16,15 +16,17 @@ import org.pragmatica.lang.io.TimeSpan;
 /// A disable is fenced on the cluster configuration it records, and on the auto-heal record it replaces, both read from the leader's own
 /// applied state. On a cluster seconds old the configuration seed is still being decided and applied, so the leader refuses the toggle with
 /// [HierarchyStateWriter.Refusal#CONFLICT] (observed on CI ember-shard-5, and once in 106 fresh clusters under CPU load on cloudbb-3: "Hierarchy
-/// state changed before conditional commit"). The refusal is the fence doing its job; the retry reads the settled state. Any other
-/// refusal is not retried, and a refusal that outlasts the budget is reported with its cause.
+/// state changed before conditional commit"). The refusal is the fence doing its job; the retry reads the settled state. The same holds for
+/// [HierarchyStateWriter.Refusal#INACTIVE] on a cluster seconds old: a node whose `isLeader()` is already true can hold no committed core
+/// authority until its topology manager activates (#4244). That retry only helps when the supplier re-resolves the current leader on each attempt.
+/// Any cause that is not a [HierarchyStateWriter.Refusal] is not retried, and a refusal that outlasts the budget is reported with its cause.
 final class AutoHealToggle {
     static final String DISABLED = "disabled";
     private static final long RETRY_PAUSE_MS = 50L;
 
     private AutoHealToggle() {}
 
-    /// Calls `toggle` until it commits, or until `budgetMs` has passed while it keeps refusing with CONFLICT.
+    /// Calls `toggle` until it commits, or until `budgetMs` has passed while it keeps refusing with a [HierarchyStateWriter.Refusal].
     ///
     /// @return [#DISABLED], or the message of the cause that ended the attempts
     @SuppressWarnings("JBCT-EX-01")
@@ -32,7 +34,7 @@ final class AutoHealToggle {
         var deadline = System.currentTimeMillis() + budgetMs;
         var last = toggle.get().await(attemptBound);
 
-        while (last.fold(cause -> cause == HierarchyStateWriter.Refusal.CONFLICT, _ -> false) && System.currentTimeMillis() < deadline) {
+        while (last.fold(cause -> cause instanceof HierarchyStateWriter.Refusal, _ -> false) && System.currentTimeMillis() < deadline) {
             pause();
             last = toggle.get().await(attemptBound);
         }

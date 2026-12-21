@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 
+import org.pragmatica.aether.deployment.cluster.HierarchyStateWriter;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.StorageFactory;
 import org.pragmatica.aether.node.StreamEntityLogSubstrate;
@@ -29,6 +30,7 @@ import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.dht.DHTMessage;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Retry;
 import org.pragmatica.lang.utils.Retry.BackoffStrategy;
@@ -250,10 +252,10 @@ class EmberCheckpointReclaimTest {
     @Timeout(900)
     void aReplicaDeclaredDead_thatReturns_takesTheTombstone_andNothingResurrectsTheDeletedBlock() {
         startAFreshCluster();
-        var leader = cluster().currentLeader().or("none");
         var nodes = cluster().allNodes();
 
-        disableAutoHeal(nodes, leader);
+        disableAutoHeal(nodes);
+        var leader = cluster().currentLeader().or("none");
         var cutOff = nodes.stream().filter(node -> !node.self().id().equals(leader)).findFirst().orElseThrow();
         var writers = nodes.stream().filter(node -> node != cutOff).toList();
         var nodeA = writers.get(0);
@@ -320,14 +322,21 @@ class EmberCheckpointReclaimTest {
     /// scales the returned replica away as the excess, so it is never a member again (CI ember-shard-2 at 3f6814b5d3, and run 1 on the
     /// shared cluster: a race between that debounce and the return). Arm b is about the DHT tombstone, not auto-heal: its cluster runs
     /// with auto-heal off, through the consensus-backed switch, and every node must read it off before the cut. The toggle is retried while the leader refuses it as CONFLICT, as the cluster's configuration seed is still settling (#2939).
-    private static void disableAutoHeal(List<AetherNode> nodes, String leader) {
-        var leaderNode = nodes.stream().filter(node -> node.self().id().equals(leader)).findFirst().orElseThrow();
-
-        assertThat(leaderNode.clusterTopologyManager()
-                             .map(ctm -> AutoHealToggle.disable(() -> ctm.setAutoHealEnabled(false, "NT-63 arm b"), SAVE_BOUND, REPLICATION_BUDGET_MS))
-                             .or("no cluster topology manager")).as("auto-heal is disabled for arm b's cluster")
-                                                                .isEqualTo(AutoHealToggle.DISABLED);
+    private static void disableAutoHeal(List<AetherNode> nodes) {
+        assertThat(AutoHealToggle.disable(() -> disableOnCurrentLeader(nodes), SAVE_BOUND, REPLICATION_BUDGET_MS)).as("auto-heal is disabled for arm b's cluster")
+                                                                                                                  .isEqualTo(AutoHealToggle.DISABLED);
         awaitCondition("every node reads auto-heal disabled", REPLICATION_BUDGET_MS, () -> nodes.stream().allMatch(EmberCheckpointReclaimTest::autoHealDisabled));
+    }
+
+    /// The toggle goes to whichever node is the leader at this attempt (#4244): a claimant seconds old, or one just replaced, refuses it as INACTIVE.
+    private static Promise<Boolean> disableOnCurrentLeader(List<AetherNode> nodes) {
+        return nodes.stream()
+                    .filter(AetherNode::isLeader)
+                    .findFirst()
+                    .map(node -> node.clusterTopologyManager()
+                                     .fold(() -> HierarchyStateWriter.Refusal.INACTIVE.<Boolean>promise(),
+                                           ctm -> ctm.setAutoHealEnabled(false, "NT-63 arm b")))
+                    .orElseGet(() -> HierarchyStateWriter.Refusal.INACTIVE.<Boolean>promise());
     }
 
     /// Nodes in the cluster now that are not among `original`: a replacement core the leader provisioned.
