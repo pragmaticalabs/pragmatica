@@ -246,29 +246,44 @@ public sealed interface Lifecycle {
 
     /// Lane L7c (C-L5A-1): arms `node`'s `join_timeout` while its committed record is `ADMITTED`, due at the record's
     /// `phaseEnteredAtMs + join_timeout` (membership spec 7.2.1, row `ADMITTED -> DEPARTED`); a deadline already past fires at
-    /// once. Called on every committed put of the record and, for every committed record, at `Rebuild`: a new leader inherits
-    /// no timer, so it re-arms each admitted record from what the KV holds. Arming replaces the node's live timer
+    /// once. Called on every committed put of the record; at `Rebuild` every committed record is armed the same way, but no
+    /// sooner than 2 x `nodeReadyResend` ([#armJoinTimeouts]): a new leader inherits no timer, so it re-arms each admitted record
+    /// from what the KV holds. Arming replaces the node's live timer
     /// (`FsmTimers.schedule`), so a newer admitted life is timed from its own `phaseEnteredAtMs`. A record in any other phase
     /// arms nothing; a timer it left armed fires into the step, which departs only an `ADMITTED` record.
     static ClusterModel armJoinTimeout(ClusterModel m, Ctx ctx, NodeId node) {
-        return joinDeadline(m, ctx, node).map(deadline -> schedule(m,
-                                                                   ctx,
-                                                                   TimerId.timerId(Kind.JOIN_TIMEOUT,
-                                                                                   node.id()),
-                                                                   Math.max(0L,
-                                                                            deadline - ctx.nowMs())))
-                           .or(m);
+        return armJoinTimeoutAtLeast(m, ctx, node, 0L);
     }
 
-    /// `Rebuild`'s arming: every committed record, in id order (a deterministic `Rebuild`).
+    /// `Rebuild`'s arming: every committed record, in id order (a deterministic `Rebuild`), each at least 2 x `nodeReadyResend` out.
+    /// Ruling C-4275-REBUILD-FLOOR option (b): "At Rebuild only, arm JOIN_TIMEOUT at max(deadline - now, 2 x nodeReadyResend). The
+    /// first arm at ADMITTED is unchanged, and the model is unchanged (the floor refines within it)." Why: the deadline was stamped
+    /// by the committing leader's wall clock, so a new leader whose clock runs ahead would otherwise depart a joiner at once, before
+    /// its next `NodeReady` can arrive (v4275a F1), and in W1 that departure is permanent for the NodeId (v4275a F2).
     private static ClusterModel armJoinTimeouts(ClusterModel m, Ctx ctx) {
+        var floor = 2 * ctx.settings()
+                           .timing()
+                           .nodeReadyResend();
+
         m.membership.committed()
                     .keySet()
                     .stream()
                     .sorted(Comparator.comparing(NodeId::id))
-                    .forEach(node -> armJoinTimeout(m, ctx, node));
+                    .forEach(node -> armJoinTimeoutAtLeast(m, ctx, node, floor));
 
         return m;
+    }
+
+    /// Arms `node`'s `join_timeout` at its deadline, or `floorMs` from now when the deadline is nearer: 0 on a put, the
+    /// C-4275-REBUILD-FLOOR floor at `Rebuild`.
+    private static ClusterModel armJoinTimeoutAtLeast(ClusterModel m, Ctx ctx, NodeId node, long floorMs) {
+        return joinDeadline(m, ctx, node).map(deadline -> schedule(m,
+                                                                   ctx,
+                                                                   TimerId.timerId(Kind.JOIN_TIMEOUT,
+                                                                                   node.id()),
+                                                                   Math.max(floorMs,
+                                                                            deadline - ctx.nowMs())))
+                           .or(m);
     }
 
     /// `phaseEnteredAtMs + join_timeout` of `node`'s committed record when its projection is `ADMITTED`; none otherwise (no

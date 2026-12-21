@@ -194,6 +194,53 @@ class MembershipStepUnarmedTripwireTest {
         }
     }
 
+    /// v4275a F1, ruling C-4275-REBUILD-FLOOR (b): a new leader whose wall clock is already past the record's deadline at activation
+    /// arms `join_timeout` no sooner than 2 x `nodeReadyResend` after its `Rebuild`, so a joiner whose node half reports within that
+    /// window reaches ACTIVE instead of being departed at once.
+    @Test
+    void productionAssembly_rebuildPastTheJoinDeadline_joinerReportingWithinTheFloorReachesActive() {
+        try (var rig = new ClusterRig()) {
+            var joiner = joinerSide(rig);
+            var admittedAtMs = ClusterRig.START_WALL - Timing.DEFAULT.joinTimeout() - Timing.DEFAULT.nodeReadyResend();
+
+            commit(rig, SELF, none(), some(active(7L)));
+            commit(rig, JOINER, none(), some(admittedAt(41L, admittedAtMs)));
+            joiner.start();
+            rig.activate();
+            advanceWallTo(rig, ClusterRig.START_WALL + Timing.DEFAULT.nodeReadyResend());
+
+            await().untilAsserted(() -> assertThat(recordOf(rig, JOINER).map(NodeRecordValue::phase)).as("F1: a joiner reporting within the Rebuild floor reaches ACTIVE, not DEPARTED")
+                                                                                                     .isEqualTo(some(NodePhase.ACTIVE)));
+
+            advanceWallTo(rig, ClusterRig.START_WALL + 2 * Timing.DEFAULT.nodeReadyResend() + 1);
+            joiner.stop();
+
+            assertThat(recordOf(rig, JOINER).map(NodeRecordValue::phase)).as("the floored join_timeout leaves the ACTIVE record alone")
+                                                                        .isEqualTo(some(NodePhase.ACTIVE));
+        }
+    }
+
+    /// v4275a F1, ruling C-4275-REBUILD-FLOOR (b): the floor delays a past deadline, never cancels it. With no `NodeReady`, the
+    /// joiner is still ADMITTED just before 2 x `nodeReadyResend` after the `Rebuild` and DEPARTED once it has passed.
+    @Test
+    void productionAssembly_rebuildPastTheJoinDeadline_silentJoinerDepartsOnceTheFloorHasPassed() {
+        try (var rig = new ClusterRig()) {
+            var admittedAtMs = ClusterRig.START_WALL - Timing.DEFAULT.joinTimeout() - Timing.DEFAULT.nodeReadyResend();
+
+            commit(rig, SELF, none(), some(active(7L)));
+            commit(rig, JOINER, none(), some(admittedAt(41L, admittedAtMs)));
+            rig.activate();
+            advanceWallTo(rig, ClusterRig.START_WALL + 2 * Timing.DEFAULT.nodeReadyResend() - 1);
+
+            assertThat(recordOf(rig, JOINER).map(NodeRecordValue::phase)).as("F1: the Rebuild floor delays the departure")
+                                                                        .isEqualTo(some(NodePhase.ADMITTED));
+
+            advanceWallTo(rig, ClusterRig.START_WALL + 2 * Timing.DEFAULT.nodeReadyResend() + 1);
+
+            awaitDepartedNeverJoined(rig, "F1: the Rebuild floor never cancels the departure");
+        }
+    }
+
     /// Lane L7c, must-fail (c), through the production assembly: a `NodeReady` that does not name the admitted life (a previous
     /// life's boot token, or this life at an older record epoch) does not activate it (`isCurrentAdmittedLife`), and writes nothing.
     @Test
