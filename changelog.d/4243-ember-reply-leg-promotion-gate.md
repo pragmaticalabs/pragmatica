@@ -1,0 +1,1 @@
+- Fixes #4243: the first publish of EmberPublishReplyLegRefusedTest waits until the owner's promotion gate opens, so a committed ISR no longer lets it land before catch-up.
