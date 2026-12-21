@@ -5,6 +5,7 @@
 package org.pragmatica.aether.ember;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -124,7 +125,7 @@ class EmberObserverQuorumLossWiringTest {
         awaitCondition(() -> "the heal settles: every survivor installs exactly the survivors " + survivorIds + "; rosters "
                              + survivors.stream().map(n -> n.self().id() + "=" + EmberNodeReplacementTest.installedVoters(n)).toList(),
                        120_000L,
-                       () -> survivors.stream().allMatch(n -> healed(n, survivorIds)));
+                       () -> healed(survivorIds, installedByNode(survivors)));
         var settledAt = System.currentTimeMillis();
         var committed = survivors.stream()
                                  .filter(AetherNode::isLeader)
@@ -236,10 +237,18 @@ class EmberObserverQuorumLossWiringTest {
     /// The heal has reached its end state on `node`: its installed roster is exactly the survivors (the observer among them), so no
     /// killed voter holds a seat. Under remove-first every roster on the way is transient (vr1a m1); this one is the fixed point,
     /// since only the survivors are live and desired is the cluster size.
-    private static boolean healed(AetherNode node, List<String> survivorIds) {
-        var voters = EmberNodeReplacementTest.installedVoters(node).stream().map(NodeId::id).collect(Collectors.toSet());
+    static boolean healed(List<String> survivorIds, Map<String, Set<String>> installedByNode) {
+        return survivorIds.stream().allMatch(id -> Set.copyOf(survivorIds).equals(installedByNode.get(id)));
+    }
 
-        return voters.equals(Set.copyOf(survivorIds));
+    /// Each node's installed voter roster, by node id.
+    private static Map<String, Set<String>> installedByNode(List<AetherNode> nodes) {
+        return nodes.stream()
+                    .collect(Collectors.toUnmodifiableMap(node -> node.self().id(),
+                                                          node -> EmberNodeReplacementTest.installedVoters(node)
+                                                                                          .stream()
+                                                                                          .map(NodeId::id)
+                                                                                          .collect(Collectors.toUnmodifiableSet())));
     }
 
     private static List<String> codesSeenBy(AetherNode node) {
