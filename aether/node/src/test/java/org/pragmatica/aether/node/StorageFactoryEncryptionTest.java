@@ -1078,15 +1078,14 @@ class StorageFactoryEncryptionTest {
         assertThat(plain.get(CONTENT).dhtAdmissionPending()).isFalse();
         admission.onSuccess(_ -> fail("the node reported ready (dhtAdmission resolved) over a marked stream-segments "
                                       + "namespace with streams_encrypted=false"))
-                 // `dhtAdmission` folds every gate's result (`Result.allOf`), so the withheld readiness arrives
-                 // as a composite; its constituents must be the streams refusal and NOTHING else -- once per gate
-                 // (artifacts, content, streams), since C-ENC-A-PHASES settles every sibling gate with it.
+                 // C-ENC-A-PHASES settles every sibling gate (artifacts, content, streams) with the streams refusal;
+                 // R1 (O-1221-FOLD): `dhtAdmission` reports each distinct refusal once, so the composite holds the
+                 // streams refusal exactly once and NOTHING else.
                  .onFailure(cause -> assertThat(cause.stream().toList()).as("readiness must be withheld by the streams "
-                                                                            + "refusal itself, not by a timeout or an "
-                                                                            + "unrelated cause")
-                                                                        .hasSize(3)
-                                                                        .containsOnly(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS,
-                                                                                                                                          StorageFactory.KEY_ID_NOT_RECORDED)));
+                                                                            + "refusal itself, reported once, not by a "
+                                                                            + "timeout or an unrelated cause")
+                                                                        .containsExactly(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS,
+                                                                                                                                             StorageFactory.KEY_ID_NOT_RECORDED)));
         verification.onSuccess(_ -> fail("the post-formation marker loop admitted a plain boot over a marked "
                                          + "stream-segments namespace"))
                     .onFailure(cause -> assertThat(cause).isEqualTo(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS, StorageFactory.KEY_ID_NOT_RECORDED)));
@@ -1094,6 +1093,24 @@ class StorageFactoryEncryptionTest {
                                                                   + "pending -- the readiness detail must not report streams "
                                                                   + "as still checking")
                                                               .isEmpty();
+    }
+
+    /// R1 (O-1221-FOLD): the dedupe in `dhtAdmission` collapses only EQUAL refusals; two different refusals both
+    /// reach the withheld readiness, once each, in gate order, and a gate that admitted contributes nothing.
+    @Test
+    void distinctRefusals_keepsEachDifferentRefusalOnce_whenGatesSettleWithEqualAndDifferentRefusals() {
+        var streamsRefusal = new EncryptionError.EncryptedTierRequiresKeyring(STREAMS, StorageFactory.KEY_ID_NOT_RECORDED);
+        var artifactsRefusal = new EncryptionError.EncryptedTierRequiresKeyring(ARTIFACTS, "key-1");
+        List<Result<Unit>> results = List.of(streamsRefusal.result(),
+                                             Result.success(unit),
+                                             artifactsRefusal.result(),
+                                             streamsRefusal.result());
+
+        StorageFactory.distinctRefusals(results)
+                      .await()
+                      .onSuccess(_ -> fail("readiness was granted although two gates refused"))
+                      .onFailure(cause -> assertThat(cause.stream().toList()).containsExactly(streamsRefusal,
+                                                                                              artifactsRefusal));
     }
 
     /// C-D6-2 (3): the Core KV marker records that a namespace is encrypted, never under which key id, so the refusal's

@@ -2035,6 +2035,12 @@ public final class StorageFactory {
     /// any check refused (or was abandoned by a stop). Built from the same `readGate`s the tiers wait
     /// on, so "reported ready" and "DHT tier admitted" cannot disagree. `AetherNode` defers the NDM
     /// self-ready signal (lifecycle ACTIVE, reported READY) on it.
+    ///
+    /// Guarantee (R1, O-1221-FOLD): a withheld readiness reports each distinct refusal exactly once, in gate
+    /// order. C-ENC-A-PHASES settles every sibling gate with the same refusal, so equal refusals collapse into one
+    /// member of the composite (that member names its own instance); different refusals all survive.
+    /// Mechanism: [#distinctRefusals] keeps only the failed gate results, deduplicated by cause equality, before
+    /// composing them.
     static Promise<Unit> dhtAdmission(Map<String, StorageSetup> setups) {
         var gates = setups.values()
                           .stream()
@@ -2043,9 +2049,14 @@ public final class StorageFactory {
                           .map(EncryptionMarkerCheck::readGate)
                           .toList();
 
-        return Promise.allOf(gates)
-                      .flatMap(results -> Result.allOf(results).async())
-                      .mapToUnit();
+        return Promise.allOf(gates).flatMap(StorageFactory::distinctRefusals);
+    }
+
+    // R1: `Result.Failure` is a record, so `distinct()` collapses gates settled with equal causes.
+    static Promise<Unit> distinctRefusals(List<Result<Unit>> results) {
+        return Result.allOf(results.stream().filter(Result::isFailure).distinct().toList())
+                     .mapToUnit()
+                     .async();
     }
 
     /// #1052: names, sorted, of the instances in `setups` whose DHT marker check is still pending --
