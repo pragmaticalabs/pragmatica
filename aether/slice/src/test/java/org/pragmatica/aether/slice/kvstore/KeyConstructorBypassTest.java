@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.kvstore;
 
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey;
@@ -17,15 +16,20 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.GlobalRing;
 import org.pragmatica.lang.Option;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 
 /// #4254: no value of a key type whose field factory refuses a value can exist holding that value. The ONE enforcer is the canonical
 /// constructor (the generated codec decodes through it too, as for `OwnerEpoch`), so a direct `new` of an out-of-range key is refused
 /// instead of rendering key text its own parser refuses. Each test is red when that key's compact constructor stops checking.
 class KeyConstructorBypassTest {
     private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
+
     private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
+
     private static final NodeId NODE = NodeId.nodeId("core-7").unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:orders:1.0.0").unwrap();
     private static final ArtifactBase BASE = ArtifactBase.artifactBase("org.example:orders-slice").unwrap();
@@ -90,16 +94,20 @@ class KeyConstructorBypassTest {
     void constructors_acceptTheFactoryBoundaries() {
         assertThat(new Streams.PartitionMetaKey(UID, 0)).isEqualTo(Streams.PartitionMetaKey.partitionMetaKey(UID, 0).unwrap());
         assertThat(new Streams.CursorKey(UID, GROUP, 0)).isEqualTo(Streams.CursorKey.cursorKey(UID, GROUP, 0).unwrap());
-        assertThat(new Streams.EntityCheckpointKey(UID, 0)).isEqualTo(Streams.EntityCheckpointKey.entityCheckpointKey(UID, 0).unwrap());
-        assertThat(new Streams.StreamHolderKey(UID, NODE, ARTIFACT, 0L)).isEqualTo(Streams.StreamHolderKey.streamHolderKey(UID, NODE, ARTIFACT, 0L)
-                                                                                                         .unwrap());
+        assertThat(new Streams.EntityCheckpointKey(UID, 0)).isEqualTo(Streams.EntityCheckpointKey.entityCheckpointKey(UID,
+                                                                                                                      0).unwrap());
+        assertThat(new Streams.StreamHolderKey(UID, NODE, ARTIFACT, 0L)).isEqualTo(Streams.StreamHolderKey.streamHolderKey(UID,
+                                                                                                                           NODE,
+                                                                                                                           ARTIFACT,
+                                                                                                                           0L).unwrap());
         assertThat(new GlobalDeleteLogKey(0)).isEqualTo(GlobalDeleteLogKey.globalDeleteLogKey(0).unwrap());
-        assertThat(new GlobalDeleteLogKey(GlobalRing.PARTITION_COUNT - 1)).isEqualTo(GlobalDeleteLogKey.globalDeleteLogKey(GlobalRing.PARTITION_COUNT - 1)
-                                                                                                         .unwrap());
+        assertThat(new GlobalDeleteLogKey(GlobalRing.PARTITION_COUNT - 1)).isEqualTo(GlobalDeleteLogKey.globalDeleteLogKey(GlobalRing.PARTITION_COUNT - 1).unwrap());
         assertThat(new EncryptionMarkerKey("tenant-a")).isEqualTo(EncryptionMarkerKey.forNamespace("tenant-a").unwrap());
-        assertThat(new ArtifactPointerKey(BASE, "1.0.0", "lib/a:b.jar")).isEqualTo(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "lib/a:b.jar")
-                                                                                                         .unwrap());
-        assertThat(new DeclaredRouteKey(ARTIFACT, "get", "/orders/{id}")).isEqualTo(DeclaredRouteKey.declaredRouteKey(ARTIFACT, "get", "/orders/{id}")
-                                                                                                         .unwrap());
+        assertThat(new ArtifactPointerKey(BASE, "1.0.0", "lib/a:b.jar")).isEqualTo(ArtifactPointerKey.artifactPointerKey(BASE,
+                                                                                                                         "1.0.0",
+                                                                                                                         "lib/a:b.jar").unwrap());
+        assertThat(new DeclaredRouteKey(ARTIFACT, "get", "/orders/{id}")).isEqualTo(DeclaredRouteKey.declaredRouteKey(ARTIFACT,
+                                                                                                                      "get",
+                                                                                                                      "/orders/{id}").unwrap());
     }
 }
