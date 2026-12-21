@@ -19,14 +19,15 @@ import org.pragmatica.lang.io.TimeSpan;
 /// state changed before conditional commit"). The refusal is the fence doing its job; the retry reads the settled state. The same holds for
 /// [HierarchyStateWriter.Refusal#INACTIVE] on a cluster seconds old: a node whose `isLeader()` is already true can hold no committed core
 /// authority until its topology manager activates (#4244). That retry only helps when the supplier re-resolves the current leader on each attempt.
-/// Any cause that is not a [HierarchyStateWriter.Refusal] is not retried, and a refusal that outlasts the budget is reported with its cause.
+/// Only [HierarchyStateWriter.Refusal#CONFLICT] and [HierarchyStateWriter.Refusal#INACTIVE] are retried, both named, so a refusal added later is not retried
+/// silently. Any other cause is not retried, and a refusal that outlasts the budget is reported with its cause.
 final class AutoHealToggle {
     static final String DISABLED = "disabled";
     private static final long RETRY_PAUSE_MS = 50L;
 
     private AutoHealToggle() {}
 
-    /// Calls `toggle` until it commits, or until `budgetMs` has passed while it keeps refusing with a [HierarchyStateWriter.Refusal].
+    /// Calls `toggle` until it commits, or until `budgetMs` has passed while it keeps refusing with CONFLICT or INACTIVE.
     ///
     /// @return [#DISABLED], or the message of the cause that ended the attempts
     @SuppressWarnings("JBCT-EX-01")
@@ -34,12 +35,16 @@ final class AutoHealToggle {
         var deadline = System.currentTimeMillis() + budgetMs;
         var last = toggle.get().await(attemptBound);
 
-        while (last.fold(cause -> cause instanceof HierarchyStateWriter.Refusal, _ -> false) && System.currentTimeMillis() < deadline) {
+        while (last.fold(cause -> retried(cause), _ -> false) && System.currentTimeMillis() < deadline) {
             pause();
             last = toggle.get().await(attemptBound);
         }
 
         return last.fold(Cause::message, _ -> DISABLED);
+    }
+
+    private static boolean retried(Cause cause) {
+        return cause == HierarchyStateWriter.Refusal.CONFLICT || cause == HierarchyStateWriter.Refusal.INACTIVE;
     }
 
     private static void pause() {
