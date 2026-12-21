@@ -60,6 +60,12 @@ class StreamKeyTextTest {
     }
 
     @Test
+    void holder_refusesNonCanonicalArtifactText() {
+        assertRefused(StreamHolderKey::streamHolderKey, "streams/holder/" + UID_TEXT + "/core-7/org.example:orders:01.0.0/0");
+        assertRefused(StreamHolderKey::streamHolderKey, "streams/holder/" + UID_TEXT + "/core-7/org.example:orders:+1.0.0/0");
+    }
+
+    @Test
     void uid_refusals_areNamedPerKey() {
         var bad = List.of(UID_TEXT.toUpperCase(), "1-1-1-1-1", UID_TEXT.substring(1), UID_TEXT + "0", UID_TEXT.replace('-', '_'), "", UID_TEXT + " ");
 
