@@ -491,6 +491,27 @@ class CtmTenureInterleavingTest {
         });
     }
 
+    /// R4-1 (#4186): the tick's read still held the ADOPTED mark, so the C-4186-F1 filter kept the node; the mark's delete then commits and its ValueRemove is
+    /// delivered inside that tick, between the filter and the per-node act (from the liveness call for the node). The handler dropped the entry: the tick
+    /// must not list nor terminate the node whose mark the operator cleared.
+    @Test
+    void chainG6_entryDroppedDuringTheTick_isNotRecheckedAgain() {
+        var run = world.recheckAfterTheHandlerDropsAnAdoptedEntryMidTick(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.adopted()).as("precondition: the tenure adopted the mark").isTrue();
+            softly.assertThat(run.handlerRanInTheTick())
+                  .as("precondition: the delete was delivered inside the re-check tick, after its read and before its last act")
+                  .isTrue();
+            softly.assertThat(run.entryDropped()).as("precondition: the handler dropped the adopted entry").isTrue();
+            softly.assertThat(run.recheckTicks()).as("precondition: the re-check ran to its last act").isPositive();
+            softly.assertThat(run.listings())
+                  .as("no provider listing of the node in this tick: the handler dropped it after the tick's copy, so it is no longer unconfirmed")
+                  .isZero();
+            softly.assertThat(run.terminations()).as("no terminate of the node in this tick").isZero();
+        });
+    }
+
     /// C-4186-F1 condition 1, the premise of the re-check's skip: every write of an ADOPTED mark is a compare-and-set on the value read from the store, so only
     /// a committed delete empties it. The adopted mark is replaced in the store right after the re-check read it; the rewrite (`operatorWarned`) carries the
     /// value it read as its expected value, the store refuses it, and the other value stands. A future write that does not carry the read value breaks this row.

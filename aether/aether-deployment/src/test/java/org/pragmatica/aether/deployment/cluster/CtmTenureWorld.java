@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
@@ -107,6 +108,9 @@ final class CtmTenureWorld implements AutoCloseable {
     private static final String UNCONFIRMED_EVENT = "may still be running at the provider and billing";
 
     private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
+    /// R4-1: a one-shot act run inside the raw-SWIM liveness call for its node ([#swimAliveOf]), the re-check's last call before its per-node act. Inert
+    /// unless a row arms it.
+    private final Map<NodeId, Runnable> atLivenessCheck = new ConcurrentHashMap<>();
 
     private final AtomicReference<Runnable> betweenGuardAndCapture = new AtomicReference<>(() -> {});
 
@@ -1080,6 +1084,60 @@ final class CtmTenureWorld implements AutoCloseable {
         tickEnds.incrementAndGet();
 
         return Option.none();
+    }
+
+    /// R4-1 (#4186): what one re-check tick did to a node it ADOPTED whose mark the tick's read still held, when the mark's delete commits and its
+    /// ValueRemove is delivered DURING that tick, after the filter and before the per-node act (inside the liveness call for the node), the provider's
+    /// listing showing no instance.
+    record DroppedMidTick(boolean adopted, boolean handlerRanInTheTick, boolean entryDropped, long recheckTicks, long listings, long terminations) {}
+
+    DroppedMidTick recheckAfterTheHandlerDropsAnAdoptedEntryMidTick(NodeId node) {
+        var deleted = new AtomicBoolean();
+        var markReads = new AtomicLong();
+        var tickEnds = new AtomicLong();
+        var handlerRanInTheTick = new AtomicBoolean();
+        var neverSeen = new UnconfirmedTerminationValue("listing failed", false, false);
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        // The drain-ledger read is the last act of a re-check tick (`e4AfterTick`): counting it tells the tick has run to its end.
+        ctm.setDrainLedgerReader(() -> tickEnded(tickEnds));
+        ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && deleted.get()
+                                      ? Map.of()
+                                      : Map.of(node, neverSeen));
+        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
+        reactivate();
+        await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        var adopted = ctm.adoptedMarks().contains(node);
+
+        providerShowsNoInstance(node);
+        var readsBefore = markReads.get();
+        var endsBefore = tickEnds.get();
+        var listingsBefore = countOf(listings, node);
+        var terminationsBefore = countOf(terminations, node);
+
+        atLivenessCheck.put(node, () -> deliverTheDeleteMidTick(node, deleted, handlerRanInTheTick, () -> markReads.get() > readsBefore
+                                                                                                           && tickEnds.get() == endsBefore));
+        recheckReleased.set(true);
+        // The listing of a re-checked node is issued inside the tick, before its last act: once the tick has ended, a listing it issued is counted.
+        await("the re-check read the marks and ran to its last act").atMost(Duration.ofSeconds(10))
+                                                                      .until(() -> markReads.get() > readsBefore && tickEnds.get() > endsBefore);
+
+        return new DroppedMidTick(adopted,
+                                  handlerRanInTheTick.get(),
+                                  !ctm.unconfirmedReaps().contains(node),
+                                  tickEnds.get() - endsBefore,
+                                  countOf(listings, node) - listingsBefore,
+                                  countOf(terminations, node) - terminationsBefore);
+    }
+
+    /// The delete of the node's mark commits in the store and its ValueRemove reaches the manager's handler, from inside the tick; `inTheTick` says whether
+    /// the tick had read the marks and not yet ended when it ran.
+    @Contract
+    private void deliverTheDeleteMidTick(NodeId node, AtomicBoolean deleted, AtomicBoolean ranInTheTick, BooleanSupplier inTheTick) {
+        ranInTheTick.set(inTheTick.getAsBoolean());
+        deleted.set(true);
+        ctm.onUnconfirmedMarkRemove(committedDeleteOf(node));
     }
 
     /// C-4186-F1 condition 1: the rewrite of an ADOPTED mark against a store whose value changed right after the re-check read it. The store compares each
@@ -2061,12 +2119,19 @@ final class CtmTenureWorld implements AutoCloseable {
     private MembershipLiveness evidence() {
         return MembershipLiveness.membershipLiveness(coreCounted::get,
                                                      Set::of,
-                                                     node -> swimAlive.get()
-                                                                      .contains(node),
+                                                     this::swimAliveOf,
                                                      _ -> false,
                                                      Set::of,
                                                      () -> 5,
                                                      _ -> Option.none());
+    }
+
+    private boolean swimAliveOf(NodeId node) {
+        Option.option(atLivenessCheck.remove(node))
+              .onPresent(Runnable::run);
+
+        return swimAlive.get()
+                        .contains(node);
     }
 
     private ClusterTopologyManagerRecord newCtm() {
