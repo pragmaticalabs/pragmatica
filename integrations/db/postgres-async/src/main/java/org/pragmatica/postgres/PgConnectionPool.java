@@ -71,6 +71,12 @@ public class PgConnectionPool extends PgConnectible {
 
             if (nextUser != null) {
                 return () -> nextUser.succeed(connection);
+            } else if (!connection.isConnected()) {
+                // A shut-down connection (a discard released it) is dropped, as `firstAliveConnection` would drop it
+                // later: queued idle, `close()` would shut it down a second time and fail (#4261).
+                size--;
+
+                return checkClosed();
             } else {
                 connections.add(connection);
 
