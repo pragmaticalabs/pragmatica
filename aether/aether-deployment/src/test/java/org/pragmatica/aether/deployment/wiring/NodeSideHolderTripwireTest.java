@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// nothing in production reads it yet.
 class NodeSideHolderTripwireTest {
     /// A field or local holding a `NodeSide` in an `AtomicReference`, simple or qualified.
-    private static final Pattern ATOMIC_NODE_SIDE = Pattern.compile("AtomicReference<\\s*(NodeRecordApplier\\s*\\.\\s*)?NodeSide\\s*>");
+    private static final Pattern ATOMIC_NODE_SIDE = Pattern.compile("AtomicReference\\s*<\\s*(?:[\\w$]+\\s*\\.\\s*)*NodeSide\\s*>");
 
     /// The holder, the monitor that steps it (unconstructed in production: MSUT `productionSources_constructNoQuorumServingMonitor`),
     /// and the core's wiring site: the route that writes it and the wiring that constructs it.
@@ -31,6 +31,19 @@ class NodeSideHolderTripwireTest {
                                                                "QuorumServingMonitor.java",
                                                                "Fsm2Routes.java",
                                                                "DeploymentWiring.java");
+
+    /// The enforcer pattern sees every spelling of the type argument: the three forms below were once missed.
+    @Test
+    void atomicNodeSidePattern_matchesQualifiedSpacedAndSimpleForms() {
+        var forms = List.of("AtomicReference<org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide>",
+                            "AtomicReference<committed.NodeRecordApplier.NodeSide>",
+                            "AtomicReference <NodeSide>",
+                            "AtomicReference<NodeSide>",
+                            "AtomicReference<NodeRecordApplier.NodeSide>",
+                            "java.util.concurrent.atomic.AtomicReference<NodeSide>");
+
+        assertThat(forms).allSatisfy(form -> assertThat(ATOMIC_NODE_SIDE.matcher(form).find()).as(form).isTrue());
+    }
 
     /// ENFORCER of OneNodeSidePerNode: the holder is the only production class holding an `AtomicReference<NodeSide>`. When
     /// it fails, a second mutable copy of the node side exists, and a step on one copy is invisible to the other (a
