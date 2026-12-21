@@ -46,7 +46,6 @@ class EmberObserverHealTrajectoryTest {
     private static final NodeId OBSERVER = node("obs-6");
     private static final NodeId REPLACEMENT = node("aether-node-replacement");
     private static final Set<NodeId> SURVIVORS = Set.of(OBS_1, OBS_2, OBS_4, OBSERVER);
-    private static final List<String> SURVIVOR_IDS = List.of("obs-1", "obs-2", "obs-4", "obs-6");
 
     @Test
     void losingOrder_bothDeathsCommitBeforeTheObserverIsAdded_theHealSettlesOnTheLiveCores() {
@@ -60,7 +59,7 @@ class EmberObserverHealTrajectoryTest {
         assertThat(heal.trajectory().getLast().installed()).as("the fixed point seats the five live cores")
                                                            .isEqualTo(ids(with(SURVIVORS, REPLACEMENT)));
         assertThat(heal.trajectory()).as("the heal-settles condition is met on the trajectory " + heal.trajectory())
-                                     .anyMatch(step -> EmberObserverQuorumLossWiringTest.healed(SURVIVOR_IDS, step.installedByNode()));
+                                     .anyMatch(step -> EmberObserverQuorumLossWiringTest.healed(step.installedByNode()));
     }
 
     @Test
@@ -76,7 +75,7 @@ class EmberObserverHealTrajectoryTest {
         assertThat(heal.trajectory().getLast().installed()).as("the fixed point seats the five live cores")
                                                            .isEqualTo(ids(with(SURVIVORS, REPLACEMENT)));
         assertThat(heal.trajectory()).as("the heal-settles condition is met on the trajectory " + heal.trajectory())
-                                     .anyMatch(step -> EmberObserverQuorumLossWiringTest.healed(SURVIVOR_IDS, step.installedByNode()));
+                                     .anyMatch(step -> EmberObserverQuorumLossWiringTest.healed(step.installedByNode()));
     }
 
     /// One reconciler tick's outcome: the live cores at that tick and the roster every one of them installs.
