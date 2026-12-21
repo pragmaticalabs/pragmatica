@@ -7,6 +7,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -17,6 +19,7 @@ import org.pragmatica.aether.resource.db.RowMapper;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
@@ -339,6 +342,28 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
             .as("unlisten after stop, once the event loop is gone")
             .isTrue();
         assertThat(awaitNoOtherBackends()).as("backends left open after stop and unlisten").isZero();
+    }
+
+    /// #4261 F1: a LISTEN that completes after `stop()` has iterated the live subscriptions must not outlive it. The race
+    /// is not forced; the static path is called with `stopped` already true, which is what the losing interleaving sees.
+    @Test
+    void subscribe_listenCompletingAfterStop_endsTheSubscriptionWithoutUnlisten() {
+        connector.stop().await(timeSpan(5).seconds());
+        var assembled = AsyncSqlConnectorFactory.assemble(databaseConfig(), new NettyConnectibleBuilder())
+                                                .await(timeSpan(10).seconds())
+                                                .unwrap();
+        var conn = assembled.pool().getConnection().await(timeSpan(10).seconds()).unwrap();
+
+        var subscribed = PgAsyncSqlConnector.subscribeOwning(conn,
+                                                             ConcurrentHashMap.newKeySet(),
+                                                             new AtomicBoolean(true),
+                                                             "release_channel",
+                                                             _ -> {})
+                                            .await(timeSpan(5).seconds());
+
+        assertThat(subscribed.isSuccess()).as("subscribe after stop: %s", subscribed).isTrue();
+        assertThat(awaitNoOtherBackends()).as("backends left open without unlisten").isZero();
+        assertThat(assembled.pool().close().await(timeSpan(5).seconds()).isSuccess()).isTrue();
     }
 
     /// #3635 F2: a refused LISTEN (an invalid channel name) fails the provision, and the failed provision closes its

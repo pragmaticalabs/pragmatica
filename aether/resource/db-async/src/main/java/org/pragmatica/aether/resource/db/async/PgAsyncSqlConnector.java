@@ -18,6 +18,7 @@ import org.pragmatica.aether.resource.db.PinnedSessionBound;
 import org.pragmatica.aether.resource.db.RowMapper;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -322,10 +323,10 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
     /// connection twice). `stop()` DISCARDS it before closing the pool (#4261, see `stop`). A failed `unlisten` DISCARDS
     /// the connection (closes its socket, which ends its LISTEN registrations, then hands the dead connection to the pool,
     /// which drops it and frees the slot): a connection that may still be listening must not be handed to another
-    /// borrower, and a dead one must not hold a slot. Limit: a subscribe or an `unlisten` still in flight when `stop()`
-    /// runs is not ended by it; its `unlisten` closes the connection instead (the closed pool would keep it), without the
-    /// ordering `stop` guarantees.
-    private static Promise<Listening> subscribeOwning(Connection conn,
+    /// borrower, and a dead one must not hold a slot. A LISTEN that completes after `stop()` is ended at once
+    /// (`endIfStopped`). Limit: an `unlisten` whose discard is in flight when `closeSources` runs, and a LISTEN that
+    /// completes after `closeSources` released the leases, are not covered; their close can still be the last lease.
+    static Promise<Listening> subscribeOwning(Connection conn,
                                                       Set<LiveSubscription> live,
                                                       AtomicBoolean stopped,
                                                       String channel,
@@ -346,8 +347,19 @@ final class PgAsyncSqlConnector implements AsyncSqlConnector {
         var subscription = LiveSubscription.liveSubscription(conn);
 
         live.add(subscription);
+        endIfStopped(subscription, stopped);
 
         return () -> unlistenOnce(subscription, live, stopped, listening);
+    }
+
+    /// A LISTEN that completes after `stop()` iterated `live` must not outlive it (#4261). Ordering: `stop()` sets `stopped`
+    /// and then iterates `live`; the subscribe adds to `live` and then reads `stopped`, so at least one side sees the other,
+    /// and `claim()` keeps the end once-only. The end is fire-and-forget: the caller's `unlisten` is then a no-op success.
+    @Contract
+    private static void endIfStopped(LiveSubscription subscription, AtomicBoolean stopped) {
+        if (stopped.get()) {
+            subscription.end();
+        }
     }
 
     private static Promise<Unit> unlistenOnce(LiveSubscription subscription,
