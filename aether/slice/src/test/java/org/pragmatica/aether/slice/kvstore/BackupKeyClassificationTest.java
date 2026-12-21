@@ -51,7 +51,11 @@ class BackupKeyClassificationTest {
             "ConfigKey.nodeScope", "filtered per entry by ConfigKey#isBackedUp",
             // The engine marker names the leader that minted it (phase-3 design 8.2, H-5). It is history, not a reference: it is read only into
             // the text of the mismatch WARN, never looked up as a live node, so a restored name that no longer exists misleads nothing.
-            "DeploymentEngineValue.mintedBy", "a historical writer name, read only into the mismatch WARN and never dereferenced");
+            "DeploymentEngineValue.mintedBy", "a historical writer name, read only into the mismatch WARN and never dereferenced",
+            // Streams Wave 1 lane K (marked guess, flagged to the manager): ConsumerGroupValue is backed up (spec 3.3, one binding per cluster-state key) and
+            // its assignments name consumer nodes of the cluster that wrote the backup. No mechanism here keeps them out: the restored row may name a node
+            // that does not exist, and the leader-only writer of the group (Wave 2, not yet written) is the one place that can reassign it.
+            "GroupAssignment.consumer", "a restored consumer-group assignment may name an absent node until the Wave 2 leader writer reassigns it");
 
     @Test
     void everyKeyType_isExactlyOneOfClusterStateOrRuntime() {
