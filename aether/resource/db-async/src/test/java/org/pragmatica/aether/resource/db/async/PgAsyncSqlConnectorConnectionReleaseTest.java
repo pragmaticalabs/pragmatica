@@ -316,7 +316,8 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
     /// the event-loop group, so when its channel ends the group terminates under it, and the close a later `unlisten`
     /// runs attaches its listener to a dead event loop, whose notification Netty drops: the promise never resolves. The
     /// losing order is forced, not hoped for: the server ends the listening backend after `stop()`, and the subject's
-    /// event-loop threads are awaited dead before `unlisten` runs.
+    /// event-loop threads are awaited dead before `unlisten` runs. The per-test connector is the observer that finds and
+    /// terminates the listening backend.
     @Test
     void subscribe_unlistenAfterStopAndEventLoopGone_succeeds_andLeavesNoBackendBehind() {
         var before = eventLoopThreads();
@@ -328,6 +329,8 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
         subject.stop().await(timeSpan(5).seconds());
         connector.queryOne("SELECT pg_terminate_backend(" + listeningBackend + ")::int AS n", COUNT)
                  .await(timeSpan(10).seconds());
+        // The per-test connector served only as the observer; its own pooled backend must not count as left open.
+        connector.stop().await(timeSpan(5).seconds());
 
         assertThat(PollUntil.pollUntil(() -> aliveNames(subjectLoops), List::isEmpty, BACKENDS_GONE).finalValue())
             .as("subject event-loop threads still alive after stop and backend loss")
