@@ -26,11 +26,13 @@ import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest
 class NodeReadySenderTest {
     private static final NodeId JOINER = NodeId.nodeId("member-7").unwrap();
     private static final long BOOT = 41L;
+    /// Not `Timing.DEFAULT.nodeReadyResend()`, so a sender that ignores the interval it is given is caught.
+    private static final long RESEND = 7_000L;
 
     private final ManualTimerService clock = new ManualTimerService();
     private final List<NodeReadyMessage> sent = new ArrayList<>();
     private final NodeSideHolder holder = NodeSideHolder.nodeSideHolder(NodeSide.nodeSide(JOINER, MembershipSlice.GLOBAL_RING));
-    private final NodeReadySender sender = NodeReadySender.nodeReadySender(holder, sent::add, clock);
+    private final NodeReadySender sender = NodeReadySender.nodeReadySender(holder, sent::add, clock, RESEND);
 
     /// Must-fail: an ADMITTED record is reported with the life it applied (`NodeSendNodeReady`), and again on the next
     /// interval: a report lost while no leader FSM is active is repeated, not dropped for good.
@@ -39,10 +41,10 @@ class NodeReadySenderTest {
         apply(admitted(BOOT));
         sender.start();
 
-        clock.advance(NodeReadySender.RESEND_INTERVAL_MS);
+        clock.advance(RESEND);
         assertThat(sent).containsExactly(NodeReadyMessage.nodeReadyMessage(Input.NodeReady.nodeReady(JOINER, BOOT, 1L)));
 
-        clock.advance(NodeReadySender.RESEND_INTERVAL_MS);
+        clock.advance(RESEND);
         assertThat(sent).as("resent while ADMITTED")
                         .hasSize(2);
     }
@@ -52,12 +54,25 @@ class NodeReadySenderTest {
     void recordMovesOnToActive_sendsNothingMore() {
         apply(admitted(BOOT));
         sender.start();
-        clock.advance(NodeReadySender.RESEND_INTERVAL_MS);
+        clock.advance(RESEND);
 
         apply(activeAt(2L));
-        clock.advance(3 * NodeReadySender.RESEND_INTERVAL_MS);
+        clock.advance(3 * RESEND);
 
         assertThat(sent).hasSize(1);
+    }
+
+    /// Must-fail: the cadence is the interval the sender is given (`Timing.nodeReadyResend` in production), not a literal of its own.
+    @Test
+    void firstSend_isOneGivenIntervalOut() {
+        apply(admitted(BOOT));
+        sender.start();
+
+        clock.advance(RESEND - 1);
+        assertThat(sent).as("nothing before the given interval").isEmpty();
+
+        clock.advance(1);
+        assertThat(sent).as("one send at the given interval").hasSize(1);
     }
 
     /// The first send is one interval out, and a stopped sender sends nothing more.
@@ -68,7 +83,7 @@ class NodeReadySenderTest {
         assertThat(sent).as("nothing before the first interval").isEmpty();
 
         sender.stop();
-        clock.advance(3 * NodeReadySender.RESEND_INTERVAL_MS);
+        clock.advance(3 * RESEND);
 
         assertThat(sent).isEmpty();
     }

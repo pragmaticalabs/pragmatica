@@ -26,6 +26,7 @@ import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
+import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
 import org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
@@ -311,13 +312,15 @@ public final class DeploymentWiring {
     /// other core, through the cluster network) and to `local` (this node's own router): the leader the report is for may be
     /// this node, and a broadcast skips its sender. Every core's route delivers it to that core's cluster FSM, and only an
     /// active leader's FSM acts on it (a dormant one drops it). The sender runs from [#start()] to [#stop()]. On a worker, or
-    /// under LEGACY, nothing is bound.
+    /// under LEGACY, nothing is bound. The resend interval is the production `Timing.nodeReadyResend`: [Fsm2System#timing]
+    /// builds the production [Timing] from [Timing#DEFAULT] and overrides only the tick and the apply bounds.
     @Contract
     public void bindNodeReady(Consumer<ProtocolMessage> peers, Consumer<Message> local) {
         if (isFsm2()) {
             nodeReady = nodeSide.map(holder -> NodeReadySender.nodeReadySender(holder,
                                                                                message -> reported(peers, local, message),
-                                                                               FsmTimers.sharedScheduler()));
+                                                                               FsmTimers.sharedScheduler(),
+                                                                               Timing.DEFAULT.nodeReadyResend()));
             nodeReady.onPresent(_ -> bindings.put("B9.NodeReadySender", "fsm2:NodeReadySender"));
         }
     }

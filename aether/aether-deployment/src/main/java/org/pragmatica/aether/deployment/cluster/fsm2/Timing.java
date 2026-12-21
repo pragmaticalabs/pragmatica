@@ -26,6 +26,10 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 ///   bound. An admitted node is already running (it offered its boot token), so the window covers only storage and QUIC
 ///   readiness and the NodeReady resends. It stays below `MembershipStepUnarmedTripwireTest`'s 5 min join span, which
 ///   would otherwise pass without the timeout firing.
+/// - `nodeReadyResend` (ms, lane L7c): how often an `ADMITTED` node re-sends its `NodeReady` (`NodeReadySender`). The model sends
+///   once and keeps the message until the leader consumes it; the code's transport drops it while no leader FSM is active, and
+///   the resend stands in for that retention. The spec gives no value: 5 s is a marked guess, about 24 sends inside the 2 min
+///   `joinTimeout`.
 public record Timing(long postActivation,
                      long tick,
                      long retryBase,
@@ -39,7 +43,8 @@ public record Timing(long postActivation,
                      long applySchemaPauseMax,
                      long drainTimeout,
                      long pushLeaseWindow,
-                     long joinTimeout) {
+                     long joinTimeout,
+                     long nodeReadyResend) {
     public static final Timing DEFAULT = new Timing(2_000L,
                                                     30_000L,
                                                     1_000L,
@@ -53,7 +58,8 @@ public record Timing(long postActivation,
                                                     7_200_000L,
                                                     300_000L,
                                                     30_000L,
-                                                    120_000L);
+                                                    120_000L,
+                                                    5_000L);
 
     public static Timing timing() {
         return DEFAULT;
@@ -73,7 +79,8 @@ public record Timing(long postActivation,
                           applySchemaPauseMax,
                           drainTimeout,
                           pushLeaseWindow,
-                          joinTimeout);
+                          joinTimeout,
+                          nodeReadyResend);
     }
 
     public Timing withAwaitedTarget(long value) {
@@ -90,7 +97,8 @@ public record Timing(long postActivation,
                           applySchemaPauseMax,
                           drainTimeout,
                           pushLeaseWindow,
-                          joinTimeout);
+                          joinTimeout,
+                          nodeReadyResend);
     }
 
     public Timing withApplyDeadline(long value) {
@@ -107,7 +115,8 @@ public record Timing(long postActivation,
                           applySchemaPauseMax,
                           drainTimeout,
                           pushLeaseWindow,
-                          joinTimeout);
+                          joinTimeout,
+                          nodeReadyResend);
     }
 
     public Timing withApplySchemaPauseMax(long value) {
@@ -124,6 +133,7 @@ public record Timing(long postActivation,
                           value,
                           drainTimeout,
                           pushLeaseWindow,
-                          joinTimeout);
+                          joinTimeout,
+                          nodeReadyResend);
     }
 }

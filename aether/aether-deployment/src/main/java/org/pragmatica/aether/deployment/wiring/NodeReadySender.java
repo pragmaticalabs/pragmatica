@@ -18,7 +18,7 @@ import org.pragmatica.lang.Unit;
 import static org.pragmatica.lang.Unit.unit;
 
 
-/// Lane L7c (C-L5A-1): the node half of `NodeReady` (`NodeSendNodeReady`). Every [#RESEND_INTERVAL_MS] it reads this node's
+/// Lane L7c (C-L5A-1): the node half of `NodeReady` (`NodeSendNodeReady`). Every `resendInterval` ms it reads this node's
 /// committed record from its [NodeSideHolder] and, while the record it applied is `ADMITTED` on a running process
 /// ([NodeRecordApplier#nodeReady]), hands a [NodeReadyMessage] for that life to `transport`. Once the record moves on, it
 /// sends nothing.
@@ -26,8 +26,8 @@ import static org.pragmatica.lang.Unit.unit;
 /// It sends again on every interval while the record stays `ADMITTED`. The model sends once and keeps the message in
 /// `msgs` until the leader consumes it. The code's transport loses a message whenever no leader FSM is active to take it
 /// (between activations, or before the first one), and the resend stands in for that retention. A duplicate is harmless:
-/// the leader consumes it as invalid once the record has moved on (`isCurrentAdmittedLife`). The interval is a marked guess
-/// (the spec gives none). It lets about 24 sends fit inside the 2 min `join_timeout` (`Timing.joinTimeout`). A lost send is
+/// the leader consumes it as invalid once the record has moved on (`isCurrentAdmittedLife`). The interval is `Timing.nodeReadyResend`,
+/// a marked guess (the spec gives none) that lets about 24 sends fit inside the 2 min `join_timeout` (`Timing.joinTimeout`). A lost send is
 /// absorbed forward (FER): the next interval repeats it, so a report reaches a leader FSM within one interval of that FSM being
 /// active and reachable, for as long as the record stays `ADMITTED` (pinned by `NodeReadySenderTest` and by the rig twin,
 /// whose record commits before any leader FSM is active).
@@ -35,25 +35,28 @@ import static org.pragmatica.lang.Unit.unit;
 /// [#start()] arms the first send one interval out, and [#stop()] ends the cadence. A body that is already running when
 /// stop is called sends at most once more and does not re-arm.
 public final class NodeReadySender {
-    /// How often an `ADMITTED` node reports its `NodeReady`.
-    public static final long RESEND_INTERVAL_MS = 5_000L;
-
     private final NodeSideHolder holder;
     private final Consumer<NodeReadyMessage> transport;
     private final FsmTimers.TimerService clock;
+    private final long resendInterval;
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final AtomicReference<Option<Runnable>> armed = new AtomicReference<>(Option.none());
 
-    private NodeReadySender(NodeSideHolder holder, Consumer<NodeReadyMessage> transport, FsmTimers.TimerService clock) {
+    private NodeReadySender(NodeSideHolder holder,
+                            Consumer<NodeReadyMessage> transport,
+                            FsmTimers.TimerService clock,
+                            long resendInterval) {
         this.holder = holder;
         this.transport = transport;
         this.clock = clock;
+        this.resendInterval = resendInterval;
     }
 
     public static NodeReadySender nodeReadySender(NodeSideHolder holder,
                                                   Consumer<NodeReadyMessage> transport,
-                                                  FsmTimers.TimerService clock) {
-        return new NodeReadySender(holder, transport, clock);
+                                                  FsmTimers.TimerService clock,
+                                                  long resendInterval) {
+        return new NodeReadySender(holder, transport, clock, resendInterval);
     }
 
     /// Starts the cadence: the first send is one interval out.
@@ -95,7 +98,7 @@ public final class NodeReadySender {
     @Contract
     private void rearm() {
         if (!stopped.get()) {
-            armed.set(Option.some(clock.schedule(this::tick, RESEND_INTERVAL_MS)));
+            armed.set(Option.some(clock.schedule(this::tick, resendInterval)));
         }
     }
 }

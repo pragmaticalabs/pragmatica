@@ -130,7 +130,7 @@ class MembershipStepUnarmedTripwireTest {
             rig.activate();
             rig.interpreter.deliver(new ClusterInput.NodeJoined(JOINER, Admission.admission(JOINER_PROCESS)));
             rig.settle();
-            rig.clock.advance(NodeReadySender.RESEND_INTERVAL_MS);
+            rig.clock.advance(Timing.DEFAULT.nodeReadyResend());
             rig.settle();
 
             await().untilAsserted(() -> assertThat(recordOf(rig, JOINER).map(NodeRecordValue::phase)).isEqualTo(some(NodePhase.ACTIVE)));
@@ -180,7 +180,8 @@ class MembershipStepUnarmedTripwireTest {
 
         return NodeReadySender.nodeReadySender(holder,
                                                message -> rig.interpreter.deliver(ClusterInput.NodeReady.nodeReady(message)),
-                                               rig.clock);
+                                               rig.clock,
+                                               Timing.DEFAULT.nodeReadyResend());
     }
 
     @SuppressWarnings("rawtypes")
