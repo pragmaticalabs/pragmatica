@@ -194,6 +194,10 @@ class SealedHistoryRecoveryTest {
         /// It pins read volume under eviction only; BOUNDARY_LOOP_SECONDS still bounds the loop, so a slow host
         /// may stop short of it, and that is not asserted.
         private static final long BOUNDARY_READS_AFTER_EVICTION = 500;
+        /// Marked guess: the floor MA needs to see the race, asserted after the loop so a slow runner that
+        /// hits the deadline with fewer reads under eviction fails instead of passing vacuously. bigboy
+        /// reaches about 262 in BOUNDARY_LOOP_SECONDS, so the margin is about 2.6x.
+        private static final long BOUNDARY_MIN_READS_AFTER_EVICTION = 100;
         /// Deliberately low: a boundary read that waits out an in-flight seal costs about 2 s, so the
         /// meaningful control is that the ring EVICTED under the reads, asserted separately below.
         private static final long BOUNDARY_MIN_READS = 3;
@@ -237,7 +241,7 @@ class SealedHistoryRecoveryTest {
             done.set(true);
             appender.join();
             System.out.println("boundary reads=" + reads
-                              + " readsAfterEviction=" + (readsAtEviction < 0 ? 0 : reads - readsAtEviction)
+                              + " readsAfterEviction=" + readsAfterEviction(reads, readsAtEviction)
                               + " transients(in-flight seal)=" + transients
                               + " misaligned(ring torn, #1340)=" + misaligned);
             assertThat(evictedSince(partitionManager, earliestBefore))
@@ -247,6 +251,11 @@ class SealedHistoryRecoveryTest {
                           + "): the race was never exercised")
                       .isTrue();
             assertThat(reads).as("control: the boundary loop must have run").isGreaterThanOrEqualTo(BOUNDARY_MIN_READS);
+            assertThat(readsAfterEviction(reads, readsAtEviction))
+                      .as("control: too few reads under eviction (reads=" + reads + ", readsAfterEviction="
+                          + readsAfterEviction(reads, readsAtEviction) + ", deadline=" + BOUNDARY_LOOP_SECONDS
+                          + " s): the race was not exercised")
+                      .isGreaterThanOrEqualTo(BOUNDARY_MIN_READS_AFTER_EVICTION);
             assertThat(refusals.toString()).as("a read at the boundary must reroute to sealed storage, never surface CursorExpired")
                       .isEmpty();
         }
@@ -341,6 +350,12 @@ class SealedHistoryRecoveryTest {
                                                                                             .map(EntityLogRecord::key)
                                                                                             .or("<undecodable>")))
                             .count();
+        }
+
+        private static long readsAfterEviction(long reads, long readsAtEviction) {
+            return readsAtEviction < 0
+                   ? 0
+                   : reads - readsAtEviction;
         }
 
         private static long firstEvictionRead(long readsAtEviction, long reads, boolean evicted) {
