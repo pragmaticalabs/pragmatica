@@ -128,7 +128,8 @@ class LifecycleTest {
 
         assertThat(h.model().timers.toList()).as("only the new incarnation's own timers")
                                              .containsExactlyInAnyOrder(TimerId.timerId(TimerId.Kind.POST_ACTIVATION),
-                                                                        TimerId.timerId(TimerId.Kind.TICK));
+                                                                        TimerId.timerId(TimerId.Kind.TICK),
+                                                                        TimerId.timerId(TimerId.Kind.HEARTBEAT));
     }
 
     // NT-91
