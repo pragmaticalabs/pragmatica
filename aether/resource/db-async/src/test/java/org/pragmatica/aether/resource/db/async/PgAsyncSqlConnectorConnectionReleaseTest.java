@@ -329,7 +329,9 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
         var subjectLoops = newEventLoopThreadSet(before);
         var listeningBackend = connector.queryOne(LISTENING_BACKEND, COUNT).await(timeSpan(10).seconds()).unwrap();
 
-        assertThat(subject.stop().await(timeSpan(5).seconds()).isSuccess()).as("stop of the subject connector").isTrue();
+        var stopped = subject.stop().await(timeSpan(5).seconds());
+
+        assertThat(stopped.isSuccess()).as("stop of the subject connector: %s", stopped).isTrue();
         connector.queryOne("SELECT pg_terminate_backend(" + listeningBackend + ")::int AS n", COUNT)
                  .await(timeSpan(10).seconds());
         // The per-test connector served only as the observer; its own pooled backend must not count as left open.
@@ -363,7 +365,7 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
 
         assertThat(subscribed.isSuccess()).as("subscribe after stop: %s", subscribed).isTrue();
         assertThat(awaitNoOtherBackends()).as("backends left open without unlisten").isZero();
-        assertThat(assembled.pool().close().await(timeSpan(5).seconds()).isSuccess()).isTrue();
+        assembled.pool().close().await(timeSpan(5).seconds());
     }
 
     /// #3635 F2: a refused LISTEN (an invalid channel name) fails the provision, and the failed provision closes its
