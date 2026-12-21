@@ -266,6 +266,7 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
     }
 
     private static final String OTHER_BACKENDS = "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'";
+    private static final String LISTENING_BACKEND = "SELECT pid AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND query LIKE 'LISTEN release_channel%' ORDER BY backend_start DESC LIMIT 1";
     private static final Duration BACKENDS_GONE = Duration.ofSeconds(10);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(100);
 
@@ -311,6 +312,32 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
         assertThat(awaitNoOtherBackends()).as("backends left open after stop and unlisten").isZero();
     }
 
+    /// #4261: once `stop()` has released the Connectibles' leases, a subscription that outlives it holds the LAST lease on
+    /// the event-loop group, so when its channel ends the group terminates under it, and the close a later `unlisten`
+    /// runs attaches its listener to a dead event loop, whose notification Netty drops: the promise never resolves. The
+    /// losing order is forced, not hoped for: the server ends the listening backend after `stop()`, and the subject's
+    /// event-loop threads are awaited dead before `unlisten` runs.
+    @Test
+    void subscribe_unlistenAfterStopAndEventLoopGone_succeeds_andLeavesNoBackendBehind() {
+        var before = eventLoopThreads();
+        var subject = newConnector();
+        var listening = subject.subscribe("release_channel", _ -> {}).await(timeSpan(5).seconds()).unwrap();
+        var subjectLoops = newEventLoopThreadSet(before);
+        var listeningBackend = connector.queryOne(LISTENING_BACKEND, COUNT).await(timeSpan(10).seconds()).unwrap();
+
+        subject.stop().await(timeSpan(5).seconds());
+        connector.queryOne("SELECT pg_terminate_backend(" + listeningBackend + ")::int AS n", COUNT)
+                 .await(timeSpan(10).seconds());
+
+        assertThat(PollUntil.pollUntil(() -> aliveNames(subjectLoops), List::isEmpty, BACKENDS_GONE).finalValue())
+            .as("subject event-loop threads still alive after stop and backend loss")
+            .isEmpty();
+        assertThat(listening.unlisten().await(timeSpan(5).seconds()).isSuccess())
+            .as("unlisten after stop, once the event loop is gone")
+            .isTrue();
+        assertThat(awaitNoOtherBackends()).as("backends left open after stop and unlisten").isZero();
+    }
+
     /// #3635 F2: a refused LISTEN (an invalid channel name) fails the provision, and the failed provision closes its
     /// connection (no backend left) and its Connectible (no event-loop thread left).
     @Test
@@ -349,6 +376,19 @@ class PgAsyncSqlConnectorConnectionReleaseTest {
                                  .filter(thread -> !before.contains(thread) && thread.isAlive())
                                  .map(Thread::getName)
                                  .toList();
+    }
+
+    private static Set<Thread> newEventLoopThreadSet(Set<Thread> before) {
+        return eventLoopThreads().stream()
+                                 .filter(thread -> !before.contains(thread))
+                                 .collect(Collectors.toSet());
+    }
+
+    private static List<String> aliveNames(Set<Thread> threads) {
+        return threads.stream()
+                      .filter(Thread::isAlive)
+                      .map(Thread::getName)
+                      .toList();
     }
 
     private static Set<Thread> eventLoopThreads() {
