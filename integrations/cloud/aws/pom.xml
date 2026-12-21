@@ -15,10 +15,6 @@
     <name>Pragmatica Lite AWS Cloud Client</name>
     <description>AWS Cloud REST API client with Promise-based async operations using SigV4 signing</description>
 
-    <properties>
-        <jackson.version>3.1.0</jackson.version>
-        <jackson.annotations.version>2.21</jackson.annotations.version>
-    </properties>
 
     <dependencyManagement>
         <dependencies>

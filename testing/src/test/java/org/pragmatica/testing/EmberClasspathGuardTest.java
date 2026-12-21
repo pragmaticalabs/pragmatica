@@ -41,7 +41,6 @@ class EmberClasspathGuardTest {
     /// What Ember declares that the node does not, and why.
     static final Set<String> EMBER_OWN = Set.of("node",              // the runtime Ember embeds
                                                 "toml",              // EmberConfig parses its TOML with TomlParser directly (node gets it through aether-config)
-                                                "h2",                // EmberH2Server runs the embedded H2 database
                                                 "postgresql",        // the JDBC driver of the default JDBC transport: Forge examples connect with jdbc_url
                                                 "junit-jupiter-engine"); // Ember is a test harness module: its compile classpath carries the engine
 

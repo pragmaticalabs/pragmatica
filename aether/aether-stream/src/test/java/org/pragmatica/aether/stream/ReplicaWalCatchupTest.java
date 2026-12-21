@@ -159,22 +159,52 @@ class ReplicaWalCatchupTest {
         }
 
         /// NT-150: a damaged record inside the range answers the held partition's watermark (unavailable), never the valid
-        /// prefix as if it were the log's end.
+        /// prefix as if it were the log's end. The record is at or below the watermark this node has published (4, C-A2-4), so it
+        /// is damage; the same bytes before any publication are a torn end (the cut-short-payload test below stays cold).
         @Test
         void catchupRead_ofAWalWithADamagedRecord_answersUnavailable_neverAPartialRange() throws Exception {
-            var bytes = Files.readAllBytes(walFile());
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published before the damage")
+                      .isEqualTo(Option.some(4L));
+            damageTheLastFrame();
+            var answer = catchupRead(0L, PAGE);
 
-            bytes[bytes.length - 2] ^= 0x5A;
-            Files.write(walFile(), bytes);
+            assertUnavailable(answer);
+        }
+
+        /// C-A2-4b: the published bound is a monotone max. After the damage the 10 s watermark cache expires and the watermark is
+        /// recomputed from the damaged disk, but the bound this node has named (4) stays, so catch-up stays unavailable.
+        /// CHANGED by C-A2-5 (table section 6, "author's TTL test after damage"): the recompute is no longer a lowered head of 3. The WAL
+        /// ends below the 4 this process named, so the inspect fails and the watermark is none (not local). The catch-up stays unavailable, and with
+        /// no watermark to name it answers PARTITION_NOT_LOCAL, never a partial range.
+        @Test
+        void catchupRead_afterTheWatermarkCacheExpires_theBoundIsNotLowered_stillUnavailable() throws Exception {
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published before the damage")
+                      .isEqualTo(Option.some(4L));
+            damageTheLastFrame();
+            manager.durableClockNanos(() -> System.nanoTime() + 11_000_000_000L);
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("recomputed from the damaged disk")
+                      .isEqualTo(Option.none());
 
             var answer = catchupRead(0L, PAGE);
 
             assertThat(answer.success()).isFalse();
             assertThat(answer.events()).isEmpty();
-            assertThat(StreamError.PartitionHeldNotMaterialized.watermarkOf(new StreamForwardError.ReadForwardFailed(answer.errorMessage()))
-                                  .isPresent())
-                .as("named as the held partition, %s", answer.errorMessage())
-                .isTrue();
+            assertThat(answer.errorMessage()).contains("not owned by this node");
+        }
+
+        private void damageTheLastFrame() throws Exception {
+            var bytes = Files.readAllBytes(walFile());
+
+            bytes[bytes.length - 2] ^= 0x5A;
+            Files.write(walFile(), bytes);
+        }
+
+        private static void assertUnavailable(ReadForwardResponse answer) {
+            assertThat(answer.success()).isFalse();
+            assertThat(answer.events()).isEmpty();
+            assertThat(StreamError.PartitionHeldNotMaterialized.watermarkOf(new StreamForwardError.ReadForwardFailed(answer.errorMessage())).isPresent()).as("named as the held partition, %s",
+                                                                                                                                                             answer.errorMessage())
+                      .isTrue();
         }
 
         /// A2 (CTO): a torn FINAL frame ends the log, as the held watermark counts it: the intact prefix is served.
@@ -469,6 +499,35 @@ class ReplicaWalCatchupTest {
             assertThat(manager.heldEpochHistory("held", 0).map(Result::isFailure)).isEqualTo(Option.some(true));
         }
 
+        /// F2 (C-A2-5; v4097d probe P2): the sealed floor (9) lies above the WAL's head (4), so the watermark named to the owner is 9. A
+        /// sealed offset is never a promise about this file's bytes: a crash-torn final header after record 4 (a full header whose length
+        /// runs past EOF) is the torn end, and the WAL's own records 0..4 are served. Today the published bound is 9 and every read is LogDamaged.
+        @Test
+        void readHeldDurable_sealedFloorAboveTheWalHead_tornFinalFrame_servesTheWalsOwnRecords() throws Exception {
+            sealedFloor = 9L;
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published").isEqualTo(Option.some(9L));
+            var header = ByteBuffer.allocate(FRAME_HEADER_BYTES).putInt(0, 1000).array();
+
+            Files.write(walFile(), header, StandardOpenOption.APPEND);
+            var page = read2("held", 0, PAGE);
+
+            assertThat(page.isSuccess()).as("page=%s", page).isTrue();
+            assertThat(offsets(page.unwrap())).containsExactly(0L, 1L, 2L, 3L, 4L);
+        }
+
+        /// Control of F2, unchanged: the same torn frame with nothing sealed (the promise is the WAL head, 4) is the torn end.
+        @Test
+        void readHeldDurable_noSealedFloor_tornFinalFrame_servesTheWalsOwnRecords() throws Exception {
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published").isEqualTo(Option.some(4L));
+            var header = ByteBuffer.allocate(FRAME_HEADER_BYTES).putInt(0, 1000).array();
+
+            Files.write(walFile(), header, StandardOpenOption.APPEND);
+            var page = read2("held", 0, PAGE);
+
+            assertThat(page.isSuccess()).as("page=%s", page).isTrue();
+            assertThat(offsets(page.unwrap())).containsExactly(0L, 1L, 2L, 3L, 4L);
+        }
+
         private List<OffHeapRingBuffer.RawEvent> read(String stream, long from, int max) {
             return read2(stream, from, max).unwrap();
         }
@@ -480,13 +539,13 @@ class ReplicaWalCatchupTest {
         private AppendLog.Opener recording(AppendLog.Opener delegate) {
             return new AppendLog.Opener() {
                 @Override
-                public Result<AppendLog> open(String name) {
-                    return delegate.open(name);
+                public Result<AppendLog> open(String name, long processPromise) {
+                    return delegate.open(name, processPromise);
                 }
 
                 @Override
-                public Result<AppendLog.LogExtent> inspect(String name) {
-                    return delegate.inspect(name);
+                public Result<AppendLog.LogExtent> inspect(String name, long processPromise) {
+                    return delegate.inspect(name, processPromise);
                 }
 
                 @Override
@@ -495,10 +554,14 @@ class ReplicaWalCatchupTest {
                 }
 
                 @Override
-                public Result<AppendLog.RangePage> readRange(String name, long fromOffset, int maxRecords, long startPosition) {
+                public Result<AppendLog.RangePage> readRange(String name,
+                                                             long fromOffset,
+                                                             int maxRecords,
+                                                             long startPosition,
+                                                             long heldBound) {
                     scanStarts.add(startPosition);
 
-                    return delegate.readRange(name, fromOffset, maxRecords, startPosition);
+                    return delegate.readRange(name, fromOffset, maxRecords, startPosition, heldBound);
                 }
 
                 @Override

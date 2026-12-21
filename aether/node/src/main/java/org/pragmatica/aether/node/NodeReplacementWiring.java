@@ -888,6 +888,9 @@ public final class NodeReplacementWiring {
 
             var record = current.unwrap();
             var now = in.clock().getAsLong();
+            // ROLL_BACK writes REVERTING. For a core pair whose original's seat is already removed the planner refuses it
+            // (C-RV-2, a removed VoterId never returns): the record returns to FAILED_KEPT_BOTH with the refusal as its
+            // reason, and nothing is swapped back or provisioned.
             var next = settlement == Settlement.KEEP_NEW
                        ? record.advanced(NodeReplacementPhase.DRAINING_OLD,
                                          now + in.timings().drainingMs(),

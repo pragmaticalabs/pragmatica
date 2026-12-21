@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -400,15 +401,11 @@ public interface AetherNode extends ManageableNode {
     /// "drained" by exit status alone. 78 is `EX_CONFIG` in sysexits(3): the node's configured identity is
     /// unusable, and restarting it unchanged cannot succeed.
     int EXIT_IDENTITY_REFUSED = 78;
-    /// Process exit code when this node's OWN persisted consensus history could not be restored and the
-    /// node stayed fenced in `JOINING` for the whole bound (#1468, [OwnRestoreWatchdog]). 74 is `EX_IOERR` in
-    /// sysexits(3): the node's snapshot could not be read. Restarting it unchanged reads the same snapshot, so
-    /// a supervisor should not (`RestartPreventExitStatus=74`); the node never started with partial state.
-    int EXIT_CONSENSUS_RESTORE_FAILED = 74;
     /// Process exit code when this node restored (or adopted) consensus state but could not persist it, and stayed
-    /// fenced in `JOINING` for the whole bound (#1516, [OwnRestoreWatchdog]). 75 is `EX_TEMPFAIL` in sysexits(3):
-    /// the failure is the node's storage, not its snapshot, so unlike 74 a restart after the storage fault is fixed
-    /// can succeed (the node re-syncs); a restart on the same fault stops the same way.
+    /// fenced in `JOINING` for the whole bound (#1516, [OwnRestoreWatchdog]). 75 is `EX_TEMPFAIL` in sysexits(3).
+    /// Rabia is in memory, so the failure is `KVStore.makeSnapshot` (an encode error or an out-of-memory), not a
+    /// disk; a restart re-syncs from peers. Kept by ruling C-RHa-2 (a) on #4115 and deleted with the re-persist
+    /// fence in RHc.
     int EXIT_CONSENSUS_STATE_PERSIST_FAILED = 75;
     /// Process exit code when the SWIM gossip-key divergence gate refuses the boot (#683): gossip arrives
     /// under a key epoch this node does not hold and none has ever decrypted. Production reaches it through
@@ -1819,7 +1816,11 @@ public interface AetherNode extends ManageableNode {
                           // Phase-3 design 8.3: the one place the engine-dependent hooks are bound; stopped with the node.
                           DeploymentWiring deploymentWiring,
                           NodeReactors reactors,
-                          LeaderDeactivation leaderDeactivation) implements AetherNode {
+                          LeaderDeactivation leaderDeactivation,
+                          // #4229: one stop per node. The first stop() claims it atomically before any step runs; every later stop() joins the
+                          // completion that stop resolves, so a teardown of a node the abort path already stopped re-runs nothing and waits on no bound.
+                          AtomicBoolean stopClaimed,
+                          Promise<StopReport> stopCompletion) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
 
             @Override
@@ -1963,6 +1964,12 @@ public interface AetherNode extends ManageableNode {
 
             @Override
             public Promise<StopReport> stop() {
+                return stopClaimed.compareAndSet(false, true)
+                       ? runStop().onResult(stopCompletion::resolve)
+                       : stopCompletion;
+            }
+
+            private Promise<StopReport> runStop() {
                 log.info("Stopping Aether node {}", self());
                 // D1-react (KVStore dispatcher design §3.5.1 "Gate predicate"): the stopping flag is set FIRST, so a reaction
                 // still queued on a react executor cannot restart what the steps below cancel (#642).
@@ -2465,11 +2472,8 @@ public interface AetherNode extends ManageableNode {
                 return clusterNode.voterReconfigurationStatus();
             }
 
-            @Override
-            public Option<Cause> ownRestoreFailure() {
-                return clusterNode.ownRestoreFailure();
-            }
-
+            /// Ruling C-RHa-2 (a), #4115: read by the exit-75 arm of [OwnRestoreWatchdog]; deleted with the re-persist
+            /// fence in RHc.
             @Override
             public Option<Cause> restoredStateSaveFailure() {
                 return clusterNode.restoredStateSaveFailure();
@@ -3385,7 +3389,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                 membershipConfig,
                                                                                                                 presenceSampler,
                                                                                                                 clusterNameSupplier,
-                                                                                                                membershipFsm,
+                                                                                                                topologyManagerOut.coreMembership(),
                                                                                                                 periodicTasks::defer));
         var leaderReconciler = leaderReconcilerOut.leaderReconciler();
         var replacementWiring = leaderReconcilerOut.replacementWiring();
@@ -3810,7 +3814,9 @@ public interface AetherNode extends ManageableNode {
                                   prefetchChannel,
                                   deploymentWiring,
                                   reactors,
-                                  leaderDeactivation);
+                                  leaderDeactivation,
+                                  new AtomicBoolean(),
+                                  Promise.promise());
 
         nodeDeploymentManager.setShutdownCallback(node::stop);
         StreamAssembly.retentionWatch(new StreamAssembly.RetentionWatchInputs(kvStore,
@@ -4031,7 +4037,9 @@ public interface AetherNode extends ManageableNode {
                                                                             prefetchChannel,
                                                                             deploymentWiring,
                                                                             reactors,
-                                                                            leaderDeactivation);
+                                                                            leaderDeactivation,
+                                                                            new AtomicBoolean(),
+                                                                            Promise.promise());
                                                   }
 
                                                   return node;

@@ -1,0 +1,27 @@
+name: Dependency pins
+
+# #3752: a weekly report of the pins behind the newest stable release on Maven Central, and a failure when a dependency or
+# a version property is pinned at two versions in the reactor. The behind-list is report only (job summary); the
+# two-versions check is what turns the job red. Netty stays on 4.2.x and a newer major is listed apart, never as an update.
+# tools/dependency-pins.py is the whole logic; tools/test_dependency_pins.py is its own check.
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Self-test the pins check
+        run: python3 -B -m unittest discover -s tools -p test_dependency_pins.py
+
+      - name: Report the pins and fail on a two-version pin
+        run: python3 -B tools/dependency-pins.py report | tee -a "$GITHUB_STEP_SUMMARY"

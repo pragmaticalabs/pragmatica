@@ -39,6 +39,11 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             }
 
             @Override
+            public String clientMessage() {
+                return "Failed to load class: " + className + ": " + causeSource.clientMessage();
+            }
+
+            @Override
             public Option<Cause> source() {
                 return some(causeSource);
             }
@@ -72,6 +77,11 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             }
 
             @Override
+            public String clientMessage() {
+                return "Failed to load config for resource: " + configError.clientMessage();
+            }
+
+            @Override
             public Option<Cause> source() {
                 return some(configError);
             }
@@ -88,9 +98,16 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
         record ResourceCreationFailed(String resourceType, String configSection, Cause causeSource) implements Fatal {
             @Override
             public String message() {
-                return "Failed to create " + resourceType
-                     + " from config '" + configSection
-                     + "': " + causeSource.message();
+                return describe(causeSource.message());
+            }
+
+            @Override
+            public String clientMessage() {
+                return describe(causeSource.clientMessage());
+            }
+
+            private String describe(String reason) {
+                return "Failed to create " + resourceType + " from config '" + configSection + "': " + reason;
             }
 
             @Override
@@ -183,6 +200,11 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             }
 
             @Override
+            public String clientMessage() {
+                return "Failed to bind the codec of slice " + artifact + ": " + causeSource.clientMessage();
+            }
+
+            @Override
             public Option<Cause> source() {
                 return some(causeSource);
             }
@@ -192,6 +214,11 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             @Override
             public String message() {
                 return "Unexpected slice loading error: " + causeSource.message();
+            }
+
+            @Override
+            public String clientMessage() {
+                return "Unexpected slice loading error: " + causeSource.clientMessage();
             }
 
             @Override
@@ -230,6 +257,11 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             }
 
             @Override
+            public String clientMessage() {
+                return "Network error: " + detail + ": " + causeSource.clientMessage();
+            }
+
+            @Override
             public Option<Cause> source() {
                 return some(causeSource);
             }
@@ -239,6 +271,11 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             @Override
             public String message() {
                 return "Timeout during " + operation + ": " + causeSource.message();
+            }
+
+            @Override
+            public String clientMessage() {
+                return "Timeout during " + operation + ": " + causeSource.clientMessage();
             }
 
             @Override
@@ -285,6 +322,11 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             }
 
             @Override
+            public String clientMessage() {
+                return "Resource temporarily unavailable: " + resource + ": " + causeSource.clientMessage();
+            }
+
+            @Override
             public Option<Cause> source() {
                 return some(causeSource);
             }
@@ -302,6 +344,11 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             @Override
             public String message() {
                 return "Unrecognised slice loading error, retryable at this site: " + causeSource.message();
+            }
+
+            @Override
+            public String clientMessage() {
+                return "Unrecognised slice loading error, retryable at this site: " + causeSource.clientMessage();
             }
 
             @Override

@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,6 +34,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// The count of blocks examined is asserted, not just printed: a fence parser that stopped matching would
 /// otherwise turn this gate green over an empty corpus.
 class ConfigurationDocExamplesTest {
+    @TempDir
+    Path outputDir;
+
     private static final int EXPECTED_JAVA_BLOCKS = 10;
     private static final String PAGE = "aether/docs/reference/configuration.md";
     private static final String HEADER = """
@@ -78,12 +82,12 @@ class ConfigurationDocExamplesTest {
         var failures = new ArrayList<String>();
 
         for (int i = 0; i < blocks.size(); i++) {
-            failures.addAll(compile(i, blocks.get(i)));
+            failures.addAll(compile(i, blocks.get(i), outputDir));
         }
         assertTrue(failures.isEmpty(), () -> "doc examples do not compile:\n" + String.join("\n", failures));
     }
 
-    private static List<String> compile(int index, String block) {
+    private static List<String> compile(int index, String block, Path outputDir) {
         var source = HEADER.formatted(index) + block + "\n    }\n}\n";
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
         var compiler = ToolProvider.getSystemJavaCompiler();
@@ -93,7 +97,7 @@ class ConfigurationDocExamplesTest {
                 return source;
             }
         };
-        var options = List.of("-proc:none", "-d", System.getProperty("java.io.tmpdir"), "-classpath", classpath());
+        var options = List.of("-proc:none", "-d", outputDir.toString(), "-classpath", classpath());
 
         compiler.getTask(null, null, diagnostics, options, null, List.of(unit)).call();
 

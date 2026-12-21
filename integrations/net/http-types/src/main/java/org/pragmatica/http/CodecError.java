@@ -21,9 +21,26 @@ import org.pragmatica.lang.utils.Causes;
 
 
 public sealed interface CodecError extends Cause {
-    record SerializationFailed(String message, Option<Cause> source) implements CodecError {}
+    record SerializationFailed(String message, Option<Cause> source) implements CodecError {
+        @Override
+        public String clientMessage() {
+            return "Serialization failed";
+        }
+    }
 
-    record DeserializationFailed(String message, Option<Cause> source) implements CodecError {}
+    /// A body the codec could not read. A typed source carries the request's own diagnostics (the target type, the field
+    /// path, a value object's refusal), so the client text is the source's `clientMessage()`, never its `message()`. A
+    /// source that is a caught throwable (or none) leaves the fixed text: a throwable's text is not the client's to read.
+    record DeserializationFailed(String message, Option<Cause> source) implements CodecError {
+        private static final String CLIENT_TEXT = "Deserialization failed";
+
+        @Override
+        public String clientMessage() {
+            return source.filter(held -> !(held instanceof Causes.ThrowableCause))
+                         .map(Cause::clientMessage)
+                         .or(CLIENT_TEXT);
+        }
+    }
 
     static CodecError serializationFailed(String message, Cause source) {
         return new SerializationFailed(message, Option.option(source));

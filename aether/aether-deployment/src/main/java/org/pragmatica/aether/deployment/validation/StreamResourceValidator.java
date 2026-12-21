@@ -521,7 +521,7 @@ public sealed interface StreamResourceValidator {
     private static void guardBlueprintNamespace(Artifact blueprintArtifact, List<StreamValidationFailure> failures) {
         BlueprintNamespace.deriveNamespace(blueprintArtifact).onFailure(cause -> failures.add(StreamValidationFailure.streamValidationFailure(blueprintArtifact.asString(),
                                                                                                                                               classifyNamespaceFailure(cause),
-                                                                                                                                              cause.message())));
+                                                                                                                                              cause)));
     }
 
     private static String classifyNamespaceFailure(Cause cause) {
@@ -563,14 +563,14 @@ public sealed interface StreamResourceValidator {
         return switch (cause) {
             case RefusedSection refused -> StreamValidationFailure.streamValidationFailure("[streams." + refused.alias() + "]",
                                                                                            ruleFor(refused.cause()),
-                                                                                           refused.message());
+                                                                                           refused);
             default -> documentFailure(cause);
         };
     }
 
     /// A cause with no section: the document itself did not parse.
     private static StreamValidationFailure documentFailure(Cause cause) {
-        return StreamValidationFailure.streamValidationFailure("[streams]", RULE_RESOURCES_PARSE, cause.message());
+        return StreamValidationFailure.streamValidationFailure("[streams]", RULE_RESOURCES_PARSE, cause);
     }
 
     /// Every per-section cause the parser can raise at this head, by type. An unknown type is
@@ -619,11 +619,14 @@ public sealed interface StreamResourceValidator {
     /// slice failed at load with `UnboundStreamAlias`. Reported under [#RULE_STREAM_NAME_INVALID] (or the
     /// reserved-name variant of it), like a source address whose name part is refused.
     private static void guardOwnedName(String alias, List<StreamValidationFailure> failures) {
-        ResourceName.resourceName(alias).onFailure(cause -> failures.add(StreamValidationFailure.streamValidationFailure("[streams." + alias
-                                                                                                                        + "]",
-                                                                                                                         RULE_STREAM_NAME_INVALID,
-                                                                                                                         "Stream resource '" + alias
-                                                                                                                        + "': " + cause.message())));
+        ResourceName.resourceName(alias).onFailure(cause -> failures.add(ownedNameFailure(alias, cause)));
+    }
+
+    static StreamValidationFailure ownedNameFailure(String alias, Cause cause) {
+        return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
+                                                               RULE_STREAM_NAME_INVALID,
+                                                               "Stream resource '" + alias + "': ",
+                                                               cause);
     }
 
     /// #1564 R7: an owned stream whose `replication_factor` exceeds the cluster's DESIRED core count could never
@@ -634,10 +637,14 @@ public sealed interface StreamResourceValidator {
                                        List<StreamValidationFailure> failures) {
         config.replication()
               .withinCoreCount(replication.desiredCoreCount())
-              .onFailure(cause -> failures.add(StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
-                                                                                               RULE_REPLICATION_EXCEEDS_CORE_COUNT,
-                                                                                               "Stream resource '" + alias
-                                                                                              + "': " + cause.message())));
+              .onFailure(cause -> failures.add(coreCountFailure(alias, cause)));
+    }
+
+    static StreamValidationFailure coreCountFailure(String alias, Cause cause) {
+        return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
+                                                               RULE_REPLICATION_EXCEEDS_CORE_COUNT,
+                                                               "Stream resource '" + alias + "': ",
+                                                               cause);
     }
 
     /// #1564: the replication warnings of every ACCEPTED owned section, one [StreamValidationWarning] each, keyed by
@@ -742,9 +749,9 @@ public sealed interface StreamResourceValidator {
     private static void guardStreamConfig(String alias, StreamConfig config, List<StreamValidationFailure> failures) {
         var field = "[streams." + alias + "]";
 
-        InertKeyRules.inertStreamKeys(config).forEach(inert -> failures.add(StreamValidationFailure.streamValidationFailure(field,
-                                                                                                                            RULE_INERT_STREAM_CONFIG,
-                                                                                                                            inert.message())));
+        InertKeyRules.inertStreamKeys(config).forEach(inert -> failures.add(inertFailure(field,
+                                                                                         RULE_INERT_STREAM_CONFIG,
+                                                                                         inert)));
     }
 
     /// #3334: the keys of an inert storage-declaration sub-section ([InertKeyRules#inertDeclarationKeys]), read from the
@@ -752,9 +759,9 @@ public sealed interface StreamResourceValidator {
     private static void guardDeclarationTables(String alias, String toml, List<StreamValidationFailure> failures) {
         var field = "[streams." + alias + "]";
 
-        inertDeclarationKeys(alias, toml).forEach(inert -> failures.add(StreamValidationFailure.streamValidationFailure(field,
-                                                                                                                        RULE_INERT_STREAM_CONFIG,
-                                                                                                                        inert.message())));
+        inertDeclarationKeys(alias, toml).forEach(inert -> failures.add(inertFailure(field,
+                                                                                     RULE_INERT_STREAM_CONFIG,
+                                                                                     inert)));
     }
 
     /// Design-out, not a dropped failure: the alias exists only because this text parsed, so the parse cannot fail here and
@@ -778,10 +785,8 @@ public sealed interface StreamResourceValidator {
                                                                                                            failures)));
     }
 
-    private static StreamValidationFailure consumerFailure(String alias, Cause cause) {
-        return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
-                                                               ruleFor(cause),
-                                                               cause.message());
+    static StreamValidationFailure consumerFailure(String alias, Cause cause) {
+        return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]", ruleFor(cause), cause);
     }
 
     private static void guardConsumerConfig(String alias,
@@ -790,9 +795,15 @@ public sealed interface StreamResourceValidator {
                                             List<StreamValidationFailure> failures) {
         var field = "[streams." + alias + ".consumers." + group + "]";
 
-        InertKeyRules.inertConsumerKeys(config).forEach(inert -> failures.add(StreamValidationFailure.streamValidationFailure(field,
-                                                                                                                              RULE_INERT_CONSUMER_CONFIG,
-                                                                                                                              inert.message())));
+        InertKeyRules.inertConsumerKeys(config).forEach(inert -> failures.add(inertFailure(field,
+                                                                                           RULE_INERT_CONSUMER_CONFIG,
+                                                                                           inert)));
+    }
+
+    /// An inert key's message is the table's own wording (the key names and the rule), a schema-only text no throwable supplies:
+    /// `InertKey` is a value record, so the failure keeps it in both texts (#4080, form c).
+    private static StreamValidationFailure inertFailure(String field, String rule, InertKeyRules.InertKey inert) {
+        return StreamValidationFailure.streamValidationFailure(field, rule, inert.message());
     }
 
     /// Spec §11.1.3 multi-version warning: when a blueprint declares two or more
@@ -954,7 +965,7 @@ public sealed interface StreamResourceValidator {
             default -> {
                 var fallback = StreamValidationFailure.streamValidationFailure("[streams]",
                                                                                "stream-resource-invalid",
-                                                                               cause.message());
+                                                                               cause);
 
                 sink.putIfAbsent(fallback.field() + "::" + fallback.rule(),
                                  fallback);

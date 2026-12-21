@@ -134,6 +134,11 @@ public sealed interface StreamDeclarationError extends Cause {
         public String message() {
             return "Stream resource '" + alias + "': " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Stream resource '" + alias + "': " + cause.clientMessage();
+        }
     }
 
     /// A `[retention]` block that declares no bound (#3333, S2a1 section 2.2): none of `max_age`, `max_bytes`, `max_count`.

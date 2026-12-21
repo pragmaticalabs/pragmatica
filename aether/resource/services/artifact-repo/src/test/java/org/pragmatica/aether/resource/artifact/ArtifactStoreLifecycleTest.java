@@ -52,17 +52,6 @@ class ArtifactStoreLifecycleTest {
     }
 
     @Test
-    void T6a_tripwire_deployWritesAFilesKey() {
-        af.deployOk(af.store1, af.v1, af.bytesA).unwrap();
-        assertThat(af.dht.puts).as("PRECONDITION deploy wrote puts").isNotEmpty();
-
-        assertThat(af.dht.puts.stream().filter(key -> key.endsWith("/files")).toList())
-            .as("T6a TRIPWIRE (rc6 behaviour: registerFile writes the files key). PR-3c flips it: delete this test, enable T6a_real")
-            .isNotEmpty();
-    }
-
-    @Disabled("PR-3c (registerFile removed): enable when a deploy writes no files key")
-    @Test
     void T6a_real_deployWritesNoFilesKey() {
         af.deployOk(af.store1, af.v1, af.bytesA).unwrap();
         assertThat(af.dht.puts).as("PRECONDITION deploy wrote puts").isNotEmpty();

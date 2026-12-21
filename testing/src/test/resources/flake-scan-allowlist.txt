@@ -621,7 +621,6 @@ aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/TopicTierMism
 aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/TopicTierMismatchForgeTest.java|FIXED_PORT|775cf31e6511
 aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/TopicTierMismatchForgeTest.java|FIXED_PORT|9c1c525f0275
 aether/node/src/test/java/org/pragmatica/aether/MainDiscoveredPeersTest.java|FIXED_PORT|40100cf3f0cb
-aether/node/src/test/java/org/pragmatica/aether/MainOwnRestoreWatchdogTest.java|SLEEP|5b3ac70bfffd
 aether/node/src/test/java/org/pragmatica/aether/MainPeerAssemblyTest.java|FIXED_PORT|a1055cca2d4c
 aether/node/src/test/java/org/pragmatica/aether/MainPeerSourceOrderTest.java|FIXED_PORT|faf067e9d816
 aether/node/src/test/java/org/pragmatica/aether/MainShutdownTest.java|SLEEP|5a0ccdcc9414

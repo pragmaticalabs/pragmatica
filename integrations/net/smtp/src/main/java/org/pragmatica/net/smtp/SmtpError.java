@@ -47,7 +47,12 @@ public sealed interface SmtpError extends Cause {
     }
 
     /// The connection could not be established or was lost — no reply to classify by.
-    record ConnectionFailed(String message) implements SmtpError, Cause.Transient {}
+    record ConnectionFailed(String message) implements SmtpError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "SMTP connection failed";
+        }
+    }
 
     /// AUTH refused (the reply to AUTH).
     record AuthFailed(int code, String message) implements ReplyRefused {}
@@ -61,7 +66,12 @@ public sealed interface SmtpError extends Cause {
     record TlsFailed(int code, String message) implements ReplyRefused {}
 
     /// The local TLS context could not be built — configuration, not a server verdict.
-    record TlsSetupFailed(String message) implements SmtpError, Cause.Terminal {}
+    record TlsSetupFailed(String message) implements SmtpError, Cause.Terminal {
+        @Override
+        public String clientMessage() {
+            return "SMTP TLS setup failed";
+        }
+    }
 
     /// EHLO refused (the reply to EHLO).
     record ProtocolError(int code, String message) implements ReplyRefused {}

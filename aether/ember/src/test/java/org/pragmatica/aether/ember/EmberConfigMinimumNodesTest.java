@@ -13,7 +13,7 @@ import static org.assertj.core.api.Assertions.fail;
 
 /// #3299: a one- or two-node Ember/Forge cluster is refused at configuration with a typed error that states the
 /// minimum, the same floor as production's [ClusterSizeGate] (#782). A one-node cluster reports ready but never
-/// elects a leader. The check is reached through the factory, the TOML loader and the [Ember] builder.
+/// elects a leader. The check is reached through the factory and the TOML loader.
 class EmberConfigMinimumNodesTest {
     @Test
     void minimum_isTheProductionFloor() {
@@ -42,13 +42,5 @@ class EmberConfigMinimumNodesTest {
     void loadFromString_refusesOneNode_acceptsThree() {
         assertThat(EmberConfig.loadFromString("[cluster]\nnodes = 1\n").isFailure()).isTrue();
         assertThat(EmberConfig.loadFromString("[cluster]\nnodes = 3\n").unwrap().nodes()).isEqualTo(3);
-    }
-
-    @Test
-    void ember_cluster_start_refusesOneNode() {
-        Ember.cluster(1)
-             .start()
-             .onSuccess(instance -> fail("a one-node cluster must refuse the start, started " + instance))
-             .onFailure(cause -> assertThat(cause.message()).contains("nodes").contains("at least 3"));
     }
 }

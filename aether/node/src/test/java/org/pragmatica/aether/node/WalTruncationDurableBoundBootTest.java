@@ -100,7 +100,7 @@ class WalTruncationDurableBoundBootTest {
         // #1555: this single-node harness never forms consensus (see createStream), so the owner promotion gate —
         // which requires an active consensus engine and a fresh ownership view — would refuse every append. The
         // test pins WAL truncation, not ownership, so it admits the owner directly.
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         var snapshots = streamsSnapshotManager();
 
         createStream(manager);

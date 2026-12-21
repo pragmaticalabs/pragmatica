@@ -1444,6 +1444,11 @@ public final class StorageFactory {
                  + "be sealed and every WAL would grow without bound. Fix the mount, or opt in to non-durable "
                  + "streams explicitly with -Daether.allowNonDurableStreams=true";
         }
+
+        @Override
+        public String clientMessage() {
+            return "Stream segment directory cannot be created; refusing to boot";
+        }
     }
 
     private static Result<StorageSetup> assembleStreamSetup(List<StorageTier> tiers,
@@ -1990,9 +1995,18 @@ public final class StorageFactory {
     public record ConfiguredDiskPathUnopenable(String instance, String diskPath, Cause cause) implements Cause {
         @Override
         public String message() {
+            return describe(cause.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(cause.clientMessage());
+        }
+
+        private String describe(String reason) {
             return "[storage." + instance
                  + "] disk_path = '" + diskPath
-                 + "' cannot be opened (" + cause.message()
+                 + "' cannot be opened (" + reason
                  + "); refusing to boot without the disk tier the operator asked for. Fix the mount or permissions,"
                  + " or remove disk_path to take the node's default placement";
         }

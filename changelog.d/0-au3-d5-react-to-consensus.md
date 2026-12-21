@@ -1,0 +1,2 @@
+### Changed (2026-12-18 — audit D5: `react/` leaves the published `utility` jar)
+- **`org.pragmatica.utility.react` (`ReactExecutor`, `ReactGate`, `ReactFailureSink`) moved from `utility` to `consensus`** (unpublished). The package name is unchanged, so no imports change; `utility` is now 10 main files. `warning/` stays in `utility`. [mechanism: every user is an unpublished module that already depends on `consensus`]

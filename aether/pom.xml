@@ -260,6 +260,11 @@
             </dependency>
             <dependency>
                 <groupId>org.pragmatica-lite.aether</groupId>
+                <artifactId>resource-jwt</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.pragmatica-lite.aether</groupId>
                 <artifactId>resource-interceptors</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -438,13 +443,6 @@
                 <groupId>io.netty</groupId>
                 <artifactId>netty-codec-http3</artifactId>
                 <version>${netty.version}</version>
-            </dependency>
-
-            <!-- CLI -->
-            <dependency>
-                <groupId>info.picocli</groupId>
-                <artifactId>picocli</artifactId>
-                <version>4.7.6</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

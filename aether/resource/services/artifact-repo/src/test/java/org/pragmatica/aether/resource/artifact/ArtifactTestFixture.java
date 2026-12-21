@@ -130,4 +130,9 @@ final class ArtifactTestFixture {
     static String failureName(Result<?> result) {
         return causeOf(result).map(cause -> cause.getClass().getSimpleName()).or("success");
     }
+
+    /// The message of a result's failure, empty on success.
+    static String failureMessage(Result<?> result) {
+        return causeOf(result).map(Cause::message).or("");
+    }
 }

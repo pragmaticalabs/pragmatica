@@ -12,6 +12,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Snapshot;
+import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.consensus.NodeId;
@@ -73,6 +74,7 @@ public sealed interface Lifecycle {
         m.seams = snapshot.seams();
         snapshot.admissions().forEach((node, admission) -> m.admissions = m.admissions.put(node, admission));
         snapshot.entries().forEach(entry -> Indexer.indexPut(m, ctx, entry.key(), entry.value()));
+        m.membership = m.membership.withLeader(snapshot.leader());
         Warnings.inherit(m, ctx);
         m.inherited = inheritedAtRebuild(m);
         m.announcementSeenAt = PMap.empty(m.scans);
@@ -167,6 +169,7 @@ public sealed interface Lifecycle {
         var wasSuspended = isSuspended(m, ctx);
 
         m.leader = Option.some(value);
+        m.membership = m.membership.withLeader(m.leader);
         if (wasSuspended && !isSuspended(m, ctx)) {
             Schemas.resetStalledMigrations(m, ctx);
             Schemas.announceWithheld(m, ctx);
@@ -235,10 +238,21 @@ public sealed interface Lifecycle {
             case POST_ACTIVATION, RECONCILE -> Reconcile.request(m, ctx);
             case DEPARTING_REREAD -> DepartureFlow.reread(m, ctx, timer.subject());
             case DRAIN_STEP -> Drains.step(m, ctx, timer.subject());
+            case JOIN_TIMEOUT -> joinTimedOut(m, ctx, timer.subject());
         };
     }
 
-    /// The 30 s tick: sample-driven work (completion repair, record GC, pending joins) rides the reconcile it queues.
+    /// Lane L5a: `join_timeout` fired for the node the timer names; the membership step decides (`ADMITTED` only). Nothing schedules
+    /// the timer until lane L7 (ruling C-L5A-1).
+    // Design-out: the timer's subject is written from a `NodeId`'s own id, so the parse cannot fail; an unparsable subject names no
+    // node, and a timeout for no node changes nothing. Mechanism: `TimerId.timerId(JOIN_TIMEOUT, node.id())` is the only naming.
+    private static ClusterModel joinTimedOut(ClusterModel m, Ctx ctx, String subject) {
+        return NodeId.nodeId(subject).fold(_ -> m,
+                                           node -> MembershipSlice.onInput(m, ctx, Input.JoinTimeout.joinTimeout(node)));
+    }
+
+    /// The 30 s tick: sample-driven work (completion repair, record GC, pending joins) rides the reconcile it queues; the
+    /// commanded drains are sent again ([DrainCommands]).
     private static ClusterModel tick(ClusterModel m, Ctx ctx) {
         m.tickCount = m.tickCount + 1;
         m.joinWarningsDue = true;
@@ -248,8 +262,8 @@ public sealed interface Lifecycle {
                  ctx,
                  TimerId.timerId(Kind.TICK),
                  ctx.settings().timing().tick());
-
-        return Reconcile.request(m, ctx);
+        // Lane L6b (C-L6B-1): the tick is the DrainCommand retry interval; a dropped send is repeated here.
+        return Reconcile.request(DrainCommands.send(m, ctx), ctx);
     }
 
     record unused() implements Lifecycle {}

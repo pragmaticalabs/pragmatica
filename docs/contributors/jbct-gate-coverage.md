@@ -98,6 +98,7 @@ Statuses in the table:
 | aether/resource/http | resource-http | default | yes | no | GATED |  |
 | aether/resource/interceptors | resource-interceptors | default | yes | no | GATED |  |
 | aether/resource/json | resource-json | default | yes | no | GATED |  |
+| aether/resource/jwt | resource-jwt | default | yes | no | GATED |  |
 | aether/resource/notification | resource-notification | default | yes | no | GATED |  |
 | aether/resource/scheduler-pg | resource-scheduler-pg | default | yes | no | GATED |  |
 | aether/resource/services | resource-services | default | - | - | NO-SOURCES |  |
@@ -146,8 +147,6 @@ Statuses in the table:
 | integrations/config/toml | toml | default | yes | no | GATED |  |
 | integrations/consensus | consensus | default | yes | no | GATED |  |
 | integrations/db | db | default | - | - | NO-SOURCES |  |
-| integrations/db/jdbc | jdbc | default | yes | no | GATED |  |
-| integrations/db/jooq | jooq | default | yes | no | GATED |  |
 | integrations/db/postgres-async | postgres-async | default | yes | no | GATED |  |
 | integrations/dht | dht | default | yes | no | GATED |  |
 | integrations/dht-api | dht-api | default | yes | no | GATED |  |
@@ -188,6 +187,7 @@ Statuses in the table:
 | jbct/jbct-lint | jbct-lint | default | yes | no | GATED |  |
 | jbct/jbct-maven-plugin | jbct-maven-plugin | default | yes | no | GATED |  |
 | jbct/jbct-parser | jbct-parser | default | yes | no | GATED |  |
+| jbct/jbct-platform | jbct-platform | default | yes | no | GATED |  |
 | jbct/slice-processor | slice-processor | default | yes | no | GATED |  |
 | jbct/slice-processor-tests | slice-processor-tests | default | yes | no | GATED |  |
 | port-bind-gate | port-bind-gate | default | - | - | SKIPPED | `jbct.skip` inherited `true` from the root pom. 4 main files; rc4 forced run: 1 file needs formatting, 0 lint errors. Not gated yet; formatting it is the whole distance. |

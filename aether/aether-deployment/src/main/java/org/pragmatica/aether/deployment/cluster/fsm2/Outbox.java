@@ -803,6 +803,8 @@ public sealed interface Outbox {
             case AetherKey.TopicSubscriptionKey k -> m.topicRows.get(k);
             case AetherKey.TopicPublisherKey k -> m.topicRows.get(k);
             case AetherKey.FsmWarningKey k -> m.warningRows.get(k).map(v -> (AetherValue) v);
+            case AetherKey.NodeRecordKey k -> m.membership.committed(k.nodeId()).map(v -> (AetherValue) v);
+            case AetherKey.RingStateKey k -> m.membership.committedRing(k).map(v -> (AetherValue) v);
             default -> Option.none();
         };
     }
@@ -865,6 +867,9 @@ public sealed interface Outbox {
             // #2834: the next flush drafts the difference between the family sets and the mirror the refusal corrected.
             case WARNINGS -> Warnings.unlanded(m, draft);
             case DIRECTIVE -> rederiveAssignment(m, ctx, draft);
+            // Lane L5a: a refused record CAS is not resubmitted. The record moved; its put re-projected the slice, and the step's next input
+            // derives the write again from what the KV now holds (an expected value is never re-derived from the refused draft).
+            case MEMBERSHIP -> m;
             default -> rederiveByPair(m, ctx, draft);
         };
     }

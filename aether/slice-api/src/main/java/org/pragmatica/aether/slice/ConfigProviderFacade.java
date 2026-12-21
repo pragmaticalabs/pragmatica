@@ -157,7 +157,7 @@ record ConfigProviderFacade(String sliceId, ConfigurationProvider provider, Watc
 
     private <T> Result<Option<T>> optional(String section, String key, Fn1<Result<Option<T>>, String> reader) {
         return reader.apply(fullKey(section, key))
-                     .mapError(cause -> MALFORMED_VALUE.apply(cause.message(),
+                     .mapError(cause -> MALFORMED_VALUE.apply(cause.clientMessage(),
                                                               sliceId));
     }
 

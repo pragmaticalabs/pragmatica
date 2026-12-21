@@ -409,7 +409,8 @@ public interface JsonMapper {
             public JsonMapper build() {
                 var builder = constraints.map(BuilderImpl::constrainedBuilder)
                                          .or(tools.jackson.databind.json.JsonMapper::builder);
-
+                // Every mapper built here refuses an absent primitive creator property, whatever Jackson's default (#3752).
+                builder.addModule(new StrictPrimitivesModule());
                 configurators.forEach(c -> c.accept(builder));
 
                 return new JsonMapperImpl(builder.build());

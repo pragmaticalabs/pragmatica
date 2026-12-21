@@ -44,6 +44,8 @@ public final class ConfigLoader {
     /// node's stream settings, not from this section.
     private static final Set<String> STREAMS_SECTION_KEYS = Set.of("wal_path");
 
+    private static final List<String> REMOVED_CONSENSUS_TIMEOUT_KEYS = List.of("phase_stall_check", "git_persistence");
+
     private ConfigLoader() {}
 
     public static Result<AetherConfig> load(Path path) {
@@ -133,7 +135,8 @@ public final class ConfigLoader {
 
             mergeCliOverrides(overrides, builder);
 
-            return refuseRemovedTargetRf(doc).flatMap(_ -> refuseUnknownUploadKeys(doc))
+            return refuseRemovedTargetRf(doc).flatMap(_ -> refuseRemovedConsensusTimeouts(doc))
+                                        .flatMap(_ -> refuseUnknownUploadKeys(doc))
                                         .flatMap(_ -> refuseNonPositiveStreamingMemory(doc))
                                         .flatMap(_ -> refuseUnsupportedSecurityModes(doc))
                                         .flatMap(_ -> parseReadLinearization(doc))
@@ -143,7 +146,7 @@ public final class ConfigLoader {
                                                                                           .flatMap(_ -> attachSharedTiers(doc,
                                                                                                                           config)));
         } catch (IllegalArgumentException e) {
-            return ConfigError.invalidConfig(e.getMessage()).result();
+            return ConfigError.rejectedValue(e).result();
         }
     }
 
@@ -159,6 +162,22 @@ public final class ConfigLoader {
                                           + "confirmation factor come from the cluster's [replication] section "
                                           + "(replication_factor, confirmation_factor)").result()
                : Result.unitResult();
+    }
+
+    /// C-DEL-1218 (#4096): the Rabia stall check is fixed by the protocol (`SlotResendTick`) and `git_persistence`
+    /// had no consumer, so a config that still sets either `[timeouts.consensus]` key is refused, not ignored.
+    private static Result<Unit> refuseRemovedConsensusTimeouts(TomlDocument doc) {
+        return REMOVED_CONSENSUS_TIMEOUT_KEYS.stream()
+                                             .filter(key -> doc.hasKey("timeouts.consensus", key))
+                                             .findFirst()
+                                             .map(ConfigLoader::removedConsensusTimeoutKey)
+                                             .orElseGet(Result::unitResult);
+    }
+
+    private static Result<Unit> removedConsensusTimeoutKey(String key) {
+        return ConfigError.invalidConfig("[timeouts.consensus] " + key
+                                        + " is removed: the Rabia stall check is fixed "
+                                        + "by the protocol, not configurable").result();
     }
 
     /// Parse the `[durable-entity] read-linearization` ops knob (spec §8.1, durable-entity primitive).
@@ -1425,15 +1444,7 @@ public final class ConfigLoader {
                                                     parseTimeSpan(doc,
                                                                   "timeouts.consensus",
                                                                   "proposal_timeout",
-                                                                  d.proposalTimeout()),
-                                                    parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "phase_stall_check",
-                                                                  d.phaseStallCheck()),
-                                                    parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "git_persistence",
-                                                                  d.gitPersistence()));
+                                                                  d.proposalTimeout()));
     }
 
     private static TimeoutsConfig.ElectionTimeouts parseElectionTimeouts(TomlDocument doc,
@@ -1797,8 +1808,30 @@ public final class ConfigLoader {
             }
         }
 
+        /// A value the assembly refused by throwing: the exception's text names the offending value and the layers it passed
+        /// through, so it stays in [#message()] for the log and never reaches [#clientMessage()] (C-2108-2).
+        record RejectedValue(IllegalArgumentException failure) implements ConfigError {
+            public static Result<RejectedValue> rejectedValue(IllegalArgumentException failure, boolean validated) {
+                return success(new RejectedValue(failure));
+            }
+
+            @Override
+            public String message() {
+                return "Invalid configuration: " + failure.getMessage();
+            }
+
+            @Override
+            public String clientMessage() {
+                return "Invalid configuration: a value was rejected";
+            }
+        }
+
         static ConfigError invalidConfig(String reason) {
             return InvalidConfig.invalidConfig(reason, true).unwrap();
+        }
+
+        static ConfigError rejectedValue(IllegalArgumentException failure) {
+            return RejectedValue.rejectedValue(failure, true).unwrap();
         }
     }
 }

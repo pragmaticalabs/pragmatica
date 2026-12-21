@@ -61,4 +61,20 @@ public sealed interface Effect {
             return new Heartbeat(slot, voters);
         }
     }
+
+    /// `PutDrainCommand(msgs, n, rVal, rEp)`: command `node` (the life `boot`) to push its drain, at record epoch `ep`,
+    /// drain sequence `drainSeq` and ring epoch `ringEpoch`.
+    record DrainCommand(NodeId node, long boot, long ep, long drainSeq, long ringEpoch) implements Effect {
+        public static DrainCommand drainCommand(NodeId node, long boot, long ep, long drainSeq, long ringEpoch) {
+            return new DrainCommand(node, boot, ep, drainSeq, ringEpoch);
+        }
+    }
+
+    /// The `FenceRequest` message `[ring |-> r, node |-> n, boot |-> b, drainSeq |-> s]`: start the push-lease window of
+    /// the deposed head `node`; its end arrives as [Input.LeaseWindowElapsed].
+    record FenceRequest(RingId ring, NodeId node, long boot, long drainSeq) implements Effect {
+        public static FenceRequest fenceRequest(RingId ring, NodeId node, long boot, long drainSeq) {
+            return new FenceRequest(ring, node, boot, drainSeq);
+        }
+    }
 }

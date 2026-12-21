@@ -362,7 +362,7 @@ public final class SliceRoutes implements RouteSource {
                         .stream()
                         .map(failure -> new RejectedStreamBinding(failure.field(),
                                                                   failure.rule(),
-                                                                  failure.message()))
+                                                                  failure.clientMessage()))
                         .toList();
     }
 

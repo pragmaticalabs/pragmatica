@@ -25,6 +25,7 @@ import org.pragmatica.postgres.message.frontend.Describe;
 import org.pragmatica.postgres.message.frontend.Query;
 import org.pragmatica.postgres.message.frontend.StartupMessage;
 import org.pragmatica.postgres.net.NotificationHandler;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -52,6 +53,13 @@ public interface ProtocolStream {
     Promise<Integer> send(Bind bind, Consumer<DataRow> onRow);
     Runnable subscribe(String channel, Consumer<String> onNotification);
     Runnable subscribeWithDetails(String channel, NotificationHandler onNotification);
+
+    /// Drops `onNotification` from the handlers of `channel`, as the remover [#subscribe] returned does, for a caller
+    /// that names the subscription instead of keeping that remover. A detailed handler has no such partner: the one
+    /// caller that names its subscriptions (a transaction-mode logical connection) subscribes only plain handlers.
+    @Contract
+    void unsubscribe(String channel, Consumer<String> onNotification);
+
     boolean isConnected();
     Promise<Unit> close();
 }

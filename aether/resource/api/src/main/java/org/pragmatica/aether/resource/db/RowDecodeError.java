@@ -28,6 +28,11 @@ public sealed interface RowDecodeError extends Cause {
         public String message() {
             return "Failed to decode column '" + column + "': " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to decode column '" + column + "': " + cause.clientMessage();
+        }
     }
 
     /// Wraps a single-column decode so any failure carries the column name as a typed cause.

@@ -18,6 +18,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.jar.JarEntry;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.pragmatica.aether.config.cluster.ClusterConfigError;
 import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.aether.http.upload.UploadIngestError;
+import org.pragmatica.aether.resource.token.JwtClaimsError;
 import org.pragmatica.aether.slice.RateGuardError;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.ProblemDetail;
@@ -73,6 +75,11 @@ class ProblemTypeGoldenTest {
                        new Row(new SecurityError.InsufficientRole("m"), P + "security-error.insufficient-role"),
                        // RULING C-4031-1: a dead grant declares about:blank (ProblemTypeAware), no grant internals on the wire.
                        new Row(new SecurityError.GrantExpired("m"), "about:blank"),
+                       // RULING C-4040-2: an invalid JwtClaims keeps the type of the InvalidCredentials it replaced (ProblemTypeAware).
+                       new Row(JwtClaimsError.BLANK_SUBJECT, P + "security-error.invalid-credentials"),
+                       new Row(JwtClaimsError.LIFETIME_OUT_OF_RANGE, P + "security-error.invalid-credentials"),
+                       new Row(JwtClaimsError.reservedClaims(Set.of("exp"), Set.of("exp")), P + "security-error.invalid-credentials"),
+                       new Row(new JwtClaimsError.Several(Causes.cause("m")), P + "security-error.invalid-credentials"),
                        new Row(new ParameterError.MissingParameter("id"), P + "parameter-error.missing-parameter"),
                        new Row(new ParameterError.InvalidParameter("d"), P + "parameter-error.invalid-parameter"),
                        new Row(new ParameterError.PathMismatch("a", "b"), P + "parameter-error.path-mismatch"),
@@ -103,6 +110,13 @@ class ProblemTypeGoldenTest {
         }
     }
 
+    /// RULING C-4040-2: the type JwtClaimsError declares is what the derivation answers for the InvalidCredentials it replaced:
+    /// resource-api cannot name `SecurityError`, so this test is the only thing keeping the two spellings equal.
+    @Test
+    void jwtClaimsError_declaresTheDerivedTypeOfInvalidCredentials() {
+        assertThat(JwtClaimsError.PROBLEM_TYPE).isEqualTo(ProblemType.derivedFor(SecurityError.InvalidCredentials.class));
+    }
+
     /// Untyped and unexpected causes stay about:blank (ruling condition 3).
     @Test
     void untypedCauses_stayAboutBlank() {
@@ -115,6 +129,7 @@ class ProblemTypeGoldenTest {
     /// by its own accessor or a mapper, so the classpath scan below could never find it and it is listed on purpose.
     /// A private root is named by its binary name for that reason too.
     private static final List<String> ROOTS = List.of("org.pragmatica.aether.api.ManagementServerError",
+                                                      "org.pragmatica.aether.resource.token.JwtClaimsError",
                                                       "org.pragmatica.aether.config.cluster.ClusterConfigError",
                                                       "org.pragmatica.aether.deployment.schema.SchemaError",
                                                       "org.pragmatica.aether.http.security.SecurityError",
