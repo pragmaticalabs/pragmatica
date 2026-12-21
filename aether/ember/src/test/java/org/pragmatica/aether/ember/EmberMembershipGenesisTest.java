@@ -16,6 +16,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -84,16 +86,25 @@ class EmberMembershipGenesisTest {
                                                                                            .isEqualTo(some(0L)));
         assertThat(roster).as("the roster is the full core set (GenesisMode full)")
                           .hasSize(NODES);
-        var rosterIds = roster.stream()
-                              .map(NodeId::id)
-                              .collect(Collectors.toUnmodifiableSet());
+        var first = running.allNodes()
+                           .getFirst();
+        var committed = records(first);
 
-        assertThat(running.currentLeader()
-                          .map(rosterIds::contains)).as("leaderReady(): the committed leader is a committed voter")
-                                                    .isEqualTo(some(true));
-        assertThat(records(running.allNodes().getFirst()).entrySet()).allSatisfy(entry -> assertThat(entry.getValue()).as("the genesis row of %s",
-                                                                                                                         entry.getKey())
-                                                                                                                     .satisfies(EmberMembershipGenesisTest::isGenesisRow));
+        // leaderReady() itself is the leader's in-process MembershipState, which no node surface exposes; this is its definition
+        // (`leader \in CommittedVoters(rec)`) read from the committed KV: the LeaderValue holder has a committed ACTIVE voter record.
+        assertThat(first.kvStore()
+                        .getTyped(LeaderKey.INSTANCE, LeaderValue.class)
+                        .flatMap(holder -> Option.option(committed.get(holder.leader())))
+                        .map(NodeRecordValue::phase)).as("leaderReady(): the committed LeaderValue holder is a committed voter")
+                                                     .isEqualTo(some(NodePhase.ACTIVE));
+        assertThat(committed.entrySet()).allSatisfy(entry -> assertThat(entry.getValue()).as("the genesis row of %s",
+                                                                                             entry.getKey())
+                                                                                         .satisfies(EmberMembershipGenesisTest::isGenesisRow));
+        assertThat(running.allNodes()).allSatisfy(node -> assertThat(committed.get(node.self())
+                                                                              .bootToken()
+                                                                              .map(BootToken::value)).as("the genesis record of %s names its live boot token",
+                                                                                                         node.self())
+                                                                                                     .isEqualTo(some(node.bootToken())));
     }
 
     private static void isGenesisRow(NodeRecordValue value) {
