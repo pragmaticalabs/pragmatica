@@ -996,6 +996,14 @@ public interface SystemTags {
         pin(table, 3189, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator");
         pin(table, 3190, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupKind");
         pin(table, 3191, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CheckpointBlockId");
+        // streams W1 lane K: the seven stream control-plane keys (spec 3.2), nested in AetherKey.Streams. Inside the 3170..3239 streams-w1 reservation.
+        pin(table, 3192, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey");
+        pin(table, 3193, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey");
+        pin(table, 3194, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.PartitionMetaKey");
+        pin(table, 3195, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.CursorKey");
+        pin(table, 3196, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.ConsumerGroupKey");
+        pin(table, 3197, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.EntityCheckpointKey");
+        pin(table, 3198, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamHolderKey");
         // Rabia Wave 1 RG (C-RAB-SEQ-1.am1): the redesign's wire records, inside the rabia-w1 reservation 3300..3339 of
         // wire-tag-ranges.txt only; 3305..3339 are later Rabia types.
         pin(table, 3300, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat");

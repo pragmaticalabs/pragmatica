@@ -83,7 +83,7 @@ class StreamsAllValuesRoundTripTest {
                          new Row("ConsumerGroupValue", ConsumerGroupValue.consumerGroupValue(4L, assignments, GroupKind.DECLARATIVE)),
                          new Row("CheckpointBlockId", blockId),
                          new Row("EntityCheckpointValue", EntityCheckpointValue.entityCheckpointValue(12L, blockId, 99L)),
-                         new Row("StreamHolderValue", StreamHolderValue.streamHolderValue(5L, 6L)));
+                         new Row("StreamHolderValue", StreamHolderValue.streamHolderValue(5L, 6L, Option.some("boot-1"))));
     }
 
     private static Object roundTrip(Object original) {

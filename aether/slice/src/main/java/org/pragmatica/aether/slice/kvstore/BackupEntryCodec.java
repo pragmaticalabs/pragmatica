@@ -248,7 +248,25 @@ public record BackupEntryCodec(SliceCodec codec) {
                                                                                    AetherKey.EncryptionMarkerKey::encryptionMarkerKey),
                                                              KeyBinding.keyBinding(AetherKey.ArtifactPointerKey.class,
                                                                                    AetherValue.ArtifactPointerValue.class,
-                                                                                   AetherKey.ArtifactPointerKey::artifactPointerKey));
+                                                                                   AetherKey.ArtifactPointerKey::artifactPointerKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.StreamNameIndexKey.class,
+                                                                                   AetherValue.Streams.StreamNameIndexValue.class,
+                                                                                   AetherKey.Streams.StreamNameIndexKey::streamNameIndexKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.StreamDefKey.class,
+                                                                                   AetherValue.Streams.StreamDefValue.class,
+                                                                                   AetherKey.Streams.StreamDefKey::streamDefKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.PartitionMetaKey.class,
+                                                                                   AetherValue.Streams.PartitionMetaValue.class,
+                                                                                   AetherKey.Streams.PartitionMetaKey::partitionMetaKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.CursorKey.class,
+                                                                                   AetherValue.Streams.CursorValue.class,
+                                                                                   AetherKey.Streams.CursorKey::cursorKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.ConsumerGroupKey.class,
+                                                                                   AetherValue.Streams.ConsumerGroupValue.class,
+                                                                                   AetherKey.Streams.ConsumerGroupKey::consumerGroupKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.EntityCheckpointKey.class,
+                                                                                   AetherValue.Streams.EntityCheckpointValue.class,
+                                                                                   AetherKey.Streams.EntityCheckpointKey::entityCheckpointKey));
 
     private static final Map<Class<?>, Class<?>> VALUE_TYPES = BINDINGS.stream().collect(Collectors.toMap(KeyBinding::keyType,
                                                                                                           KeyBinding::valueType));
