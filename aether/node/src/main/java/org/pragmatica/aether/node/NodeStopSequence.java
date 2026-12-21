@@ -26,13 +26,14 @@ import org.slf4j.LoggerFactory;
 /// failures", never "did not stop". So a failed leave of the quorum, a failed HTTP listener stop and a failed shared-resource
 /// close are one case, not three. The result fails only when the sequence cannot complete; no step failure, returned or thrown, causes that.
 ///
-/// Each step is a `Supplier`, so no step starts before the previous one has settled. The sequence can be tested
-/// without assembling a node.
+/// Each step is a `Supplier`, so no step starts before the previous one has settled, with one exception (#4232): the two HTTP listeners
+/// form one stage and stop beside each other ([Steps#stages]); the stage's failures are still reported per step, in step order. The
+/// sequence can be tested without assembling a node.
 ///
 /// A step that THROWS is a failure like a returned one: the runner is the enforcer of "a failing step never skips a later one", so it catches
 /// the throw, logs it at ERROR under the step's name, records it in the report and runs the next step. This holds for every step, including the
-/// ones typed as returning no failure (the FSM2 close dispatches the node deployment FSM's `Shutdown`, which from `Active` can reach
-/// `suspendSlices` and the route publisher).
+/// ones typed as returning no failure (the storage drain). The FSM2 close dispatches the node deployment FSM's `Shutdown`, which from `Active` can reach
+/// `suspendSlices` and the route publisher; it is a step of its own (bounded at its call site, #4232), whose throw is a failure like any step's.
 sealed interface NodeStopSequence {
     Logger LOG = LoggerFactory.getLogger(NodeStopSequence.class);
 
@@ -42,21 +43,21 @@ sealed interface NodeStopSequence {
             return new Step(name, action);
         }
 
-        /// A step that returns no failure (the FSM2 close, the storage drain), as an action of the list. It may still throw; the runner catches that.
+        /// A step that returns no failure (the storage drain), as an action of the list. It may still throw; the runner catches that.
         static Step completing(String name, Supplier<Unit> action) {
             return step(name,
                         () -> Promise.success(action.get()));
         }
     }
 
-    /// The steps, in order. `leaveQuorum` is the node leaving the quorum (PASSIVE, the leader-deactivation wait, the
+    /// The steps, in order (the two listeners beside each other). `leaveQuorum` is the node leaving the quorum (PASSIVE, the leader-deactivation wait, the
     /// router's quiesce); `deploymentWiring` the FSM2 close after it; `nodeComponents` the components' stops and the
     /// backup and sealer flushes (rc5's order, #2688); then the deployment deactivation, the listeners, the slice
     /// invoker, `sharedResources` (#903, closed once the slice invoker has stopped), `storage` and the cluster node.
-    /// `deploymentWiring` and `storage` return no failure by design (see `AetherNode.stopDeploymentWiring`,
-    /// `AetherNode.shutdownStorage`); a throw from either is still caught by the runner like any step's.
+    /// `storage` returns no failure by design (see `AetherNode.shutdownStorage`); a throw from it is still caught by the runner like any step's.
+    /// `deploymentWiring` is bounded at its call site (`AetherNode.stopDeploymentWiring`, #4232).
     record Steps(Supplier<Promise<Unit>> leaveQuorum,
-                 Supplier<Unit> deploymentWiring,
+                 Supplier<Promise<Unit>> deploymentWiring,
                  Supplier<Promise<Unit>> nodeComponents,
                  Supplier<Promise<Unit>> deactivateDeployment,
                  Supplier<Promise<Unit>> managementServer,
@@ -66,7 +67,7 @@ sealed interface NodeStopSequence {
                  Supplier<Unit> storage,
                  Supplier<Promise<Unit>> clusterNode) {
         static Steps steps(Supplier<Promise<Unit>> leaveQuorum,
-                           Supplier<Unit> deploymentWiring,
+                           Supplier<Promise<Unit>> deploymentWiring,
                            Supplier<Promise<Unit>> nodeComponents,
                            Supplier<Promise<Unit>> deactivateDeployment,
                            Supplier<Promise<Unit>> managementServer,
@@ -87,30 +88,32 @@ sealed interface NodeStopSequence {
                              clusterNode);
         }
 
-        /// The one ordering of the stop.
-        List<Step> ordered() {
-            return List.of(Step.step("Leave quorum", leaveQuorum),
-                           Step.completing("Deployment wiring", deploymentWiring),
-                           Step.step("Node components", nodeComponents),
-                           Step.step("Deployment deactivation", deactivateDeployment),
-                           Step.step("Management server", managementServer),
-                           Step.step("App HTTP server", appHttpServer),
-                           Step.step("Slice invoker", sliceInvoker),
-                           Step.step("Shared resource scope", sharedResources),
-                           Step.completing("Storage", storage),
-                           Step.step("Cluster node", clusterNode));
+        /// The one ordering of the stop, as stages: the steps of a stage start together and the next stage starts when every step of
+        /// this one has settled. Every stage is one step but the HTTP listeners (#4232, C-4232-1.am2): the management server and the app
+        /// HTTP server stop beside each other, because they share nothing (each closes only its own channels and ports; both BORROW the cluster server's Netty groups, which neither stop shuts).
+        List<List<Step>> stages() {
+            return List.of(List.of(Step.step("Leave quorum", leaveQuorum)),
+                           List.of(Step.step("Deployment wiring", deploymentWiring)),
+                           List.of(Step.step("Node components", nodeComponents)),
+                           List.of(Step.step("Deployment deactivation", deactivateDeployment)),
+                           List.of(Step.step("Management server", managementServer),
+                                   Step.step("App HTTP server", appHttpServer)),
+                           List.of(Step.step("Slice invoker", sliceInvoker)),
+                           List.of(Step.step("Shared resource scope", sharedResources)),
+                           List.of(Step.completing("Storage", storage)),
+                           List.of(Step.step("Cluster node", clusterNode)));
         }
     }
 
-    /// Runs every step in order and resolves with the report of what failed: [StopReport#clean] when nothing did,
+    /// Runs every stage in order and resolves with the report of what failed: [StopReport#clean] when nothing did,
     /// otherwise every failure, in step order. It never fails for a step's failure, returned or thrown.
     static Promise<StopReport> run(Steps steps) {
-        return runFrom(steps.ordered(), List.of()).map(StopReport::of);
+        return runFrom(steps.stages(), List.of()).map(StopReport::of);
     }
 
-    /// Runs `remaining` in order, carrying the failures so far. The next step starts when this one has settled,
+    /// Runs `remaining` stage by stage, carrying the failures so far. The next stage starts when every step of this one has settled,
     /// whether it succeeded or failed: this is where a failure stops being able to skip anything.
-    private static Promise<List<StepFailure>> runFrom(List<Step> remaining, List<StepFailure> failures) {
+    private static Promise<List<StepFailure>> runFrom(List<List<Step>> remaining, List<StepFailure> failures) {
         return remaining.isEmpty()
                ? Promise.success(failures)
                : settle(remaining.getFirst(),
@@ -118,8 +121,15 @@ sealed interface NodeStopSequence {
                         failures);
     }
 
-    private static Promise<List<StepFailure>> settle(Step step, List<Step> rest, List<StepFailure> failures) {
-        return invoked(step).fold(result -> runFrom(rest, withOutcomeOf(step.name(), result, failures)));
+    /// Starts every step of the stage, then waits for all of them. `allOf` resolves with every outcome and has no failure of its own, so
+    /// a failed step cannot skip the stages behind it.
+    private static Promise<List<StepFailure>> settle(List<Step> stage,
+                                                     List<List<Step>> rest,
+                                                     List<StepFailure> failures) {
+        return Promise.allOf(stage.stream().map(NodeStopSequence::invoked).toList()).flatMap(results -> runFrom(rest,
+                                                                                                                withOutcomesOf(stage,
+                                                                                                                               results,
+                                                                                                                               failures)));
     }
 
     /// The step's promise, or the failure of a step that threw instead of returning one: this is where a throw stops being able to skip anything.
@@ -128,6 +138,19 @@ sealed interface NodeStopSequence {
                            () -> step.action()
                                      .get())
                      .fold(Cause::promise, promise -> promise);
+    }
+
+    /// `failures` plus the failures of a settled stage's steps, logged, in step order.
+    private static List<StepFailure> withOutcomesOf(List<Step> stage,
+                                                    List<Result<Unit>> results,
+                                                    List<StepFailure> failures) {
+        return stage.isEmpty()
+               ? failures
+               : withOutcomesOf(stage.subList(1, stage.size()),
+                                results.subList(1, results.size()),
+                                withOutcomeOf(stage.getFirst().name(),
+                                              results.getFirst(),
+                                              failures));
     }
 
     /// `failures` plus the failure of a settled step, logged; `failures` itself when it succeeded.

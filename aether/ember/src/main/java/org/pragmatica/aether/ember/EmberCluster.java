@@ -105,7 +105,13 @@ public final class EmberCluster {
     public static final int DEFAULT_BASE_PORT = 6000;
     public static final int DEFAULT_BASE_MGMT_PORT = 6100;
     public static final int DEFAULT_BASE_APP_HTTP_PORT = 8070;
-    private static final TimeSpan NODE_TIMEOUT = TimeSpan.timeSpan(10).seconds();
+    /// #4232: slack on top of the node's own stop budget, for the hop onto the stop thread and the stop's synchronous prologue.
+    static final TimeSpan NODE_STOP_MARGIN = TimeSpan.timeSpan(5).seconds();
+
+    /// The per-node stop bound, DERIVED from the node's declared worst-case stop ([AetherNode#STOP_BUDGET]) plus a fixed margin, so a stop that
+    /// stays inside its own bounds never outlives Ember's (#4232: a literal 10 s sat below the stop's own 10 s backup flush bound alone).
+    static final TimeSpan NODE_TIMEOUT = TimeSpan.timeSpan(AetherNode.STOP_BUDGET.millis() + NODE_STOP_MARGIN.millis()).millis();
+
     private static final long ROLLING_RESTART_DELAY_MS = 5_000;
     /// #727 review B1 — the two values [#observedState] can produce, both read from the node.
     /// "active" is short for consensus-active ([AetherNode#isReady]), not a general health verdict.
@@ -151,6 +157,8 @@ public final class EmberCluster {
     /// that expired its bound is still running (QUIC port bound), so it stays here until it resolves; [#stop] awaits these
     /// alongside the registry, which a node removed by [#removeAndStop] has already left. The key is a per-stop token.
     private final Map<Object, InFlightStop> inFlightStops = new ConcurrentHashMap<>();
+    /// The per-node stop bound of this cluster: [#NODE_TIMEOUT], unless a test shortens it ([#nodeTimeoutForTest]).
+    private volatile TimeSpan nodeTimeout = NODE_TIMEOUT;
 
     private record InFlightStop(String nodeId, Promise<Unit> stop) {}
 
@@ -1127,7 +1135,7 @@ public final class EmberCluster {
         var registered = registeredNow();
         var stopPromises = nodes.values()
                                 .stream()
-                                .map(node -> stopped(node).timeout(NODE_TIMEOUT)
+                                .map(node -> stopped(node).timeout(nodeTimeout)
                                                     .recover(_ -> Unit.unit()))
                                 .toList();
 
@@ -1247,7 +1255,7 @@ public final class EmberCluster {
     private Promise<Unit> stopFailedHeldBackNode(String nodeIdStr, AetherNode node, Cause cause) {
         log.error("Held-back node {} failed to start: {}", nodeIdStr, cause.message());
 
-        return stopped(node).timeout(NODE_TIMEOUT)
+        return stopped(node).timeout(nodeTimeout)
                       .recover(_ -> Unit.unit())
                       .flatMap(_ -> cause.promise());
     }
@@ -1302,7 +1310,7 @@ public final class EmberCluster {
         var registered = registeredNow();
         var stopPromises = succeeded.stream()
                                     .map(r -> Option.option(nodes.get(r.nodeId()))
-                                                    .map(node -> stopped(node).timeout(NODE_TIMEOUT)
+                                                    .map(node -> stopped(node).timeout(nodeTimeout)
                                                                         .recover(_ -> Unit.unit()))
                                                     .or(Promise.success(Unit.unit())))
                                     .toList();
@@ -1345,9 +1353,9 @@ public final class EmberCluster {
         var pending = inFlightStops.values()
                                    .stream()
                                    .map(flight -> bounded(flight.stop(),
-                                                          NODE_TIMEOUT).recover(cause -> noteUnstopped(unstopped,
-                                                                                                       flight.nodeId(),
-                                                                                                       cause)))
+                                                          nodeTimeout).recover(cause -> noteUnstopped(unstopped,
+                                                                                                      flight.nodeId(),
+                                                                                                      cause)))
                                    .toList();
         var stopPromises = nodes.entrySet()
                                 .stream()
@@ -1372,10 +1380,10 @@ public final class EmberCluster {
         return Unit.unit();
     }
 
-    private static Promise<Unit> unstoppedOutcome(ConcurrentLinkedQueue<String> unstopped) {
+    private Promise<Unit> unstoppedOutcome(ConcurrentLinkedQueue<String> unstopped) {
         return unstopped.isEmpty()
                ? Promise.success(Unit.unit())
-               : Causes.cause("Ember cluster stop: node(s) not stopped within " + NODE_TIMEOUT
+               : Causes.cause("Ember cluster stop: node(s) not stopped within " + nodeTimeout
                              + ", still running: " + unstopped).promise();
     }
 
@@ -1427,7 +1435,7 @@ public final class EmberCluster {
     /// guard; on its own it would make that deadlock more frequent, not less.
     private Promise<Unit> submitStop(AetherNode node) {
         return Promise.<Unit> promise(promise -> trackedStop(node.self().id(),
-                                                             node).onResult(promise::resolve)).timeout(NODE_TIMEOUT);
+                                                             node).onResult(promise::resolve)).timeout(nodeTimeout);
     }
 
     /// `node.stop()` as a plain "the node is stopped" outcome (#3565): the stop succeeds with a report once every step has
@@ -1464,6 +1472,12 @@ public final class EmberCluster {
 
     private static Promise<Unit> bounded(Promise<Unit> stop, TimeSpan bound) {
         return Promise.<Unit> promise(copy -> stop.onResult(copy::resolve)).timeout(bound);
+    }
+
+    /// #4232 test seam: a cluster whose fake node stops never resolve would otherwise wait out the derived [#NODE_TIMEOUT] to observe the expiry path.
+    @Contract
+    void nodeTimeoutForTest(TimeSpan bound) {
+        nodeTimeout = bound;
     }
 
     private Option<Promise<Unit>> inFlightStopOf(String nodeId) {
@@ -1770,9 +1784,7 @@ public final class EmberCluster {
     /// until it resolves. A forced kill used to get one second, which a real node's stop (its HTTP listener close alone may take two) never
     /// met; with the expiry swallowed that was invisible, and a bound a stop cannot meet only turns every kill into a failure.
     private Promise<Unit> stoppedWithinBound(String nodeIdStr, Promise<Unit> stop) {
-        return bounded(stop, NODE_TIMEOUT).mapError(cause -> NodeNotStopped.nodeNotStopped(nodeIdStr,
-                                                                                           NODE_TIMEOUT,
-                                                                                           cause))
+        return bounded(stop, nodeTimeout).mapError(cause -> NodeNotStopped.nodeNotStopped(nodeIdStr, nodeTimeout, cause))
                       .onFailure(cause -> log.warn("Kill of node {} failed: {}",
                                                    nodeIdStr,
                                                    cause.message()));
@@ -2283,10 +2295,10 @@ public final class EmberCluster {
         Option.option(nodes.get(nodeIdStr))
               .flatMap(node -> removeAndStop(nodeIdStr, node, true))
               .onPresent(stop -> reportWhenResolved(nodeIdStr, exitCode, stop))
-              .onPresent(stop -> bounded(stop, NODE_TIMEOUT).onFailure(cause -> log.warn("Self-drain stop of {} did not resolve, exit {} not reported until it does: {}",
-                                                                                         nodeIdStr,
-                                                                                         exitCode,
-                                                                                         cause.message())))
+              .onPresent(stop -> bounded(stop, nodeTimeout).onFailure(cause -> log.warn("Self-drain stop of {} did not resolve, exit {} not reported until it does: {}",
+                                                                                        nodeIdStr,
+                                                                                        exitCode,
+                                                                                        cause.message())))
               .onEmpty(() -> reportAfterInFlightStop(nodeIdStr, exitCode));
     }
 
