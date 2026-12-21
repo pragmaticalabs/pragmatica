@@ -347,7 +347,7 @@ class StorageFactoryKvMarkerGateTest {
         var keyringResult = keyringOutcome.await(SETTLE_BOUND);
         var committed = kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class);
 
-        assertThat(committed).as("exactly one mode commits").isPresent();
+        assertThat(committed.isPresent()).as("exactly one mode commits").isTrue();
         var encryptedWon = committed.map(EncryptionMarkerValue::encrypted)
                                     .or(false);
 
