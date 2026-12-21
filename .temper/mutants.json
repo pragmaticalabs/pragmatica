@@ -1,60 +1,41 @@
 {
- "mutants": [
-  {
-   "id": "m1-leader-tick-commits-nothing",
-   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Lifecycle.java",
-   "old_text": "        return MembershipSlice.onInput(m, ctx, Input.HeartbeatTick.heartbeatTick());",
-   "new_text": "        return m;",
-   "expect": [
-    "org.pragmatica.aether.deployment.wiring.LeaderHeartbeatTimerTest#readyLeader_commitsTheNextQuorumHeartbeatSlot_onEachHeartbeatInterval"
-   ]
-  },
-  {
-   "id": "m2-rebuild-schedules-no-heartbeat",
-   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Lifecycle.java",
-   "old_text": "        schedule(m,\n                 ctx,\n                 TimerId.timerId(Kind.HEARTBEAT),\n                 ctx.settings().timing().heartbeatInterval());\n        Schemas.resumeMigrations(m, ctx);",
-   "new_text": "        Schemas.resumeMigrations(m, ctx);",
-   "expect": [
-    "org.pragmatica.aether.deployment.wiring.LeaderHeartbeatTimerTest#readyLeader_commitsTheNextQuorumHeartbeatSlot_onEachHeartbeatInterval",
-    "org.pragmatica.aether.deployment.cluster.fsm2.LifecycleTest#rebuild_schedulesExactlyOnePostActivationReconcile_oneTick_andOneHeartbeat"
-   ]
-  },
-  {
-   "id": "m3-heartbeat-not-rearmed",
-   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Lifecycle.java",
-   "old_text": "        schedule(m,\n                 ctx,\n                 TimerId.timerId(Kind.HEARTBEAT),\n                 ctx.settings().timing().heartbeatInterval());\n\n        return MembershipSlice.onInput(m, ctx, Input.HeartbeatTick.heartbeatTick());",
-   "new_text": "        return MembershipSlice.onInput(m, ctx, Input.HeartbeatTick.heartbeatTick());",
-   "expect": [
-    "org.pragmatica.aether.deployment.wiring.LeaderHeartbeatTimerTest#readyLeader_commitsTheNextQuorumHeartbeatSlot_onEachHeartbeatInterval"
-   ]
-  },
-  {
-   "id": "m4-monitor-over-a-copy",
-   "file": "aether/node/src/main/java/org/pragmatica/aether/node/deployment/DeploymentWiring.java",
-   "old_text": "nodeSide.map(holder -> QuorumServingMonitor.quorumServingMonitor(holder));",
-   "new_text": "nodeSide.map(holder -> QuorumServingMonitor.quorumServingMonitor(holder.nodeSide()));",
-   "expect": [
-    "org.pragmatica.aether.node.deployment.DeploymentWiringQuorumMonitorTest#fsm2Core_quorumMonitor_sharesTheWiringsOneHolder"
-   ]
-  },
-  {
-   "id": "m5-no-heartbeat-route",
-   "file": "aether/node/src/main/java/org/pragmatica/aether/node/deployment/DeploymentWiring.java",
-   "old_text": "        quorumMonitor.onPresent(monitor -> routes.registerQuorumHeartbeats(builder, monitor));",
-   "new_text": "        // mutant m5: no heartbeat route",
-   "expect": [
-    "org.pragmatica.aether.node.deployment.DeploymentWiringQuorumMonitorTest#fsm2Core_majorityHeartbeatAfterHalt_resumesServing",
-    "org.pragmatica.aether.node.deployment.DeploymentWiringQuorumMonitorTest#fsm2Core_heartbeatsStop_haltsAfterQuorumTimeoutTicks"
-   ]
-  },
-  {
-   "id": "m6-serving-stays-on-without-heartbeats",
-   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/membership/committed/QuorumServingRule.java",
-   "old_text": "        return Quorum.quorum(nextTicks < timeout.ticks() && quorum.serving(),",
-   "new_text": "        return Quorum.quorum(quorum.serving(),",
-   "expect": [
-    "org.pragmatica.aether.node.deployment.DeploymentWiringQuorumMonitorTest#fsm2Core_heartbeatsStop_haltsAfterQuorumTimeoutTicks"
-   ]
-  }
- ]
+  "mutants": [
+    {
+      "id": "m1-holder-record-step-bypasses-accepts",
+      "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/membership/committed/NodeSideHolder.java",
+      "old_text": "return step(node -> NodeRecordApplier.applyRecord(node, update));",
+      "new_text": "return step(node -> NodeRecordApplier.applied(node, update.record()));",
+      "expect": [
+        "NodeSideHolderTest#onRecord_staleAfterNewer_leavesTheHolderUnchanged"
+      ]
+    },
+    {
+      "id": "m2-monitor-holds-its-own-copy",
+      "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/membership/committed/QuorumServingMonitor.java",
+      "old_text": "return new QuorumServingMonitor(side);",
+      "new_text": "return new QuorumServingMonitor(NodeSideHolder.nodeSideHolder(side.nodeSide()));",
+      "expect": [
+        "NodeSideHolderTest#onRecord_departedAfterServing_monitorOverTheHolderStopsServing"
+      ]
+    },
+    {
+      "id": "m3-route-drops-own-node-filter",
+      "file": "aether/node/src/main/java/org/pragmatica/aether/node/deployment/Fsm2Routes.java",
+      "old_text": ".filter(cause -> cause.key()\n                                           .nodeId()\n                                           .equals(targets.self()))",
+      "new_text": ".filter(cause -> true)",
+      "expect": [
+        "Fsm2RoutesTest$NodeRecords#ownRecordPuts_reachTheHolder_peerRecordsAndRemovesDoNot",
+        "DeploymentWiringNodeSideTest#fsm2Core_holdsOneNodeSide_fedByItsOwnCommittedRecord"
+      ]
+    },
+    {
+      "id": "v1-wiring-holder-off-global-ring",
+      "file": "aether/node/src/main/java/org/pragmatica/aether/node/deployment/DeploymentWiring.java",
+      "old_text": "MembershipSlice.GLOBAL_RING",
+      "new_text": "org.pragmatica.aether.deployment.membership.committed.RingId.ringId(2)",
+      "expect": [
+        "DeploymentWiringNodeSideTest#fsm2Core_holdsOneNodeSide_fedByItsOwnCommittedRecord"
+      ]
+    }
+  ]
 }
