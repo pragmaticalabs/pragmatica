@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
 import org.pragmatica.aether.config.WorkerConfig.SwimSettings;
@@ -127,6 +128,55 @@ class MembershipGenesisAlarmTest {
 
         assertThat(submits(MembershipSlice.attemptGenesis(m, ctx(NOW + 3 * bound)))).as("control: the token arrives, genesis commits")
                                                                                      .hasSize(1);
+    }
+
+    /// Re-entry (v4272b F-C): the missing token arrives, so gate (d) clears; the genesis batch it allows is lost (its put
+    /// never comes back, nothing commits); then the token is missing again. The second entry waits a fresh bound and alarms
+    /// once more.
+    @Test
+    void liveness_theTokenArrivesWithNoCommitThenGoesMissingAgain_alarmsOncePerEntry() {
+        var m = leaderModel(0L, Map.of(N2, 0x22L));
+        var bound = MembershipSlice.genesisCommitAlarmAfterMs(ctx(NOW));
+        var start = ctx(NOW);
+        var firstPast = ctx(NOW + bound + 1);
+        var arrived = ctx(NOW + bound + 2);
+        var missingAgain = ctx(NOW + bound + 3);
+        var insideNewBound = ctx(NOW + 2 * bound + 3);
+        var secondPast = ctx(NOW + 2 * bound + 4);
+
+        MembershipSlice.attemptGenesis(m, start);
+        MembershipSlice.attemptGenesis(m, firstPast);
+
+        assertThat(alarms(firstPast)).as("first entry, past the bound: one alarm")
+                                     .extracting(ClusterEffect.Warn::subject)
+                                     .containsExactly(MembershipSlice.GENESIS_TOKENS_SUBJECT);
+        assertThat(alarms(firstPast).getFirst().message()).as("it names the member with no token")
+                                                         .contains("live boot token of [" + N3.id() + "]");
+
+        m.admissions = m.admissions.put(N3, admission(0x33L));
+        MembershipSlice.attemptGenesis(m, arrived);
+
+        assertThat(alarms(arrived)).as("the token arrives: gate (d) clears, no new alarm")
+                                   .isEmpty();
+
+        m.admissions = m.admissions.remove(N3);
+        MembershipSlice.attemptGenesis(m, missingAgain);
+        MembershipSlice.attemptGenesis(m, insideNewBound);
+
+        assertThat(alarms(missingAgain)).as("the token is missing again: a new wait starts, no alarm yet")
+                                        .isEmpty();
+        assertThat(alarms(insideNewBound)).as("inside the new bound, not past it: no alarm")
+                                          .isEmpty();
+
+        MembershipSlice.attemptGenesis(m, secondPast);
+
+        assertThat(alarms(secondPast)).as("second entry, past the new bound: a second alarm")
+                                      .extracting(ClusterEffect.Warn::subject)
+                                      .containsExactly(MembershipSlice.GENESIS_TOKENS_SUBJECT);
+        assertThat(Stream.of(start, firstPast, arrived, missingAgain, insideNewBound, secondPast)
+                         .mapToInt(ctx -> alarms(ctx).size())
+                         .sum()).as("exactly two alarms overall, one per entry")
+                                .isEqualTo(2);
     }
 
     @Test
