@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,6 +39,7 @@ import org.pragmatica.aether.deployment.cluster.SliceOwnershipQuery;
 import org.pragmatica.aether.deployment.cluster.SourceComputeRegistry;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunIndex;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.deployment.membership.committed.RecordBackedMembership;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.CoreMembershipSource;
@@ -68,6 +70,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AutoHealStateValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.worker.governor.CommunityDrainCoordinator;
 import org.pragmatica.aether.worker.governor.CommunityPlacementMessage;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
@@ -856,6 +859,56 @@ public sealed interface TopologyAssembly {
                                                          () -> fsmProjection(membershipFsm.get(),
                                                                              MembershipFsm::countedMembers),
                                                          nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId));
+    }
+
+    /// The record-backed [`CoreMembershipSource`] (membership W1 L8b, ruling C-L8-1), NOT wired: production callers 0, the
+    /// production instance stays [`#fsmBacked`] until lane L7 flips it. Only the core half comes from committed records:
+    /// - `coreMembers`: [RecordBackedMembership#coreMembers] (CORE-role voters, ACTIVE or DRAINING);
+    /// - `allMembers` (C-L8B-1 G2): a union keyed by `NodeId`: the record cores, plus the FSM's non-core counted members
+    ///   (`countedMembers` minus `coreCountedMembers`; the worker half stays FSM-backed, Q7) minus every id that has a CORE
+    ///   record in any phase, so the record wins on role (a CORE-in-records node the FSM counts as worker appears once, as
+    ///   core; a DEPARTED CORE record the FSM counts as worker appears in neither set);
+    /// - `memberAgeMs`: the FSM's (Q3).
+    static CoreMembershipSource recordBacked(Supplier<Map<NodeId, NodeRecordValue>> records,
+                                             Supplier<MembershipFsm> membershipFsm) {
+        return CoreMembershipSource.coreMembershipSource(() -> RecordBackedMembership.coreMembers(records.get()),
+                                                         () -> recordWinsUnion(records.get(), membershipFsm.get()),
+                                                         nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId));
+    }
+
+    private static Set<NodeId> recordWinsUnion(Map<NodeId, NodeRecordValue> records, MembershipFsm membershipFsm) {
+        var recordCores = RecordBackedMembership.coreRecordIds(records);
+
+        return Stream.concat(RecordBackedMembership.coreMembers(records).stream(),
+                             fsmNonCoreCounted(membershipFsm).stream().filter(nodeId -> !recordCores.contains(nodeId)))
+                     .collect(Collectors.toUnmodifiableSet());
+    }
+
+    private static Set<NodeId> fsmNonCoreCounted(MembershipFsm membershipFsm) {
+        var core = fsmProjection(membershipFsm, MembershipFsm::coreCountedMembers);
+
+        return fsmProjection(membershipFsm, MembershipFsm::countedMembers).stream()
+                            .filter(nodeId -> !core.contains(nodeId))
+                            .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /// The committed node records, read live per call from the KV store's APPLIED state-machine content through
+    /// [KVStore#forEach] (C-L8B-1 G1): its writers are the committed-batch apply, snapshot restore and reset paths only, so
+    /// an uncommitted write is never read. `KVStore#typedEntriesWhen` is the indexed O(tracked keys) alternative for
+    /// scheduled passes (it refuses the delivering thread and returns none for "authority absent"): an input to L7's
+    /// wiring choice, not used here.
+    static Supplier<Map<NodeId, NodeRecordValue>> committedNodeRecords(KVStore<AetherKey, AetherValue> kvStore) {
+        return () -> collectNodeRecords(kvStore);
+    }
+
+    private static Map<NodeId, NodeRecordValue> collectNodeRecords(KVStore<AetherKey, AetherValue> kvStore) {
+        var records = new HashMap<NodeId, NodeRecordValue>();
+
+        kvStore.forEach(AetherKey.NodeRecordKey.class,
+                        NodeRecordValue.class,
+                        (key, value) -> records.put(key.nodeId(), value));
+
+        return Map.copyOf(records);
     }
 
     private static Option<Long> fsmMemberAgeMs(MembershipFsm membershipFsm, NodeId nodeId) {
