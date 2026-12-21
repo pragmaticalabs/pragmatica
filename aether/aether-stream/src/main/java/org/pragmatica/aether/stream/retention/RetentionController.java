@@ -16,6 +16,8 @@ import org.pragmatica.aether.stream.storage.BlockIndexEntry;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.Verify;
 
 import static org.pragmatica.lang.Option.some;
 
@@ -47,11 +49,14 @@ import static org.pragmatica.lang.Option.some;
 /// ```
 public sealed interface RetentionController {
     /// The floor below which sealed blocks may be reclaimed, following the spec 4.3 derivation steps 1-6 and the model's
-    /// `RunRetentionReclaim`. Total: no exception path, and `now` is passed in, never read.
+    /// `RunRetentionReclaim`. `now` is passed in, never read.
+    /// Total over policies whose limits (`maxAgeMs`, `maxCount`, `maxBytes`) are non-negative; a negative limit is refused
+    /// with its `RetentionError` cause (it would reclaim more, not less), zero is a valid "keep nothing" limit. Never throws.
     ///
     /// Defined for empty inputs: an empty block list gives no `time`, `size` floor (nothing is reclaimable by them), an
     /// empty `committedCursors` gives no `until_consumed` floor (nothing is known to be consumed), and a policy that
-    /// declares nothing reclaims nothing, so each yields `currentLow` (never below it). Timestamps and offsets are
+    /// declares nothing reclaims nothing, so each yields `currentLow` (never below it). A `currentLow` above `sealedThrough` yields `currentLow` (reclaims nothing: the
+    /// safe direction). Timestamps and offsets are
     /// non-negative. A group missing from `backedUpCursors` counts as backed up to offset 0 (the safe direction); a group
     /// only in `backedUpCursors` is ignored. The combinator `UNKNOWN` is read as `ALL` (the lowest floor, the safe direction).
     ///
@@ -88,19 +93,58 @@ public sealed interface RetentionController {
                                     long sealedThrough,
                                     long currentLow,
                                     long now) {
+        return admitted(policy).map(admittedPolicy -> reclaimFloor(admittedPolicy,
+                                                                   blocks,
+                                                                   entityCheckpointOffset,
+                                                                   committedCursors,
+                                                                   backedUpCursors,
+                                                                   backupEnabled,
+                                                                   sealedThrough,
+                                                                   currentLow,
+                                                                   now));
+    }
+
+    private static long reclaimFloor(RetentionPolicy policy,
+                                     List<BlockIndexEntry> blocks,
+                                     Option<Long> entityCheckpointOffset,
+                                     Map<ConsumerGroupId, Long> committedCursors,
+                                     Map<ConsumerGroupId, Long> backedUpCursors,
+                                     boolean backupEnabled,
+                                     long sealedThrough,
+                                     long currentLow,
+                                     long now) {
         var backupFloor = backupIntervalFloor(committedCursors, backedUpCursors, sealedThrough);
 
-        return Result.success(effectiveReclaimFloor(policyFloor(policy,
-                                                                blocks,
-                                                                committedCursors,
-                                                                backupEnabled
-                                                                ? backupFloor
-                                                                : Long.MAX_VALUE,
-                                                                sealedThrough,
-                                                                now),
-                                                    entityCheckpointOffset,
-                                                    sealedThrough,
-                                                    currentLow));
+        return effectiveReclaimFloor(policyFloor(policy,
+                                                 blocks,
+                                                 committedCursors,
+                                                 backupEnabled
+                                                 ? backupFloor
+                                                 : Long.MAX_VALUE,
+                                                 sealedThrough,
+                                                 now),
+                                     entityCheckpointOffset,
+                                     sealedThrough,
+                                     currentLow);
+    }
+
+    /// The policy when every declared limit is non-negative (zero is a declared "keep nothing" limit), else the first
+    /// refusal. Runs before `combine`, so it holds under both combinators and `untilConsumed`.
+    private static Result<RetentionPolicy> admitted(RetentionPolicy policy) {
+        return nonNegative(policy.maxAgeMs(),
+                           RetentionError.NEGATIVE_MAX_AGE).flatMap(_ -> nonNegative(policy.maxCount(),
+                                                                                     RetentionError.NEGATIVE_MAX_COUNT))
+                          .flatMap(_ -> nonNegative(policy.maxBytes(),
+                                                    RetentionError.NEGATIVE_MAX_BYTES))
+                          .map(_ -> policy);
+    }
+
+    private static Result<Unit> nonNegative(Option<Long> limit, Cause cause) {
+        return limit.map(value -> Verify.ensure(value,
+                                                Verify.Is::nonNegative,
+                                                cause)
+                                        .mapToUnit())
+                    .or(Result.unitResult());
     }
 
     /// Why a policy is refused: a limit below zero has no floor, since it would reclaim more than the stream holds.
@@ -157,7 +201,8 @@ public sealed interface RetentionController {
                        .orElse(NOTHING);
     }
 
-    /// Spec step 2: the end of the newest sealed block older than `now - maxAge`, clamped to the backup floor (R1).
+    /// Spec step 2: the end of the newest sealed block older than `now - maxAge` (whatever older blocks have not expired: only
+    /// non-monotone `maxTimestampMs` tells it from a prefix rule), clamped to the backup floor (R1).
     private static Option<Long> timeFloor(RetentionPolicy policy,
                                           List<BlockIndexEntry> blocks,
                                           long backupFloor,

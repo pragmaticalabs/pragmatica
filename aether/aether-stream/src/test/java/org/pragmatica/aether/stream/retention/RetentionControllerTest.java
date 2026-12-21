@@ -282,4 +282,9 @@ class RetentionControllerTest {
 
         assertThat(reclaimOver(policy).isSuccess()).isTrue();
     }
+
+    @Test
+    void aCurrentLowAboveSealedThroughIsKept() {
+        assertThat(floor(time(RetentionCombinator.ANY), TIME_BLOCKS, Option.none(), Map.of(), Map.of(), false, 1_500, 2_000)).isEqualTo(2_000L);
+    }
 }
