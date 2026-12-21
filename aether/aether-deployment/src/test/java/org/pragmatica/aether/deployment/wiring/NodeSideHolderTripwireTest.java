@@ -19,18 +19,20 @@ import org.pragmatica.testlogging.SourceWalk;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// Lane L7a, beside `MembershipStepUnarmedTripwireTest`: the node's committed record state lives in one place, and
-/// nothing in production reads it yet.
+/// Lane L7a, beside `MembershipStepUnarmedTripwireTest`: the node's committed record state lives in one place, and the
+/// only production reader is the NodeReady sender (lane L7c).
 class NodeSideHolderTripwireTest {
     /// A field or local holding a `NodeSide` in an `AtomicReference`, simple or qualified.
     private static final Pattern ATOMIC_NODE_SIDE = Pattern.compile("AtomicReference\\s*<\\s*(?:[\\w$]+\\s*\\.\\s*)*NodeSide\\s*>");
 
     /// The holder, the monitor that steps it (unconstructed in production: MSUT `productionSources_constructNoQuorumServingMonitor`),
-    /// and the core's wiring site: the route that writes it and the wiring that constructs it.
+    /// the core's wiring site (the route that writes it and the wiring that constructs it), and its first reader, the NodeReady
+    /// sender (lane L7c, C-L5A-1).
     private static final Set<String> HOLDER_AND_WIRING = Set.of("NodeSideHolder.java",
                                                                "QuorumServingMonitor.java",
                                                                "Fsm2Routes.java",
-                                                               "DeploymentWiring.java");
+                                                               "DeploymentWiring.java",
+                                                               "NodeReadySender.java");
 
     /// The enforcer pattern sees every spelling of the type argument: the three forms below were once missed.
     @Test
@@ -54,12 +56,12 @@ class NodeSideHolderTripwireTest {
                   .containsExactly("NodeSideHolder.java");
     }
 
-    /// ENABLED tripwire (L7a unarmed): no production file outside the holder, the monitor and the wiring site names the
-    /// holder, so nothing reads the node's committed record state. When it fails, a production reader consumes the
-    /// holder's side: flip in L7c (NodeReady sender) / L7h (quorum monitor).
+    /// ENABLED tripwire: no production file outside the holder, the monitor, the wiring site and the NodeReady sender (its
+    /// reader since lane L7c) names the holder. When it fails, another production reader consumes the holder's side: flip in
+    /// L7h (quorum monitor).
     @Test
     void productionSources_readNoNodeSideHolder() {
-        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).as("flip in L7c/L7h")
+        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).as("flip in L7h")
                   .isSubsetOf(HOLDER_AND_WIRING);
     }
 
