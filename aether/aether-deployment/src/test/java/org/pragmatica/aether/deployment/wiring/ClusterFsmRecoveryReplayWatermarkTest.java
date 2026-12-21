@@ -25,6 +25,10 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
 /// R5 (invariant S) and R3's cluster analogue are the first two groups; the rest are PINS of behaviour that planted bugs (a02, a03, b03, b08, b10 of
 /// the v3886b matrix) survived.
 class ClusterFsmRecoveryReplayWatermarkTest {
+    /// Lane L7h: the leader heartbeat timer (1 s) is a step of its own; this test's controls count steps and injected failures under the
+    /// manual clock, so its heartbeat interval lies far beyond every advance it makes.
+    private static final Timing QUIET_HEARTBEAT = Timing.DEFAULT.withHeartbeatInterval(3_600_000L);
+
     private static final long TICK_MS = 30_000L;
     private static final String RECOVERED = OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code();
 
@@ -140,7 +144,7 @@ class ClusterFsmRecoveryReplayWatermarkTest {
     /// a02 and a03 at the cluster: two failed steps inside one recovery period give ONE recovery: one `Rebuild` beyond the activation's.
     @Test
     void twoFailuresInOnePeriod_giveOneRecovery() {
-        try (var rig = new ClusterRig()) {
+        try (var rig = new ClusterRig(QUIET_HEARTBEAT)) {
             rig.activate();
 
             assertThat(rig.countOf("Rebuild")).as("control: the activation's Rebuild").isEqualTo(1);

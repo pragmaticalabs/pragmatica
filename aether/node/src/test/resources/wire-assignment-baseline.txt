@@ -539,8 +539,13 @@ SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$GenesisAn
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$NewBatch (sender:org.pragmatica.consensus.NodeId,batch:org.pragmatica.consensus.StateMachine$Batch<C>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$ReconfigurationRequest (sender:org.pragmatica.consensus.NodeId,epoch:long,target:org.pragmatica.consensus.rabia.ClusterConfig)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$RoundRequest (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,round:long)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SnapshotReq (roundId:long,incarnationMsb:long,incarnationLsb:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SnapshotResp (roundId:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long,snapshotPhase:long,configIncarnationMsb:long,configIncarnationLsb:long,configEpoch:long,rosterNodeIds:java.util.List<org.pragmatica.consensus.NodeId>,rosterBootTokens:java.util.List<java.lang.Long>,snapshotDigest:byte[],snapshot:byte[])
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncMetaReq (roundId:long,incarnationMsb:long,incarnationLsb:long,epoch:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncMetaResp (roundId:long,incarnationMsb:long,incarnationLsb:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long,configIncarnationMsb:long,configIncarnationLsb:long,configEpoch:long,rosterNodeIds:java.util.List<org.pragmatica.consensus.NodeId>,rosterBootTokens:java.util.List<java.lang.Long>,currentPhase:long,snapshotDigest:byte[])
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncRejected (sender:org.pragmatica.consensus.NodeId,epoch:long)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncRequest (sender:org.pragmatica.consensus.NodeId)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$VoterHeartbeat (incarnationMsb:long,incarnationLsb:long,epoch:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long,beat:long)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Decision (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,stateValue:org.pragmatica.consensus.rabia.StateValue,value:org.pragmatica.consensus.StateMachine$Batch<C>,reconfiguration:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.ReconfigurationCommand>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Propose (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,value:org.pragmatica.consensus.StateMachine$Batch<C>,reconfiguration:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.ReconfigurationCommand>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$SyncResponse (sender:org.pragmatica.consensus.NodeId,state:org.pragmatica.consensus.rabia.RabiaPersistence$SavedState<C>,responder:org.pragmatica.consensus.rabia.ResponderState)
@@ -1120,8 +1125,13 @@ TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$GenesisAnn
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$NewBatch 28
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$ReconfigurationRequest 120
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$RoundRequest 113
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SnapshotReq 3303
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SnapshotResp 3304
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncMetaReq 3301
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncMetaResp 3302
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncRejected 1704
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncRequest 29
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$VoterHeartbeat 3300
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Decision 30
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Propose 31
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$SyncResponse 32

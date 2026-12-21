@@ -23,6 +23,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.GoalIntent;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.GoalMode;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.GoalWrite;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.PendingGoal;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.Provenance;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.Submitted;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.TxDraft;
@@ -284,13 +285,17 @@ public sealed interface Outbox {
         return m;
     }
 
+    /// The one counter site of `submissions_total{fsm=cluster}` at submit: a draft is counted under its own provenance (R-5.7.2, C-4152-1), `submitted`
+    /// for a first submission (the 7.1 budget) and `resubmitted_witness_stale` for the unbudgeted resubmission of a stale-witness refusal. The submission
+    /// in flight records the draft as [Provenance#DERIVED]: whatever is resubmitted from it later (a re-derivation, a failure) is budgeted again,
+    /// unless it is refused under a stale witness once more.
     private static ClusterModel submitOne(ClusterModel m, Ctx ctx, TxDraft draft, LeaderValue leader) {
         var correlation = correlationId(m, ctx);
 
         m.submitted = m.submitted.put(correlation,
                                       new Submitted(correlation,
                                                     draft.kind(),
-                                                    List.of(draft),
+                                                    List.of(draft.withProvenance(Provenance.DERIVED)),
                                                     m.incarnation,
                                                     leader,
                                                     ctx.monoNs()));
@@ -304,7 +309,7 @@ public sealed interface Outbox {
                           "kind",
                           draft.kind().name(),
                           "outcome",
-                          "submitted"));
+                          draft.provenance().outcome()));
 
         return m;
     }
@@ -707,7 +712,8 @@ public sealed interface Outbox {
 
     /// 5.7.2: re-read, then re-derive. Deposed (the committed leader is another node): suspend, nothing is
     /// resubmitted. Own witness stale (the committed value moved but still names this node): take the new witness and
-    /// resubmit unchanged, unbudgeted. Otherwise re-derive per pair: pairs whose keys moved are split out, the rest are
+    /// resubmit unchanged, unbudgeted (requeued as [Provenance#WITNESS_STALE], counted `resubmitted_witness_stale` by
+    /// [#submitOne], C-4152-1). Otherwise re-derive per pair: pairs whose keys moved are split out, the rest are
     /// resubmitted at once, at most [#GOAL_RESUBMISSIONS] times per pair intent, then the tick.
     private static ClusterModel refused(ClusterModel m, Ctx ctx, Submitted submission, Settlement.Refused refused) {
         var mirrorBefore = mirrorFingerprint(m, refused);
@@ -754,7 +760,7 @@ public sealed interface Outbox {
 
         if (!refused.leader().equals(Option.some(submission.leader()))) {
             metric(ctx, submission, "refused_witness_stale");
-            submission.drafts().forEach(draft -> Outbox.direct(m, draft));
+            submission.drafts().forEach(draft -> Outbox.direct(m, draft.withProvenance(Provenance.WITNESS_STALE)));
 
             return m;
         }

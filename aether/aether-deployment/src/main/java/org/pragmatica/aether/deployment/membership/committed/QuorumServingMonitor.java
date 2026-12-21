@@ -4,8 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.committed;
 
-import java.util.concurrent.atomic.AtomicReference;
-
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.DeliveredHeartbeat;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
@@ -13,13 +11,11 @@ import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.R
 import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
 import org.pragmatica.lang.Unit;
 
-import static org.pragmatica.lang.Unit.unit;
 
-
-/// The node side of the quorum monitor (lane L9), UNARMED: it holds this node's [NodeSide] and drives the pure
-/// [QuorumServingRule] with what the node applies and with its timer. Nothing in the production node assembly constructs
-/// it, and it reaches no serving halt: `QuorumLossDetector` stays the only production halt authority until lane L7 makes
-/// the switch (C-L9-1).
+/// The node side of the quorum monitor (lane L9): it holds this node's [NodeSide] and drives the pure
+/// [QuorumServingRule] with what the node applies and with its timer. The core's deployment wiring constructs it over the
+/// node's one [NodeSideHolder] and feeds it the committed heartbeat and the node's quorum tick (lane L7h). It reaches no
+/// serving halt: `QuorumLossDetector` stays the only production halt authority until the switch (C-L9-1).
 ///
 /// - A delivered [QuorumHeartbeatValue] ([#onDelivered]) is the model's delivered `Heartbeat`: its slot, its committed
 ///   voters and the ballots it CARRIES. Ballots are read from the value, never from its voters, so a heartbeat counts as a
@@ -31,16 +27,23 @@ import static org.pragmatica.lang.Unit.unit;
 /// - A timer tick ([#onTick]) is `NodeQuorumTick`: `QuorumTimeout` ticks without a majority heartbeat halt the node
 ///   (MinorityEventuallyHalts); a later majority heartbeat with a higher slot lets it serve again.
 ///
-/// Steps are pure functions of the held side, applied atomically.
+/// Steps are pure functions of the held side, applied atomically to the node's one copy in its [NodeSideHolder]
+/// (OneNodeSidePerNode): the record apply that reaches the same holder is seen by the next heartbeat and tick, so a
+/// node whose record turns DEPARTED stops serving.
 public final class QuorumServingMonitor {
-    private final AtomicReference<NodeSide> side;
+    private final NodeSideHolder side;
 
-    private QuorumServingMonitor(NodeSide side) {
-        this.side = new AtomicReference<>(side);
+    private QuorumServingMonitor(NodeSideHolder side) {
+        this.side = side;
     }
 
-    /// The monitor for `side`, the node's record-applied state and its quorum-monitor variables.
+    /// The monitor for `side`, the node's record-applied state and its quorum-monitor variables, in a holder of its own.
     public static QuorumServingMonitor quorumServingMonitor(NodeSide side) {
+        return quorumServingMonitor(NodeSideHolder.nodeSideHolder(side));
+    }
+
+    /// The monitor over the node's one [NodeSideHolder], shared with the record apply.
+    public static QuorumServingMonitor quorumServingMonitor(NodeSideHolder side) {
         return new QuorumServingMonitor(side);
     }
 
@@ -48,26 +51,22 @@ public final class QuorumServingMonitor {
     public Unit onDelivered(QuorumHeartbeatValue value) {
         var heartbeat = deliveredHeartbeat(value);
 
-        side.updateAndGet(node -> QuorumServingRule.onHeartbeat(node, heartbeat));
-
-        return unit();
+        return side.step(node -> QuorumServingRule.onHeartbeat(node, heartbeat));
     }
 
     /// The node's quorum timer fired once.
     public Unit onTick(QuorumTimeout timeout) {
-        side.updateAndGet(node -> QuorumServingRule.tick(node, timeout));
-
-        return unit();
+        return side.step(node -> QuorumServingRule.tick(node, timeout));
     }
 
     /// Whether this node serves a request of `requestClass` now.
     public boolean serves(RequestClass requestClass) {
-        return QuorumServingRule.serves(side.get(), requestClass);
+        return QuorumServingRule.serves(side.nodeSide(), requestClass);
     }
 
     /// The node side now (tests and diagnostics).
     public NodeSide nodeSide() {
-        return side.get();
+        return side.nodeSide();
     }
 
     private static DeliveredHeartbeat deliveredHeartbeat(QuorumHeartbeatValue value) {

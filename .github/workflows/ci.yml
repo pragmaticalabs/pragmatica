@@ -919,10 +919,18 @@ jobs:
         if: github.event_name == 'pull_request'
         run: tools/ci/check-flake-allowlist-growth.sh "origin/${{ github.base_ref }}" "${{ github.event.pull_request.head.sha }}"
 
+      # .temper/mutants.json is a lane's local mutant spec: committed only on a throwaway detached worktree commit, never pushed
+      # (ruling C-MUT-BRANCH, #4269). A PR diff touching .temper/ is a defect; deletions pass.
+      - name: No .temper paths in the PR
+        if: github.event_name == 'pull_request'
+        run: tools/ci/check-no-temper-paths.sh "origin/${{ github.base_ref }}" "${{ github.event.pull_request.head.sha }}"
+
       - name: Run harness stub suites
         env:
           STUB_SUITE_PGID_FILE: ${{ runner.temp }}/stub-suite-pgids.txt
-        run: bash aether/tests/integration/test/run-stub-suites.sh
+        run: |
+          bash aether/tests/integration/test/selftest-run-stub-suites.sh
+          bash aether/tests/integration/test/run-stub-suites.sh
 
       # An independent check of the runner's own "none left" claim: a ps snapshot written to a file,
       # matched against the process group of every suite the runner recorded.
@@ -931,15 +939,16 @@ jobs:
         run: |
           pgids="${RUNNER_TEMP}/stub-suite-pgids.txt"
           snap="${RUNNER_TEMP}/ps-after-stub-suites.txt"
-          ps -eo pid=,pgid=,etime=,args= > "$snap"
+          ps -eo pid=,ppid=,pgid=,stat=,etime=,args= > "$snap"
           if [ ! -s "$pgids" ]; then
             echo "no suite process groups were recorded, so this check examined nothing" >&2
             exit 1
           fi
           echo "recorded suites: $(wc -l < "$pgids"); processes in snapshot: $(wc -l < "$snap")"
+          # Same rule as run-stub-suites.sh (#4240): a zombie (state Z) is an exited, unreaped process and is not a survivor.
           awk 'NR == FNR { suite[$2] = $1; next }
-               ($2 in suite) { print "SURVIVOR of " suite[$2] ": " $0; n++ }
-               END { print (n + 0) " processes survive in recorded suite groups"; exit (n > 0) }' "$pgids" "$snap"
+               ($3 in suite) && $4 !~ /^Z/ { print "SURVIVOR of " suite[$3] ": " $0; n++ }
+               END { print (n + 0) " live processes survive in recorded suite groups"; exit (n > 0) }' "$pgids" "$snap"
 
   # Heavy forge tests run in heavy-forge.yml (nightly, on demand, or on a PR labelled run-heavy).
 

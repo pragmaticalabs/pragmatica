@@ -100,7 +100,7 @@ public record MembershipSlice(MembershipState state,
                               Option<QuorumHeartbeatValue> committedHeartbeat) {
     /// The ring of every core record: a record whose `communityId` is none is in the global ring (a core record carries no
     /// `communityId` by spec, membership.md:200-201, :220; worker records get their own codec in Wave 4).
-    static final RingId GLOBAL_RING = RingId.ringId(1);
+    public static final RingId GLOBAL_RING = RingId.ringId(1);
     /// The one `RingStateKey` core KV holds: [#GLOBAL_RING]'s (C-L5B-3, C-L5B-5).
     static final RingStateKey GLOBAL_RING_STATE = RingStateKey.ringStateKey(Global.global());
 
@@ -290,7 +290,7 @@ public record MembershipSlice(MembershipState state,
             // (it also covers the post-lease promotion, which emits no RingViewUpdate). GLOBAL's views and epoch are
             // GlobalRingAuthority's (C-L5B-3 am.1): nothing else of the view is committed here.
             case Effect.RingViewUpdate _ -> Stream.empty();
-            // Lane L9: the QuorumHeartbeatKey commit. Nothing produces HeartbeatTick until lane L7 (C-L9-1).
+            // Lane L9: the QuorumHeartbeatKey commit; lane L7h produces HeartbeatTick from the leader's HEARTBEAT timer (C-L9-1).
             case Effect.Heartbeat heartbeat -> Stream.of(some(heartbeatCas(heartbeat)));
             // Lane L10: the lease removal, atomic with the record.
             case Effect.RemoveNodeLease _ -> Stream.empty();
@@ -561,7 +561,7 @@ public record MembershipSlice(MembershipState state,
     /// no reader in the membership step, so it projects to 0; `drainSeq` is the drain's in `DRAINING` (a `DRAINING` value
     /// with no drain is unprojectable) and 0 in every other phase (the model zeroes it on every exit from `DRAINING`);
     /// `atRiskLives` is `{boot}` exactly when the outcome is `NONE_UNPLANNED_FAILURE` or `AT_RISK`.
-    static Result<NodeRecord> toRecord(NodeRecordValue value) {
+    public static Result<NodeRecord> toRecord(NodeRecordValue value) {
         return Result.all(phaseOf(value.phase()),
                           bootOf(value),
                           ringOf(value),
