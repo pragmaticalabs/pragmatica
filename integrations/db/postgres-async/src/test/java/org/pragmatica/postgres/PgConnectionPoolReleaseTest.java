@@ -38,6 +38,17 @@ public class PgConnectionPoolReleaseTest {
         assertTrue(closed(pool), "pool close after releasing a live connection");
     }
 
+    @Test
+    public void close_ofIdleConnectionThatDiedAfterQueued_succeeds() {
+        var pool = dbr.builder.pool();
+        var connection = (PgConnection) DatabaseExtension.block(pool.getConnection());
+
+        DatabaseExtension.block(connection.close());
+        DatabaseExtension.block(connection.shutdown());
+
+        assertTrue(closed(pool), "pool close with an idle connection that died after it was queued");
+    }
+
     private static boolean closed(Connectible pool) {
         return pool.close().await().isSuccess();
     }
