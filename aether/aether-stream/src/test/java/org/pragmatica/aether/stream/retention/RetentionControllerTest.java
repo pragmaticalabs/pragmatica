@@ -12,7 +12,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinat
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.stream.storage.BlockIndexEntry;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 import org.pragmatica.storage.BlockId;
 
 import org.junit.jupiter.api.Test;
@@ -80,7 +82,27 @@ class RetentionControllerTest {
                               boolean backup,
                               long sealedThrough,
                               long currentLow) {
+        return reclaim(policy, blocks, entity, committed, backedUp, backup, sealedThrough, currentLow).unwrap();
+    }
+
+    private static Result<Long> reclaim(RetentionPolicy policy,
+                                        List<BlockIndexEntry> blocks,
+                                        Option<Long> entity,
+                                        Map<ConsumerGroupId, Long> committed,
+                                        Map<ConsumerGroupId, Long> backedUp,
+                                        boolean backup,
+                                        long sealedThrough,
+                                        long currentLow) {
         return computeReclaimFloor(policy, blocks, entity, committed, backedUp, backup, sealedThrough, currentLow, NOW);
+    }
+
+    /// The refusal's message, or the floor it returned instead: a failure message names what came back.
+    private static String outcome(Result<Long> result) {
+        return result.fold(Cause::message, floor -> "floor " + floor);
+    }
+
+    private static Result<Long> reclaimOver(RetentionPolicy policy) {
+        return reclaim(policy, TIME_BLOCKS, Option.none(), Map.of(), Map.of(), false, 1_500, 0);
     }
 
     @Test
@@ -221,5 +243,43 @@ class RetentionControllerTest {
         var policy = RetentionPolicy.retentionPolicy(Option.none(), Option.none(), Option.none(), false, RetentionCombinator.ANY);
 
         assertThat(floor(policy, TIME_BLOCKS, Option.none(), Map.of(), Map.of(), false, 1_500, 250)).isEqualTo(250L);
+    }
+
+    @Test
+    void aNegativeMaxCountIsRefused() {
+        var policy = RetentionPolicy.retentionPolicy(Option.none(), Option.none(), Option.some(-1L), false, RetentionCombinator.ANY);
+
+        assertThat(outcome(reclaimOver(policy))).isEqualTo(RetentionController.RetentionError.NEGATIVE_MAX_COUNT.message());
+    }
+
+    @Test
+    void aNegativeMaxBytesIsRefused() {
+        var policy = RetentionPolicy.retentionPolicy(Option.none(), Option.some(-1L), Option.none(), false, RetentionCombinator.ALL);
+
+        assertThat(outcome(reclaimOver(policy))).isEqualTo(RetentionController.RetentionError.NEGATIVE_MAX_BYTES.message());
+    }
+
+    @Test
+    void aNegativeMaxAgeIsRefused() {
+        var policy = RetentionPolicy.retentionPolicy(Option.some(-1L), Option.none(), Option.none(), true, RetentionCombinator.ALL);
+
+        assertThat(outcome(reclaimOver(policy))).isEqualTo(RetentionController.RetentionError.NEGATIVE_MAX_AGE.message());
+    }
+
+    @Test
+    void aZeroMaxCountIsAdmitted() {
+        assertThat(reclaimOver(count(0)).isSuccess()).isTrue();
+    }
+
+    @Test
+    void aZeroMaxBytesIsAdmitted() {
+        assertThat(reclaimOver(size(0)).isSuccess()).isTrue();
+    }
+
+    @Test
+    void aZeroMaxAgeIsAdmitted() {
+        var policy = RetentionPolicy.retentionPolicy(Option.some(0L), Option.none(), Option.none(), false, RetentionCombinator.ANY);
+
+        assertThat(reclaimOver(policy).isSuccess()).isTrue();
     }
 }

@@ -13,7 +13,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinat
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.stream.storage.BlockIndexEntry;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 
 import static org.pragmatica.lang.Option.some;
 
@@ -77,7 +79,7 @@ public sealed interface RetentionController {
     ///   /\ UNCHANGED <<head, sealed, assignGen, cursor, backedUp, backupOutage,
     ///                  entityCkpt, inflight, expiredRep, restarted, staleAccepted>>
     /// ```
-    static long computeReclaimFloor(RetentionPolicy policy,
+    static Result<Long> computeReclaimFloor(RetentionPolicy policy,
                                     List<BlockIndexEntry> blocks,
                                     Option<Long> entityCheckpointOffset,
                                     Map<ConsumerGroupId, Long> committedCursors,
@@ -88,17 +90,32 @@ public sealed interface RetentionController {
                                     long now) {
         var backupFloor = backupIntervalFloor(committedCursors, backedUpCursors, sealedThrough);
 
-        return effectiveReclaimFloor(policyFloor(policy,
-                                                 blocks,
-                                                 committedCursors,
-                                                 backupEnabled
-                                                 ? backupFloor
-                                                 : Long.MAX_VALUE,
-                                                 sealedThrough,
-                                                 now),
-                                     entityCheckpointOffset,
-                                     sealedThrough,
-                                     currentLow);
+        return Result.success(effectiveReclaimFloor(policyFloor(policy,
+                                                                blocks,
+                                                                committedCursors,
+                                                                backupEnabled
+                                                                ? backupFloor
+                                                                : Long.MAX_VALUE,
+                                                                sealedThrough,
+                                                                now),
+                                                    entityCheckpointOffset,
+                                                    sealedThrough,
+                                                    currentLow));
+    }
+
+    /// Why a policy is refused: a limit below zero has no floor, since it would reclaim more than the stream holds.
+    enum RetentionError implements Cause {
+        NEGATIVE_MAX_AGE("The retention policy's maxAgeMs is negative"),
+        NEGATIVE_MAX_COUNT("The retention policy's maxCount is negative"),
+        NEGATIVE_MAX_BYTES("The retention policy's maxBytes is negative");
+        private final String message;
+        RetentionError(String message) {
+            this.message = message;
+        }
+        @Override
+        public String message() {
+            return message;
+        }
     }
 
     /// Model `EffectiveReclaimFloor`: the policy floor, never above `sealedThrough`, clamped unconditionally to the entity
