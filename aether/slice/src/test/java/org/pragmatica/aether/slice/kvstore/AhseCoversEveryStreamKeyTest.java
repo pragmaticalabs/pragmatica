@@ -92,11 +92,19 @@ class AhseCoversEveryStreamKeyTest {
                                                                        Map.entry("EntitySeedOfferKey", 42),
                                                                        Map.entry("EntityArcWaiverKey", 43));
 
-    /// The seven keys of `AetherKey.Streams` (streams redesign spec 3.2, Wave 1 lane K) are outside this census BY CLASS, not by name: the legacy
+    /// This census pins the old stream-storage design §5 map; the ground-up redesign §3.2 (md5 9f264c70) supersedes it for the seven keys of
+    /// `AetherKey.Streams` (Wave 1 lane K), so exactly those seven classes are exempt (a stray eighth record there is still caught). They are exempt BY CLASS, not by name: the legacy
     /// `ConsumerGroupKey` and `EntityCheckpointKey` share their simple names and stay covered by [#KEY_ROWS]. The redesign's keys are the ground-up
     /// layout, not rows of the §5 map, and have their own census (`StreamKeysCarryStreamUidTest`).
     ///
     /// Matches the §5 search space by name but is not a stream artifact: the DHT's own partition ownership (design §5, closing paragraph).
+    private static final Set<Class<?>> STREAMS_REDESIGN_KEYS = Set.of(AetherKey.Streams.StreamNameIndexKey.class,
+                                                                       AetherKey.Streams.StreamDefKey.class,
+                                                                       AetherKey.Streams.PartitionMetaKey.class,
+                                                                       AetherKey.Streams.CursorKey.class,
+                                                                       AetherKey.Streams.ConsumerGroupKey.class,
+                                                                       AetherKey.Streams.EntityCheckpointKey.class,
+                                                                       AetherKey.Streams.StreamHolderKey.class);
     private static final Set<String> NOT_STREAM_SIDE = Set.of("DhtPartitionOwnershipKey");
     private static final Pattern STREAM_SIDE_NAME = Pattern.compile("Stream|Consumer|Entity|Topic|Isr|Projection|Partition|Segment|Dlq|DeadLetter|Subscription");
     private static final Set<String> STREAM_SIDE_COMPONENTS = Set.of("stream", "streamName", "topic", "keyspace", "consumerGroup", "groupId", "instanceName");
@@ -170,7 +178,7 @@ class AhseCoversEveryStreamKeyTest {
     private static Set<String> streamSide(List<Class<?>> candidates) {
         return candidates.stream()
                          .filter(Class::isRecord)
-                         .filter(type -> type.getEnclosingClass() != AetherKey.Streams.class)
+                         .filter(type -> !STREAMS_REDESIGN_KEYS.contains(type))
                          .filter(AhseCoversEveryStreamKeyTest::namesStreamSideArtifact)
                          .map(Class::getSimpleName)
                          .filter(name -> !NOT_STREAM_SIDE.contains(name))
