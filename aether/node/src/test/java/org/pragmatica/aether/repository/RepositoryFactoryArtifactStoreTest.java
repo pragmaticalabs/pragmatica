@@ -48,14 +48,15 @@ class RepositoryFactoryArtifactStoreTest {
     private final List<KVCommand<AetherKey>> submitted = new CopyOnWriteArrayList<>();
 
     @Test
-    void artifactStore_sendsTheBindingAndTheVersionThroughConsensus() {
+    void artifactStore_sendsTheBindingThePointerAndTheVersionThroughConsensus() {
         var store = storeWith(SliceConfig.sliceConfig());
 
         store.deploy(artifact, CONTENT).await().onFailureRun(Assertions::fail);
 
         assertThat(submitted.stream().map(command -> command.key().getClass().getSimpleName()).toList())
-            .as("the content binding first, then the version, both as consensus commands")
-            .containsExactly("ArtifactContentKey", "ArtifactVersionsKey");
+            .as("the content binding first, then the pointer (committed only after the manifest is durable, C-D7U2-1), then the version,"
+                + " all as consensus commands")
+            .containsExactly("ArtifactContentKey", "ArtifactPointerKey", "ArtifactVersionsKey");
     }
 
     @Test

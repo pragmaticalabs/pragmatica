@@ -64,10 +64,13 @@ class EmberDeadVoterShrinkTest {
                                                                          "dvs"),
                                                 START_BOUND);
         PollUntil.pollUntil(() -> cluster.currentLeader().isPresent(), Boolean::booleanValue, Duration.ofSeconds(90)).assertMet("a leader is elected");
-        var leaderId = cluster.currentLeader().unwrap();
 
-        disableAutoHeal(leaderId);
+        disableAutoHeal();
 
+        PollUntil.pollUntil(() -> cluster.currentLeader().isPresent(), Boolean::booleanValue, Duration.ofSeconds(90))
+                 .assertMet("a leader holds after the auto-heal toggle committed");
+
+        var leaderId = cluster.currentLeader().or("");
         var killed = cluster.allNodes().stream().map(node -> node.self().id()).filter(id -> !id.equals(leaderId)).limit(2).toList();
 
         killed.forEach(id -> assertThat(cluster.blackhole(id).await(STOP_BOUND).isSuccess()).as("%s dies", id).isTrue());
@@ -86,13 +89,11 @@ class EmberDeadVoterShrinkTest {
         assertThat(committed.isSuccess()).as("3 live voters of 3: a write after the shrink commits; " + committed).isTrue();
     }
 
-    private void disableAutoHeal(String leaderId) {
-        var leader = cluster.allNodes().stream().filter(node -> node.self().id().equals(leaderId)).findFirst().orElseThrow();
-
-        assertThat(leader.clusterTopologyManager()
-                         .map(ctm -> AutoHealToggle.disable(() -> ctm.setAutoHealEnabled(false, "O-1219-R no spare core"), SAVE_BOUND, REPLICATION_BUDGET_MS))
-                         .or("no cluster topology manager")).as("auto-heal off: no spare core is provisioned")
-                                                            .isEqualTo(AutoHealToggle.DISABLED);
+    /// The leader is re-resolved on each attempt: a claimant seconds old can answer INACTIVE until its topology manager activates, and a leader replaced
+    /// meanwhile is not the node to ask (#4244).
+    private void disableAutoHeal() {
+        assertThat(AutoHealToggle.disable(() -> AutoHealToggle.disableOnCurrentLeader(cluster.allNodes(), "O-1219-R no spare core"), SAVE_BOUND, REPLICATION_BUDGET_MS)).as("auto-heal off: no spare core is provisioned")
+                                                                                                           .isEqualTo(AutoHealToggle.DISABLED);
         PollUntil.pollUntil(() -> cluster.allNodes().stream().allMatch(EmberDeadVoterShrinkTest::autoHealDisabled),
                             Boolean::booleanValue,
                             Duration.ofMillis(REPLICATION_BUDGET_MS))

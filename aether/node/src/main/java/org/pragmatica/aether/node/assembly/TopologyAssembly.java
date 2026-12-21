@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,8 +39,10 @@ import org.pragmatica.aether.deployment.cluster.SliceOwnershipQuery;
 import org.pragmatica.aether.deployment.cluster.SourceComputeRegistry;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunIndex;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.deployment.membership.committed.RecordBackedMembership;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.deployment.membership.ntt.CoreMembershipSource;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.deployment.membership.ntt.PresenceSampler;
 import org.pragmatica.aether.deployment.membership.phase.ClusterPhaseView;
@@ -67,6 +70,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AutoHealStateValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.worker.governor.CommunityDrainCoordinator;
 import org.pragmatica.aether.worker.governor.CommunityPlacementMessage;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
@@ -217,7 +221,8 @@ public sealed interface TopologyAssembly {
                                   IntSupplier configuredCoreCountSupplier,
                                   ClusterTopologyManager clusterTopologyManager,
                                   CoreAdmission coreAdmission,
-                                  StuckSyncingVoters stuckSyncingVoters) {}
+                                  StuckSyncingVoters stuckSyncingVoters,
+                                  CoreMembershipSource coreMembership) {}
 
     /// The cluster phase view, the topology manager with its setters, core admission, the core voter reconciler and the phase watcher, all deferred until start.
     static TopologyManagerOutputs topologyManager(TopologyManagerInputs in) {
@@ -260,7 +265,11 @@ public sealed interface TopologyAssembly {
         // QuorumLossDetector below, so the drain decision and its reap read ONE count supplier.
         var swimHealthDetectorHolder = new AtomicReference<CoreSwimHealthDetector>();
         var leaderReconcilerRef = new AtomicReference<LeaderReconciler>();
-        var ctmLiveness = drainGraceLiveness(membershipFsmRef::get,
+        // Membership W1 L8a (C-L8-1): ONE FSM-backed membership seam, read by the CTM's counted-core liveness here and by the
+        // LeaderReconciler (handed over through the outputs), so lane L7 swaps a single object.
+        var coreMembership = fsmBacked(membershipFsmRef::get);
+        var ctmLiveness = drainGraceLiveness(coreMembership,
+                                             membershipFsmRef::get,
                                              clusterConfigReader,
                                              config.topology().coreNodes().size(),
                                              swimHealthDetectorHolder::get,
@@ -391,7 +400,8 @@ public sealed interface TopologyAssembly {
                                           configuredCoreCountSupplier,
                                           clusterTopologyManager,
                                           coreAdmission,
-                                          stuckSyncingVoters);
+                                          stuckSyncingVoters,
+                                          coreMembership);
     }
 
     /// E4 and E5 (#3413 P14c): the manager reads the ledger the node's writer reads, submits through that writer, and asks the membership liveness bound
@@ -584,7 +594,7 @@ public sealed interface TopologyAssembly {
                                   MembershipConfig membershipConfig,
                                   PresenceSampler presenceSampler,
                                   Supplier<Option<ClusterName>> clusterNameSupplier,
-                                  MembershipFsm membershipFsm,
+                                  CoreMembershipSource coreMembership,
                                   Consumer<Supplier<ScheduledFuture<?>>> defer) {}
 
     /// What `leaderReconciler` hands back for the rest of the assembly.
@@ -620,11 +630,11 @@ public sealed interface TopologyAssembly {
         // The reconciler (core replacements) reads this scoped supplier; the replacement wiring takes the plain one and chooses the
         // shape per node from the source of the node being replaced (NodeReplacementWiring.replacementIdPrefix).
         var replacementIdScope = idScope(clusterTopologyManager, in.clusterNameSupplier());
-        var membershipFsm = in.membershipFsm();
+        var coreMembership = in.coreMembership();
         var defer = in.defer();
         var leaderReconciler = LeaderReconciler.leaderReconciler(membershipConfig,
                                                                  presenceSampler,
-                                                                 membershipFsm,
+                                                                 coreMembership,
                                                                  configuredCoreCountSupplier,
                                                                  leaderTerm::committedTerm,
                                                                  clusterTopologyManager,
@@ -801,7 +811,8 @@ public sealed interface TopologyAssembly {
 
     /// #1050 / #1062 — the CTM's membership and liveness evidence as ONE named seam, the sibling of
     /// [#presenceMemberSupplier]. Every projection is read live, per call:
-    /// - counted — the FSM's role-scoped MEMBER + SUSPECT set, the `LeaderReconciler`'s own drain denominator;
+    /// - counted — `coreMembership.coreMembers()`, the SAME seam instance the `LeaderReconciler` reads (membership W1 L8a),
+    ///   so the drain decision and its reap share one denominator (FSM-backed until L7: the role-scoped MEMBER + SUSPECT set);
     /// - tracked — the FSM's not-DEAD set (OBSERVED + MEMBER + SUSPECT + DEPARTING);
     /// - swimAlive — raw SWIM HEALTHY/SUSPECTED;
     /// - transportConnected — the leader's own cluster-transport view;
@@ -813,15 +824,15 @@ public sealed interface TopologyAssembly {
     ///
     /// Before the FSM, detector or reconciler is published, its projection reads empty or false, which every
     /// reap gate treats as not quorum-safe (fail-closed). `DrainGraceLivenessSeamTest` pins this method.
-    static MembershipLiveness drainGraceLiveness(Supplier<MembershipFsm> membershipFsm,
+    static MembershipLiveness drainGraceLiveness(CoreMembershipSource coreMembership,
+                                                 Supplier<MembershipFsm> membershipFsm,
                                                  Supplier<Option<AetherValue.ClusterConfigValue>> clusterConfigReader,
                                                  int topologyCoreNodes,
                                                  Supplier<CoreSwimHealthDetector> swimHealthDetector,
                                                  Predicate<NodeId> transportConnected,
                                                  Supplier<LeaderReconciler> leaderReconciler,
                                                  Supplier<Set<NodeId>> retainedDispatched) {
-        return MembershipLiveness.membershipLiveness(() -> fsmProjection(membershipFsm.get(),
-                                                                         MembershipFsm::coreCountedMembers),
+        return MembershipLiveness.membershipLiveness(coreMembership.coreMembers(),
                                                      () -> fsmProjection(membershipFsm.get(),
                                                                          MembershipFsm::broadcastEligibleMembers),
                                                      nodeId -> swimAliveIfPublished(swimHealthDetector.get(), nodeId),
@@ -837,6 +848,71 @@ public sealed interface TopologyAssembly {
         return Option.option(membershipFsm)
                      .flatMap(fsm -> fsm.memberDescriptor(nodeId))
                      .map(MemberDescriptor::role);
+    }
+
+    /// The production [`CoreMembershipSource`]: every read resolves to the membership FSM the supplier holds at call time
+    /// (membership W1 L8a, ruling C-L8-1). An unpublished FSM reads as no members and an unknown age, the same fail-closed
+    /// projection as [`#fsmProjection`].
+    static CoreMembershipSource fsmBacked(Supplier<MembershipFsm> membershipFsm) {
+        return CoreMembershipSource.coreMembershipSource(() -> fsmProjection(membershipFsm.get(),
+                                                                             MembershipFsm::coreCountedMembers),
+                                                         () -> fsmProjection(membershipFsm.get(),
+                                                                             MembershipFsm::countedMembers),
+                                                         nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId));
+    }
+
+    /// The record-backed [`CoreMembershipSource`] (membership W1 L8b, ruling C-L8-1), NOT wired: production callers 0, the
+    /// production instance stays [`#fsmBacked`] until lane L7 flips it. Only the core half comes from committed records:
+    /// - `coreMembers`: [RecordBackedMembership#coreMembers] (CORE-role voters, ACTIVE or DRAINING);
+    /// - `allMembers` (C-L8B-1 G2): a union keyed by `NodeId`: the record cores, plus the FSM's non-core counted members
+    ///   (`countedMembers` minus `coreCountedMembers`; the worker half stays FSM-backed, Q7) minus every id that has a CORE
+    ///   record in any phase, so the record wins on role (a CORE-in-records node the FSM counts as worker appears once, as
+    ///   core; a DEPARTED CORE record the FSM counts as worker appears in neither set);
+    /// - `memberAgeMs`: the FSM's (Q3).
+    static CoreMembershipSource recordBacked(Supplier<Map<NodeId, NodeRecordValue>> records,
+                                             Supplier<MembershipFsm> membershipFsm) {
+        return CoreMembershipSource.coreMembershipSource(() -> RecordBackedMembership.coreMembers(records.get()),
+                                                         () -> recordWinsUnion(records.get(), membershipFsm.get()),
+                                                         nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId));
+    }
+
+    private static Set<NodeId> recordWinsUnion(Map<NodeId, NodeRecordValue> records, MembershipFsm membershipFsm) {
+        var recordCores = RecordBackedMembership.coreRecordIds(records);
+
+        return Stream.concat(RecordBackedMembership.coreMembers(records).stream(),
+                             fsmNonCoreCounted(membershipFsm).stream().filter(nodeId -> !recordCores.contains(nodeId)))
+                     .collect(Collectors.toUnmodifiableSet());
+    }
+
+    private static Set<NodeId> fsmNonCoreCounted(MembershipFsm membershipFsm) {
+        var core = fsmProjection(membershipFsm, MembershipFsm::coreCountedMembers);
+
+        return fsmProjection(membershipFsm, MembershipFsm::countedMembers).stream()
+                            .filter(nodeId -> !core.contains(nodeId))
+                            .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /// The committed node records, read live per call from the KV store's APPLIED state-machine content through
+    /// [KVStore#forEach] (C-L8B-1 G1): its writers are the committed-batch apply, snapshot restore and reset paths only, so
+    /// an uncommitted write is never read. `KVStore#typedEntriesWhen` is the indexed O(tracked keys) alternative for
+    /// scheduled passes (it refuses the delivering thread and returns none for "authority absent"): an input to L7's
+    /// wiring choice, not used here.
+    static Supplier<Map<NodeId, NodeRecordValue>> committedNodeRecords(KVStore<AetherKey, AetherValue> kvStore) {
+        return () -> collectNodeRecords(kvStore);
+    }
+
+    private static Map<NodeId, NodeRecordValue> collectNodeRecords(KVStore<AetherKey, AetherValue> kvStore) {
+        var records = new HashMap<NodeId, NodeRecordValue>();
+
+        kvStore.forEach(AetherKey.NodeRecordKey.class,
+                        NodeRecordValue.class,
+                        (key, value) -> records.put(key.nodeId(), value));
+
+        return Map.copyOf(records);
+    }
+
+    private static Option<Long> fsmMemberAgeMs(MembershipFsm membershipFsm, NodeId nodeId) {
+        return Option.option(membershipFsm).flatMap(fsm -> fsm.memberAgeMs(nodeId));
     }
 
     private static Set<NodeId> fsmProjection(MembershipFsm membershipFsm,

@@ -3543,7 +3543,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                 membershipConfig,
                                                                                                                 presenceSampler,
                                                                                                                 clusterNameSupplier,
-                                                                                                                membershipFsm,
+                                                                                                                topologyManagerOut.coreMembership(),
                                                                                                                 periodicTasks::defer));
         var leaderReconciler = leaderReconcilerOut.leaderReconciler();
         var replacementWiring = leaderReconcilerOut.replacementWiring();
