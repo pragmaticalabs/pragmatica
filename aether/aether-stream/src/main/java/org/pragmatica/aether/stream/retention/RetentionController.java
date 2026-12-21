@@ -85,14 +85,14 @@ public sealed interface RetentionController {
     ///                  entityCkpt, inflight, expiredRep, restarted, staleAccepted>>
     /// ```
     static Result<Long> computeReclaimFloor(RetentionPolicy policy,
-                                    List<BlockIndexEntry> blocks,
-                                    Option<Long> entityCheckpointOffset,
-                                    Map<ConsumerGroupId, Long> committedCursors,
-                                    Map<ConsumerGroupId, Long> backedUpCursors,
-                                    boolean backupEnabled,
-                                    long sealedThrough,
-                                    long currentLow,
-                                    long now) {
+                                            List<BlockIndexEntry> blocks,
+                                            Option<Long> entityCheckpointOffset,
+                                            Map<ConsumerGroupId, Long> committedCursors,
+                                            Map<ConsumerGroupId, Long> backedUpCursors,
+                                            boolean backupEnabled,
+                                            long sealedThrough,
+                                            long currentLow,
+                                            long now) {
         return admitted(policy).map(admittedPolicy -> reclaimFloor(admittedPolicy,
                                                                    blocks,
                                                                    entityCheckpointOffset,
@@ -140,10 +140,7 @@ public sealed interface RetentionController {
     }
 
     private static Result<Unit> nonNegative(Option<Long> limit, Cause cause) {
-        return limit.map(value -> Verify.ensure(value,
-                                                Verify.Is::nonNegative,
-                                                cause)
-                                        .mapToUnit())
+        return limit.map(value -> Verify.ensure(value, Verify.Is::nonNegative, cause).mapToUnit())
                     .or(Result.unitResult());
     }
 
