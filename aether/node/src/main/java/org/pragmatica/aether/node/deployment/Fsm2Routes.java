@@ -172,7 +172,8 @@ public final class Fsm2Routes {
     @Contract
     public void registerQuorumHeartbeats(KVNotificationRouter.Builder<AetherKey, AetherValue> builder,
                                          QuorumServingMonitor monitor) {
-        builder.<QuorumHeartbeatKey, AetherValue> onPut(QuorumHeartbeatKey.class, put -> quorumHeartbeatPut(monitor, put));
+        builder.<QuorumHeartbeatKey, AetherValue> onPut(QuorumHeartbeatKey.class,
+                                                        put -> quorumHeartbeatPut(monitor, put));
     }
 
     /// The route for the committed `LeaderValue` (B8): not an `AetherKey`, so it rides the plain notification channel.
@@ -231,8 +232,7 @@ public final class Fsm2Routes {
     /// Design-out, not a dropped failure: the only value a `QuorumHeartbeatKey` put carries is a `QuorumHeartbeatValue` (the
     /// leader's CAS writes nothing else under the key), so any other value names no heartbeat and the monitor is left unchanged.
     private Unit quorumHeartbeatPut(QuorumServingMonitor monitor, ValuePut<QuorumHeartbeatKey, AetherValue> put) {
-        return Option.some(put.cause()
-                              .value())
+        return Option.some(put.cause().value())
                      .filter(QuorumHeartbeatValue.class::isInstance)
                      .map(QuorumHeartbeatValue.class::cast)
                      .map(monitor::onDelivered)

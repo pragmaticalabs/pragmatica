@@ -144,13 +144,11 @@ public final class DeploymentWiring {
     /// split timeout.
     static final long QUORUM_TICK_MS = Timing.DEFAULT.heartbeatInterval();
     /// Design-out: the literal is positive, the factory's only refusal.
-    static final QuorumTimeout QUORUM_TIMEOUT = QuorumTimeout.quorumTimeout(15)
-                                                             .unwrap();
+    static final QuorumTimeout QUORUM_TIMEOUT = QuorumTimeout.quorumTimeout(15).unwrap();
 
     private static ScheduledFuture<?> quorumTicking(QuorumServingMonitor monitor) {
         return SharedScheduler.scheduleAtFixedRate(() -> monitor.onTick(QUORUM_TIMEOUT),
-                                                   TimeSpan.timeSpan(QUORUM_TICK_MS)
-                                                           .millis());
+                                                   TimeSpan.timeSpan(QUORUM_TICK_MS).millis());
     }
 
     /// The core's node-side holder; none on a worker (tests).
@@ -733,8 +731,7 @@ public final class DeploymentWiring {
     public void start() {
         guard.evaluate();
         system.onPresent(Fsm2System::start);
-        quorumTicks = quorumMonitor.filter(_ -> isFsm2())
-                                   .map(DeploymentWiring::quorumTicking);
+        quorumTicks = quorumMonitor.filter(_ -> isFsm2()).map(DeploymentWiring::quorumTicking);
     }
 
     /// The node is stopping: the FSM2 interpreters close (`Close` only, design 7), and under LEGACY the legacy node FSM is stopped (#3754: its
