@@ -195,8 +195,8 @@ class SealedHistoryRecoveryTest {
         /// may stop short of it, and that is not asserted.
         private static final long BOUNDARY_READS_AFTER_EVICTION = 500;
         /// Marked guess: the floor MA needs to see the race, asserted after the loop so a slow runner that
-        /// hits the deadline with fewer reads under eviction fails instead of passing vacuously. bigboy
-        /// reaches about 262 in BOUNDARY_LOOP_SECONDS, so the margin is about 2.6x.
+        /// hits the deadline with fewer reads under eviction fails instead of passing vacuously. Sized from
+        /// CI, about 36% of the 278 reads after eviction at c0506a0cfe (g1 job 156980021947).
         private static final long BOUNDARY_MIN_READS_AFTER_EVICTION = 100;
         /// Deliberately low: a boundary read that waits out an in-flight seal costs about 2 s, so the
         /// meaningful control is that the ring EVICTED under the reads, asserted separately below.
