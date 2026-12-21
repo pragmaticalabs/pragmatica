@@ -2261,7 +2261,7 @@ public interface AetherNode extends ManageableNode {
 
             @Contract
             private void awaitRelease(CountDownLatch release) {
-                Result.lift(Causes::fromThrowable, release::await)
+                Result.lift(Causes::fromThrowable, () -> release.await())
                       .onFailure(cause -> log.warn("Held stop stage interrupted: {}", cause.message()));
             }
 
