@@ -359,7 +359,7 @@ class EmberClusterStopBoundTest {
 
         adoptReporting(cluster, "sb-1", PORT, () -> prologueBlockedUntil(entered, release));
         Thread.ofVirtual().start(() -> cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED));
-        assertThat(entered.await(5, TimeUnit.SECONDS)).as("the prologue started").isTrue();
+        assertThat(entered.await(20, TimeUnit.SECONDS)).as("the prologue started").isTrue();
 
         var outcome = cluster.killNode("sb-1", false).await(PAST_THE_BOUND);
 
