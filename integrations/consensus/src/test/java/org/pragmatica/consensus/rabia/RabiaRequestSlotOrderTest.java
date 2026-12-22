@@ -157,10 +157,11 @@ class RabiaRequestSlotOrderTest {
         fast.forEach(source -> deliverUntilApplied(new Link(source, evaluator), "barrier"));
         assertThat(applied(evaluator)).as("CONTROL: the evaluator applied slot s and no further").containsExactly("previous", "barrier");
 
+        exchange();
+
         deliverUntilApplied(new Link(peer, requester), "previous");
         deliverUntilApplied(new Link(evaluator, requester), "barrier");
-        fast.forEach(source -> deliverUntilApplied(new Link(source, requester), "barrier"));
-        assertThat(applied(requester)).as("CONTROL: the requester applied slot s and no further").containsExactly("previous", "barrier");
+        assertThat(applied(requester)).as("CONTROL: the requester applied slot s from the evaluator's Decision").containsExactly("previous", "barrier");
 
         assertThat(request.await(STAYS_OPEN).isSuccess())
             .as("the barrier completed while its replica had applied only %s", applied(requester))
