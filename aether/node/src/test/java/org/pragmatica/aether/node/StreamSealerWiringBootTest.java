@@ -79,6 +79,9 @@ class StreamSealerWiringBootTest {
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
         node.start().await(START_BOUND).onFailure(cause -> fail("start must succeed: " + cause.message()));
+        // #4288: the DHT marker check's stop signal is periodicTasks' cancellation (production cancels only in stop());
+        // settle the check before cancelling, or it abandons (C-D6-1.am4) and the DHT tier stays refused.
+        node.dhtMarkerCheck().await(START_BOUND).onFailure(cause -> fail("the DHT marker check must open: " + cause.message()));
         node.periodicTasks().cancel();
 
         var manager = node.streamPartitionManager();

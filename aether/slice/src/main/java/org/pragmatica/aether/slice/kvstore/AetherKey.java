@@ -21,6 +21,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
+import org.pragmatica.cluster.state.kvstore.WriteOnceKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.dht.api.GlobalRing;
@@ -254,8 +255,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     }
 
     /// The encryption marker of one storage namespace (DHT Wave 1 D3), whose value is [AetherValue.EncryptionMarkerValue]. Cluster state and
-    /// backed up (the default): the marker is write-once and must survive a cold restart.
-    record EncryptionMarkerKey(String namespace) implements ClusterStateKey {
+    /// backed up (the default): the marker must survive a cold restart. Write-once (O-1219-ENC-A, [WriteOnceKey]): the first opener decides
+    /// the namespace's mode and the applier refuses any other value and any removal; its one write path is a fenced write
+    /// ([FencedWriteOnly], C-D6MODE-1 Q3), and a backup restore's leader transaction or a snapshot install still reinstates it.
+    record EncryptionMarkerKey(String namespace) implements ClusterStateKey, WriteOnceKey, FencedWriteOnly {
         private static final String PREFIX = "encryption-marker/";
 
         @Override

@@ -5,6 +5,7 @@
 package org.pragmatica.aether.ember;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -43,9 +44,9 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 ///     remove-first for a voter whose death is committed (O-1219-R) and add-first otherwise, so which comes first depends
 ///     on when each death commits: an add of the observer before a death commits passes through 6 voters with 2 of them
 ///     dead, 4 alive against a quorum of 4, and a survivor may honestly report that transient wedge (R3-01). Every
-///     intermediate roster is transient; the END state is the four survivors (the observer among them) with no killed
-///     voter seated, since both deaths commit and the floor of 3 allows both removals. The test waits for that end state
-///     on every survivor, asserts that a commit succeeds, and then asserts that no survivor's event view holds a
+///     intermediate roster is transient; the END state is every live node seated (the observer and the replacement
+///     core the leader's deficit provisioning starts among them) with no killed voter seated, since both deaths commit and
+///     the floor of 3 allows both removals (#4281). The test waits for that end state on every live node, asserts that a commit succeeds, and then asserts that no survivor's event view holds a
 ///     survivor's `QUORUM_LOST` stamped between the settle and the commit's return (at least one consensus round). A loss
 ///     published after that commit is not pinned.
 @PortBudget
@@ -119,12 +120,12 @@ class EmberObserverQuorumLossWiringTest {
 
         // C-RV-4: the heal is remove-first for a committed-dead voter and add-first otherwise; an add before a death commits passes
         // through 6 voters / 4 alive (quorum 4), and a survivor's QUORUM_LOST inside that window is the spec's honest wedge, not a
-        // defect. Wait for the END state (the survivors, observer among them, no killed voter seated), then pin that no survivor
-        // reports a loss.
-        awaitCondition(() -> "the heal settles: every survivor installs exactly the survivors " + survivorIds + "; rosters "
-                             + survivors.stream().map(n -> n.self().id() + "=" + EmberNodeReplacementTest.installedVoters(n)).toList(),
+        // defect. Wait for the END state (every live node, the observer and any provisioned replacement among them, installs
+        // exactly the live nodes, so no killed voter is seated), then pin that no survivor reports a loss. The live set is read
+        // per poll, not captured at the kill (#4281): the deficit provisioning adds a replacement core.
+        awaitCondition(() -> "the heal settles: every live node installs exactly the live nodes; rosters " + installedByNode(cluster.allNodes()),
                        120_000L,
-                       () -> survivors.stream().allMatch(n -> healed(n, survivorIds)));
+                       () -> healed(installedByNode(cluster.allNodes()), observerId));
         var settledAt = System.currentTimeMillis();
         var committed = survivors.stream()
                                  .filter(AetherNode::isLeader)
@@ -134,7 +135,7 @@ class EmberObserverQuorumLossWiringTest {
                                                                                                                                                        0))))
                                  .await(TimeSpan.timeSpan(30).seconds());
 
-        assertThat(committed.isSuccess()).as("the 4 surviving voters (the observer among them): consensus still commits; " + committed).isTrue();
+        assertThat(committed.isSuccess()).as("the healed voters (the 3 surviving originals, the observer and any replacement): consensus still commits; " + committed).isTrue();
         // Read after the commit returns: the window since the settle spans at least one consensus round, and every survivor's
         // own events are read, not only the first's.
         survivors.forEach(node -> assertThat(quorumLossObservers(node, settledAt)).as("a voter majority survives: %s's view holds no survivor's quorum loss between the heal settling and the commit returning",
@@ -233,13 +234,27 @@ class EmberObserverQuorumLossWiringTest {
                            .toList();
     }
 
-    /// The heal has reached its end state on `node`: its installed roster is exactly the survivors (the observer among them), so no
-    /// killed voter holds a seat. Under remove-first every roster on the way is transient (vr1a m1); this one is the fixed point,
-    /// since only the survivors are live and desired is the cluster size.
-    private static boolean healed(AetherNode node, List<String> survivorIds) {
-        var voters = EmberNodeReplacementTest.installedVoters(node).stream().map(NodeId::id).collect(Collectors.toSet());
+    /// The heal has reached its end state: every live node installs exactly the live nodes, so no killed voter holds a seat
+    /// and no live core waits outside the roster. `installedByLiveNode` maps each node live at the poll to its installed roster;
+    /// the observer must be among them, so an empty or observer-less view is never a settled heal.
+    /// The kill-time survivors are NOT the end state (#4281): when both deaths commit before the observer is added, the three
+    /// remaining voters plus the observer are no full selection of the desired 5 (`CoreVoterReconciler#selectVoters`), so the
+    /// observer is seated only beside the replacement the leader's deficit provisioning starts, and when the observer is added
+    /// first, the four survivors hold only until that replacement is seated. Both orders are pinned by
+    /// `EmberObserverHealTrajectoryTest` over the production reconciler.
+    static boolean healed(Map<String, Set<String>> installedByLiveNode, String observerId) {
+        return installedByLiveNode.containsKey(observerId)
+               && installedByLiveNode.values().stream().allMatch(installedByLiveNode.keySet()::equals);
+    }
 
-        return voters.equals(Set.copyOf(survivorIds));
+    /// Each node's installed voter roster, by node id.
+    private static Map<String, Set<String>> installedByNode(List<AetherNode> nodes) {
+        return nodes.stream()
+                    .collect(Collectors.toUnmodifiableMap(node -> node.self().id(),
+                                                          node -> EmberNodeReplacementTest.installedVoters(node)
+                                                                                          .stream()
+                                                                                          .map(NodeId::id)
+                                                                                          .collect(Collectors.toUnmodifiableSet())));
     }
 
     private static List<String> codesSeenBy(AetherNode node) {

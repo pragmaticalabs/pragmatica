@@ -95,6 +95,9 @@ class WalTruncationDurableBoundBootTest {
         // that window on a loaded host (#1685), and either tick would then snapshot or compact before the steps
         // below. This test drives both halves by hand, so it cancels the ticks rather than racing them.
         node.start().await(START_BOUND).onFailure(cause -> fail("start must succeed: " + cause.message()));
+        // #4288: the DHT marker check's stop signal is periodicTasks' cancellation (production cancels only in stop());
+        // settle the check before cancelling, or it abandons (C-D6-1.am4) and the DHT tier stays refused.
+        node.dhtMarkerCheck().await(START_BOUND).onFailure(cause -> fail("the DHT marker check must open: " + cause.message()));
         node.periodicTasks().cancel();
         var manager = node.streamPartitionManager();
         // #1555: this single-node harness never forms consensus (see createStream), so the owner promotion gate —
