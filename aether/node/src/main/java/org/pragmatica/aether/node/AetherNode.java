@@ -5237,6 +5237,8 @@ public interface AetherNode extends ManageableNode {
                                                   .onRemove(AetherKey.VersionRoutingKey.class,
                                                             deploymentWiring.legacy("B1.cdm.VersionRoutingKey.remove",
                                                                                     clusterDeploymentManager::onVersionRoutingRemove))
+                                                  .onRemove(AetherKey.UnconfirmedTerminationKey.class,
+                                                            clusterTopologyManager::onUnconfirmedMarkRemove)
                                                   .onPut(AetherKey.SliceTargetKey.class, controlLoop::onSliceTargetPut)
                                                   .onPut(AetherKey.SliceTargetKey.class,
                                                          deploymentWiring.legacy("B1.ndm.SliceTargetKey.put",

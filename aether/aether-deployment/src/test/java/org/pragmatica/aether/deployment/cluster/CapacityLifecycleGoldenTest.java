@@ -747,6 +747,10 @@ class CapacityLifecycleGoldenTest {
                     r.start(start);
                     r.step("externalNode(node)", () -> r.lc.externalNode(X));
                 });
+                run("holdsReservation/" + start, lead, r -> {
+                    r.start(start);
+                    r.step("holdsReservation(node)", () -> r.lc.holdsReservation(X));
+                });
                 run("sourceOf/" + start, lead, r -> {
                     r.start(start);
                     r.step("sourceOf(node)", () -> r.lc.sourceOf(X));
