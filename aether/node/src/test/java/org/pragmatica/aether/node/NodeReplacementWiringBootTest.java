@@ -22,6 +22,10 @@ import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -155,6 +159,60 @@ class NodeReplacementWiringBootTest {
         var marks = ((ClusterTopologyManager) accessor(node, "clusterTopologyManagerInstance")).unconfirmedMarks();
 
         assertThat(marks).as("read from the replicated store").containsEntry(FRESH, mark);
+    }
+
+    /// C-4186-R3.am1 (#4186 F2): the committed delete of a mark key reaches the topology manager through the node's ValueRemove route, which drops the entry
+    /// the manager ADOPTED from that mark. Without the route the adopted entry outlives its mark, and every unit row calls the handler directly.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void theTopologyManager_dropsAnAdoptedEntryWhenItsMarkIsDeletedThroughTheNodesStore() {
+        node = bootedNode();
+        var mark = new AetherValue.UnconfirmedTerminationValue("provider unreachable", true, false);
+        var leader = new LeaderValue(self, 1);
+        var key = new AetherKey.UnconfirmedTerminationKey(FRESH);
+        var store = (KVStore) node.kvStore();
+        var manager = accessor(node, "clusterTopologyManagerInstance");
+
+        store.process(store.createBatch(List.of(new KVCommand.Put(LeaderKey.INSTANCE, leader))));
+        store.process(store.createBatch(List.of(markTransaction(key, leader, Option.none(), Option.some(mark)))));
+        // The adoption a new leader runs at activation, driven here on the committed marks; epoch -1 is held by no tenure, so its re-check stays idle.
+        invoked(manager, "adoptPersistedMarks", new Class<?>[] {long.class}, -1L);
+
+        assertThat(adoptedEntries(manager)).as("precondition: the manager adopted the committed mark").contains(FRESH);
+
+        store.process(store.createBatch(List.of(markTransaction(key, leader, Option.some(mark), Option.none()))));
+
+        await().atMost(30, SECONDS)
+               .untilAsserted(() -> assertThat(adoptedEntries(manager)).as("the committed delete, delivered through the node's route, dropped the adopted entry")
+                                                                      .doesNotContain(FRESH));
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static KVCommand.LeaderTransaction markTransaction(AetherKey.UnconfirmedTerminationKey key,
+                                                               LeaderValue leader,
+                                                               Option<AetherValue> expected,
+                                                               Option<AetherValue> replacement) {
+        return new KVCommand.LeaderTransaction(key,
+                                               UUID.randomUUID().toString(),
+                                               leader,
+                                               List.of(),
+                                               List.of(new KVCommand.Mutation<>(key, expected, replacement)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Set<NodeId> adoptedEntries(Object manager) {
+        return (Set<NodeId>) invoked(manager, "adoptedMarks", new Class<?>[] {});
+    }
+
+    private static Object invoked(Object target, String name, Class<?>[] parameterTypes, Object... arguments) {
+        return Result.lift(() -> {
+            var method = target.getClass().getDeclaredMethod(name, parameterTypes);
+
+            method.setAccessible(true);
+
+            return method.invoke(target, arguments);
+        }).unwrap();
     }
 
     private static Object accessor(AetherNode booted, String name) {
