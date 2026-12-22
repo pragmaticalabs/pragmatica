@@ -322,12 +322,14 @@ class TerminationRetirementTest {
         endsOnARecordThatMovedTo(new NodeDepartureValue(DepartureState.DEPARTED, 2L, DEPARTED.process(), Option.some(DepartureCause.NODE_REMOVED), 20L));
     }
 
-    /// Inverted by lane 4 (design 3.4, fix round 3 and `decide` row 2): the process comparison is deleted, and the epoch alone is the identity.
-    /// A departure recorded by a leader that does not hold the admission carries another process, and it is still the departure of the node
-    /// first read. Red when the retry ends over it (the process comparison restored), or removes anything but the value it read.
+    /// Narrowed by #4226 C-4226-R5a (was lane 4's epoch-only rule, design 3.4 row 2): a departure recorded by a leader that does not hold the
+    /// admission carries the unknown process (`Admission.UNKNOWN`), which is no positive evidence of another process, so it is still the
+    /// departure of the node first read. Another KNOWN token at the same epoch ends the retirement instead
+    /// (`aRetriedRead_ofAnotherProcessAtTheSameEpoch_endsReadmitted_andRemovesNothing`). Red when the retry ends over the unknown process (raw
+    /// pair equality), or removes anything but the value it read.
     @Test
-    void aRetryGoesOn_onADepartedRecordOfTheSameEpoch_withAnotherIncarnation_andRemovesBothKeys() {
-        var moved = new NodeDepartureValue(DepartureState.DEPARTED, 1L, new ProcessIncarnation(2L, 0xAAL), Option.some(DepartureCause.NODE_REMOVED), 20L);
+    void aRetryGoesOn_onADepartedRecordOfTheSameEpoch_withTheUnknownProcess_andRemovesBothKeys() {
+        var moved = new NodeDepartureValue(DepartureState.DEPARTED, 1L, Admission.UNKNOWN.process(), Option.some(DepartureCause.NODE_REMOVED), 20L);
         leaderAndBothKeys();
         beforeFirstApply = () -> seed(RECORD, moved);
 
