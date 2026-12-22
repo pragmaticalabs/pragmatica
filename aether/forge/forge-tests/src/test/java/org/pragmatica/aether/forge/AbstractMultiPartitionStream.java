@@ -9,7 +9,12 @@ import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.LongPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -62,6 +67,7 @@ abstract class AbstractMultiPartitionStream {
     static final Duration DRAIN_TIMEOUT = Duration.ofSeconds(90);
     static final Duration FAILOVER_TIMEOUT = Duration.ofSeconds(180);
     static final long POLL_GAP_NANOS = Duration.ofMillis(20).toNanos();
+    private static final long PUBLISH_PACE_NANOS = Duration.ofMillis(1).toNanos();
     private static final Pattern EVENT_OBJECT = Pattern.compile("\\{[^{}]*\"offset\"[^{}]*}");
     private static final Pattern OFFSET_FIELD = Pattern.compile("\"offset\"\\s*:\\s*(\\d+)");
     private static final Pattern PAYLOAD_FIELD = Pattern.compile("\"payload\"\\s*:\\s*\"([^\"]*)\"");
@@ -243,6 +249,36 @@ abstract class AbstractMultiPartitionStream {
         var response = httpPost(port, "/api/stream-mp/publish", body, timeout);
 
         return ! response.contains("\"error\"") && response.contains("published");
+    }
+
+    // --- sustained publisher ------------------------------------------------
+    /// Run `body` while a background [#publishSustained] publisher drives `publish`.
+    static void whilePublishing(LongPredicate publish, Set<Long> acked, Runnable body) {
+        var stop = new AtomicBoolean(false);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var publisher = CompletableFuture.runAsync(() -> publishSustained(publish, acked, stop), executor);
+
+            body.run();
+            stop.set(true);
+            publisher.join();
+        }
+    }
+
+    /// Serial sustained publisher: publish monotonically increasing seqs, recording every ACKED seq,
+    /// until `stop` is set. One in-flight publish at a time keeps each partition's acked suffix in
+    /// publish order.
+    static void publishSustained(LongPredicate publish, Set<Long> acked, AtomicBoolean stop) {
+        var seq = 0L;
+
+        while (!stop.get()) {
+            if (publish.test(seq)) {
+                acked.add(seq);
+            }
+
+            seq++;
+            LockSupport.parkNanos(PUBLISH_PACE_NANOS);
+        }
     }
 
     List<Event> readPartition(int port, int partition, long fromOffset, int maxEvents) {
