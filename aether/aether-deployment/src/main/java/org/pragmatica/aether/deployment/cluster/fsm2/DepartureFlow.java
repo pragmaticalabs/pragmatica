@@ -139,8 +139,10 @@ public sealed interface DepartureFlow {
         return m;
     }
 
-    /// The one place that decides the token of a DEPARTED record: `own` is the leader's own admission, and `expected` the record this draft
-    /// was read against, so a token read for an earlier draft never reaches a newer admission's record (#4226 I-EPOCH).
+    /// The one place that decides the token of a DEPARTED record: the token of `expected`, the record this draft was read against, when it is
+    /// known, else that of `own`, the leader's own admission. A departure ends the incarnation the record names, and the leader may hold the
+    /// token of a process that was never admitted (a worker J8 refused, C-4226-DEPTOKEN). A token read for an earlier draft never reaches a
+    /// newer admission's record (#4226 I-EPOCH).
     private static TxDraft departureDraft(ClusterModel m,
                                           Ctx ctx,
                                           NodeId node,
@@ -520,14 +522,14 @@ public sealed interface DepartureFlow {
     }
 
     /// The admission a departure or an ADMITTED rewrite of `n`'s record carries (not a join's write: that is a new admission, and it carries the
-    /// join's own token): the leader's own when its token is known, else the process of the record the write expects, so
-    /// neither a rewrite nor a departure replaces a known token with 0 (#4226 P2b ruling section 3 item 5: a leader that rebuilt after n left
-    /// membership holds no admission for it, Lifecycle#rebuild, and R-ABA0 would lose the evidence).
-    private static Admission knownAdmission(Admission admission, Option<NodeDepartureValue> record) {
-        return admission.tokenKnown()
-               ? admission
-               : record.map(value -> admission.withProcess(value.process()))
-                       .or(admission);
+    /// join's own token): the process of the record the write expects when its token is known, else the leader's own (C-4226-DEPTOKEN). So neither
+    /// write replaces a known token, with 0 (#4226 P2b ruling section 3 item 5: a leader that rebuilt after n left membership holds no admission
+    /// for it, Lifecycle#rebuild, and R-ABA0 would lose the evidence) or with another process's. A rewrite never sees two known, unequal tokens:
+    /// both its callers rewrite only a record that `Departures#isSuperseded`, which excludes a different process.
+    private static Admission knownAdmission(Admission own, Option<NodeDepartureValue> record) {
+        return record.map(value -> own.withProcess(value.process()))
+                     .filter(Admission::tokenKnown)
+                     .or(own);
     }
 
     /// Step 10, "the `departing` re-reads" (R-4.3.0): a departure that has stood for one consensus timeout without resolving
