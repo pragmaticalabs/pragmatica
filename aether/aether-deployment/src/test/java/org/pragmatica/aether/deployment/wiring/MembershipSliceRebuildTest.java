@@ -103,6 +103,12 @@ class MembershipSliceRebuildTest {
         return value(NodePhase.ADMITTED, boot, none());
     }
 
+    /// An `ADMITTED` record whose phase was entered at wall time `phaseEnteredAtMs` (the committing leader's clock): the join
+    /// deadline is measured from it (v4275a F3).
+    static NodeRecordValue admittedAt(long boot, long phaseEnteredAtMs) {
+        return value(NodePhase.ADMITTED, boot, none(), phaseEnteredAtMs);
+    }
+
     static NodeRecordValue active(long boot) {
         return value(NodePhase.ACTIVE, boot, none());
     }
@@ -112,6 +118,10 @@ class MembershipSliceRebuildTest {
     }
 
     private static NodeRecordValue value(NodePhase phase, long boot, Option<CommunityId> community) {
+        return value(phase, boot, community, ClusterRig.START_WALL);
+    }
+
+    private static NodeRecordValue value(NodePhase phase, long boot, Option<CommunityId> community, long phaseEnteredAtMs) {
         return NodeRecordValue.nodeRecordValue(1L,
                                                phase,
                                                NodeRecordRole.CORE,
@@ -122,7 +132,7 @@ class MembershipSliceRebuildTest {
                                                none(),
                                                none(),
                                                none(),
-                                               ClusterRig.START_WALL,
+                                               phaseEnteredAtMs,
                                                0,
                                                none());
     }

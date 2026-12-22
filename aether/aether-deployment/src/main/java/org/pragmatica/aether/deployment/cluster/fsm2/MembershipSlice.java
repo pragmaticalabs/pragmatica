@@ -255,8 +255,8 @@ public record MembershipSlice(MembershipState state,
         }
     }
 
-    /// Runs one membership input through the step and queues the step's transaction. Not armed in production until lane
-    /// L7 wires the node sender (ruling C-L5A-1): nothing calls it from a handler yet.
+    /// Runs one membership input through the step and queues the step's transaction. Lane L7c (ruling C-L5A-1) arms the
+    /// join path in production: a received `NodeReady` and a fired `JOIN_TIMEOUT` reach it from their handlers.
     static ClusterModel onInput(ClusterModel m, Ctx ctx, Input input) {
         var stepped = m.membership.step(input,
                                         ctx.nowMs(),
