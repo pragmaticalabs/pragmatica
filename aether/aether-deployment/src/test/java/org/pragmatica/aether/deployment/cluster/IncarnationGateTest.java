@@ -215,6 +215,22 @@ class IncarnationGateTest {
         assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isZero();
     }
 
+    /// Design 5 "answered in this tenure": a call issued before the tenure ended that answers after it is not kept, so a later join is no join
+    /// after issue.
+    @Test
+    void joinAfterATerminateThatAnsweredAfterItsTenureEnded_isNotCounted() {
+        var pending = Promise.<Unit>promise();
+        var issued = gate.decide(NODE, Option.none()).issue(() -> pending);
+
+        gate.endTenure();
+        pending.succeed(Unit.unit());
+
+        assertThat(issued.await(BOUND).isSuccess()).as("control: the call was issued and answered").isTrue();
+        gate.bump(NODE);
+
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isZero();
+    }
+
     /// 3.6 "gate hold": the synchronous part of the provider call is timed inside the monitor.
     @Test
     void gateHold_recordsOneSampleCoveringTheBlockingCall() {
