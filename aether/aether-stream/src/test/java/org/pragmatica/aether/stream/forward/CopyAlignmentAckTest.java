@@ -206,8 +206,10 @@ class CopyAlignmentAckTest {
         run.await(BOUND);
         assertThat(copy.nextExpectedOffset(STREAM, PARTITION)).as("fixture: the old owner's page was applied")
                   .isEqualTo(E2_START + 1L);
+        assertThat(eventually(() -> counted() >= E2_START)).as("the owner counts no offset at or above the old record; acks = %s",
+                                                               acks)
+                  .isFalse();
         assertEveryAckIsAligned();
-        assertThat(counted()).as("the owner counts nothing at the old record; acks = %s", acks).isLessThan(E2_START);
     }
 
     /// Case 1, a compare that ran before the new owner wrote its first record: it covers the shared prefix only, so it says
@@ -264,11 +266,20 @@ class CopyAlignmentAckTest {
         view.set(new CommittedOwner(NEW_OWNER, E2));
     }
 
+    /// A live ack leaves after the batch's fsync, on another thread: the assertion waits for the ack that must not come.
     private void assertNothingCounted(String why) {
-        assertThat(acks.stream().filter(ack -> ack.epoch()
-                                                  .equals(E2)).toList()).as("no ack under E2: %s", why)
-                  .isEmpty();
+        assertThat(eventually(this::ackedUnderE2)).as("no ack under E2: %s; the owner counts through %s; acks = %s",
+                                                      why,
+                                                      counted(),
+                                                      acks)
+                  .isFalse();
         assertThat(counted()).as("the owner counts nothing: %s", why).isEqualTo(-1L);
+    }
+
+    private boolean ackedUnderE2() {
+        return acks.stream()
+                   .anyMatch(ack -> ack.epoch()
+                                       .equals(E2));
     }
 
     private void assertEveryAckIsAligned() {
@@ -300,12 +311,15 @@ class CopyAlignmentAckTest {
         backfill.backfill(STREAM, PARTITION).await(BOUND);
     }
 
+    /// The role is wired before the stream is opened, as in production: a REPLICA keeps a replayed tail invisible, and a visible
+    /// record is never cut.
     private void openCopy() {
-        copy = log(copyWal);
+        copy = streamPartitionManager(Long.MAX_VALUE, some(copyWal));
         copy.ownerEpochSource((_, _) -> view.get()
                                             .ownerEpoch());
         copy.epochStarts((_, _) -> starts.get());
         copy.placementRoleSupplier((_, _) -> Role.REPLICA);
+        withStream(copy);
         CommittedStreamOwnerSource committed = (_, _) -> some(view.get());
         ReplicationTransport toOwner = AcceptingReplicationTransport.accepting(this::ackSent);
 
@@ -385,10 +399,6 @@ class CopyAlignmentAckTest {
                                        AcceptingStreamForwardTransport.accepting((_, message) -> server.onReadForward((ReadForward) message))));
 
         return forwardCatchupTransport(client.get(), 100);
-    }
-
-    private static StreamPartitionManager log(Path wal) {
-        return withStream(streamPartitionManager(Long.MAX_VALUE, some(wal)));
     }
 
     /// The log of a node that serves catch-up. Its replication manager lists the copy: a source that does not list the asking
