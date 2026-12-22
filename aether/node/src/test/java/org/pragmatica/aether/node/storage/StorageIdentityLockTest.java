@@ -112,18 +112,6 @@ class StorageIdentityLockTest {
         assertThat(lock.isSuccess()).as("a tier's claim file is not data: %s", lock).isTrue();
     }
 
-    /// #3923: an operator-set `disk_path` must exist before the node starts, so its parent (the volume) already holds an empty
-    /// directory on a first boot; the shipped image pre-creates `/data/backups` the same way. No file, no data.
-    @Test
-    void volumeHoldingOnlyEmptyDirectories_isMinted() throws Exception {
-        Files.createDirectories(volume.resolve("artifacts"));
-        Files.createDirectories(volume.resolve("stream-segments").resolve("node-1").resolve("wal"));
-
-        var lock = StorageIdentityLock.acquire(volume, "node-1");
-
-        assertThat(lock.isSuccess()).as("directories holding no file are not data: %s", lock).isTrue();
-    }
-
     @Test
     void volumeHoldingOnlyALostAndFoundDirectory_isMinted() throws Exception {
         Files.createDirectories(volume.resolve("lost+found"));

@@ -30,7 +30,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #3923, through the REAL boot path (`AetherNode.aetherNode`): a node takes its data volume's [StorageIdentityLock] before it
 /// writes anything there, refuses to boot when the volume cannot be identified, and gives the volume up when it stops.
-/// The volume is the parent of the `artifacts` disk path, the root every other data directory is derived from.
+/// The volume is the `stream-segments` directory beside the `artifacts` disk path: Aether alone creates it, so whatever it holds is
+/// stream data, and nothing else on that disk is.
 class AetherNodeStorageIdentityBootTest {
     private static final String OTHER_HOLDER = "another-node";
 
@@ -95,7 +96,7 @@ class AetherNodeStorageIdentityBootTest {
     @Timeout(value = 60, unit = SECONDS)
     void streamDataWithoutAnId_refusesTheBoot_andMintsNothing() throws Exception {
         var volume = freshVolume();
-        var segments = volume.resolve("stream-segments").resolve("node-from-the-previous-run").resolve("segments");
+        var segments = volume.resolve("node-from-the-previous-run").resolve("segments");
 
         Files.createDirectories(segments);
         Files.write(segments.resolve("a.blk"), new byte[321]);
@@ -117,6 +118,36 @@ class AetherNodeStorageIdentityBootTest {
         }
     }
 
+    /// The operator's `disk_path` may sit beside files that are not Aether's (`/var/aether`, `/srv/aether`): they are not data without an id.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void unrelatedFilesBesideTheDiskPath_doNotRefuseAFreshNode() throws Exception {
+        var volume = freshVolume();
+
+        Files.createDirectories(volume.getParent().resolve("log"));
+        Files.writeString(volume.getParent().resolve("log").resolve("syslog"), "not Aether's");
+        node = bootOver(volume).unwrap();
+
+        assertThat(volume.resolve(StorageIdentityLock.ID_FILE)).as("a fresh stream volume gets its id").isRegularFile();
+    }
+
+    /// The claim cannot be taken (a file stands where its directory goes) while the volume itself is writable. An embedded node boots
+    /// without an id, and a node without an id writes no stream data.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void claimThatCannotBeTaken_embeddedNodeBoots_andWritesNothingToTheVolume() throws Exception {
+        var volume = freshVolume();
+
+        Files.createDirectories(volume);
+        Files.writeString(volume.resolve(StorageIdentityLock.CLAIM_DIR), "not a directory");
+        node = bootOver(volume).unwrap();
+
+        try (var entries = Files.list(volume)) {
+            assertThat(entries.map(entry -> entry.getFileName().toString())).as("a node without an id writes no stream data")
+                                                                            .containsExactly(StorageIdentityLock.CLAIM_DIR);
+        }
+    }
+
     /// Control, green before and after: an embedded node (it never passes through `Main`) over a volume that cannot be created
     /// keeps booting without durable storage.
     @Test
@@ -127,11 +158,11 @@ class AetherNodeStorageIdentityBootTest {
     }
 
     private Path freshVolume() {
-        return tempDir.resolve("volume");
+        return tempDir.resolve("data").resolve("stream-segments");
     }
 
     private static Result<AetherNode> bootOver(Path volume) {
-        return boot(Map.of("artifacts", HermeticStorage.storageConfigAt(volume, false)));
+        return boot(Map.of("artifacts", HermeticStorage.storageConfigAt(volume.getParent(), false)));
     }
 
     private static Result<AetherNode> boot(Map<String, StorageConfig> storage) {
