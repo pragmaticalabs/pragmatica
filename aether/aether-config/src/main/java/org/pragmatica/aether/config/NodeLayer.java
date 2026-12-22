@@ -254,6 +254,8 @@ public sealed interface NodeLayer {
                                 live("storage.*.shared", Kind.INT, "max_inflight"),
                                 live("storage.*.shared", Kind.TIME_SPAN, "request_timeout"),
                                 live("cloud.sources.*", Kind.STRING, "provider"),
+                                live("endpoints.*", Kind.STRING, "host", "username", "password"),
+                                live("endpoints.*", Kind.INT, "port"),
                                 live("app-http.api-keys.*", Kind.STRING, "name", "authorization_role"),
                                 live("app-http.api-keys.*", Kind.STRING_LIST, "roles"),
                                 freeMap("cloud.credentials",

@@ -11,11 +11,12 @@ import org.pragmatica.lang.Option;
 
 
 /// The guard of resource-bound admission: whether an unregistered section name is most likely a mistyped
-/// registered one. A name is a near-miss of a registered section name when it has the same dotted depth
-/// and some segment is within [#MAX_DISTANCE] edits of (but not equal to) the registered segment, or when
-/// its first dotted segment equals the registered name's first segment (so `[timeouts.bogus]` and
-/// `[cluster.foo]` refuse while `[click-events]` and `[database.pool_config]` are admitted). Wildcard
-/// segments of a registered pattern never count as a typo. The threshold is a marked guess, one constant.
+/// registered one. A dotted name is judged by its first segment only: it is a near-miss when that segment
+/// equals, or is within [#MAX_DISTANCE] edits of, the first segment of a registered name, so
+/// `[timeouts.bogus]`, `[cluster.foo]` and `[clouds.credentials]` refuse while `[database.test]` is admitted
+/// whatever its later segments resemble. A single-segment name is a near-miss when it equals the first
+/// segment of a registered name or is within [#MAX_DISTANCE] edits of a registered single-segment name. A
+/// wildcard segment of a registered pattern never matches.
 sealed interface NearMiss {
     /// The largest edit distance at which a differing segment is taken for a typo.
     int MAX_DISTANCE = 2;
@@ -33,25 +34,19 @@ sealed interface NearMiss {
         var sectionSegments = segments(section);
         var candidateSegments = segments(candidate);
 
-        return sameFirstSegment(sectionSegments, candidateSegments) || typoInAnySegment(sectionSegments,
-                                                                                        candidateSegments);
+        return sectionSegments.length == 1
+               ? isSingleNameNearMiss(sectionSegments[0], candidateSegments)
+               : isFirstSegmentNear(sectionSegments[0], candidateSegments[0]);
     }
 
-    private static boolean sameFirstSegment(String[] section, String[] candidate) {
-        return ! isWildcard(candidate[0]) && candidate[0].equals(section[0]);
+    private static boolean isSingleNameNearMiss(String section, String[] candidate) {
+        return candidate.length == 1
+               ? isFirstSegmentNear(section, candidate[0])
+               : !isWildcard(candidate[0]) && candidate[0].equals(section);
     }
 
-    private static boolean typoInAnySegment(String[] section, String[] candidate) {
-        return section.length == candidate.length && IntStream.range(0, section.length).anyMatch(i -> isTypo(section[i],
-                                                                                                             candidate[i]));
-    }
-
-    private static boolean isTypo(String segment, String registered) {
-        var distance = distance(segment, registered);
-
-        return ! isWildcard(registered)
-               && distance > 0
-               && distance <= MAX_DISTANCE;
+    private static boolean isFirstSegmentNear(String segment, String registered) {
+        return !isWildcard(registered) && distance(segment, registered) <= MAX_DISTANCE;
     }
 
     private static boolean isWildcard(String segment) {
