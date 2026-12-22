@@ -26,7 +26,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AbTestValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -75,7 +75,7 @@ public interface AbTestManager {
     TimeSpan DEFAULT_KV_OPERATION_TIMEOUT = TimeSpan.timeSpan(30).seconds();
     long DEFAULT_TERMINAL_RETENTION_MS = TimeUnit.HOURS.toMillis(1);
 
-    static AbTestManager abTestManager(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    static AbTestManager abTestManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                        KVStore<AetherKey, AetherValue> kvStore,
                                        InvocationMetricsCollector metricsCollector) {
         return abTestManager(clusterNode,
@@ -86,12 +86,12 @@ public interface AbTestManager {
     }
 
     @SuppressWarnings({"JBCT-SEQ-01", "JBCT-NAM-01"})
-    static AbTestManager abTestManager(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    static AbTestManager abTestManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                        KVStore<AetherKey, AetherValue> kvStore,
                                        InvocationMetricsCollector metricsCollector,
                                        TimeSpan kvOperationTimeout,
                                        long terminalRetentionMs) {
-        record abTestManager(RabiaNode<KVCommand<AetherKey>> clusterNode,
+        record abTestManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
                              KVStore<AetherKey, AetherValue> kvStore,
                              InvocationMetricsCollector metricsCollector,
                              TimeSpan kvOperationTimeout,
