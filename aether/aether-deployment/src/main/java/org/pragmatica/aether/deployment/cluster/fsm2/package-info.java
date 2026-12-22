@@ -1867,7 +1867,8 @@
 ///             cDir |-> FALSE, eDir |-> FALSE, wDir |-> "keep",
 ///             cRcpt |-> FALSE, eRcpt |-> 0, wRcpt |-> "keep", nRcpt |-> 0, issue |-> FALSE, gh |-> 0]
 /// RecTx(k, x, n) == [NoOp(k) EXCEPT !.cRec = TRUE, !.eRec = x, !.wRec = "put", !.nRec = n]
-/// \* The departure keeps e and gt, and writes p: the record's, or the late token (P) when the record's p is 0 (Joins:108-116).
+/// \* The departure keeps e and gt, and writes p: the record's, or the late token (P) when the record's p is 0. The model and the Java both
+/// \* keep the record's known token (DepartureFlow.departureDraft, #4299); the Java's fallback is the leader's own admission.
 /// \* q is the late token the writer holds (P in an action; TxSpace ranges it over Ps, because P follows the variable `token`).
 /// DepartTx(L, x, s, q) == RecTx(<<IF s THEN "infer" ELSE "depart", L>>, x, Dep(x.e, s, IF x.p = 0 THEN q ELSE x.p, x.gt))
 /// \* An admission writes ADMITTED(n, p) for the process of token g, p the token the admitter knows (P, g is G).
