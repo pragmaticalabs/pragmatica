@@ -6,7 +6,10 @@ package org.pragmatica.aether.node;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.pragmatica.lang.Cause;
@@ -17,6 +20,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,6 +36,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// settles the component's stop or teardown ran exactly once, never both, and a start never escapes its promise by throwing.
 class ComponentLifecycleTest {
     private static final Cause REFUSAL = Causes.cause("refused by a stop");
+    private static final String TEARDOWN_THREW = "the component's teardown threw";
     private static final long SETTLE_MS = 5_000L;
 
     enum Starter {
@@ -119,6 +124,80 @@ class ComponentLifecycleTest {
         assertThat(fixture.starts.get()).as("the component's start ran").isEqualTo(row.starts());
         assertThat(fixture.stops.get()).as("the component's stop ran (stopper)").isEqualTo(row.stops());
         assertThat(fixture.teardowns.get()).as("the component's teardown ran (the starter's finish step)").isEqualTo(row.teardowns());
+    }
+
+    /// C-LC-R1: the stopper of a component that is starting carries the settlement of the teardown the start owes it.
+    @ParameterizedTest(name = "[{0} starter]")
+    @EnumSource(Starter.class)
+    void stopDuringStart_isUnresolvedWhileTheTeardownRuns_andSucceedsWithIt(Starter starter) {
+        var lifecycle = ComponentLifecycle.componentLifecycle(REFUSAL);
+        var stopping = new AtomicReference<Promise<Unit>>();
+        var settledEarly = new AtomicBoolean(true);
+
+        startedWith(starter,
+                    lifecycle,
+                    () -> stopping.set(lifecycle.stopped(Promise::unitPromise)),
+                    () -> observed(settledEarly, stopping.get())).await(timeSpan(SETTLE_MS).millis());
+
+        assertThat(settledEarly.get()).as("the stopper had resolved before the teardown ran").isFalse();
+        assertThat(stopping.get().await(timeSpan(SETTLE_MS).millis()).isSuccess()).as("the stopper succeeds with the teardown").isTrue();
+    }
+
+    @ParameterizedTest(name = "[{0} starter]")
+    @EnumSource(value = Starter.class, names = {"ON_CALL", "ON_SETTLE"})
+    void stopDuringStart_staysUnresolvedUntilAnAsynchronousTeardownSettles(Starter starter) {
+        var lifecycle = ComponentLifecycle.componentLifecycle(REFUSAL);
+        var stopping = new AtomicReference<Promise<Unit>>();
+        var teardown = Promise.<Unit> promise();
+
+        startedWith(starter, lifecycle, () -> stopping.set(lifecycle.stopped(Promise::unitPromise)), () -> teardown);
+
+        assertThat(stopping.get().isResolved()).as("the stopper resolved while the teardown was pending").isFalse();
+        teardown.succeed(Unit.unit());
+        assertThat(stopping.get().await(timeSpan(SETTLE_MS).millis()).isSuccess()).as("the stopper succeeds with the teardown").isTrue();
+    }
+
+    @ParameterizedTest(name = "[{0} starter]")
+    @EnumSource(Starter.class)
+    void stopDuringStart_failsWithTheCauseOfAThrowingTeardown(Starter starter) {
+        var lifecycle = ComponentLifecycle.componentLifecycle(REFUSAL);
+        var stopping = new AtomicReference<Promise<Unit>>();
+        var started = startedWith(starter,
+                                  lifecycle,
+                                  () -> stopping.set(lifecycle.stopped(Promise::unitPromise)),
+                                  ComponentLifecycleTest::throwingTeardown).await(timeSpan(SETTLE_MS).millis());
+
+        assertThat(messageOf(stopping.get().await(timeSpan(SETTLE_MS).millis()))).as("the stopper carries the teardown's failure")
+                                                                                .contains(TEARDOWN_THREW);
+        assertThat(Fixture.outcome(started)).as("the start still settles with the refusal").isEqualTo(Outcome.REFUSED);
+    }
+
+    private static Promise<Unit> startedWith(Starter starter, ComponentLifecycle lifecycle, Runnable start, Supplier<Promise<Unit>> teardown) {
+        return switch (starter) {
+            case NOW -> lifecycle.startedNow(start, teardown::get);
+            case ON_CALL -> lifecycle.startedOnCall(() -> ranAsync(start), teardown);
+            case ON_SETTLE -> lifecycle.startedOnSettle(() -> ranAsync(start), teardown);
+        };
+    }
+
+    private static Promise<Unit> ranAsync(Runnable action) {
+        action.run();
+
+        return Promise.unitPromise();
+    }
+
+    private static Promise<Unit> observed(AtomicBoolean settledEarly, Promise<Unit> stopping) {
+        settledEarly.set(stopping.isResolved());
+
+        return Promise.unitPromise();
+    }
+
+    private static Promise<Unit> throwingTeardown() {
+        throw new IllegalStateException(TEARDOWN_THREW);
+    }
+
+    private static String messageOf(Result<Unit> settled) {
+        return settled.fold(Cause::message, _ -> "succeeded");
     }
 
     private static Outcome stopThenStart(Fixture fixture) {
