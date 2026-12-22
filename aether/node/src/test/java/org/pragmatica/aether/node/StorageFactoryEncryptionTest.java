@@ -59,7 +59,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// [#createAll_fails_whenDiskAlreadyHoldsPlaintextAndEncryptionRequested] replaces the old
 /// `createAll_omitsInstance_...` test that pinned the pre-ruling drop-and-continue behaviour.
 class StorageFactoryEncryptionTest {
-    private final ScriptedMarkerKv markers = ScriptedMarkerKv.scriptedMarkerKv();
+    private final ScriptedMarkerKv markers = ScriptedMarkerKv.scriptedMarkerKv()
+                                                             .attestingCoverage();
 
     private static final byte[] PLAINTEXT = "storage-factory-plaintext-block-253".getBytes(StandardCharsets.UTF_8);
     private static final long MEMORY_MAX_BYTES = 8L * 1024 * 1024;

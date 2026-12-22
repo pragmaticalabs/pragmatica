@@ -230,7 +230,8 @@ class StorageFactoryS3SharedTierTest {
     @Test
     void dhtRefusedBoot_rollsBackTheDiskMarker_andKeepsTheBucketMarker() throws IOException {
         var dht = new InMemoryDHTClient();
-        var markers = ScriptedMarkerKv.scriptedMarkerKv();
+        var markers = ScriptedMarkerKv.scriptedMarkerKv()
+                                      .attestingCoverage();
         var ring = keyring("k1");
         var plainDisk = tempDir.resolve("plain-disk");
         Files.writeString(plainDisk, "a plain file here forces LocalDiskTier construction to fail");

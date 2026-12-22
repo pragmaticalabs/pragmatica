@@ -190,6 +190,7 @@ class StorageFactoryKvMarkerGateTest {
                                                       Option.some(keyring()),
                                                       Promise.promise(),
                                                       DegradeReporter.degradeReporter("test"));
+        commitCovered(); // restated (O-1219-ENC-B): a remote backup attests; G1/G2 drive the order where it arrives later
 
         verify(core(false), check).await(SETTLE_BOUND)
                                   .onFailure(cause -> fail("a keyring node must write its marker: " + cause.message()));
@@ -294,6 +295,7 @@ class StorageFactoryKvMarkerGateTest {
     @Timeout(value = 60, unit = SECONDS)
     void worker_withKeyring_onAbsentMarker_commitsEncrypted_andOpens() {
         var check = keyringCheck();
+        commitCovered(); // restated (O-1219-ENC-B): a remote backup attests; G4 drives the uncovered worker
 
         verify(EncryptionMarkerKv.workerMarkerKv(kvStore, this::apply, () -> true, false), check).await(SETTLE_BOUND)
                                                                                          .onFailure(cause -> fail("I2: a keyring worker first opener opens: "
@@ -348,6 +350,7 @@ class StorageFactoryKvMarkerGateTest {
     @Test
     @Timeout(value = 60, unit = SECONDS)
     void twoFirstOpeners_ofDifferentModes_commitExactlyOne_andTheLoserRefusesTerminally() {
+        commitCovered(); // restated (O-1219-ENC-B): an encrypted winner opens on coverage; a plaintext one never reads it
         var keyless = keylessCheck();
         var keyring = keyringCheck();
         var keylessOutcome = verify(core(false), keyless);
@@ -385,6 +388,7 @@ class StorageFactoryKvMarkerGateTest {
     @Timeout(value = 60, unit = SECONDS)
     void observer_withKeyring_opensOnEncryptedMarker_andSubmitsNothing() {
         install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        commitCovered(); // restated (O-1219-ENC-B): a remote backup attests; G4 drives the uncovered observer
         var check = keyringCheck();
 
         verify(observer(), check).await(SETTLE_BOUND)
@@ -566,6 +570,34 @@ class StorageFactoryKvMarkerGateTest {
         outcome.await(SETTLE_BOUND)
                .onFailure(cause -> fail("G2: the attempt after the attestation commits must open: " + cause.message()));
         assertAdmitted(check);
+    }
+
+    /// C-ENC-B-CENSUS Q3: past the INFO window (zero here) a not-yet-backed-up namespace warns and raises the
+    /// `STORAGE_DHT_MARKER_UNVERIFIED` degrade while it stays gated; the attestation then opens it and closes the degrade.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void encryptedOwnMode_withoutCoverage_pastTheInfoWindow_degrades_thenRecoversOnceCovered() {
+        var check = keyringCheck();
+        var outcome = StorageFactory.verifyKvMarker(core(false),
+                                                    check,
+                                                    ATTEMPT_TIMEOUT,
+                                                    FAST_BACKOFF,
+                                                    stopped::get,
+                                                    timeSpan(0).millis());
+
+        awaitFirstFailedAttempt(check);
+        assertThat(check.readGate()
+                        .isResolved()).as("Q3: past the window the namespace is still gated")
+                                      .isFalse();
+
+        commitCovered();
+
+        outcome.await(SETTLE_BOUND)
+               .onFailure(cause -> fail("Q3: the attempt after the attestation commits must open: " + cause.message()));
+        assertAdmitted(check);
+        assertThat(check.degrade()
+                        .isDegraded(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED)).as("Q3: the attempt that opens closes the degrade")
+                                                                                     .isFalse();
     }
 
     /// O-1219-ENC-B G3: a plaintext own mode (keyless, marker committed false) never waits for coverage.
@@ -836,7 +868,8 @@ class StorageFactoryKvMarkerGateTest {
 
         assertThat(attempt.isFailure()).as("an attempt with the marker uncovered must fail")
                                        .isTrue();
-        attempt.onFailure(cause -> assertThat(cause.message()).as("the operator-readable cause names the missing backup")
+        attempt.onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp.class))
+               .onFailure(cause -> assertThat(cause.message()).as("the operator-readable cause names the missing backup")
                                                               .contains("not yet in a remote backup"))
                .onFailure(cause -> assertThat(cause.isTerminal()).as("not backed up yet is retryable, never a refusal")
                                                                  .isFalse());
