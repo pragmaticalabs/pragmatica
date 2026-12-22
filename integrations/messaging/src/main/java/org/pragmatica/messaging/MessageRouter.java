@@ -66,6 +66,10 @@ public sealed interface MessageRouter {
     /// This class is necessary to solve chicken-and-egg problem: many classes which handle messages
     /// need an instance of MessageRouter for construction. Instance of this class is passed to them.
     /// Actual delegate is set when the MessageRouter instance is constructed.
+    ///
+    /// Before [#replaceDelegate], [#route] does not throw (#4280): the message is dropped and an ERROR names its
+    /// class. No production path routes before wiring, so that line marks a wiring-order defect and the message is
+    /// lost. After [#quiesce] messages are dropped silently.
     sealed interface DelegateRouter extends MessageRouter {
         @Contract
         void replaceDelegate(MessageRouter delegate);
@@ -80,6 +84,24 @@ public sealed interface MessageRouter {
         }
 
         final class DelegateRouterImpl implements DelegateRouter {
+            private static final Logger log = LoggerFactory.getLogger(DelegateRouter.class);
+
+            /// Initial delegate (#4280): drops the message with an ERROR naming its class, so a route before
+            /// [#replaceDelegate] is a loud, lost message instead of an NPE thrown into the caller's thread.
+            private static final MessageRouter UNWIRED = new ImmutableRouter<>() {
+                @Override
+                public Map<Class<Message>, List<Consumer<Message>>> routingTable() {
+                    return Map.of();
+                }
+
+                @Override
+                @Contract
+                public <T extends Message> void route(T message) {
+                    log.error("Message router is not wired yet (route before replaceDelegate): dropping {}",
+                              message.getClass().getName());
+                }
+            };
+
             private static final MessageRouter NO_OP = new ImmutableRouter<>() {
                 @Override
                 public Map<Class<Message>, List<Consumer<Message>>> routingTable() {
@@ -91,7 +113,7 @@ public sealed interface MessageRouter {
                 public <T extends Message> void route(T message) {}
             };
 
-            private volatile MessageRouter delegate;
+            private volatile MessageRouter delegate = UNWIRED;
 
             @Override
             @Contract
