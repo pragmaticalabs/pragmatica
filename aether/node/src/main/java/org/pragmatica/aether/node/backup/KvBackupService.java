@@ -6,7 +6,9 @@ package org.pragmatica.aether.node.backup;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.Objects;
@@ -113,6 +115,10 @@ public final class KvBackupService {
     private final Timing timing;
     private final Runnable onStop;
     private final MarkerCoverageAttestor markerCoverage;
+    /// Namespaces whose attestation write failed since the latest landed push (C-ENCB-REATTEST); written from the
+    /// attestation's completion thread, drained on the worker's tick.
+    private final Set<String> unattested = ConcurrentHashMap.newKeySet();
+    private final AtomicLong attestationRetries = new AtomicLong();
     private final AtomicBoolean leader = new AtomicBoolean(false);
     private final AtomicBoolean dirty = new AtomicBoolean(false);
     private final AtomicBoolean tickScheduled = new AtomicBoolean(false);
@@ -530,6 +536,11 @@ public final class KvBackupService {
         return repository;
     }
 
+    /// How many times the tick has re-submitted a marker-coverage attestation whose write failed (C-ENCB-REATTEST).
+    public long attestationRetries() {
+        return attestationRetries.get();
+    }
+
     /// Run `task` on the backup worker — every git operation on this repository runs there, so a
     /// declaration never races a flush on the same working tree.
     <T> Promise<T> onWorker(Supplier<Result<T>> task) {
@@ -757,7 +768,12 @@ public final class KvBackupService {
     @Contract
     private void tick() {
         tickScheduled.set(false);
-        if (!leader.get() || !dirty.get()) {
+        if (!leader.get()) {
+            return;
+        }
+
+        retryUnattested();
+        if (!dirty.get()) {
             return;
         }
 
@@ -968,14 +984,17 @@ public final class KvBackupService {
     /// already committed), and a rejected push re-captures before it pushes again.
     private Outcome pushed(Captured captured) {
         pendingPush = false;
+        // a newer landed push supersedes every pending retry: it attests from its own capture
+        unattested.clear();
         attestMarkerCoverage(captured.entries());
 
         return Outcome.WRITTEN;
     }
 
-    /// Submits one attestation per namespace [#markerNamespacesToAttest] names. A failed submit is logged at debug and
-    /// dropped — FER (degrade forward): the gate that reads the attestation stays closed, never opens wrongly, and the
-    /// next flush whose push lands a capture still lacking it submits again; no retry loop (C-ENC-B-CENSUS Q4).
+    /// Submits one attestation per namespace [#markerNamespacesToAttest] names. A failed submit is retried — FER (degrade
+    /// forward, C-ENCB-REATTEST, superseding C-ENC-B-CENSUS Q4's "no retry loop"): the namespace is remembered and the
+    /// existing tick re-submits it, idempotently (a plain Put of the same unit value), until it commits or a newer landed
+    /// push supersedes it. Until then the gate that reads the attestation stays closed and never opens wrongly.
     @Contract
     private void attestMarkerCoverage(Map<AetherKey, AetherValue> pushedEntries) {
         markerNamespacesToAttest(pushedEntries).forEach(this::attestNamespace);
@@ -983,10 +1002,32 @@ public final class KvBackupService {
 
     @Contract
     private void attestNamespace(String namespace) {
-        markerCoverage.attestMarkerCoverage(namespace)
-                      .onFailure(cause -> LOG.debug("Encryption marker coverage of {} not attested: {}",
-                                                    namespace,
-                                                    cause.message()));
+        markerCoverage.attestMarkerCoverage(namespace).onFailure(cause -> retryAttestationLater(namespace, cause));
+    }
+
+    /// Remembers `namespace` and arms the existing tick, as [#scheduleRetry] does; no new scheduler. A stopped or
+    /// non-leading node arms nothing: the next leader's flush on leadership gain attests from its own push.
+    @Contract
+    private void retryAttestationLater(String namespace, Cause cause) {
+        LOG.debug("Encryption marker coverage of {} not attested, retrying on the next tick: {}",
+                  namespace,
+                  cause.message());
+        unattested.add(namespace);
+        if (leader.get() && !stopped.get() && tickScheduled.compareAndSet(false, true)) {
+            scheduler.schedule(this::tick, timing.initialRetryMillis());
+        }
+    }
+
+    @Contract
+    private void retryUnattested() {
+        List.copyOf(unattested).forEach(this::retryAttestation);
+    }
+
+    @Contract
+    private void retryAttestation(String namespace) {
+        unattested.remove(namespace);
+        attestationRetries.incrementAndGet();
+        attestNamespace(namespace);
     }
 
     /// The namespaces a landed push covers: each `EncryptionMarkerKey(ns) = true` in `pushedEntries` whose
