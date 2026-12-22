@@ -32,6 +32,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -158,6 +159,39 @@ class EmberDhtMarkerAdmissionTest {
         awaitTrue("o3: the admitted observer becomes ready",
                   () -> observer.nodeLifecycle()
                                 .currentState() == NodeState.ACTIVE);
+    }
+
+    /// ENC-A.am1 worker row: a keyless worker writes its plaintext marker FORWARDED to a core (CTO 12-22, never the passive
+    /// engine's own `apply`, which answers NodeInactive on every attempt), re-reads, and opens on the committed `false`.
+    @Test
+    @Timeout(600)
+    void w1_worker_withoutKeyring_writesThroughItsForwardingNode_opensItsDhtTier_andBecomesReady() {
+        var remote = temp.resolve("remote.git");
+
+        startCluster(remote);
+        git(temp, "init", "--quiet", "--bare", remote.toString());
+        awaitTrue("every voter admits its DHT tier once the FRESH decision commits",
+                  () -> cluster.allNodes()
+                               .stream()
+                               .allMatch(node -> StorageFactory.pendingDhtAdmissions(node.storageSetups())
+                                                               .isEmpty()));
+
+        var added = cluster.addWorkerNode()
+                           .await(START_BOUND);
+
+        assertThat(added.isSuccess()).as("the worker process starts: " + added)
+                                     .isTrue();
+        var worker = cluster.getNode(added.unwrap()
+                                          .id())
+                            .unwrap();
+
+        awaitTrue("ENC-A.am1: the keyless worker's marker check opens its DHT tier",
+                  () -> StorageFactory.pendingDhtAdmissions(worker.storageSetups())
+                                      .isEmpty());
+        awaitTrue("the admitted worker becomes ready", worker::isReady);
+        assertThat(worker.kvStore()
+                         .getTyped(EncryptionMarkerKey.forNamespace(ARTIFACTS_DHT_PREFIX), EncryptionMarkerValue.class)).as("the namespace marker is committed plaintext")
+                                                                                                                         .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
     }
 
 
