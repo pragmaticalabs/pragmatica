@@ -94,9 +94,14 @@ class NodeLayerRegistryTest {
                                                                                               .isTrue();
     }
 
-    @Test
-    void removedSection_isRefusedNamingTheSectionAndTheReason() {
-        var message = refusal("[worker]\nenabled = true\n");
+    @TestFactory
+    Stream<DynamicTest> removedSection_isRefusedNamingTheSectionAndTheReason() {
+        return Stream.of("enabled = true", "max_group_size = 3")
+                     .map(line -> dynamicTest("[worker] " + line, () -> assertRemovedSection(line)));
+    }
+
+    private static void assertRemovedSection(String line) {
+        var message = refusal("[worker]\n" + line + "\n");
 
         assertThat(message).contains("worker").contains(REMOVED);
     }
