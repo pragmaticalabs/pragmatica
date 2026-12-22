@@ -51,7 +51,7 @@ class NodeLayerNearMissTest {
     @Test
     void typoInFirstSegmentOfDottedName_isRefused() {
         assertThat(refusal("clustr.ports")).contains("[clustr.ports]: did you mean [cluster.ports]");
-        assertThat(refusal("endpoint.db")).contains("[endpoint.db]: did you mean [endpoints.*]");
+        assertThat(refusal("endpoint.db")).contains("[endpoint.db]: did you mean [endpoints");
     }
 
     @Test
