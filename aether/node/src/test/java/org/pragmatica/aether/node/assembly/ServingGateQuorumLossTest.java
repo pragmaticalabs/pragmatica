@@ -165,14 +165,15 @@ class ServingGateQuorumLossTest {
         neverServed.tick(TIMEOUT.ticks());
         neverServed.quorumLossIntent();
         assertThat(neverServed.infrastructure.drainProcedure().state()).as("FSM2 core that never served: drains")
-                                                                      .isEqualTo(DrainState.DRAINING);
+                                                                      .isIn(DrainState.DRAINING, DrainState.EXITED);
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(neverServed.exits.get()).isEqualTo(1));
         neverServed.close();
 
         var legacyOrWorker = Fixture.unbound();
 
         legacyOrWorker.quorumLossIntent();
         assertThat(legacyOrWorker.infrastructure.drainProcedure().state()).as("LEGACY core or worker (gate unbound): drains")
-                                                                         .isEqualTo(DrainState.DRAINING);
+                                                                         .isIn(DrainState.DRAINING, DrainState.EXITED);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(legacyOrWorker.exits.get()).isEqualTo(1));
         legacyOrWorker.close();
     }
