@@ -10,8 +10,10 @@ import java.util.function.Function;
 
 import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -98,6 +100,20 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
     /// The marker as this node's KV holds it now; meaningful only after [#readable] succeeded.
     public Option<EncryptionMarkerValue> marker(EncryptionMarkerKey key) {
         return kvStore.getTyped(key, EncryptionMarkerValue.class);
+    }
+
+    /// O-1219-ENC-B: whether this node's KV holds the coverage attestation of `namespace`'s marker
+    /// ([EncryptionMarkerCoveredKey]) now; absent is the retryable [MarkerReadPending.EncryptionMarkerNotBackedUp]. A local
+    /// read with no barrier: the attestation only ever appears (only a restore removes it), so a stale absent read only
+    /// retries. "Covered" means a remote push holding the marker capture completed; it does NOT mean that backup is restorable.
+    public Result<Unit> covered(String namespace) {
+        return EncryptionMarkerCoveredKey.forNamespace(namespace).flatMap(this::coveredAt);
+    }
+
+    private Result<Unit> coveredAt(EncryptionMarkerCoveredKey key) {
+        return kvStore.getTyped(key, EncryptionMarkerCoveredValue.class)
+                      .toResult(MarkerReadPending.EncryptionMarkerNotBackedUp.encryptionMarkerNotBackedUp(key.namespace()))
+                      .mapToUnit();
     }
 
     /// O-1219-ENC-A, the open sequence of a voter or worker (architect answers :83-94): [#readable], then [#mark] of `own`,
@@ -211,6 +227,20 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
             @Override
             public String message() {
                 return "encryption-marker read deferred: this node's own mode write is not yet visible in its replica";
+            }
+        }
+
+        /// An encrypted namespace's marker is committed, but no remote backup has attested it yet (O-1219-ENC-B): no
+        /// `EncryptionMarkerCoveredKey` for it on this node. The OPEN pass of an encrypted own mode waits for it.
+        record EncryptionMarkerNotBackedUp(String namespace) implements MarkerReadPending {
+            public static EncryptionMarkerNotBackedUp encryptionMarkerNotBackedUp(String namespace) {
+                return new EncryptionMarkerNotBackedUp(namespace);
+            }
+
+            @Override
+            public String message() {
+                return "encryption-marker check deferred: encrypted namespace '" + namespace
+                     + "' is not yet in a remote backup; it opens after a backup push to the remote holds its marker";
             }
         }
 

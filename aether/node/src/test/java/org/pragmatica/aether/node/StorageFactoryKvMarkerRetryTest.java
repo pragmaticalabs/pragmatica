@@ -181,7 +181,10 @@ class StorageFactoryKvMarkerRetryTest {
                                        .isGreaterThan(1);
         assertThat(client.blockGets()).as("the refused read must never have reached the DHT")
                                       .isZero();
-        assertThat(StorageFactory.pendingDhtAdmissions(Map.of(INSTANCE, setup))).containsExactly(INSTANCE);
+        assertThat(StorageFactory.pendingDhtAdmissions(Map.of(INSTANCE, setup))).as("the pending instance, with the cause of its latest failed attempt (Q3)")
+                                                                                 .singleElement()
+                                                                                 .asString()
+                                                                                 .startsWith(INSTANCE + " (waiting: ");
 
         markers.quorumUnavailable(false);
 
