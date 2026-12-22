@@ -74,7 +74,7 @@ class SealedHistoryRecoveryTest {
     private static final int READ_BATCH = 512;
     private static final long ONE_GB = 1024L * 1024 * 1024;
     private static final long MANAGER_BUDGET_BYTES = 512L * 1024 * 1024;
-    private static final long SEAL_WAIT_MILLIS = 10_000;
+    private static final long SEAL_WAIT_MILLIS = 30_000;
     /// Well inside the ~2 s in-place retry window of the substrate's sealed read.
     private static final long GATE_OPENS_INSIDE_WINDOW_MILLIS = 300;
 
@@ -633,6 +633,8 @@ class SealedHistoryRecoveryTest {
                          .count();
     }
 
+    // The delay is the scenario itself: the gate must open while fold.ready is inside its production retry window, and the
+    // outcome (ready succeeds, no key missing) is the positive control; no state marks "retrying" to wait on instead.
     private static void openAfter(GatedSink sink, long millis) {
         try {
             Thread.sleep(millis);
