@@ -9,6 +9,8 @@ import org.pragmatica.jbct.lint.cst.RootResolver.ModeSource;
 import org.pragmatica.jbct.score.ScoreResult;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
+import org.pragmatica.lang.Verify.Is;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
@@ -57,6 +59,29 @@ public sealed interface RunOutcome permits RunOutcome.unused {
         }
     }
 
+    /// How many files of a run are acted on at the same time, at least one. A run that writes files ignores it and stays on
+    /// one thread.
+    record Threads(int count) {
+        /// The most a run takes unasked (#4336): twice as many saved 6 of 29 seconds over 9,000 files and took twice the
+        /// processors from whatever else the host runs.
+        private static final int DEFAULT_LIMIT = 4;
+
+        /// `flag` is the option that carried `count`, quoted when it is refused.
+        public static Result<Threads> threads(int count, String flag) {
+            return Verify.ensure(count, Is::greaterThanOrEqualTo, 1, LintRunError.ThreadsBelowOne.threadsBelowOne(flag, count))
+                         .map(Threads::new);
+        }
+
+        public static Threads byDefault() {
+            return defaultFor(Runtime.getRuntime()
+                                     .availableProcessors());
+        }
+
+        static Threads defaultFor(int processors) {
+            return new Threads(Math.min(DEFAULT_LIMIT, processors));
+        }
+    }
+
     /// The Maven module facts the sentences need; `testsOption` is the `jbct.includeTests` name for the empty-plan sentence.
     record MavenModule(String artifactId, Path sourceDirectory, Path testSourceDirectory, String testsOption) {
         public static MavenModule mavenModule(String artifactId,
@@ -75,7 +100,8 @@ public sealed interface RunOutcome permits RunOutcome.unused {
                       FormatAction format,
                       boolean failBeforeFormat,
                       Option<DensityLimit> maxDensity,
-                      Option<MavenModule> module) {
+                      Option<MavenModule> module,
+                      Threads threads) {
         public Invocation {
             format = command == Command.FORMAT
                      ? format
@@ -114,7 +140,17 @@ public sealed interface RunOutcome permits RunOutcome.unused {
         }
 
         public Invocation withModule(MavenModule mavenModule) {
-            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, some(mavenModule));
+            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, some(mavenModule), threads);
+        }
+
+        /// The threads `count` asks for, or the default when it is absent; refused below one, naming `flag`.
+        public Result<Invocation> withThreads(Option<Integer> count, String flag) {
+            return count.fold(() -> success(this),
+                              asked -> Threads.threads(asked, flag).map(this::withThreads));
+        }
+
+        public Invocation withThreads(Threads asked) {
+            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, module, asked);
         }
 
         /// The asked activities of this invocation.
@@ -134,7 +170,7 @@ public sealed interface RunOutcome permits RunOutcome.unused {
                                              FormatAction format,
                                              boolean failBeforeFormat,
                                              Option<DensityLimit> maxDensity) {
-            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, none());
+            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, none(), Threads.byDefault());
         }
     }
 

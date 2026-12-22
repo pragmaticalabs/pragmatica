@@ -53,6 +53,9 @@ public class ScoreCommand implements Callable<Integer> {
     @picocli.CommandLine.Option(names = {"--mode"}, description = "JBCT mode for this run, overriding jbct.toml and --config: business, infrastructure, format-only or disabled")
     String mode;
 
+    @picocli.CommandLine.Option(names = {"--threads"}, description = "Number of files processed at the same time (default: 4, or the number of processors when lower)")
+    Integer threads;
+
     /// The exit status when the plan holds no file: unchanged ("No Java files found" exits 1, not 2).
     static final int NOTHING_COLLECTED_EXIT = 1;
     /// The flag the density limit came from, named in the run's sentences.
@@ -84,9 +87,12 @@ public class ScoreCommand implements Callable<Integer> {
 
         var limit = Option.option(maxDensity).map(max -> DensityLimit.densityLimit(max, MAX_DENSITY_FLAG));
 
-        return runSeam.apply(planned.unwrap(),
-                             Invocation.score(Surface.CLI, limit))
-                      .fold(CliRoots::refused, this::printed);
+        var plan = planned.unwrap();
+
+        return Invocation.score(Surface.CLI, limit)
+                         .withThreads(Option.option(threads), CliRoots.THREADS_FLAG)
+                         .flatMap(invocation -> runSeam.apply(plan, invocation))
+                         .fold(CliRoots::refused, this::printed);
     }
 
     /// stdout carries only the score document; the run's own lines and findings go to stderr.

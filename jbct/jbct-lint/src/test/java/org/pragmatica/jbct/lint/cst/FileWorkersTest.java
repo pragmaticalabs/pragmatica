@@ -1,0 +1,156 @@
+package org.pragmatica.jbct.lint.cst;
+
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+
+/// The contract of [FileWorkers] (#4336): list order, the first failure in list order, and threads that end with the call.
+class FileWorkersTest {
+    private static final List<Integer> ITEMS = IntStream.range(0, 20).boxed().toList();
+
+    private final Set<Thread> used = ConcurrentHashMap.newKeySet();
+
+    /// The first item finishes only after every other item has.
+    @Test
+    void inOrder_joinsInListOrder_whenTheFirstItemFinishesLast() {
+        var others = new CountDownLatch(ITEMS.size() - 1);
+
+        assertEquals(ITEMS.stream().map(item -> "r" + item).toList(),
+                     FileWorkers.inOrder(ITEMS, 4, item -> firstAfter(others, item)));
+    }
+
+    private static String firstAfter(CountDownLatch others, int item) {
+        if (item == 0) {
+            await(others);
+        } else {
+            others.countDown();
+        }
+
+        return "r" + item;
+    }
+
+    /// Item 9 has thrown before item 3 does.
+    @Test
+    void inOrder_throwsTheFirstFailureInListOrder_asTheActionThrewIt() {
+        var laterThrew = new CountDownLatch(1);
+        var first = new IllegalArgumentException("item 3");
+        var thrown = assertThrows(IllegalArgumentException.class,
+                                  () -> FileWorkers.inOrder(ITEMS, 8, item -> failing(item, laterThrew, first)));
+
+        assertSame(first, thrown);
+    }
+
+    private static int failing(int item, CountDownLatch laterThrew, RuntimeException first) {
+        if (item == 9) {
+            laterThrew.countDown();
+            throw new IllegalStateException("item 9");
+        }
+        if (item == 3) {
+            await(laterThrew);
+            throw first;
+        }
+
+        return item;
+    }
+
+    @Test
+    void inOrder_throwsAnErrorAsItIs() {
+        var error = new StackOverflowError("deep");
+        var thrown = assertThrows(StackOverflowError.class, () -> FileWorkers.inOrder(ITEMS, 4, _ -> {throw error;}));
+
+        assertSame(error, thrown);
+    }
+
+    @Test
+    void inOrder_endsItsThreads_whenItReturns() {
+        FileWorkers.inOrder(ITEMS, 4, this::recorded);
+
+        assertAllEnded();
+    }
+
+    /// The failure comes while another item is still running: that item is awaited, and none of the many left starts.
+    @Test
+    void inOrder_endsItsThreads_whenAnItemFails() {
+        var running = new CountDownLatch(1);
+        var started = ConcurrentHashMap.<Integer> newKeySet();
+
+        assertThrows(IllegalStateException.class,
+                     () -> FileWorkers.inOrder(IntStream.range(0, 10_000).boxed().toList(),
+                                               2,
+                                               item -> failingBesideASlowItem(item, running, started)));
+        assertAllEnded();
+        assertTrue(started.size() < 10_000, "every item was started after the failure");
+    }
+
+    private int failingBesideASlowItem(int item, CountDownLatch running, Set<Integer> started) {
+        recorded(item);
+        started.add(item);
+        if (item == 0) {
+            await(running);
+            throw new IllegalStateException("item 0");
+        }
+        running.countDown();
+        sleep(20);
+
+        return item;
+    }
+
+    @Test
+    void inOrder_usesNoMoreThreadsThanAsked_andNamesThem() {
+        FileWorkers.inOrder(ITEMS, 3, this::recorded);
+
+        assertTrue(used.size() <= 3, "threads used: " + used.size());
+        assertTrue(used.stream().allMatch(thread -> thread.getName().startsWith(FileWorkers.THREAD_PREFIX)));
+    }
+
+    @Test
+    void inOrder_staysOnTheCallersThread_forOneThread() {
+        assertEquals(ITEMS, FileWorkers.inOrder(ITEMS, 1, this::recorded));
+        assertEquals(Set.of(Thread.currentThread()), used);
+    }
+
+    @Test
+    void inOrder_returnsNothing_forNoItems() {
+        assertEquals(List.of(), FileWorkers.inOrder(List.<Integer> of(), 4, this::recorded));
+    }
+
+    private int recorded(int item) {
+        used.add(Thread.currentThread());
+
+        return item;
+    }
+
+    private void assertAllEnded() {
+        assertFalse(used.isEmpty());
+        assertFalse(used.contains(Thread.currentThread()));
+        assertEquals(List.of(), used.stream().filter(Thread::isAlive).toList());
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(30, TimeUnit.SECONDS), "the other items did not run beside this one");
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
