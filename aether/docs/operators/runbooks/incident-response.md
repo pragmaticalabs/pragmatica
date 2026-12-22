@@ -93,7 +93,7 @@ The drain begins 18 to 19 s after the cut starts in every case that fired: the q
 
 **Reopening.** Nothing to do for a core the majority still lists: when the network heals the next majority heartbeat reopens it, no restart. Do not restart it.
 
-**Cluster-wide outage.** The heartbeat is one commit written by the leader, so a commit stall of 16 to 29 s (a leader change, a slow commit) closes the gate on every armed core together: a cluster-wide serving outage that ends on the next heartbeat. Measured on three Ember cores, the longest gap between applied heartbeats across a leader kill was about 3.3 s, well under that window `[measured: EmberHeartbeatGapAcrossLeaderKillTest, 2 runs, 50 ms resolution]`.
+**Cluster-wide outage.** The heartbeat is one commit written by the leader, so a commit stall of 16 to 29 s (a leader change, a slow commit) closes the gate on every armed core together: a cluster-wide serving outage that ends on the next heartbeat. Measured on three Ember cores, the longest gap between applied heartbeats across a leader kill was about 3.3 s, well under that window `[measured: EmberHeartbeatGapAcrossLeaderKillTest, 3 runs, 50 ms resolution]`.
 
 **A core the majority removed.** If the majority declared the core departed (its record is DEPARTED) while it was cut off, it stays closed and idle for good and no longer exits by itself. It is safe but serves nothing. Stop it yourself (`systemctl stop`, `docker stop`) or let the provider reap it; replace it as in the recovery below.
 
