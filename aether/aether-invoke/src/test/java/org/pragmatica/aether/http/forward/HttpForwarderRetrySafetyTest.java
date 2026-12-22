@@ -54,7 +54,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 ///   - F1: a target's [HttpForwardNotApplied] proves the request was not applied there, so even a POST is re-sent,
 ///     and a hunt that ends on such answers says "nothing was applied; safe to retry";
 ///   - F3: `ConnectionDead` is NOT proof (the frame may sit in the offline buffer, know 14a3606152), PUT and DELETE
-///     are idempotent (RFC 9110 §9.2.2) and keep retrying, and the task-group outer loop stops on a terminal failure;
+///     are idempotent (RFC 9110 §9.2.2) and keep retrying on the application forwarder, and the task-group outer loop stops on a terminal failure;
 ///   - F8: the task-group loop answers its budget exhaustion with the ruling's 503, and remembers an earlier attempt
 ///     that may have been applied.
 ///   - #4353: the management forwarder resends a write only after proof that it was not applied, in both loops; the
