@@ -1108,6 +1108,8 @@ class TerminationRetirementTest {
         retirement.retire(CORE, IncarnationPair.incarnationPair(3L, new ProcessIncarnation(3L, 0x55L))).await(BOUND);
         retirement.retire(CORE).await(BOUND);
 
+        // The sink hands off to its own thread: wait for the event, and hold long enough for a wrong second one to arrive.
+        await().during(java.time.Duration.ofMillis(500)).atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 1);
         assertThat(codesRaised()).as("one event for (GONE, 1), none for the known token or the unpinned retire")
                                  .containsExactly(OperatorWarningCode.REAP_DECIDED_UNKNOWN_TOKEN);
         assertThat(warnings.getFirst().subject()).isEqualTo(GONE.id());
