@@ -855,12 +855,14 @@ class BackupRestoreCoordinatorTest {
             assertThat(midRestoreEffects).as("repeats while the restore is IN_PROGRESS").isEmpty();
             assertThat(effectsOfRepeating(submitted)).as("repeats after the finish").isEmpty();
 
-            applyDirect(new KVCommand.Put<>(ConfigKey.forKey("alpha"), ConfigValue.configValue("alpha", "later")));
+            var later = ConfigValue.configValue("alpha", "later");
+
+            applyDirect(new KVCommand.Put<>(ConfigKey.forKey("alpha"), later));
             applyDirect(new KVCommand.Remove<>(ConfigKey.forKey("beta")));
             assertThat(kvStore.get(ConfigKey.forKey("beta"))).as("precondition: the later remove landed").isEqualTo(Option.none());
 
             assertThat(effectsOfRepeating(submitted)).as("repeats after a later put and a later remove").isEmpty();
-            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(ConfigValue.configValue("alpha", "later")));
+            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(later));
             assertThat(kvStore.get(ConfigKey.forKey("beta"))).isEqualTo(Option.none());
         }
 
