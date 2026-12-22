@@ -1838,7 +1838,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     private synchronized void reconcileWorkerTopologyIn(long epoch) {
         if (!tenure.holds(epoch)) {
-            log.debug("CTM: continuation of the worker reconcile of tenure {} dropped — the tenure was replaced before the pass", epoch);
+            log.debug("CTM: continuation of the worker reconcile of tenure {} dropped — the tenure was replaced before the pass",
+                      epoch);
 
             return;
         }
@@ -2795,7 +2796,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// here instead of reading again. `e == 0` is the manager not being active.
     private Promise<Unit> reapRetiredIn(long e, NodeId node, SourceName source, boolean seenBefore) {
         if (!tenure.holds(e)) {
-            log.debug("CTM: continuation of the reap listing of {} dropped — the tenure was replaced before the listing", node);
+            log.debug("CTM: continuation of the reap listing of {} dropped — the tenure was replaced before the listing",
+                      node);
 
             return Causes.cause("reap of " + node.id() + " needs the active topology manager").promise();
         }
@@ -3331,7 +3333,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     private void reapDrainedNode(NodeId targetNodeId, DrainReason drainReason, long e) {
         if (!tenure.holds(e)) {
-            log.debug("CTM: continuation of the drained reap of {} dropped — the tenure was replaced before its act", targetNodeId);
+            log.debug("CTM: continuation of the drained reap of {} dropped — the tenure was replaced before its act",
+                      targetNodeId);
 
             return;
         }
@@ -3554,7 +3557,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     private void terminateDeparted(NodeId nodeId, long e) {
         if (!tenure.holds(e)) {
-            log.debug("CTM: continuation of the departed reap of {} dropped — the tenure was replaced before its act", nodeId);
+            log.debug("CTM: continuation of the departed reap of {} dropped — the tenure was replaced before its act",
+                      nodeId);
 
             return;
         }
