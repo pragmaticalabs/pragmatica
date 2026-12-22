@@ -641,8 +641,8 @@ public final class BackupRestoreCoordinator {
     private void warnOrphanCursorsNotRestored(BackupDocument document) {
         orphanCursorsNotRestored(document).forEach(key -> warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED,
                                                                                                     "stream cursor " + key
-                                                                                                    + " was not restored: the backup holds no consumer group for it,"
-                                                                                                    + " so its consumer position is lost")));
+                                                                                                   + " was not restored: the backup holds no consumer group for it,"
+                                                                                                   + " so its consumer position is lost")));
     }
 
     // --- restoring ---
@@ -748,17 +748,18 @@ public final class BackupRestoreCoordinator {
     /// The restored cursor under its restored group's installed generation; none when the document holds no group for it (an orphan,
     /// see [#orphanCursorsNotRestored]).
     private static Option<Map.Entry<AetherKey, AetherValue>> underInstalledGroup(AetherKey.Streams.CursorKey key,
-                                                                               Streams.CursorValue cursor,
-                                                                               Map<AetherKey, AetherValue> document) {
+                                                                                 Streams.CursorValue cursor,
+                                                                                 Map<AetherKey, AetherValue> document) {
         return restoredGroupOf(key, document).map(group -> Map.<AetherKey, AetherValue> entry(key,
-                                                                                               Streams.CursorValue.cursorValue(cursor.offset(),
-                                                                                                                               cursor.ownerEpoch(),
-                                                                                                                               cursor.rewindGen(),
-                                                                                                                               cursor.updatedAtMs(),
-                                                                                                                               installed(group).generation())));
+                                                                                              Streams.CursorValue.cursorValue(cursor.offset(),
+                                                                                                                              cursor.ownerEpoch(),
+                                                                                                                              cursor.rewindGen(),
+                                                                                                                              cursor.updatedAtMs(),
+                                                                                                                              installed(group).generation())));
     }
 
-    private static Option<Streams.ConsumerGroupValue> restoredGroupOf(AetherKey.Streams.CursorKey key, Map<AetherKey, AetherValue> document) {
+    private static Option<Streams.ConsumerGroupValue> restoredGroupOf(AetherKey.Streams.CursorKey key,
+                                                                      Map<AetherKey, AetherValue> document) {
         return Option.option(document.get(key.guardKey()))
                      .filter(Streams.ConsumerGroupValue.class::isInstance)
                      .map(Streams.ConsumerGroupValue.class::cast);
