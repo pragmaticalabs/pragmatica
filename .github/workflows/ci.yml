@@ -45,7 +45,7 @@ jobs:
   # A skipped job still posts a check run, and a skipped check run named like a required context SATISFIES it (observed on #2657:
   # mergeStateStatus UNSTABLE, not BLOCKED, while the pull_request run's real build-and-test had not started). So every skipped
   # job must post under a name no required context uses: the single-instance required jobs (build-and-test, stub-suites, and
-  # forge-tests when skip is true) rename themselves when skipping; the matrix jobs post their unexpanded `name:` template, which
+  # forge-tests when skip is true) have a `name:` expression with an arm per skip reason; the matrix jobs have a template, which
   # matches nothing. Required contexts today: build-and-test, forge-tests, stub-suites, ember-shard-N, consensus-shard-N.
   #
   # Draft PRs (O-1222-CI): a pull_request run whose PR is a draft runs push-dedupe, deps-prime and static-gates only; marking the PR

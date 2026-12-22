@@ -23,10 +23,9 @@ env:
 
 jobs:
   selection:
-    # No label condition and no build: a selection naming a deleted class, or missing a required one, fails every ready PR
+    # No label condition and no build: a selection naming a deleted class, or missing a required one, fails every PR
     # in seconds. #1545 merged unlabelled while the label-gated job below reported skipped, and every release push
-    # failed from then until #1662. Drafts skip it (O-1222-CI); `ready_for_review` runs it.
-    if: github.event.pull_request.draft != true
+    # failed from then until #1662. So it runs on drafts too; only the job below skips them (O-1222-CI).
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

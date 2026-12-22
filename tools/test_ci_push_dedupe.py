@@ -427,11 +427,13 @@ class DraftTest(unittest.TestCase):
                 self.assertLessEqual({"opened", "synchronize", "reopened", "ready_for_review"}, trigger_types(file))
 
     def test_sibling_workflows_skip_drafts_and_nothing_else(self):
+        # `selection` takes seconds and runs on every PR, draft or not (#1662, HierarchySelectionWorkflowTest)
+        on_drafts = {"selection"}
         labels = [{"name": "run-hierarchy"}]
         for file in self.SIBLINGS:
             for ident, job in workflow_jobs(file).items():
                 with self.subTest(file=file, job=ident):
-                    self.assertFalse(job.outcome(pull_request(draft=True, labels=labels), self.RAN)[0])
+                    self.assertEqual(job.outcome(pull_request(draft=True, labels=labels), self.RAN)[0], ident in on_drafts)
                     self.assertTrue(job.outcome(pull_request(draft=False, labels=labels), self.RAN)[0])
                     self.assertTrue(job.outcome(self.READY["push"], self.RAN)[0])
                     self.assertTrue(job.outcome(self.READY["workflow_dispatch"], self.RAN)[0])
