@@ -7,6 +7,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GlobalDeleteLogKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams;
@@ -70,6 +71,11 @@ class KeyConstructorBypassTest {
     }
 
     @Test
+    void encryptionMarkerCoveredKey_constructorRefusesBlankNamespace() {
+        assertThatThrownBy(() -> new EncryptionMarkerCoveredKey(" ")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void artifactPointerKey_constructorRefusesVersionHoldingSlash() {
         assertThatThrownBy(() -> new ArtifactPointerKey(BASE, "1.0/0", "slice.jar")).isInstanceOf(IllegalArgumentException.class);
     }
@@ -103,6 +109,7 @@ class KeyConstructorBypassTest {
         assertThat(new GlobalDeleteLogKey(0)).isEqualTo(GlobalDeleteLogKey.globalDeleteLogKey(0).unwrap());
         assertThat(new GlobalDeleteLogKey(GlobalRing.PARTITION_COUNT - 1)).isEqualTo(GlobalDeleteLogKey.globalDeleteLogKey(GlobalRing.PARTITION_COUNT - 1).unwrap());
         assertThat(new EncryptionMarkerKey("tenant-a")).isEqualTo(EncryptionMarkerKey.forNamespace("tenant-a").unwrap());
+        assertThat(new EncryptionMarkerCoveredKey("tenant-a")).isEqualTo(EncryptionMarkerCoveredKey.forNamespace("tenant-a").unwrap());
         assertThat(new ArtifactPointerKey(BASE, "1.0.0", "lib/a:b.jar")).isEqualTo(ArtifactPointerKey.artifactPointerKey(BASE,
                                                                                                                          "1.0.0",
                                                                                                                          "lib/a:b.jar").unwrap());
