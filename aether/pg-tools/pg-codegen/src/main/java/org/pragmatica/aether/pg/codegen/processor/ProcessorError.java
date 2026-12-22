@@ -279,10 +279,12 @@ public final class ProcessorError {
              + "; a JSON document needs a json or jsonb column";
     }
 
-    public static String documentAsListOperand(String target) {
+    public static String documentOutsideWholeValue(String target) {
         return PREFIX
              + "@Jsonb target '" + target
-             + "' is one JSON document, so it cannot supply the values of IN or the pattern of LIKE";
+             + "' is one JSON document, so it binds only where a whole value is taken: an inserted or SET value, a"
+             + " comparison, BETWEEN, @>, <@, IS [NOT] DISTINCT FROM or IS [NOT] NULL, not IN, ANY, LIKE or part of"
+             + " an expression";
     }
 
     public static String jsonbMethodNeedsQuery(String methodName) {
