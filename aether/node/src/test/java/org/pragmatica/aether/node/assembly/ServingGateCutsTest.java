@@ -10,7 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
-import java.util.stream.Stream;
+
+import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Test;
 
@@ -38,8 +39,10 @@ class ServingGateCutsTest {
     }
 
     private static List<String> productionFilesNaming(String symbol) {
-        try (Stream<Path> files = Files.walk(repoRoot().resolve("aether"))) {
-            return files.filter(path -> path.toString().endsWith(".java"))
+        try {
+            return SourceWalk.files(repoRoot().resolve("aether"))
+                        .stream()
+                        .filter(path -> path.toString().endsWith(".java"))
                         .filter(path -> path.toString().contains("/src/main/java/"))
                         .filter(path -> read(path).contains(symbol))
                         .map(path -> path.getFileName().toString())
