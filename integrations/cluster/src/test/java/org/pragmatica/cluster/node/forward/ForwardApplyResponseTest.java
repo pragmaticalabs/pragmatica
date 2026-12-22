@@ -9,8 +9,6 @@ import java.util.stream.Stream;
 
 import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
@@ -73,12 +71,13 @@ class ForwardApplyResponseTest {
     }
 
     /// Invariant: a response that carries any outcome is never a success, whatever else it holds.
-    @ParameterizedTest
-    @EnumSource(CommittedOutcome.class)
-    void anOutcomeWithoutAnErrorText_isNotASuccess(CommittedOutcome outcome) {
-        var response = new ForwardApplyResponse<>(CORE, 1L, List.of("a"), Option.none(), Option.some(outcome), Option.none());
+    @Test
+    void anOutcomeWithoutAnErrorText_isNotASuccess() {
+        assertThat(CommittedOutcome.values()).allSatisfy(outcome -> assertThat(answerWithOnly(outcome).isFailure()).isTrue());
+    }
 
-        assertThat(overTheWire(response).answer().isFailure()).isTrue();
+    private static Result<List<String>> answerWithOnly(CommittedOutcome outcome) {
+        return overTheWire(new ForwardApplyResponse<>(CORE, 1L, List.of("a"), Option.none(), Option.some(outcome), Option.none())).answer();
     }
 
     private static Cause answerTo(Cause cause) {
