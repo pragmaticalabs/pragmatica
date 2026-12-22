@@ -20,8 +20,11 @@ set -e
 REPO="pragmaticalabs/pragmatica"
 INSTALL_DIR="${AETHER_HOME:-$HOME/.aether}"
 JAR_ONLY=0
+TEMP_DIR=""
+trap 'rm -rf "$TEMP_DIR"' EXIT
 
 main() {
+    require_sha_tool
     detect_platform
     get_latest_version
     if [ "$JAR_ONLY" = "0" ] && try_archive_install; then
@@ -151,6 +154,44 @@ clean_install_dir() {
     rm -rf "$INSTALL_DIR"/aether-node-* "$INSTALL_DIR"/aether-cli-* "$INSTALL_DIR"/aether-forge-*
 }
 
+# --- Checksum verification (#3939): nothing is installed unless SHA256SUMS lists it and the hash matches ---
+
+require_sha_tool() {
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+        echo "Error: neither sha256sum nor shasum found; downloads cannot be verified."
+        exit 1
+    fi
+}
+
+# Downloads SHA256SUMS of release $1 into $TEMP_DIR.
+fetch_checksums() {
+    if ! curl -fsSL "$1/SHA256SUMS" -o "$TEMP_DIR/SHA256SUMS"; then
+        echo "Error: could not download SHA256SUMS for $VERSION; refusing to install unverified files."
+        exit 1
+    fi
+}
+
+# Verifies $TEMP_DIR/$1 against its SHA256SUMS line. Older releases list build paths, so only the last path segment of
+# the listed name is compared. Exits explicitly: errexit is off inside a function called from an "if" condition.
+verify_checksum() {
+    expected=$(awk -v name="$1" '{ n = $2; sub(/^\*/, "", n); sub(/.*\//, "", n); if (n == name) print $1 }' "$TEMP_DIR/SHA256SUMS")
+    if [ -z "$expected" ]; then
+        echo "Error: SHA256SUMS has no entry for $1"
+        exit 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$TEMP_DIR/$1" | awk '{print $1}')
+    else
+        actual=$(shasum -a 256 "$TEMP_DIR/$1" | awk '{print $1}')
+    fi
+    if [ "$expected" != "$actual" ]; then
+        echo "Error: Checksum mismatch for $1"
+        echo "  Expected: $expected"
+        echo "  Actual:   $actual"
+        exit 1
+    fi
+}
+
 # --- Self-contained archive install (includes bundled JRE) ---
 
 try_archive_install() {
@@ -170,32 +211,18 @@ try_archive_install() {
     fi
 
     echo "  Found platform archives. Downloading..."
-    TEMP_DIR=$(mktemp -d)
-
-    # Download and verify checksums
-    curl -fsSL "$BASE_URL/SHA256SUMS" -o "$TEMP_DIR/SHA256SUMS" 2>/dev/null || true
+    TEMP_DIR=$(mktemp -d) || exit 1
+    fetch_checksums "$BASE_URL"
 
     for archive in "$NODE_ARCHIVE" "$CLI_ARCHIVE" "$FORGE_ARCHIVE"; do
         echo "  Downloading $archive..."
         if ! curl -fsSL "$BASE_URL/$archive" -o "$TEMP_DIR/$archive"; then
-            echo "  Warning: Failed to download $archive, skipping."
-            continue
+            echo "Error: Failed to download $archive"
+            exit 1
         fi
-
-        # Verify checksum if available
-        if [ -f "$TEMP_DIR/SHA256SUMS" ]; then
-            expected=$(grep "$archive" "$TEMP_DIR/SHA256SUMS" | awk '{print $1}')
-            if [ -n "$expected" ]; then
-                actual=$(sha256sum "$TEMP_DIR/$archive" 2>/dev/null || shasum -a 256 "$TEMP_DIR/$archive" 2>/dev/null)
-                actual=$(echo "$actual" | awk '{print $1}')
-                if [ "$expected" != "$actual" ]; then
-                    echo "  Error: Checksum mismatch for $archive"
-                    rm -rf "$TEMP_DIR"
-                    exit 1
-                fi
-            fi
-        fi
+        verify_checksum "$archive"
     done
+    echo "  Checksums verified."
 
     echo "  Extracting..."
     rm -rf "$INSTALL_DIR"
@@ -203,9 +230,7 @@ try_archive_install() {
 
     # Extract each archive and symlink launchers into a unified bin/
     for archive in "$NODE_ARCHIVE" "$CLI_ARCHIVE" "$FORGE_ARCHIVE"; do
-        if [ -f "$TEMP_DIR/$archive" ]; then
-            tar -xzf "$TEMP_DIR/$archive" -C "$INSTALL_DIR"
-        fi
+        tar -xzf "$TEMP_DIR/$archive" -C "$INSTALL_DIR"
     done
 
     # Create unified bin/ with symlinks
@@ -223,7 +248,6 @@ try_archive_install() {
 
     INSTALL_MODE="archive"
     rm -rf "$TEMP_DIR"
-    echo "  Checksums verified."
     return 0
 }
 
@@ -233,43 +257,21 @@ jar_install() {
     BASE_URL="https://github.com/$REPO/releases/download/v$VERSION"
 
     echo "Downloading Aether $VERSION (JAR-only, requires JDK)..."
+    TEMP_DIR=$(mktemp -d)
+    fetch_checksums "$BASE_URL"
+
+    for jar in aether.jar aether-node.jar aether-forge.jar; do
+        echo "  Downloading $jar..."
+        curl -fsSL "$BASE_URL/$jar" -o "$TEMP_DIR/$jar"
+        verify_checksum "$jar"
+    done
+    echo "  Checksums verified."
+
     clean_install_dir
     mkdir -p "$INSTALL_DIR/lib" "$INSTALL_DIR/bin"
-
-    # Download all three JARs
-    echo "  Downloading aether.jar..."
-    curl -fsSL "$BASE_URL/aether.jar" -o "$INSTALL_DIR/lib/aether.jar"
-
-    echo "  Downloading aether-node.jar..."
-    curl -fsSL "$BASE_URL/aether-node.jar" -o "$INSTALL_DIR/lib/aether-node.jar"
-
-    echo "  Downloading aether-forge.jar..."
-    curl -fsSL "$BASE_URL/aether-forge.jar" -o "$INSTALL_DIR/lib/aether-forge.jar"
-
-    # Download and verify checksums
-    echo "  Downloading SHA256SUMS..."
-    if curl -fsSL "$BASE_URL/SHA256SUMS" -o "$INSTALL_DIR/lib/SHA256SUMS" 2>/dev/null; then
-        echo "  Verifying checksums..."
-        cd "$INSTALL_DIR/lib"
-        for jar in aether.jar aether-node.jar aether-forge.jar; do
-            expected=$(grep "$jar" SHA256SUMS | awk '{print $1}')
-            if [ -n "$expected" ]; then
-                actual=$(sha256sum "$jar" 2>/dev/null || shasum -a 256 "$jar" 2>/dev/null)
-                actual=$(echo "$actual" | awk '{print $1}')
-                if [ "$expected" != "$actual" ]; then
-                    echo "Error: Checksum mismatch for $jar"
-                    echo "  Expected: $expected"
-                    echo "  Actual:   $actual"
-                    exit 1
-                fi
-            fi
-        done
-        echo "  Checksums verified."
-        rm -f SHA256SUMS
-        cd - > /dev/null
-    else
-        echo "  Warning: SHA256SUMS not available, skipping verification."
-    fi
+    for jar in aether.jar aether-node.jar aether-forge.jar; do
+        mv "$TEMP_DIR/$jar" "$INSTALL_DIR/lib/$jar"
+    done
 
     # Create wrapper scripts
     write_jar_wrappers
