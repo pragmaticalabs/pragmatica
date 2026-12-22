@@ -2,9 +2,10 @@
 - **A client of the cluster that wrote a backup could still commit a cursor after a cold restore**, under the restored
   group's backed-up generation, while the restored assignment named a node the restoring cluster does not have. The
   restore now installs each consumer group one generation above the backed-up one with every assignment removed, so the
-  old generation is never committed and the applier's token-equality arm refuses such a commit on every replica; the
-  leader assigns the partitions again at the next generation. Recovery: none needed; consumers rejoin and the leader
-  reassigns. [mechanism: `BackupRestoreCoordinator.normalised` installs the group at G+1; `KVStore.heldAssignment` admits a cursor put only at the committed group's token]
+  old generation is never committed and the applier's token-equality arm refuses such a commit on every replica.
+  Reassigning the partitions at the next generation is the leader's consumer group reconcile, which is not yet built: until
+  it lands a restored group stays unassigned (no main code writes these groups besides the restore). Recovery:
+  none available yet; it arrives with that reconcile. [design intent — unverified] for the reassignment; [mechanism: `BackupRestoreCoordinator.normalised` installs the group at G+1; `KVStore.heldAssignment` admits a cursor put only at the committed group's token]
 - **A restored cursor no longer stops the restore.** The guard arm checks a restore chunk's cursor put against the
   committed group, so each restored cursor is installed under its group's installed generation, in a chunk applied
   after every group's. [mechanism: `BackupRestoreCoordinator.phased` and `normalised`]

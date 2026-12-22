@@ -715,8 +715,9 @@ public final class BackupRestoreCoordinator {
     /// - [Streams.ConsumerGroupValue] at generation G → G+1 with every assignment removed (#4246). The assignments name
     ///   the old cluster's consumers, which a fresh cluster cannot vouch for (no member record covers a worker consumer),
     ///   and G is the token a client of the old cluster still holds: installed above G, the applier's token-equality arm
-    ///   (`KVStore.heldAssignment`) refuses that client's cursor commit at G on every replica. The leader assigns the
-    ///   partitions again at the next generation.
+    ///   (`KVStore.heldAssignment`) refuses that client's cursor commit at G on every replica. Reassigning the partitions
+    ///   at the next generation is the leader's ConsumerGroupService reconcile, not yet built (no main code writes
+    ///   `Streams.ConsumerGroupValue` today besides this restore), so a restored group stays unassigned until it lands.
     /// - [Streams.CursorValue] → `groupGeneration` rewritten to its group's installed generation (the group taken from
     ///   the same document). The guard arm also checks a restore chunk's cursor put against the COMMITTED group, so a
     ///   cursor at G would be refused and stop the restore; [#phased] applies it in a chunk after its group's. The offset,
