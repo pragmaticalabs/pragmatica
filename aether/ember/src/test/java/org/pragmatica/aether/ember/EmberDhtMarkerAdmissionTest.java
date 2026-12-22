@@ -190,8 +190,10 @@ class EmberDhtMarkerAdmissionTest {
                                       .isEmpty());
         awaitTrue("the admitted worker becomes ready", worker::isReady);
         assertThat(worker.kvStore()
-                         .getTyped(EncryptionMarkerKey.forNamespace(ARTIFACTS_DHT_PREFIX), EncryptionMarkerValue.class)).as("the namespace marker is committed plaintext")
-                                                                                                                         .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
+                         .getTyped(EncryptionMarkerKey.forNamespace(ARTIFACTS_DHT_PREFIX)
+                                                     .unwrap(),
+                                   EncryptionMarkerValue.class)).as("the namespace marker is committed plaintext")
+                                                                .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
     }
 
 
