@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.format.FormatterConfig;
@@ -67,6 +68,7 @@ public final class LintRun {
     static final String FORMAT_ONLY_NOTE = "format only, no rule run";
     static final String DISABLED_NOTE = "skipped, no format, no rule run";
     static final String INFRASTRUCTURE_NOTE = "structure checks off";
+    private static final int PROGRESS_EVERY = 500;
 
     private static final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> DEFAULT_FORMATTERS = config -> FlowFormatter.flowFormatter(config)::formatParsed;
 
@@ -255,12 +257,26 @@ public final class LintRun {
                                                       Map.Entry::getValue,
                                                       (first, _) -> first,
                                                       LinkedHashMap::new));
+        var pending = List.copyOf(owners.entrySet());
 
-        return owners.entrySet()
-                     .stream()
-                     .map(owner -> owner.getValue()
-                                        .perform(owner.getKey()))
-                     .toList();
+        return IntStream.range(0,
+                               pending.size())
+                        .mapToObj(index -> performedWithProgress(pending.get(index),
+                                                                 index + 1,
+                                                                 pending.size()))
+                        .toList();
+    }
+
+    /// Act on one file and, after every [#PROGRESS_EVERY]th, say on stderr how far the run is, so a long run is not taken
+    /// for a hung one. Stdout carries none of it.
+    private static FileResult performedWithProgress(Map.Entry<Path, FileAction> owner, int done, int total) {
+        var result = owner.getValue().perform(owner.getKey());
+
+        if (done % PROGRESS_EVERY == 0) {
+            System.err.println("jbct: " + done + "/" + total + " files");
+        }
+
+        return result;
     }
 
     /// The release's `score` printed no finding: the diagnostics feed the score, not the output. The run knows the command, so
