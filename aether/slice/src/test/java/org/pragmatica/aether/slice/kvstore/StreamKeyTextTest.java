@@ -129,6 +129,8 @@ class StreamKeyTextTest {
         assertThat(CursorKey.cursorKey(cursor).map(CursorKey::asString)).isEqualTo(Result.success(cursor));
         assertRefused(ConsumerGroupKey::consumerGroupKey, group + "/v:1.0.0");
         assertRefused(CursorKey::cursorKey, "streams/cursor/" + UID_TEXT + "/orders/fold/v:1.0.0/3");
+        assertRefused(ConsumerGroupKey::consumerGroupKey, group + "/-");
+        assertRefused(CursorKey::cursorKey, "streams/cursor/" + UID_TEXT + "/orders/fold/-/3");
     }
 
     @Test
