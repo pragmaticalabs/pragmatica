@@ -138,7 +138,7 @@ public sealed interface Lifecycle {
     /// C17r residue (draft 8.1a): a committed `NodeDepartureKey(n)` record, a directive, a directive receipt (#3828, G3: a worker whose
     /// directive was removed and whose rows are gone is still owed a DEPARTED record, which C17b retires with the receipt), or desired or
     /// observed rows.
-    private static boolean hasResidue(ClusterModel m, NodeId node) {
+    static boolean hasResidue(ClusterModel m, NodeId node) {
         return m.records.containsKey(node) || m.directives.containsKey(node) || m.desiredByNode.containsKey(node) || m.observedByNode.containsKey(node) || m.receipts.containsKey(node);
     }
 

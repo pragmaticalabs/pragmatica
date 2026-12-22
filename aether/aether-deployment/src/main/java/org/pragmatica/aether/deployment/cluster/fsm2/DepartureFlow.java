@@ -68,11 +68,17 @@ public sealed interface DepartureFlow {
     /// indexed, because its guard asks whether the node was departed before this record: once the record is indexed, a node whose
     /// re-admission is in flight reads as departed, and its removal would be recorded only when that admission lands (`admitted`), not now.
     static ClusterModel onNodeRecordPut(ClusterModel m, Ctx ctx, NodeId node, NodeRecordValue value) {
-        var next = MembershipSlice.hasDeparted(value)
+        var next = MembershipSlice.hasDeparted(value) && isRemovalOwed(m, node)
                    ? onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED)
                    : m;
 
         return Indexer.indexNodeRecord(next, node, value);
+    }
+
+    /// Whether a record that says `node` departed still has something to remove. A later phase of a node that departed before has not, once
+    /// nothing of the node is left: a worker's DEPARTED row went with its last residue, and a new one would have no remover.
+    private static boolean isRemovalOwed(ClusterModel m, NodeId node) {
+        return ! m.membership.isDeparted(node) || Lifecycle.hasResidue(m, node);
     }
 
     /// C17s: the backstop records the departure its class's own signals imply. The submission stands in for the lost removal input, so
@@ -722,8 +728,9 @@ public sealed interface DepartureFlow {
     /// C17b for every departed node that still has rows, desired keys or route keys (C1, the tick), except a liveness-pending core
     /// (G-4), and the ADMITTED rewrite of superseded DEPARTED records. A record is removed here only with its retirement unit, in the
     /// C17b of a WORKER told by its directive's role, else by its receipt's role (#3193, design 12 item 4b; #3828, R3); the record of a
-    /// core is never removed here (R-4.3.5 narrowed by MQ-4).
+    /// core is never removed here (R-4.3.5 narrowed by MQ-4). First, the removals a departed membership record is still owed.
     static ClusterModel sweep(ClusterModel m, Ctx ctx) {
+        removeUnrecorded(m, ctx);
         m.departed.toList().stream().sorted().forEach(node -> cleanup(m, ctx, node, 0));
         m.records.entries()
                  .stream()
@@ -733,6 +740,22 @@ public sealed interface DepartureFlow {
                  .map(Map.Entry::getKey)
                  .sorted()
                  .forEach(node -> admittedRewrite(m, ctx, node));
+
+        return m;
+    }
+
+    /// The removal of every node whose committed membership record says it departed while nothing here records it: the node still counts, or
+    /// the legacy keys still hold something of it. The record's put is one input and can be missed (it was committed before this leader's
+    /// `Rebuild`) or absorbed (an inferred departure was in flight and was dropped later). It runs in the pass that places instances, and the
+    /// removal drops the goals that pass derived for the node, so none is submitted. It ends: a core keeps its DEPARTED row, and a retired
+    /// worker neither counts nor leaves residue.
+    private static ClusterModel removeUnrecorded(ClusterModel m, Ctx ctx) {
+        m.membership.departedNodes()
+                    .stream()
+                    .filter(node -> !m.departed.contains(node) && !m.departing.containsKey(node))
+                    .filter(node -> Rows.counts(m, node) || Lifecycle.hasResidue(m, node))
+                    .sorted()
+                    .forEach(node -> onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED));
 
         return m;
     }
