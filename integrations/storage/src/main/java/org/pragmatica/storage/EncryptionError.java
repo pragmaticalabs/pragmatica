@@ -96,6 +96,24 @@ public sealed interface EncryptionError extends Cause {
         }
     }
 
+    /// O-1219-ENC-B.am1/am2: `instanceName` is encrypted over a DHT tier (or is `streams` with `streams_encrypted` over a
+    /// DHT client), and the node has no `[backup]` with a `remote`. That namespace's encryption marker lives only in Core
+    /// KV; a local-only backup shares the node's failure domain and only the leader holds it, so nothing would keep the
+    /// marker if the cluster lost its state. Recovery: configure `[backup]` with a `remote`, or set the instance
+    /// `encrypted = false` before it holds data, or give it an S3 shared tier, whose marker lives in its bucket.
+    ///
+    /// [Cause.Terminal]: a boot-time configuration answer that no retry can change.
+    record EncryptedDhtRequiresBackup(String instanceName) implements EncryptionError, Cause.Terminal {
+        @Override
+        public String message() {
+            return "Storage instance '" + instanceName
+                 + "' is encrypted over a DHT tier, which requires [backup] with a remote: its encryption marker lives only in"
+                 + " the cluster's KV state, and a missing or local-only backup keeps no copy outside the cluster. Set"
+                 + " [backup] enabled = true with a non-blank path and remote, or turn encryption off for this instance before"
+                 + " it holds data (O-1219-ENC-B)";
+        }
+    }
+
     /// #253: a block was read from an encrypted tier but carries no encryption header -- the tier
     /// was enabled over pre-existing plaintext data (see [EncryptingStorageTier]'s boot-time guard,
     /// which refuses this for local disk; a DHT tier has no directory to scan and relies on this
