@@ -208,6 +208,8 @@ final class CtmTenureWorld implements AutoCloseable {
     private final AtomicBoolean refuseNextReap = new AtomicBoolean();
     /// The node whose act the refusal is for: the retries of a control's reap of another node ask for a refusal too, and must not consume it (#4170).
     private final AtomicReference<NodeId> refusedNode = new AtomicReference<>();
+    /// Runs once while the next refusal is being armed ([#armRefusal]): where another chain's attempt can ask for a refusal of its own (#4324).
+    private final AtomicReference<Runnable> whileArmingRefusal = new AtomicReference<>(() -> {});
     /// Holds the timer of a replacement tenure still, so the verdict is read before it acts on its own behalf; released at [#close].
     private final AtomicBoolean timerReleased = new AtomicBoolean();
     /// The background re-check of the unconfirmed marks, held at its entry ([#parkTheRecheck]) until the row releases it; released at [#close] too.
@@ -575,8 +577,7 @@ final class CtmTenureWorld implements AutoCloseable {
     /// The control of an F3 pair: the hook of `fence` fires and replaces nothing, and the act that follows it reaches the node's instance (a lifecycle
     /// call is recorded; a refused reap is retried first). Proves the probe can answer the act, so an absence asserted later is an absence of the act.
     void reapRunsToTheAct(Fence fence, NodeId node, boolean refused) {
-        refuseNextReap.set(refused);
-        refusedNode.set(node);
+        armRefusal(node, refused);
         hookDone.set(false);
         cell.arm(HookedCell.When.AFTER, () -> hookDone.set(true), fence.method);
         triggerReap(fence, node);
@@ -588,13 +589,41 @@ final class CtmTenureWorld implements AutoCloseable {
     /// An F3 pair (G21): the tenure is replaced right after the fence of `fence` and before its act. Returns the lifecycle calls recorded for `node`:
     /// 0 when the act used the epoch the fence checked, instead of reading the tenure again.
     long actsAfterReplacementAt(Fence fence, NodeId node, boolean refused) {
-        refuseNextReap.set(refused);
-        refusedNode.set(node);
+        armRefusal(node, refused);
         var recorded = actsAfterReplacement(node, fence.drop(refused), this::reactivate, () -> triggerReap(fence, node), fence.method);
 
         assertThat(refuseNextReap.get()).as("the refusal arm of the act was not reached").isFalse();
 
         return recorded;
+    }
+
+    /// As [#actsAfterReplacementAt] for a refused act, with a reap attempt of `rival` asking for its own refusal while the refusal of `node` is being armed
+    /// (#4324): the control's reap of `rival` is never confirmed (the double lists nothing), so its retries keep asking on the scheduler thread, and one of
+    /// them can ask at that point. The refusal is for the act on `node` alone; an attempt of `rival` that took it would leave the act on `node` unrefused,
+    /// so nothing would be parked and the drop line of the refused-reap retry could never come.
+    long actsAfterReplacementAtWhileRivalAsks(Fence fence, NodeId node, NodeId rival) {
+        var rivalAnswer = new AtomicReference<>("the rival never asked: refused");
+
+        whileArmingRefusal.set(() -> rivalAnswer.set(answerOfTheReap(rival)));
+        var recorded = actsAfterReplacementAt(fence, node, true);
+
+        assertThat(rivalAnswer.get()).as("the attempt of the rival's reap must run and must not take the refusal of the act under test")
+                  .doesNotContain("refused");
+
+        return recorded;
+    }
+
+    private String answerOfTheReap(NodeId node) {
+        return ctm.reapRetired(node, SourceName.DEFAULT, false)
+                  .await(timeSpan(10).seconds())
+                  .fold(Cause::message, _ -> "confirmed");
+    }
+
+    @Contract
+    private void armRefusal(NodeId node, boolean refused) {
+        refuseNextReap.set(refused);
+        whileArmingRefusal.getAndSet(() -> {}).run();
+        refusedNode.set(node);
     }
 
     /// Chain F1 (#4138), the control: `node` is removed with no evidence of life, the confirmed reap lists a RUNNING instance of it and terminates it.
