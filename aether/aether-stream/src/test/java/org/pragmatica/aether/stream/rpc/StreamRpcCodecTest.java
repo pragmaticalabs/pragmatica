@@ -159,9 +159,16 @@ class StreamRpcCodecTest {
               .map(kind -> ForwardRefusal.forwardRefusal(kind,
                                                          kind.name(),
                                                          none()))
-              .forEach(refusal -> assertRoundTrip(StreamForwardRpc.ForwardAppendReply.forwardAppendReply(SENDER,
-                                                                                                         "c-7",
-                                                                                                         refusal)));
+              .forEach(StreamRpcCodecTest::assertRefusalRoundTrips);
+    }
+
+    @Test
+    void forwardReadReply_carriesTheEarliestRetainedOffset_whenTheCursorExpired() {
+        var expired = ForwardRefusal.forwardRefusal(ForwardRefusal.Kind.CURSOR_EXPIRED, "trimmed", none());
+        var reply = StreamForwardRpc.ForwardReadReply.forwardReadReply(SENDER, "c-8", expired, 17L);
+
+        assertThat(reply.earliestOffset()).isEqualTo(17L);
+        assertRoundTrip(reply);
     }
 
     @Test
@@ -178,6 +185,14 @@ class StreamRpcCodecTest {
     private static void assertPinned(Class<?> type) {
         assertThat(SystemTags.TAGS).containsKey(type.getCanonicalName());
         assertThat(SystemTags.TAGS.get(type.getCanonicalName())).isBetween(3170, 3239);
+    }
+
+    private static void assertRefusalRoundTrips(ForwardRefusal refusal) {
+        var read = StreamForwardRpc.ForwardReadReply.forwardReadReply(SENDER, "c-9", refusal, 23L);
+
+        assertThat(read.earliestOffset()).isEqualTo(23L);
+        assertRoundTrip(read);
+        assertRoundTrip(StreamForwardRpc.ForwardAppendReply.forwardAppendReply(SENDER, "c-7", refusal));
     }
 
     private static StreamRpc.ReplicateAck replicateAck(Option<MismatchHint> mismatch) {

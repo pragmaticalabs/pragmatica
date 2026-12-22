@@ -23,6 +23,9 @@ public record ForwardRefusal(Kind kind, String message, Option<StorageId> ownerH
         OUTCOME_UNKNOWN,
         /// Sending the same request again cannot succeed.
         PERMANENT,
+        /// A read starts below the oldest record the serving node retains. Reads only: the reply's `earliestOffset`
+        /// says where to resume.
+        CURSOR_EXPIRED,
         /// A kind this node does not know, so nothing can be assumed: read it as `OUTCOME_UNKNOWN`. Must stay last.
         UNKNOWN
     }

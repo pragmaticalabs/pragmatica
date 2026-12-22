@@ -129,7 +129,9 @@ public sealed interface StreamForwardRpc extends ProtocolMessage {
     }
 
     /// The answer to [ForwardRead]. `earliestOffset` and `highWatermark` bound what the serving node holds for readers,
-    /// and `truncated` is true when more records remain. All of them are meaningless when `refusal` is present.
+    /// and `truncated` is true when more records remain. All of them are meaningless when `refusal` is present, except
+    /// `earliestOffset` on a [ForwardRefusal.Kind#CURSOR_EXPIRED] refusal: it is the earliest retained offset, so that
+    /// refusal is built with the factory that takes it.
     record ForwardReadReply(NodeId sender,
                             String correlationId,
                             List<WireRecord> records,
@@ -151,7 +153,14 @@ public sealed interface StreamForwardRpc extends ProtocolMessage {
         }
 
         public static ForwardReadReply forwardReadReply(NodeId sender, String correlationId, ForwardRefusal refusal) {
-            return new ForwardReadReply(sender, correlationId, List.of(), 0L, 0L, false, some(refusal));
+            return forwardReadReply(sender, correlationId, refusal, 0L);
+        }
+
+        public static ForwardReadReply forwardReadReply(NodeId sender,
+                                                        String correlationId,
+                                                        ForwardRefusal refusal,
+                                                        long earliestOffset) {
+            return new ForwardReadReply(sender, correlationId, List.of(), earliestOffset, 0L, false, some(refusal));
         }
     }
 }
