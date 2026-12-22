@@ -60,6 +60,27 @@ class NodeLayerNearMissTest {
         assertThat(refusal("timeouts.swmi")).contains("[timeouts.swmi]: did you mean [timeouts.swim]");
     }
 
+    @TestFactory
+    Stream<DynamicTest> applicationSectionNearShortNodeName_isAdmitted() {
+        return Stream.of("db", "db.orders", "sms", "sms.alerts", "sns", "noxy", "nodxy")
+                     .map(name -> dynamicTest("[" + name + "]", () -> assertAdmitted(name)));
+    }
+
+    @Test
+    void oneEditFromShortNodeName_isRefused() {
+        assertThat(refusal("tsl")).contains("[tsl]: did you mean [tls]");
+        assertThat(refusal("tl")).contains("[tl]: did you mean [tls]");
+        assertThat(refusal("tlss")).contains("[tlss]: did you mean [tls]");
+        assertThat(refusal("dth")).contains("[dth]: did you mean [dht]");
+        assertThat(refusal("nod")).contains("[nod]: did you mean [node]");
+    }
+
+    @Test
+    void twoEditsFromLongNodeName_isRefused() {
+        assertThat(refusal("tmeout")).contains("[tmeout]: did you mean [timeouts]");
+        assertThat(refusal("clxyd")).contains("[clxyd]: did you mean [cloud]");
+    }
+
     private static List<String> documentedSections() throws IOException {
         return Files.readAllLines(RESOURCE_REFERENCE)
                     .stream()
