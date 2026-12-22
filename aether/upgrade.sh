@@ -154,11 +154,14 @@ fetch_checksums() {
 }
 
 # Verifies $TEMP_DIR/$1 against its SHA256SUMS line. Older releases list build paths, so only the last path segment of
-# the listed name is compared. Exits explicitly: errexit is off inside a function called from an "if" condition.
+# the listed name is compared.
 verify_checksum() {
     expected=$(awk -v name="$1" '{ n = $2; sub(/^\*/, "", n); sub(/.*\//, "", n); if (n == name) print $1 }' "$TEMP_DIR/SHA256SUMS")
     if [ -z "$expected" ]; then
         echo "Error: SHA256SUMS has no entry for $1"
+        case "$1" in
+            *.tar.gz) echo "  To install the JARs instead (requires JDK 25+), run install.sh with --jar-only." ;;
+        esac
         exit 1
     fi
     if command -v sha256sum >/dev/null 2>&1; then
