@@ -1014,6 +1014,11 @@ public interface SystemTags {
         pin(table, 3302, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp");
         pin(table, 3303, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq");
         pin(table, 3304, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp");
+        // #4226 P2a (I-EPOCH, I-ID): the admission epoch high-water key and value and the incarnation pair, inside the 3340..3343 reservation of
+        // wire-tag-ranges.txt; 3343 is held for P3's ReapObservationKey.
+        pin(table, 3340, "org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey");
+        pin(table, 3341, "org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue");
+        pin(table, 3342, "org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

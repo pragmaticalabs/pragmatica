@@ -3454,7 +3454,11 @@ public interface AetherNode extends ManageableNode {
         var retirement = TerminationRetirement.production(kvStore,
                                                           clusterCommandApplier,
                                                           periodicTasks::isCancelled,
-                                                          operatorWarningSink);
+                                                          operatorWarningSink,
+                                                          path -> deploymentMeters.counter("aether_reap_decided_unknown_token_total",
+                                                                                           "path",
+                                                                                           path)
+                                                                                  .increment());
 
         clusterTopologyManager.setTerminationRetirements(deploymentWiring.reaperRetirement(retirement),
                                                          deploymentWiring.forceClearRetirement(retirement));
