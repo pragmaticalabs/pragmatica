@@ -52,10 +52,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @EnabledIfSystemProperty(named = "f4.fsm2only", matches = "E15")
 class Fsm2E15RelaunchTest {
     private static final Duration WAIT = Duration.ofSeconds(240);
-
     // Read through the knob the root pom declares; in this class it bounds the wait for the committed departure.
     private static final Duration DEPARTURE_BOUND = Duration.ofSeconds(Long.getLong("f4.fence.bound.s", 180L));
-
     private static final Duration OBSERVE = Duration.ofSeconds(Long.getLong("f4.observe.s", 90L));
     private static final String BLUEPRINT_ID = "forge.test:f4-e15:1.0.0";
 
