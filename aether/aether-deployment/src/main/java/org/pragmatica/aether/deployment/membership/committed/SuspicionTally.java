@@ -113,13 +113,12 @@ public record SuspicionTally(Map<NodeId, HeldReport> held) {
     }
 
     private Option<Departure> pick(NodeId self, MembershipState state, long nowNs, long expiryNs) {
-        return option(majoritySuspects(state.committedVoters(),
-                                       nowNs,
-                                       expiryNs).filter(node -> !node.equals(self))
-                                      .sorted()
-                                      .flatMap(node -> departureOf(state, node).stream())
-                                      .findFirst()
-                                      .orElse(null));
+        return Option.from(majoritySuspects(state.committedVoters(),
+                                            nowNs,
+                                            expiryNs).filter(node -> !node.equals(self))
+                                           .sorted()
+                                           .flatMap(node -> departureOf(state, node).stream())
+                                           .findFirst());
     }
 
     private Stream<NodeId> majoritySuspects(Set<NodeId> voters, long nowNs, long expiryNs) {
