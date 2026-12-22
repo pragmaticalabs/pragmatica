@@ -5,6 +5,7 @@
 package org.pragmatica.aether.forge;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
@@ -14,6 +15,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongPredicate;
+
+import org.pragmatica.portbind.HeldPort;
 
 import org.junit.jupiter.api.Test;
 
@@ -133,7 +136,8 @@ class MultiPartitionStreamHarnessTest {
     /// Accepts and holds every connection without answering.
     private record SilentServer(ServerSocket socket, List<Socket> connections) implements AutoCloseable {
         static SilentServer silentServer() throws IOException {
-            var server = new SilentServer(new ServerSocket(0, SEND_CAP * 2), new CopyOnWriteArrayList<>());
+            var listener = HeldPort.tcp(SEND_CAP * 2, InetAddress.getByName("localhost"));
+            var server = new SilentServer(listener, new CopyOnWriteArrayList<>());
 
             Thread.ofVirtual().start(server::acceptAll);
 
