@@ -79,6 +79,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.node.backup.GitFixtures.bareRemote;
@@ -818,6 +819,69 @@ class BackupRestoreCoordinatorTest {
                                          .unwrap()).as("one incarnation bump, one incarnation id")
                                                    .isEqualTo(afterFirst);
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+        }
+
+        /// #4333: a write whose first answer was lost can commit twice, as two submissions the engine does not recognise as one. The start, the
+        /// chunk and the finish of a restore are compare-and-set transactions, so the second commit of each is refused and changes nothing:
+        /// while the restore is `IN_PROGRESS` (every write so far is repeated after each write), after the finish, and after a later put and a
+        /// later remove of restored keys. The remove is what the chunk's `IN_PROGRESS` witness is for: the chunk expects the key absent, so
+        /// without the witness its repeat would bring the removed key back.
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void everyRestoreWrite_committedTwice_changesNothing_evenAfterTheFinishAndALaterWrite(boolean overAnotherIncarnation) {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var midRestoreEffects = new ArrayList<String>();
+            var foreignMints = new ArrayList<Runnable>();
+
+            if (overAnotherIncarnation) {
+                foreignMints.add(() -> applyDirect(new KVCommand.Put<>(ClusterIncarnationKey.clusterIncarnationKey(),
+                                                                       ClusterIncarnationValue.genesis("ungated-lineage", "ungated-incarnation"))));
+            }
+            whileRestoring = () -> {
+                foreignMints.forEach(Runnable::run);
+                foreignMints.clear();
+                midRestoreEffects.addAll(effectsOfRepeating(submitted));
+            };
+            seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), Map.of(ConfigKey.forKey("alpha"), ALPHA,
+                                                                                  ConfigKey.forKey("beta"), BETA));
+
+            runToCompletion(coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO))));
+
+            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(submitted.stream().map(BackupRestoreCoordinatorTest::kindOf)).as("precondition: one batch of each kind was committed")
+                                                                                    .containsExactly("kv-restore-decision:", "chunk:", "finish:");
+            assertThat(finishBatch()).as("precondition: the finish replaces a committed incarnation in two transactions")
+                                     .hasSize(overAnotherIncarnation ? 2 : 1);
+            assertThat(midRestoreEffects).as("repeats while the restore is IN_PROGRESS").isEmpty();
+            assertThat(effectsOfRepeating(submitted)).as("repeats after the finish").isEmpty();
+
+            applyDirect(new KVCommand.Put<>(ConfigKey.forKey("alpha"), ConfigValue.configValue("alpha", "later")));
+            applyDirect(new KVCommand.Remove<>(ConfigKey.forKey("beta")));
+            assertThat(kvStore.get(ConfigKey.forKey("beta"))).as("precondition: the later remove landed").isEqualTo(Option.none());
+
+            assertThat(effectsOfRepeating(submitted)).as("repeats after a later put and a later remove").isEmpty();
+            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(ConfigValue.configValue("alpha", "later")));
+            assertThat(kvStore.get(ConfigKey.forKey("beta"))).isEqualTo(Option.none());
+        }
+
+        /// Commits each of `batches` once more, as a new submission past the gate (it was admitted before), and names every
+        /// batch that had a transaction accepted or changed the store.
+        private List<String> effectsOfRepeating(List<List<KVCommand<AetherKey>>> batches) {
+            return List.copyOf(batches)
+                       .stream()
+                       .filter(this::takesEffect)
+                       .map(BackupRestoreCoordinatorTest::kindOf)
+                       .toList();
+        }
+
+        private boolean takesEffect(List<KVCommand<AetherKey>> commands) {
+            var before = Map.copyOf(kvStore.snapshot());
+            var results = applyDirect(commands);
+
+            return !before.equals(kvStore.snapshot())
+                   || results.stream()
+                             .map(KVCommand.TransactionResult.class::cast)
+                             .anyMatch(KVCommand.TransactionResult::accepted);
         }
 
         /// The one restore normalisation (#1533 audit rulings): each runtime observation is reset to what a
@@ -2044,6 +2108,16 @@ class BackupRestoreCoordinatorTest {
                                                     .anyMatch(BackupRestoreCoordinatorTest::isFinish))
                         .reduce((first, second) -> second)
                         .orElseThrow();
+    }
+
+    /// The kind of a restore batch, from its transaction id: `kv-restore-decision:`, `chunk:` or `finish:`.
+    private static String kindOf(List<KVCommand<AetherKey>> commands) {
+        var transactionId = ((KVCommand.LeaderTransaction<?, ?>) commands.getFirst()).transactionId();
+        var kind = transactionId.startsWith(RestoreGate.RESTORE_TRANSACTION_PREFIX)
+                   ? transactionId.substring(RestoreGate.RESTORE_TRANSACTION_PREFIX.length())
+                   : transactionId;
+
+        return kind.substring(0, kind.indexOf(':') + 1);
     }
 
     private static boolean isFinish(KVCommand<AetherKey> command) {
