@@ -223,14 +223,14 @@ class StopSequencePinTest {
     }
 
     /// The joins at the end of the components' stop: the backup's flush, then the sealer's (rc5's order), and beside them, nothing after
-    /// them, the settlement of each component stopped there (C-LC-R1). Mutant: drop one of the five and this goes red.
+    /// them, the settlement of each component stopped there (C-LC-R1). Mutant: drop one of the six and this goes red.
     @Test
     void theFlushes_areJoinedBackupFirstThenStreams_asTheLastStepOfTheComponents() {
         var source = read(NODE_SOURCE);
         var tail = code(source.substring(source.indexOf(COMPONENTS_END)));
 
         assertThat(count(Pattern.compile(Pattern.quote(COMPONENTS_END)), source)).isEqualTo(1L);
-        assertThat(tail).startsWith(COMPONENTS_END + " aggregatorStopped, collectorStopped, invokerCleared, renewalStopped, formationWithdrawn)); }");
+        assertThat(tail).startsWith(COMPONENTS_END + " aggregatorStopped, collectorStopped, invokerCleared, renewalStopped, watchingStopped, formationWithdrawn)); }");
     }
 
     /// C-LC-R1: every stop of a component with a [ComponentLifecycle] is waited for within a bound, by name: five in the components' stop

@@ -1955,6 +1955,8 @@ public interface AetherNode extends ManageableNode {
                           Map<StartStage, CountDownLatch> startHolds,
                           // #4273 (C-4273-STICKY): one lifecycle per component start() starts, so a stop racing the start leaves none running.
                           ComponentLifecycle.NodeComponents components,
+                          // #4312: set once this node's discovery registration succeeded; only then is a failed deregistration a failure of the stop.
+                          AtomicBoolean discoveryRegistered,
                           // #4216, C-D6-1.am2: the post-formation marker check's outcome, launched by start(), not awaited by it.
                           Promise<Unit> dhtMarkerCheck) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
@@ -2341,7 +2343,9 @@ public interface AetherNode extends ManageableNode {
                 // The webhook forwarder owns a JDK HttpClient (a selector thread) when webhooks are enabled.
                 alertManager.closeForwarder();
                 observabilityBaseline.sampler().onPresent(AdaptiveSampler::stop);
-                discoveryProvider.onPresent(this::stopDiscoveryWatching);
+                var watchingStopped = componentStopped("discovery watching",
+                                                       discoveryProvider.map(this::discoveryWatchingStopped)
+                                                                        .or(Promise.unitPromise()));
                 var formationWithdrawn = componentStopped("formation effects",
                                                           components.formationEffects()
                                                                     .stopped(this::withdrawnFormationEffects));
@@ -2351,6 +2355,7 @@ public interface AetherNode extends ManageableNode {
                                                            collectorStopped,
                                                            invokerCleared,
                                                            renewalStopped,
+                                                           watchingStopped,
                                                            formationWithdrawn));
             }
 
@@ -2573,8 +2578,26 @@ public interface AetherNode extends ManageableNode {
             }
 
             private Promise<Unit> withdrawnFormationEffects() {
-                return discoveryProvider.map(DiscoveryProvider::deregisterSelf)
+                return discoveryProvider.map(this::deregisteredFromDiscovery)
                                         .or(Promise.unitPromise());
+            }
+
+            private Promise<Unit> deregisteredFromDiscovery(DiscoveryProvider dp) {
+                var deregistered = NodeStopSequence.called(dp::deregisterSelf);
+
+                return discoveryRegistered.get()
+                       ? deregistered
+                       : loggedOnly(deregistered);
+            }
+
+            // FER (degrade forward): this node's registration never succeeded, so its failed deregistration is absorbed with a WARN. Guarantee
+            // earned: the stop report carries a deregistration failure only for a node that was registered; a registration that failed here but
+            // took effect at the provider is only in the log. Mechanism: `discoveryRegistered`, set by the registration's success before the
+            // formation effects settle, so before this runs; the WARN is a dependent step, written before the stop resolves.
+            private static Promise<Unit> loggedOnly(Promise<Unit> deregistered) {
+                return deregistered.withFailure(cause -> NodeStopSequence.logUnreported("Discovery deregistration failed, this node was not registered",
+                                                                                        cause))
+                                   .recover(_ -> Unit.unit());
             }
 
             // FER (degrade forward): formation has succeeded, so a failed metrics registration or election kick is absorbed with a
@@ -2619,6 +2642,7 @@ public interface AetherNode extends ManageableNode {
                                                     self().id())))
                       .onPresent(peerInfo -> dp.registerSelf(peerInfo)
                                                .await()
+                                               .onSuccess(_ -> discoveryRegistered.set(true))
                                                .onSuccess(_ -> log.info("Registered self with discovery provider"))
                                                .onFailure(cause -> log.warn("Failed to register with discovery: {}",
                                                                             cause.message())));
@@ -2671,12 +2695,8 @@ public interface AetherNode extends ManageableNode {
                                          .findFirst());
             }
 
-            @Contract
-            private void stopDiscoveryWatching(DiscoveryProvider dp) {
-                dp.stopWatching()
-                  .await()
-                  .onFailure(cause -> log.warn("Failed to stop discovery watching: {}",
-                                               cause.message()));
+            private Promise<Unit> discoveryWatchingStopped(DiscoveryProvider dp) {
+                return NodeStopSequence.called(dp::stopWatching);
             }
 
             private void printStartupBanner() {
@@ -4197,6 +4217,7 @@ public interface AetherNode extends ManageableNode {
                                   new ConcurrentHashMap<>(),
                                   new ConcurrentHashMap<>(),
                                   ComponentLifecycle.NodeComponents.nodeComponents(StartAfterStop.startAfterStop(config.self())),
+                                  new AtomicBoolean(),
                                   dhtMarkerCheck);
 
         nodeDeploymentManager.setShutdownCallback(node::stop);
