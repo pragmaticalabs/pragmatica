@@ -16,6 +16,7 @@ import java.util.function.LongConsumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.consensus.StateMachine;
 import org.pragmatica.consensus.StateMachine.Batch;
@@ -42,6 +43,7 @@ import org.pragmatica.messaging.MessageReceiver;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.ULID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +55,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private static final Logger log = LoggerFactory.getLogger(KVStore.class);
 
     private static final Cause NOT_A_PLAIN_EFFECT = Causes.cause("a replica entry may carry only Put and Remove effects");
+
+    private static final Cause NOT_A_STORE_IMAGE = Causes.cause("The snapshot is neither a core image nor a plain map of the store");
 
     /// How often a burst of repeated refusals is summarised in the log.
     private static final long REFUSAL_SUMMARY_INTERVAL_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
@@ -90,6 +94,11 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// Monitor: per tracked key class, the keys of `storage` that are instances of it (D1 §3.1). Built from `storage` by [#trackKeyClass] and kept at
     /// every `storage` writer, all of which run under the monitor; read only by [#typedEntriesWhen].
     private final Map<Class<?>, Set<K>> keyClassIndex = new HashMap<>();
+    /// Monitor: what refuses a late submission (#4334). Moved by the admitted writes of [#processCommands], replaced with `storage` by an
+    /// install and a reset. A replica's plain effects leave it alone: the cores have decided them.
+    private SubmissionStamps<K> stamps = SubmissionStamps.submissionStamps();
+    /// Monitor: the stamp of the submission being applied; read only by the writes [#processCommands] makes.
+    private ULID currentStamp = ULID.NIL;
     private final Serializer serializer;
     private final Deserializer deserializer;
     private final MessageRouter router;
@@ -512,9 +521,63 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         });
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    /// The one judging place of the submission stamp (#4334), for committed and uncommitted batches alike. The submission is judged as a
+    /// whole, before its first mutation: one late write refuses all of it. A batch without commands writes nothing and needs no stamp.
     private <R> Result<List<R>> processCommands(Batch<KVCommand<K>> batch) {
-        return Result.success(batch.commands().stream().map(command -> (R) processCommand(command)).toList());
+        return batch.commands()
+                    .isEmpty()
+               ? Result.success(List.of())
+               : SubmissionStamps.stampOf(batch.id().id())
+                                 .flatMap(own -> admitted(batch, own))
+                                 .map(own -> applyStamped(batch, own));
+    }
+
+    private Result<ULID> admitted(Batch<KVCommand<K>> batch, ULID own) {
+        return staleSubmission(batch, own).fold(() -> Result.success(own), StaleSubmission::result);
+    }
+
+    private Option<StaleSubmission> staleSubmission(Batch<KVCommand<K>> batch, ULID own) {
+        return Option.from(batch.commands()
+                                .stream()
+                                .flatMap(this::judgedKeys)
+                                .flatMap(key -> staleKey(key, own).stream())
+                                .reduce(StaleSubmission::joined));
+    }
+
+    private Option<StaleSubmission> staleKey(K key, ULID own) {
+        return stamps.refusing(key,
+                               storage.containsKey(key),
+                               own)
+                     .map(stamp -> StaleSubmission.staleSubmission(key, stamp));
+    }
+
+    /// The keys whose stamp judges `command`: every key it writes, except a `Put` that merges into the present value ([#mergesInto]). A leader
+    /// transaction stores its replacement as written, so it has no exception.
+    private Stream<K> judgedKeys(KVCommand<K> command) {
+        return switch (command) {
+            case Put<K, ?> put -> judgedPutKeys(Stream.of(put));
+            case KVCommand.FencedWrite<K, ?> write -> judgedPutKeys(write.puts().stream());
+            case KVCommand.LeaderTransaction<K, ?> transaction -> transaction.mutations().stream().map(KVCommand.Mutation::key);
+            case Remove<K> remove -> Stream.of(remove.key());
+            case Get<K> ignored -> Stream.empty();
+            case Noop<K> ignored -> Stream.empty();
+        };
+    }
+
+    private Stream<K> judgedPutKeys(Stream<? extends Put<K, ?>> puts) {
+        return puts.filter(put -> !mergesInto(option(storage.get(put.key())),
+                                              put.value()))
+                   .map(Put::key);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <R> List<R> applyStamped(Batch<KVCommand<K>> batch, ULID own) {
+        currentStamp = own;
+
+        return batch.commands()
+                    .stream()
+                    .map(command -> (R) processCommand(command))
+                    .toList();
     }
 
     /// What a refused batch returns through the untyped [StateMachine] signature: per command, what a write refused by an arm returns, never
@@ -811,6 +874,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         indexPut(key);
         dispatcher.recordWrite(key, currentSeq);
         recordPut(key, value);
+        stamps.written(key, currentStamp);
 
         return old;
     }
@@ -821,6 +885,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         indexRemove(key);
         dispatcher.recordRemoval(key, currentSeq);
         recordRemove(key);
+        stamps.removed(key, currentStamp);
 
         return old;
     }
@@ -872,9 +937,16 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private V merged(K key, V incoming) {
         var committed = storage.get(key);
 
-        return incoming instanceof GrowOnlyMergeable mergeable && committed != null && committed.getClass() == incoming.getClass()
-               ? (V) mergeable.mergeInto((GrowOnlyMergeable) committed)
+        return mergesInto(option(committed), incoming)
+               ? (V)((GrowOnlyMergeable) incoming).mergeInto((GrowOnlyMergeable) committed)
                : incoming;
+    }
+
+    /// Whether a `Put` of `incoming` merges into `committed` instead of replacing it. The stamp rule exempts exactly these puts (#4334): a
+    /// late merge loses nothing, and a present value of the same class is what makes it a merge.
+    private static boolean mergesInto(Option<?> committed, Object incoming) {
+        return incoming instanceof GrowOnlyMergeable<?> && committed.filter(present -> present.getClass() == incoming.getClass())
+                                                                    .isPresent();
     }
 
     /// The committed-state fence, shared by [#handlePut] and [#handleRemove] (#345 piece 1a, #379):
@@ -1274,11 +1346,14 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                       .or(false);
     }
 
+    /// The core-to-core image: the storage and the state of the stamp rule (#4334), so a core that joins by it decides like its source. A
+    /// list, where the images that carry no stamps ([#captureReplicaSnapshot], the worker projection) are a plain map ([#imageOf]).
     @Override
     public synchronized Result<byte[]> makeSnapshot() {
         return Result.lift(Causes::fromThrowable,
                            () -> serializer.canonical()
-                                           .encode(new HashMap<>(storage)));
+                                           .encode(List.of(new HashMap<>(storage),
+                                                           stamps.image())));
     }
 
     /// The serializer used for snapshot serialization. [StateMachine#createBatch] reuses it to
@@ -1301,10 +1376,40 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     @SuppressWarnings("unchecked")
     private Result<Unit> restoreSilently(byte[] snapshot) {
         return Result.lift(Causes::fromThrowable,
-                           () -> deserializer.decode(snapshot))
-                     .map(map -> (Map<K, V>) map)
-                     .onSuccess(this::installSilently)
+                           () -> deserializer.<Object> decode(snapshot))
+                     .flatMap(this::imageOf)
+                     .onSuccess(this::installImage)
                      .mapToUnit();
+    }
+
+    /// What an install replaces: the storage and the state of the stamp rule, always together.
+    private record Image<K extends StructuredKey, V>(Map<K, V> storage, SubmissionStamps<K> stamps) {
+        static <K extends StructuredKey, V> Image<K, V> image(Map<K, V> storage, SubmissionStamps<K> stamps) {
+            return new Image<>(storage, stamps);
+        }
+    }
+
+    /// The two images an install accepts: the list [#makeSnapshot] writes, and the plain map of a worker, which carries no stamps and so
+    /// leaves none. Anything else fails the install before it changes the store.
+    @SuppressWarnings("unchecked")
+    private Result<Image<K, V>> imageOf(Object decoded) {
+        return switch (decoded) {
+            case Map<?, ?> plain -> Result.success(Image.image((Map<K, V>) plain, SubmissionStamps.submissionStamps()));
+            case List<?> parts -> coreImage(parts);
+            case null, default -> NOT_A_STORE_IMAGE.result();
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    private Result<Image<K, V>> coreImage(List<?> parts) {
+        return parts.size() == 2 && parts.getFirst() instanceof Map<?, ?> stored && parts.getLast() instanceof List<?> stampImage
+               ? SubmissionStamps.<K> fromImage(stampImage).map(restored -> Image.image((Map<K, V>) stored, restored))
+               : NOT_A_STORE_IMAGE.result();
+    }
+
+    private void installImage(Image<K, V> image) {
+        stamps = image.stamps();
+        installSilently(image.storage());
     }
 
     /// Silent install: replace storage with the restored map, NO notifications. The
@@ -1586,6 +1691,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         notifyRemoveAll();
         storage.keySet().forEach(key -> dispatcher.recordRemoval(key, currentSeq));
         storage.clear();
+        stamps = SubmissionStamps.submissionStamps();
         clearIndexed();
         ring.invalidate(IncarnationTag.NONE, 0);
 
