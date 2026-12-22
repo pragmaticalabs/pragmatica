@@ -30,6 +30,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DistributedDHTClient;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -51,10 +52,20 @@ import static org.pragmatica.aether.node.AetherNode.walDisabled;
 /// configured instances), the artifact store and repositories over them, the tier maintenance driver and the periodic
 /// metadata snapshot. Moved out of `AetherNode` without change; the root calls the phases in the order it always ran them.
 public sealed interface StorageAssembly {
-    /// What `createStorageSetups` reads from the assembly built so far.
+    /// What `createStorageSetups` reads from the assembly built so far. `withoutStorageId` says why the node runs without a
+    /// storage id, empty when it has one: a node without an id keeps no stream data on disk (#3923).
     record CreateStorageSetupsInputs(AetherNodeConfig config,
                                      Option<EncryptionKeyring> storageKeyring,
-                                     Option<DHTClient> dhtClientOption) {}
+                                     Option<DHTClient> dhtClientOption,
+                                     Option<Cause> withoutStorageId) {
+        /// Temporary (#3923): a boot that does not take a storage id yet keeps its stream data on disk. Remove it once the
+        /// boot passes the outcome of taking the id.
+        public CreateStorageSetupsInputs(AetherNodeConfig config,
+                                         Option<EncryptionKeyring> storageKeyring,
+                                         Option<DHTClient> dhtClientOption) {
+            this(config, storageKeyring, dhtClientOption, Option.none());
+        }
+    }
 
     /// Resolves stream encryption and creates every configured storage setup; the root fails the node boot on a failed creation.
     static Result<Map<String, StorageFactory.StorageSetup>> createStorageSetups(CreateStorageSetupsInputs in) {

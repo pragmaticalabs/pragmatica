@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.aether.config.AppHttpConfig;
+import org.pragmatica.aether.config.HttpProtocol;
+import org.pragmatica.aether.config.SliceConfig;
+import org.pragmatica.aether.config.StorageConfig;
+import org.pragmatica.aether.config.StorageEncryptionConfig;
+import org.pragmatica.aether.node.StorageFactory.StorageSetup;
+import org.pragmatica.aether.node.assembly.StorageAssembly;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.dht.DHTConfig;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.net.tcp.TlsConfig;
+import org.pragmatica.storage.BlockEncryptor;
+import org.pragmatica.storage.EncryptionKeyring;
+import org.pragmatica.storage.TierLevel;
+import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
+
+/// #3923: a node without a storage id keeps no stream data on disk: no stream directory, no WAL (an explicit `wal_path` is off
+/// too), no segment, no snapshot, no marker. Every volume here is writable, so what keeps the files away is the missing id and
+/// not a failing disk; the first test is the control that the same calls do write when the node has one.
+class StreamsWithoutStorageIdTest {
+    private static final String NODE = "node-without-id";
+    private static final String STATE_DIR_PROPERTY = "aether.state.dir";
+    private static final Cause NO_ID = Causes.cause("the volume is held read-only");
+
+    @TempDir
+    Path tempDir;
+
+    private final Map<String, StorageSetup> setups = new HashMap<>();
+    private String previousStateDir;
+
+    @BeforeEach
+    void useAStateDirOfThisTest() {
+        previousStateDir = System.getProperty(STATE_DIR_PROPERTY);
+        System.setProperty(STATE_DIR_PROPERTY, tempDir.resolve("state").toString());
+    }
+
+    @AfterEach
+    void shutDownAndRestoreTheStateDir() {
+        setups.values().forEach(setup -> setup.instance().shutdown());
+
+        if (previousStateDir == null) {
+            System.clearProperty(STATE_DIR_PROPERTY);
+        } else {
+            System.setProperty(STATE_DIR_PROPERTY, previousStateDir);
+        }
+    }
+
+    @Test
+    void nodeWithAStorageId_writesTheStreamDirectoryTheWalAndTheSnapshot() {
+        var streams = streams(config(explicitWal()), Option.none(), Option.none());
+
+        useTheStorage(streams);
+
+        assertThat(volume().resolve(NODE).resolve("segments")).isDirectory();
+        assertThat(volume().resolve(NODE).resolve("snapshots")).isNotEmptyDirectory();
+        assertThat(walRoot().resolve(NODE)).isDirectory();
+        assertThat(sentinel()).exists();
+        assertThat(streams.instance().logRoot().isPresent()).isTrue();
+    }
+
+    @Test
+    void nodeWithoutAStorageId_writesNoStreamFile() {
+        var streams = streams(config(Map.of()), Option.none(), Option.some(NO_ID));
+
+        useTheStorage(streams);
+
+        assertNoStreamFile(streams);
+    }
+
+    @Test
+    void nodeWithoutAStorageId_writesNoWal_underAnExplicitWalPath() {
+        var streams = streams(config(explicitWal()), Option.none(), Option.some(NO_ID));
+
+        useTheStorage(streams);
+
+        assertNoStreamFile(streams);
+        assertThat(walRoot()).doesNotExist();
+    }
+
+    @Test
+    void nodeWithoutAStorageId_writesNoEncryptionMarker_whenStreamsAreEncrypted() {
+        var encrypted = config(Map.of()).withStorageEncryption(Option.some(StorageEncryptionConfig.storageEncryptionConfig(Map.of(),
+                                                                                                                           "k1",
+                                                                                                                           true)));
+        var streams = streams(encrypted, Option.some(keyring()), Option.some(NO_ID));
+
+        useTheStorage(streams);
+
+        assertNoStreamFile(streams);
+    }
+
+    /// The snapshot manager answers as one that has nothing: a restore finds none, so the storage is ready, and a snapshot asked
+    /// for by a caller that needs it on disk fails instead of claiming to be written.
+    @Test
+    void nodeWithoutAStorageId_isReady_andNeverClaimsASnapshotOnDisk() {
+        var streams = streams(config(Map.of()), Option.none(), Option.some(NO_ID));
+
+        assertThat(streams.readinessGate().isReadReady()).isTrue();
+        assertThat(streams.snapshotManager().snapshotNow().isFailure()).isTrue();
+        assertThat(streams.snapshotManager().restoreFromLatest().unwrap().isEmpty()).isTrue();
+    }
+
+    @Test
+    void nodeWithoutAStorageId_tellsTheOperatorThatStreamsAreInMemoryOnly_andWhy() throws Exception {
+        var raised = new CopyOnWriteArrayList<OperatorWarning>();
+        var streams = streams(config(explicitWal()), Option.none(), Option.some(NO_ID));
+
+        streams.degrade().bind(OperatorWarningSink.handingOffTo(raised::add));
+        awaitOne(raised);
+
+        assertThat(raised).hasSize(1);
+        assertThat(raised.getFirst().code()).isEqualTo(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE);
+        assertThat(raised.getFirst().message()).contains("streams run in memory only: no WAL, no segments on disk; "
+                                                         + "a restart loses records that no other node holds")
+                  .contains(NO_ID.message())
+                  .doesNotContain("WAL keeps every record");
+    }
+
+    private void assertNoStreamFile(StorageSetup streams) {
+        assertThat(volume()).doesNotExist();
+        assertThat(sentinel()).doesNotExist();
+        assertThat(streams.instance().logRoot().isPresent()).as("WAL").isFalse();
+        assertThat(streams.instance().tierInfo()).as("tiers").noneMatch(tier -> tier.level() == TierLevel.LOCAL_DISK);
+    }
+
+    /// Everything a running node does that writes: a block, a referenced block, the periodic and the forced snapshot.
+    private static void useTheStorage(StorageSetup streams) {
+        streams.instance().put("a block".getBytes()).await().unwrap();
+        streams.instance().putRef("streams/orders/0", "a sealed segment".getBytes()).await().unwrap();
+        streams.snapshotManager().maybeSnapshot();
+        streams.snapshotManager().forceSnapshot();
+    }
+
+    private StorageSetup streams(AetherNodeConfig config, Option<EncryptionKeyring> keyring, Option<Cause> withoutStorageId) {
+        setups.putAll(StorageAssembly.createStorageSetups(new StorageAssembly.CreateStorageSetupsInputs(config,
+                                                                                                        keyring,
+                                                                                                        Option.none(),
+                                                                                                        withoutStorageId))
+                                     .unwrap());
+
+        return setups.get(StorageFactory.STREAMS_NAME);
+    }
+
+    private Path volume() {
+        return tempDir.resolve("data").resolve("stream-segments");
+    }
+
+    private Path walRoot() {
+        return tempDir.resolve("wal");
+    }
+
+    private Path sentinel() {
+        return StorageFactory.sentinelFor(volume().resolve(NODE).resolve("snapshots")).unwrap();
+    }
+
+    private Map<String, StorageConfig> explicitWal() {
+        return Map.of("streams", storageAt(tempDir.resolve("unused"), walRoot().toString()));
+    }
+
+    private static StorageConfig storageAt(Path root, String walPath) {
+        var defaults = StorageConfig.storageConfig();
+
+        return StorageConfig.storageConfig(defaults.memoryMaxBytes(),
+                                           defaults.diskMaxBytes(),
+                                           root.resolve("storage").toString(),
+                                           root.resolve("metadata-snapshots").toString(),
+                                           defaults.snapshotMutationThreshold(),
+                                           defaults.snapshotMaxInterval(),
+                                           defaults.snapshotRetentionCount(),
+                                           walPath,
+                                           false);
+    }
+
+    private AetherNodeConfig config(Map<String, StorageConfig> streamsSection) {
+        var self = NodeId.nodeId(NODE).unwrap();
+        var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap());
+        var storage = new HashMap<>(streamsSection);
+
+        storage.put("artifacts", storageAt(tempDir.resolve("data"), StorageConfig.storageConfig().walPath()));
+
+        return AetherNodeConfig.builder()
+                               .self(self)
+                               .coreNodes(List.of(selfInfo))
+                               .managementPort(AetherNodeConfig.MANAGEMENT_DISABLED)
+                               .sliceConfig(SliceConfig.sliceConfig())
+                               .artifactRepo(DHTConfig.FULL)
+                               .coreMax(1)
+                               .appHttp(AppHttpConfig.appHttpConfig())
+                               .tls(Option.none())
+                               .quicTls(TlsConfig.selfSignedMutual())
+                               .certificateProvider(Option.none())
+                               .configProvider(Option.none())
+                               .environment(Option.none())
+                               .managementHttpProtocol(HttpProtocol.H1)
+                               .storageConfig(storage)
+                               .build();
+    }
+
+    private static EncryptionKeyring keyring() {
+        return EncryptionKeyring.encryptionKeyring(Map.of("k1", BlockEncryptor.aesGcm(new byte[32], "k1").unwrap()), "k1").unwrap();
+    }
+
+    private static void awaitOne(List<OperatorWarning> raised) throws InterruptedException {
+        var deadline = System.nanoTime() + 5_000_000_000L;
+
+        while (raised.isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+    }
+}

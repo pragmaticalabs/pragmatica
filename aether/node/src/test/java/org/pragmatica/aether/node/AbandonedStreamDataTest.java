@@ -14,6 +14,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.Level;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 /// directory never stops the boot; nothing is ever deleted.
 class AbandonedStreamDataTest {
     private static final String SELF = "node-new";
+    private static final String STORAGE_ID = "0b6f2a52-6c0e-4a5e-9a43-1f1c7f3f6d10";
 
     @TempDir
     Path root;
@@ -292,6 +294,101 @@ class AbandonedStreamDataTest {
             assertNothingRaised();
             assertThat(capture.messages()).as("WARN lines on a clean boot without a marker").isEmpty();
         }
+    }
+
+    /// #3923: a volume's id directory under an explicit WAL root stays empty until streams are keyed by the id, so an empty
+    /// directory is no data, whatever its name.
+    @Test
+    void emptyDirectory_underAnExplicitWalRoot_isNotReported() throws Exception {
+        Files.createDirectories(root.resolve("wal").resolve(STORAGE_ID));
+        Files.createDirectories(root.resolve("wal").resolve("node-old"));
+        bootWithExplicitWal();
+        assertNothingRaised();
+    }
+
+    /// #3923: no test on the name. Any entry makes a directory data: a file, or only an empty directory.
+    @Test
+    void directoryWithAnyEntry_underAnExplicitWalRoot_isReported_whateverItsName() throws Exception {
+        var wal = root.resolve("wal");
+
+        write(wal.resolve(STORAGE_ID).resolve("p0.wal"), 12);
+        write(wal.resolve(StorageIdentityLock.CLAIM_DIR).resolve(".mount-claim"), 0);
+        Files.createDirectories(wal.resolve("node-old").resolve("orders"));
+        bootWithExplicitWal();
+
+        assertThat(next().message()).contains(STORAGE_ID + " (12 bytes)")
+                  .contains(StorageIdentityLock.CLAIM_DIR + " (0 bytes)")
+                  .contains("node-old (0 bytes)");
+    }
+
+    @Test
+    void directoryThatCannotBeListed_underAnExplicitWalRoot_isReported() throws Exception {
+        var locked = Files.createDirectories(root.resolve("wal").resolve(STORAGE_ID));
+
+        Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"));
+        try {
+            assumeFalse(Files.isReadable(locked), "running as a user that ignores permissions");
+            bootWithExplicitWal();
+
+            assertThat(next().message()).contains(STORAGE_ID + " (size unknown)");
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @Test
+    void claimDirectory_underTheVolumeRoot_isNotReported() throws Exception {
+        var segments = root.resolve("stream-segments");
+
+        write(segments.resolve(StorageIdentityLock.CLAIM_DIR).resolve(".mount-claim"), 40);
+        boot(segments);
+        assertNothingRaised();
+    }
+
+    /// The volume root skips the claim directory only: an empty directory of another NodeId there is still reported.
+    @Test
+    void emptyDirectory_underTheVolumeRoot_isReported() throws Exception {
+        var segments = root.resolve("stream-segments");
+
+        Files.createDirectories(segments.resolve("node-old"));
+        boot(segments);
+
+        assertThat(next().message()).contains("node-old (0 bytes)");
+    }
+
+    @Test
+    void volumeRootThatIsAlsoTheWalRoot_skipsTheClaimDirectory_andReportsTheData() throws Exception {
+        var shared = root.resolve("stream-segments");
+
+        write(shared.resolve(StorageIdentityLock.CLAIM_DIR).resolve(".mount-claim"), 40);
+        write(shared.resolve("node-old").resolve("p0.wal"), 5);
+        AbandonedStreamData.check(sink, shared.resolve(SELF), shared.resolve(SELF), SELF);
+
+        assertThat(next().message()).contains("node-old (5 bytes)").doesNotContain(StorageIdentityLock.CLAIM_DIR);
+    }
+
+    /// #3923: a node without a storage id writes nothing to the volume, the marker included, and still reports the data.
+    @Test
+    void nodeWithoutAStorageId_reportsTheData_andWritesNoMarker() throws Exception {
+        var segments = Files.createDirectories(root.resolve("stream-segments"));
+
+        write(root.resolve("wal").resolve("node-old").resolve("p0.wal"), 7);
+        AbandonedStreamData.checkWithoutStorageId(sink,
+                                                  segments.resolve(SELF),
+                                                  root.resolve("wal").resolve(SELF),
+                                                  SELF);
+        var warning = next();
+
+        assertThat(warning.code()).isEqualTo(OperatorWarningCode.STREAM_DATA_ABANDONED);
+        assertThat(warning.message()).contains("node-old (7 bytes)").contains("will not clear automatically");
+        assertThat(segments).isEmptyDirectory();
+    }
+
+    private void bootWithExplicitWal() {
+        AbandonedStreamData.check(sink,
+                                  root.resolve("stream-segments").resolve(SELF),
+                                  root.resolve("wal").resolve(SELF),
+                                  SELF);
     }
 
     private OperatorWarning next() throws InterruptedException {

@@ -73,6 +73,12 @@ public interface AbandonedStreamData {
         }
     }
 
+    /// The same scan for a node that runs without a storage id (#3923).
+    @Contract
+    static void checkWithoutStorageId(OperatorWarningSink sink, Path streamSegmentsDir, Path walBaseDir, String selfId) {
+        check(sink, streamSegmentsDir, walBaseDir, selfId);
+    }
+
     /// The marker goes down before the warning, so a warning that may be open always has one. A crash between the marker write and the
     /// raise leaves a marker for a warning never raised: the next clean boot raises one clear that closes nothing, which is harmless; the
     /// opposite order could leave a warning that never clears. A marker that cannot be written does not hide the warning (data at risk
