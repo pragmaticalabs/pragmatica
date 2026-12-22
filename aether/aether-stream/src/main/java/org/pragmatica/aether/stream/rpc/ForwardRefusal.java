@@ -22,7 +22,9 @@ public record ForwardRefusal(Kind kind, String message, Option<StorageId> ownerH
         /// The request may have been applied: an append may already be in the log.
         OUTCOME_UNKNOWN,
         /// Sending the same request again cannot succeed.
-        PERMANENT
+        PERMANENT,
+        /// A kind this node does not know, so nothing can be assumed: read it as `OUTCOME_UNKNOWN`. Must stay last.
+        UNKNOWN
     }
 
     public static ForwardRefusal forwardRefusal(Kind kind, String message, Option<StorageId> ownerHint) {
