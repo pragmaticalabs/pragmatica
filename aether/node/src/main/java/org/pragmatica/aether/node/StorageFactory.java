@@ -1952,8 +1952,9 @@ public final class StorageFactory {
     ///   open iff equal), keyless checks before keyring ones.
     ///
     /// BOUND: a phase-2 refusal can leave markers only when a concurrent first opener of the other mode commits between this
-    /// boot's phase-1 read and its phase-2 write; the refusal is then reported, and the markers this boot's siblings
-    /// committed in phase 2 are not taken back (#4228). A write that itself fails terminally (the node stopping mid-way)
+    /// boot's phase-1 view (on a worker, its replica's, which can lag a marker committed before phase 1) and its phase-2
+    /// write; the refusal is then reported, and the markers this boot's siblings committed in phase 2 are not taken back
+    /// (#4228). A write that itself fails terminally (the node stopping mid-way)
     /// can likewise leave its earlier siblings' markers. On any failure every check's gate is resolved with the refusal,
     /// so a caller racing them fails with the real cause instead of waiting out the admission timeout.
     static Promise<Unit> verifyKvMarkers(EncryptionMarkerKv kv,
