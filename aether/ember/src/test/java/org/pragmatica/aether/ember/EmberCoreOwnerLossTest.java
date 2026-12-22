@@ -5,10 +5,8 @@
 package org.pragmatica.aether.ember;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
@@ -23,6 +21,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
@@ -48,9 +47,9 @@ class EmberCoreOwnerLossTest {
 
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
-    private static final long OWNING_LEADER_BOUND_MS = 90_000L;
-    private static final long REWRITE_BOUND_MS = 90_000L;
-    private static final long POLL_MS = 500L;
+    private static final Duration OWNING_LEADER_BOUND = Duration.ofSeconds(90);
+    private static final Duration REWRITE_BOUND = Duration.ofSeconds(90);
+    private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
 
     @TempDir
     Path dataDir;
@@ -86,111 +85,55 @@ class EmberCoreOwnerLossTest {
 
     /// The precondition of the case: every node holds a committed (not provisional) record naming the current leader.
     private String awaitLeaderOwningTheCorePartition() {
-        var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OWNING_LEADER_BOUND_MS);
+        var report = pollUntil(this::snapshot, Snapshot::leaderOwnsEveryRecord, OWNING_LEADER_BOUND, POLL_INTERVAL);
 
-        while (System.nanoTime() < deadline) {
-            var leader = cluster.currentLeader();
-
-            if (leader.filter(this::everyNodeRecordsAsCommittedOwner).isPresent()) {
-                return leader.unwrap();
-            }
-
-            sleepQuietly();
-        }
-
-        throw new AssertionError("no leader that also owns the core partition: " + view());
-    }
-
-    private boolean everyNodeRecordsAsCommittedOwner(String leaderId) {
-        return cluster.allNodes()
-                      .stream()
-                      .allMatch(node -> record(node).filter(value -> value.ownerEpoch()
-                                                                          .mintable()
-                                                                          .isSuccess())
-                                              .filter(value -> value.ownerNodeId()
-                                                                    .id()
-                                                                    .equals(leaderId))
-                                              .isPresent());
+        return report.assertMet("a leader that also owns the core partition")
+                     .finalValue()
+                     .leader()
+                     .unwrap();
     }
 
     private void awaitEveryRecordNamesALiveNode(String deadId) {
-        var killedAt = System.nanoTime();
-        var deadline = killedAt + TimeUnit.MILLISECONDS.toNanos(REWRITE_BOUND_MS);
-        var trace = new ArrayList<String>();
-        var last = "";
+        var what = "every surviving node's core record names a live node after " + deadId + " was killed";
+        var report = pollUntil(this::snapshot,
+                               snapshot -> snapshot.everyRecordNamesALiveNode(deadId),
+                               REWRITE_BOUND,
+                               POLL_INTERVAL).assertMet(what);
 
-        while (System.nanoTime() < deadline) {
-            var current = view();
-
-            if (!current.equals(last)) {
-                trace.add(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - killedAt) + " ms: " + current);
-                last = current;
-            }
-
-            if (everyRecordNamesALiveNode(deadId)) {
-                System.out.println("core ownership after killing " + deadId + ": " + trace);
-
-                return;
-            }
-
-            sleepQuietly();
-        }
-
-        throw new AssertionError("the core record still does not name a live node " + REWRITE_BOUND_MS
-                                + " ms after the owner-leader " + deadId
-                                + " was killed: " + trace);
+        System.out.println(report.describe(what));
     }
 
-    private boolean everyRecordNamesALiveNode(String deadId) {
-        var live = liveIds();
+    private Snapshot snapshot() {
+        var nodes = cluster.allNodes();
 
-        return ! live.contains(deadId) && cluster.allNodes()
-                                                 .stream()
-                                                 .allMatch(node -> record(node).filter(value -> live.contains(value.ownerNodeId()
-                                                                                                                   .id()))
-                                                                         .isPresent());
+        return new Snapshot(cluster.currentLeader(),
+                            nodes.stream().map(node -> node.self()
+                                                           .id()).toList(),
+                            nodes.stream().map(EmberCoreOwnerLossTest::committedOwner).toList());
     }
 
-    private List<String> liveIds() {
-        return cluster.allNodes()
-                      .stream()
-                      .map(node -> node.self()
-                                       .id())
-                      .toList();
-    }
-
-    private String view() {
-        return "leader=" + cluster.currentLeader()
-                                  .or("none")
-             + " " + cluster.allNodes()
-                            .stream()
-                            .map(EmberCoreOwnerLossTest::viewOf)
-                            .sorted()
-                            .collect(Collectors.joining(", "));
-    }
-
-    private static String viewOf(AetherNode node) {
-        var owner = record(node).map(value -> value.ownerNodeId()
-                                                   .id() + "@" + value.ownershipTerm()).or("absent");
-        var peers = node.connectedPeerIds().stream().map(peer -> peer.id()).sorted().toList();
-
-        return node.self()
-                   .id() + "{owner=" + owner + " peers=" + peers + "}";
-    }
-
-    private static Option<DhtPartitionOwnershipValue> record(AetherNode node) {
+    private static Option<String> committedOwner(AetherNode node) {
         return node.kvStore()
                    .getTyped(DhtPartitionOwnershipKey.dhtPartitionOwnershipKey("core"),
-                             DhtPartitionOwnershipValue.class);
+                             DhtPartitionOwnershipValue.class)
+                   .filter(value -> value.ownerEpoch()
+                                         .mintable()
+                                         .isSuccess())
+                   .map(value -> value.ownerNodeId()
+                                      .id());
     }
 
-    private static void sleepQuietly() {
-        try {
-            Thread.sleep(POLL_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+    /// One look at the running nodes: `committedOwners` holds, per node of `live`, the owner its record names.
+    private record Snapshot(Option<String> leader, List<String> live, List<Option<String>> committedOwners) {
+        boolean leaderOwnsEveryRecord() {
+            return leader.isPresent() && committedOwners.stream()
+                                                        .allMatch(leader::equals);
+        }
 
-            throw new AssertionError("interrupted while polling", e);
+        boolean everyRecordNamesALiveNode(String deadId) {
+            return ! live.contains(deadId) && committedOwners.stream()
+                                                             .allMatch(owner -> owner.filter(live::contains)
+                                                                                     .isPresent());
         }
     }
 }
