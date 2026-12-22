@@ -4,13 +4,14 @@
 #
 #   tools/ci/test-install-checksums.sh
 #
-# Runs the real aether/install.sh and jbct/install.sh offline: PATH holds only wrappers for the tools they use (so a missing
+# Runs the real aether/install.sh, aether/upgrade.sh and jbct/install.sh offline: PATH holds only wrappers for the tools they use (so a missing
 # sha tool can be simulated), with a stub curl serving files from a fixture directory, and HOME is a throwaway directory.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 AETHER="$ROOT/aether/install.sh"
 JBCT="$ROOT/jbct/install.sh"
+UPGRADE="$ROOT/aether/upgrade.sh"
 VER=9.9.9
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -37,10 +38,11 @@ make_bin() {
     local bin="$1" t
     shift
     mkdir -p "$bin"
-    for t in sh uname awk grep sed cut sort head mktemp rm mkdir mv cat chmod tar gzip ln "$@"; do
+    for t in sh uname awk grep sed cut sort head ls mktemp rm mkdir mv cat chmod tar gzip ln "$@"; do
         wrapper "$bin" "$t"
     done
     printf '#!/bin/sh\nexit 0\n' > "$bin/java"
+    printf '#!/bin/sh\nexit 1\n' > "$bin/pgrep"
     cat > "$bin/curl" <<'STUB'
 #!/bin/sh
 out=""; url=""; head=0; code=0
@@ -63,7 +65,7 @@ if [ "$name" = "${STUB_PARTIAL:-}" ]; then
 fi
 cat "$FIXTURES/$name" > "$out"
 STUB
-    chmod +x "$bin/java" "$bin/curl"
+    chmod +x "$bin/java" "$bin/pgrep" "$bin/curl"
 }
 
 sums() {  # <fixtures> <path prefix> <file...>
@@ -181,6 +183,38 @@ new_case; echo tampered >> "$F/jbct.jar"
 refused "jbct: hash differs" "$H/.jbct" "Checksum mismatch for jbct.jar" "$BIN" "$JBCT"
 new_case
 refused "jbct: no sha tool" "$H/.jbct" "neither sha256sum nor shasum" "$NOSHA" "$JBCT"
+
+# --- aether upgrade ---
+archive_install() {  # a previous self-contained install, which selects upgrade.sh's archive mode
+    mkdir -p "$H/.aether/aether-node-1.0.0/jre"
+    echo previous > "$H/.aether/aether-node-1.0.0/jre/release"
+}
+up=(--version "$VER")
+
+new_case; archive_install
+installed "upgrade archive: verified" "$H/.aether/bin/aether-forge" "" "$BIN" "$UPGRADE" "${up[@]}"
+new_case; archive_install; rm "$F/SHA256SUMS"
+refused "upgrade archive: SHA256SUMS download fails" "$H/.aether" "could not download SHA256SUMS" "$BIN" "$UPGRADE" "${up[@]}"
+new_case; archive_install; sums "$F" "" "${ARCHIVES[0]}" "${ARCHIVES[2]}"
+refused "upgrade archive: no SHA256SUMS line" "$H/.aether" "no entry for ${ARCHIVES[1]}" "$BIN" "$UPGRADE" "${up[@]}"
+new_case; archive_install; echo tampered >> "$F/${ARCHIVES[2]}"
+refused "upgrade archive: hash differs" "$H/.aether" "Checksum mismatch for ${ARCHIVES[2]}" "$BIN" "$UPGRADE" "${up[@]}"
+new_case; archive_install
+refused "upgrade archive: no sha tool" "$H/.aether" "neither sha256sum nor shasum" "$NOSHA" "$UPGRADE" "${up[@]}"
+new_case; archive_install; PARTIAL="${ARCHIVES[1]}"
+refused "upgrade archive: download fails leaving a file" "$H/.aether" "Failed to download ${ARCHIVES[1]}" "$BIN" "$UPGRADE" "${up[@]}"
+PARTIAL=""
+
+new_case
+installed "upgrade jar: verified" "$H/.aether/lib/aether.jar" "content of aether.jar" "$BIN" "$UPGRADE" "${up[@]}"
+new_case; rm "$F/SHA256SUMS"
+refused "upgrade jar: SHA256SUMS download fails" "$H/.aether" "could not download SHA256SUMS" "$BIN" "$UPGRADE" "${up[@]}"
+new_case; sums "$F" "" aether-node.jar aether-forge.jar
+refused "upgrade jar: no SHA256SUMS line" "$H/.aether" "no entry for aether.jar" "$BIN" "$UPGRADE" "${up[@]}"
+new_case; echo tampered >> "$F/aether-forge.jar"
+refused "upgrade jar: hash differs" "$H/.aether" "Checksum mismatch for aether-forge.jar" "$BIN" "$UPGRADE" "${up[@]}"
+new_case
+refused "upgrade jar: no sha tool" "$H/.aether" "neither sha256sum nor shasum" "$NOSHA" "$UPGRADE" "${up[@]}"
 
 # A host with shasum and no sha256sum (macOS) still verifies.
 if command -v shasum >/dev/null 2>&1; then
