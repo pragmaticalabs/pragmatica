@@ -45,7 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// applier.
 class DepartureTest {
     private static final long TOKEN_2 = 0x2222L;
-    private static final long OTHER_TOKEN = 0x9999L;
+    private static final Admission OTHER_PROCESS = Admission.admission(process(0x9999L));
     private static final Retry ONE_ATTEMPT = Retry.retry()
                                                  .attempts(1)
                                                  .strategy(BackoffStrategy.fixed()
@@ -417,7 +417,7 @@ class DepartureTest {
 
         w.h.deliver(new ClusterInput.WorkerLeave(worker));
         w.h.drain();
-        w.h.deliver(new ClusterInput.WorkerJoin(worker, w.admissionOf(worker)));
+        w.h.deliver(new ClusterInput.WorkerJoin(worker, OTHER_PROCESS));
         w.h.drain();
         assertThat(w.h.warns("join-refused-process").size()).as("refused again, the record: " + w.recordOf(worker))
                   .isEqualTo(2);
@@ -425,8 +425,9 @@ class DepartureTest {
                   .isEqualTo(Option.some("DEPARTED:1:" + TOKEN_2));
     }
 
-    /// `worker` is ADMITTED(1, TOKEN_2) with its directive, and a join of another process (OTHER_TOKEN) under its id was refused by J8. C17b is
-    /// lost, so the record and the directive stand after a departure.
+    /// `worker` is ADMITTED(1, TOKEN_2) with its directive, and a join of OTHER_PROCESS under its id was refused by J8. The admission is
+    /// built here because the token registry keeps the first token it was told. C17b is lost, so the record and the directive stand after a
+    /// departure.
     private static MbWorld workerAdmittedThenRefusedAsAnotherProcess(NodeId worker) {
         var w = MbWorld.world(CORE_1, CORE_2);
 
@@ -437,7 +438,7 @@ class DepartureTest {
         w.directive(worker, Fixtures.worker("deptoken"));
         w.record(worker, DepartureState.ADMITTED, 1L, TOKEN_2, null);
         w.c17bLost().activate();
-        w.h.deliver(new ClusterInput.WorkerJoin(worker, w.admit(worker, OTHER_TOKEN)));
+        w.h.deliver(new ClusterInput.WorkerJoin(worker, OTHER_PROCESS));
         w.h.drain();
         assertThat(w.h.warns("join-refused-process").size()).as("precondition: J8 refused the other process")
                   .isEqualTo(1);
