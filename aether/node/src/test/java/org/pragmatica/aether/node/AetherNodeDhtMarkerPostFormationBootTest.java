@@ -125,9 +125,11 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static final String STREAMS_PREFIX = "stream-segments";
     private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
     private static final TimeSpan START_BOUND = timeSpan(15).seconds();
-    /// O-1219-ENC-B: an encrypted namespace opens only once the leader's backup worker has pushed its marker to the remote
-    /// and attested it (debounce up to `KvBackupService.Timing` max delay, then the push), so its check gets this bound.
-    private static final TimeSpan COVERED_OPEN_BOUND = timeSpan(60).seconds();
+    /// O-1219-ENC-B: an encrypted namespace opens only once the cold-start restore decision committed, the leader's backup
+    /// worker pushed its marker to the remote and attested it, and the check's next retry read that. The retry backoff
+    /// (`DHT_MARKER_RETRY_BACKOFF`: 1 s doubling, capped at 30 s) puts attempts near +31, +61, +91 and +121 s, so a 60 s bound
+    /// ends just before the attempt that could see the attestation (green nwp9twhzi895 timed out at exactly that point).
+    private static final TimeSpan COVERED_OPEN_BOUND = timeSpan(150).seconds();
     private static final long CONSTRUCTION_BOUND_MS = 5_000;
     private static final long ACTIVE_BOUND_MS = 30_000;
     private static final long MIN_NOT_ACTIVE_WINDOW_MS = 5_000;
@@ -179,7 +181,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     }
 
     @Test
-    @Timeout(value = 120, unit = SECONDS)
+    @Timeout(value = 240, unit = SECONDS)
     void start_writesDhtMarkerPostFormation_absentBeforePresentAfter_readThroughNodesOwnDhtClient() {
         var provider = (SecretsProvider) path -> Promise.success(Map.of(SECRET_PATH, VALID_AES256_KEY).get(path));
         var environment = Option.some(EnvironmentIntegration.environmentIntegration(Option.none(), Option.some(provider), Option.none()));
@@ -356,7 +358,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     /// refused boot must not leave the stamp: backing `artifacts` out to `encrypted = false` would
     /// otherwise trip its reverse guard on a marker no ciphertext justified.
     @Test
-    @Timeout(value = 120, unit = SECONDS)
+    @Timeout(value = 240, unit = SECONDS)
     void start_leavesNoDiskMarker_whenThePostFormationDhtCheckRefusesTheBoot() {
         var provider = (SecretsProvider) path -> Promise.success(Map.of(SECRET_PATH, VALID_AES256_KEY).get(path));
         var environment = Option.some(EnvironmentIntegration.environmentIntegration(Option.none(), Option.some(provider), Option.none()));
@@ -389,7 +391,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     /// `stream-segments/.encryption-enabled` = active key id, absent before, present after, and the
     /// admitted node reaches ACTIVE.
     @Test
-    @Timeout(value = 120, unit = SECONDS)
+    @Timeout(value = 240, unit = SECONDS)
     void start_writesStreamSegmentsMarker_whenStreamsEncrypted() throws InterruptedException {
         var provider = (SecretsProvider) path -> Promise.success(Map.of(SECRET_PATH, VALID_AES256_KEY).get(path));
         var environment = Option.some(EnvironmentIntegration.environmentIntegration(Option.none(), Option.some(provider), Option.none()));
