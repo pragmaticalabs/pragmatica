@@ -1701,8 +1701,8 @@ class BackupRestoreCoordinatorTest {
                 fireRetries(1);
             }
 
-            assertThat(warnings).as("the restore does not stop on the restored cursor")
-                                .noneMatch(warning -> warning.code() == Code.BACKUP_RESTORE_BLOCKED);
+            assertThat(warnings).as("the restore does not stop on the restored cursor (a refused chunk warns with the refused key)")
+                                .isEmpty();
             assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
             assertThat(kvStore.get(CURSOR_KEY)).as("the restored cursor carries its group's installed generation")
                                                .isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
