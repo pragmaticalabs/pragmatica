@@ -5,6 +5,15 @@
 #
 # test-self-drain-quorum-loss.sh — Spec §16 rows S19 + S20.
 #
+# Outcome by engine (SURVIVOR_OUTCOME, below). FSM2 is the default engine of every node: an ARMED
+# FSM2 core (its quorum monitor has returned serving at least once) that loses the majority does
+# NOT exit. It closes its serving gate: new slice execution is refused (503), management stays
+# answerable, the process stays up, and it resumes on the next majority heartbeat. Only a LEGACY
+# core, a worker or a never-armed FSM2 core keeps the QUORUM_LOSS drain and its exit code 2
+# (AETHER_S19_SURVIVOR_OUTCOME=exit asserts that path, S19 text below). The default, "gate",
+# asserts the gate: both survivors refuse slice calls with 503 and are still up after the
+# window in which the drain would have exited them.
+#
 # Scenarios:
 #   S19: Three of five nodes are killed simultaneously via SIGKILL. The two
 #        surviving nodes each see (connectedPeers=1 + self=1) = 2 < (N/2)+1 = 3,
@@ -94,6 +103,10 @@ source "${SCRIPT_DIR}/../../lib/topology.sh"
 # fast pass at ~38s + ~2s daemon update is normal; we just avoid flaky
 # failures from slow remotes.
 SURVIVOR_EXIT_BUDGET_S=45
+
+# What a survivor of the triple kill does: "gate" (an armed FSM2 core, the default engine: it stays up and
+# refuses slice execution) or "exit" (LEGACY engine, worker, or a never-armed core: QUORUM_LOSS drain, exit 2).
+SURVIVOR_OUTCOME="${AETHER_S19_SURVIVOR_OUTCOME:-gate}"
 
 # Post-restart cluster-recovery budget. 5 fresh JVMs cold-boot, SWIM
 # converges, aggregator emits its first periodic snapshot, NORMAL phase
@@ -1107,6 +1120,82 @@ test_survivor_exit_codes_are_two() {
     assert_eq "$ec2" "2" "Survivor ${s2} exit code is 2 (Runtime.halt(2) via DrainProcedure)"
 }
 
+# Status of a slice call (the baseline echo route) answered by one survivor's own app port, or 000 when
+# nothing answered. A closed serving gate answers 503 (InvocationAdmission refusal).
+_s19_survivor_slice_status() {
+    local endpoint
+    endpoint=$(_app_endpoint_for_node "$1")
+    [ -n "$endpoint" ] || { printf '000'; return 0; }
+    http_status "${endpoint}/api/echo/health" -m 5 -H "X-API-Key: ${API_KEY}" || true
+}
+
+# Poll one survivor until it refuses a slice call with 503, at most until epoch second <deadline>.
+_s19_await_slice_refusal() {
+    local survivor="$1" deadline="$2" status=""
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        status=$(_s19_survivor_slice_status "$survivor")
+        [ "$status" = "503" ] && return 0
+        sleep 2
+    done
+    status=$(_s19_survivor_slice_status "$survivor")
+    [ "$status" = "503" ] && return 0
+    log_fail "S19 (gate) violation: survivor ${survivor} did not refuse a slice call with 503 within ${SURVIVOR_EXIT_BUDGET_S}s of the kill (last status ${status:-none})"
+    return 1
+}
+
+# After the window in which the drain would have exited it, a gated survivor is still up, still refusing slice
+# calls, and (cloud) still answering the management plane with its own identity.
+_s19_assert_survivor_up_and_gated() {
+    local survivor="$1" status
+    if [ "${CLOUD_MODE:-false}" != "true" ]; then
+        status=$(container_status "$survivor")
+        if [ "$status" != "running" ]; then
+            log_fail "S19 (gate) violation: survivor ${survivor} is '${status}' (exit code $(container_exit_code "$survivor" || echo '?')), a gated core must stay up"
+            return 1
+        fi
+    elif ! _s19_survivor_membership_direct "$survivor" >/dev/null; then
+        log_fail "S19 (gate) violation: survivor ${survivor} no longer answers its management plane after the exit window"
+        return 1
+    fi
+    status=$(_s19_survivor_slice_status "$survivor")
+    if [ "$status" != "503" ]; then
+        log_fail "S19 (gate) violation: survivor ${survivor} answered ${status:-none} to a slice call after the exit window, expected 503 (gate closed)"
+        return 1
+    fi
+    log_info "Survivor ${survivor} is up, management answers, slice calls refused with 503"
+}
+
+# The FSM2 outcome: both survivors close the gate (503 on slice calls) and are still up once the legacy exit budget has
+# passed. The reopening on a majority heartbeat without a restart is pinned by the Java gate tests; the kill-three shape
+# has no live peers to heal it, and S20 restarts every container.
+test_survivors_gate_and_stay_up() {
+    local s1 s2 survivor kill_ts window_end
+    s1=$(sed -n '1p' "$SURVIVORS_FILE")
+    s2=$(sed -n '2p' "$SURVIVORS_FILE")
+    if [ -z "$s1" ] || [ -z "$s2" ]; then
+        log_fail "Survivors file missing entries (s1='${s1}', s2='${s2}') — upstream test_pick_victims... failed silently?"
+        return 1
+    fi
+    # Cloud quorum-held verdict: auto-heal refilled the quorum, so no survivor lost the majority and neither gate nor drain
+    # is expected; the legacy test asserts availability for exactly that branch and returns before any drain assertion.
+    if [ "${CLOUD_MODE:-false}" = "true" ] && [ "$(cat "$VERDICT_FILE" 2>/dev/null)" = "quorum-held" ]; then
+        test_survivors_self_drain_and_exit
+        return
+    fi
+    kill_ts=$(cat "$KILL_TS_FILE")
+    window_end=$((kill_ts + SURVIVOR_EXIT_BUDGET_S))
+    for survivor in "$s1" "$s2"; do
+        _s19_await_slice_refusal "$survivor" "$window_end" || return 1
+    done
+    while [ "$(date +%s)" -lt "$window_end" ]; do
+        sleep 1
+    done
+    for survivor in "$s1" "$s2"; do
+        _s19_assert_survivor_up_and_gated "$survivor" || return 1
+    done
+    log_pass "S19 (gate): both survivors (${s1}, ${s2}) refuse slice calls with 503 and are still up ${SURVIVOR_EXIT_BUDGET_S}s after the kill"
+}
+
 test_drain_trigger_log_signature_present() {
     # Smoking gun (T3.1): each survivor MUST emit `SELF_DRAIN_INITIATED`
     # at the SelfDrainCoordinator ACTIVE→DRAINING CAS. We consume it from
@@ -1465,11 +1554,25 @@ run_test "Initial 5 healthy cores" test_initial_state
 run_test "Arm D: disable auto-heal (skipped unless requested)" test_arm_d_disable_autoheal
 run_test "Pick 3 victims and kill simultaneously" test_pick_victims_and_kill_three_simultaneously
 run_test "Confirm quorum-loss vs auto-heal race (cloud-only arbitration)" test_confirm_quorum_loss_race
-run_test "Survivors self-drain and exit within ${SURVIVOR_EXIT_BUDGET_S}s (S19)" test_survivors_self_drain_and_exit
+if [ "$SURVIVOR_OUTCOME" = "gate" ]; then
+    run_test "Survivors close the serving gate and stay up (S19, FSM2)" test_survivors_gate_and_stay_up
+else
+    run_test "Survivors self-drain and exit within ${SURVIVOR_EXIT_BUDGET_S}s (S19)" test_survivors_self_drain_and_exit
+fi
 run_test "Arm D: auto-heal state during the quorum-loss window" test_arm_d_autoheal_state_in_window
-_s19_record_exit_code_step
-run_test "Drain-trigger log signature present on survivors" test_drain_trigger_log_signature_present
-_s19_record_no_kv_writes_step
-run_test "$(_s20_test_label)" test_cluster_recovers_to_five_on_duty
+if [ "$SURVIVOR_OUTCOME" = "gate" ]; then
+    skip_test "Survivor exit codes are 2 (Runtime.halt(2))" "an armed FSM2 core does not exit; set AETHER_S19_SURVIVOR_OUTCOME=exit for the LEGACY/worker/never-armed path"
+    skip_test "Drain-trigger log signature present on survivors" "an armed FSM2 core raises an operator warning on its closing edge, not SELF_DRAIN_INITIATED"
+    skip_test "No KV-writes after drain trigger (negative assertion)" "no drain trigger fires on a gated core"
+else
+    _s19_record_exit_code_step
+    run_test "Drain-trigger log signature present on survivors" test_drain_trigger_log_signature_present
+    _s19_record_no_kv_writes_step
+fi
+if [ "$SURVIVOR_OUTCOME" = "gate" ] && [ "${CLOUD_MODE:-false}" = "true" ] && [ "$(cat "$VERDICT_FILE" 2>/dev/null)" != "quorum-held" ]; then
+    skip_test "$(_s20_test_label)" "cloud recovery after a full self-drain reaps only VMs confirmed drained; idle gated survivors need an operator stop (or the provider's reap) first, which this harness does not do"
+else
+    run_test "$(_s20_test_label)" test_cluster_recovers_to_five_on_duty
+fi
 run_test "Arm D: auto-heal state after recovery" test_arm_d_autoheal_state_after_recovery
 print_summary

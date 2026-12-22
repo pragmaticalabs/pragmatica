@@ -75,7 +75,7 @@ done | grep OK | wc -l
 
 ### No-majority partition / every core halted
 
-**What this is.** A network event separated the core nodes so that no group of mutually reachable cores holds a majority (`cores/2 + 1`): a multi-way split, or a switch or route failure that cuts every core-to-core link. Rabia commits nothing on any side (writes return `QuorumPaused`). A core whose count of reachable cores stays below the threshold for the split timeout `T` (`split_timeout`, default 15 s) begins a self-drain (`reason=QUORUM_LOSS`) and exits with code 2. The drain is a single compare-and-set with no cancel path, so a heal after it has started does not save that node `[mechanism: DrainProcedure.initiate, DrainProcedure.java:186-199]`.
+**What this is.** A network event separated the core nodes so that no group of mutually reachable cores holds a majority (`cores/2 + 1`): a multi-way split, or a switch or route failure that cuts every core-to-core link. Rabia commits nothing on any side (writes return `QuorumPaused`). A LEGACY-engine core, a worker or a never-armed FSM2 core whose count of reachable cores stays below the threshold for the split timeout `T` (`split_timeout`, default 15 s) begins a self-drain (`reason=QUORUM_LOSS`) and exits with code 2. An armed FSM2 core (the default engine; see [If the cores gate instead of halting](#if-the-cores-gate-instead-of-halting)) does not exit. The drain is a single compare-and-set with no cancel path, so a heal after it has started does not save that node `[mechanism: DrainProcedure.initiate, DrainProcedure.java:186-199]`.
 
 **How long a cut halts the cores.** Measured on five cores with every core isolated from every other (the shape "a cut where no group holds a majority, measured with every core isolated"; a 2/2/1 split was not run), five repetitions per cut length, 25 core-runs each:
 
@@ -86,6 +86,16 @@ done | grep OK | wc -l
 | 20 s, 25 s, 30 s | 25 of 25 each | every core in every repetition |
 
 The drain begins 18 to 19 s after the cut starts in every case that fired: the quorum-loss window opens 3 to 4 s after the cut (failure detection), and the drain begins `T` (14.90 to 15.00 s measured) after that. Cuts of 20, 25 and 30 s halted every core in every repetition (longer cuts were not run); a cut of 10 s halted none; lengths between 15 s and 20 s were not run, so the outcome in that range is a race that this page does not predict. A heal never saved a core that had fired: 77 of 77 cores that fired exited with code 2 and none returned, including the 2 that fired after the heal. `[measured: five-node Ember probe on the rc4 tip, 5 repetitions per cut length; loopback on one host, so a real network adds probe latency; the probe is not part of the repository's test suite]`
+
+#### If the cores gate instead of halting
+
+**What you see.** On the default FSM2 engine a core that has served at least once (armed) and then loses the committed heartbeat quorum stays up with its serving gate closed. Slice calls it would run itself answer HTTP 503 (an error reply to an inter-node invoke) and stream delivery is refused; the process, its management API, DHT and stream-forward handling keep answering, so a minority core reports local, possibly stale, state while the cut lasts. Each closing edge raises one operator warning on the core that closed; the resolved pair is raised when it reopens. No exit code 2, no `reason=QUORUM_LOSS` line.
+
+**Reopening.** Nothing to do for a core the majority still lists: when the network heals the next majority heartbeat reopens it, no restart. Do not restart it.
+
+**Cluster-wide outage.** The heartbeat is one commit written by the leader, so a commit stall of 16 to 29 s (a leader change, a slow commit) closes the gate on every armed core together: a cluster-wide serving outage that ends on the next heartbeat. Measured on three Ember cores, the longest gap between applied heartbeats across a leader kill was about 3.3 s, well under that window `[measured: EmberHeartbeatGapAcrossLeaderKillTest, 3 runs, 50 ms resolution]`.
+
+**A core the majority removed.** If the majority declared the core departed (its record is DEPARTED) while it was cut off, it stays closed and idle for good and no longer exits by itself. It is safe but serves nothing. Stop it yourself (`systemctl stop`, `docker stop`) or let the provider reap it; replace it as in the recovery below.
 
 **What is guaranteed and what is not.**
 
