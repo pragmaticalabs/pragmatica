@@ -12,8 +12,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// #3969: a `List` or `Map` is one jsonb document. It is never the values of `IN` nor the pattern of `LIKE`: inferred
-/// or marked, such a parameter is a compile error. Everywhere the list is one value it still binds.
+/// #3969: a `List` or `Map` is one jsonb document. It binds only where a whole document is taken: a `VALUES` item or
+/// `SET` value, a comparison, `BETWEEN`, `@>`, `<@`, `IS [NOT] DISTINCT FROM`, `IS [NOT] NULL` and the CRUD equality
+/// forms. In every other position, inferred or marked, such a parameter is a compile error.
 class JsonbListOperandTest {
     private static final String MARKED_REFUSAL = "is one JSON document";
     private static final String CRUD_REFUSAL = "Type mismatch: parameter 'doc'";
@@ -68,10 +69,80 @@ class JsonbListOperandTest {
         SELECT id FROM loose_docs WHERE doc IN (:doc::jsonb)
         SELECT id FROM loose_docs WHERE doc IN (CAST(:doc AS jsonb))
         SELECT id FROM loose_docs WHERE doc LIKE :doc
+        SELECT id FROM loose_docs WHERE doc ILIKE :doc
+        SELECT id FROM loose_docs WHERE doc SIMILAR TO :doc
         SELECT s.id FROM (SELECT id, doc FROM loose_docs) AS s WHERE s.doc IN (:doc)
+        SELECT id FROM loose_docs WHERE doc = ANY(:doc)
+        SELECT id FROM loose_docs WHERE doc = ALL(:doc)
+        SELECT id FROM loose_docs WHERE doc <> ALL(:doc)
+        SELECT id FROM loose_docs WHERE doc = SOME(:doc)
+        SELECT id FROM loose_docs WHERE doc = ANY(ARRAY[:doc])
+        SELECT id FROM loose_docs WHERE doc = ARRAY[:doc]
+        SELECT id FROM loose_docs WHERE doc = coalesce(:doc, doc)
+        SELECT id FROM loose_docs WHERE doc = jsonb_strip_nulls(:doc)
+        SELECT id FROM loose_docs WHERE doc = CASE WHEN id > 0 THEN :doc ELSE doc END
+        SELECT id FROM loose_docs WHERE doc = doc || :doc
+        SELECT id FROM loose_docs WHERE doc = :doc || doc
+        SELECT id FROM loose_docs WHERE doc = :doc AND doc = ANY(:doc)
+        SELECT id FROM loose_docs WHERE doc = :doc::text
+        SELECT id FROM loose_docs WHERE doc @> :doc::text
+        SELECT id FROM loose_docs WHERE doc && :doc
+        SELECT id FROM loose_docs WHERE doc -> :doc IS NULL
+        SELECT id FROM loose_docs WHERE :doc -> 'a' = doc
+        SELECT id FROM loose_docs WHERE :doc IN (doc)
+        SELECT id FROM loose_docs WHERE :doc IS TRUE
+        SELECT id FROM loose_docs ORDER BY :doc
         """)
     void queryMarkedContainer_onInOrLike_isRefused(String sql) throws Exception {
         assertRefused(queryMethod(sql, "@Jsonb "), MARKED_REFUSAL);
+    }
+
+    /// Every position that takes one whole document, bare, parenthesised and cast to jsonb.
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '~', textBlock = """
+        INSERT INTO loose_docs (id, doc) VALUES (:id, :doc)
+        INSERT INTO loose_docs (id, doc) VALUES (:id, (:doc)), (:id, :doc::jsonb)
+        INSERT INTO loose_docs (id, doc) VALUES (:id, :doc) ON CONFLICT (id) DO UPDATE SET doc = :doc
+        UPDATE loose_docs SET doc = :doc WHERE id = :id
+        UPDATE loose_docs SET doc = CAST(:doc AS jsonb) WHERE id = :id
+        UPDATE loose_docs SET (id, doc) = (:id, :doc) WHERE id = :id
+        DELETE FROM loose_docs WHERE id = :id AND doc = (:doc)::jsonb
+        DELETE FROM loose_docs WHERE id = :id AND :doc = doc
+        DELETE FROM loose_docs WHERE id = :id AND doc <> :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc != :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc < :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc > :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc <= :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc >= :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc BETWEEN :doc AND :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc NOT BETWEEN :doc AND :doc
+        DELETE FROM loose_docs WHERE id = :id AND :doc BETWEEN doc AND doc
+        DELETE FROM loose_docs WHERE id = :id AND doc @> :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc <@ :doc
+        DELETE FROM loose_docs WHERE id = :id AND :doc @> doc
+        DELETE FROM loose_docs WHERE id = :id AND :doc <@ doc
+        DELETE FROM loose_docs WHERE id = :id AND doc @> (:doc)
+        DELETE FROM loose_docs WHERE id = :id AND doc @> :doc::jsonb
+        DELETE FROM loose_docs WHERE id = :id AND doc @> CAST(:doc AS jsonb)
+        DELETE FROM loose_docs WHERE id = :id AND doc IS DISTINCT FROM :doc
+        DELETE FROM loose_docs WHERE id = :id AND :doc IS NOT DISTINCT FROM doc
+        DELETE FROM loose_docs WHERE id = :id AND (:doc IS NULL OR doc = :doc)
+        DELETE FROM loose_docs WHERE id = :id AND :doc IS NOT NULL
+        DELETE FROM loose_docs WHERE id = :id AND CASE WHEN doc = :doc THEN true ELSE false END
+        """)
+    void queryMarkedContainer_asWholeDocument_compiles(String sql) throws Exception {
+        assertCompiles("@Query(\"%s\") Promise<Unit> write(long id, @Jsonb List<String> doc)".formatted(sql));
+    }
+
+    /// An expanded record binds each component on its own, under the same rule.
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '~', textBlock = """
+        SELECT id FROM loose_docs WHERE doc IN (:entry)
+        SELECT id FROM loose_docs WHERE doc = ANY(:entry)
+        """)
+    void queryExpandedComponent_outsideDocumentPosition_isRefused(String sql) throws Exception {
+        assertRefused("record Entry(@Jsonb List<String> doc) {}\n@Query(\"%s\") Promise<List<LooseDocRow>> find(Entry entry)".formatted(sql),
+                      MARKED_REFUSAL);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -103,9 +174,7 @@ class JsonbListOperandTest {
         @Query("SELECT id FROM loose_docs WHERE id IN (SELECT id FROM loose_docs WHERE doc = :doc)") Promise<List<LooseDocRow>> nested(List<String> doc)
         """)
     void containerAsOneValue_andRecordInIn_stillCompile(String method) throws Exception {
-        var result = TestCompilationHelper.compileAndCompileGenerated(source(method), "listops/Repo.java", tempDir);
-
-        assertThat(result.success()).as(result.diagnostics()).isTrue();
+        assertCompiles(method);
     }
 
     /// The second `BETWEEN` parameter of a CRUD method is not inferred, for any document type.
@@ -122,6 +191,12 @@ class JsonbListOperandTest {
 
     private static String queryMethod(String sql, String marker) {
         return "@Query(\"%s\") Promise<List<LooseDocRow>> find(%sList<String> doc)".formatted(sql, marker);
+    }
+
+    private void assertCompiles(String method) throws Exception {
+        var result = TestCompilationHelper.compileAndCompileGenerated(source(method), "listops/Repo.java", tempDir);
+
+        assertThat(result.success()).as(result.diagnostics()).isTrue();
     }
 
     private void assertRefused(String method, String fragment) throws Exception {
