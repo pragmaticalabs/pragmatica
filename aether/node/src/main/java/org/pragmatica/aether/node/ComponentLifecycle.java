@@ -35,7 +35,8 @@ final class ComponentLifecycle {
     }
 
     /// The node's startable components, one lifecycle each (#4273's enumeration). [PeriodicTasks] (#644) and the SWIM detector (terminal
-    /// once stopped) keep their own guards.
+    /// once stopped) keep their own guards. `formationEffects` is the detached step that runs once cluster formation resolves (discovery
+    /// registration, instance tag), so a stop racing formation refuses it or deregisters after it.
     record NodeComponents(ComponentLifecycle snapshotCollector,
                           ComponentLifecycle workerMetricsAggregator,
                           ComponentLifecycle sliceInvoker,
@@ -43,10 +44,12 @@ final class ComponentLifecycle {
                           ComponentLifecycle managementServer,
                           ComponentLifecycle appHttpServer,
                           ComponentLifecycle clusterNode,
-                          ComponentLifecycle deploymentWiring) {
+                          ComponentLifecycle deploymentWiring,
+                          ComponentLifecycle formationEffects) {
         /// Every component not started yet; a start a preceding stop refused fails with `refusal`.
         static NodeComponents nodeComponents(Cause refusal) {
             return new NodeComponents(componentLifecycle(refusal),
+                                      componentLifecycle(refusal),
                                       componentLifecycle(refusal),
                                       componentLifecycle(refusal),
                                       componentLifecycle(refusal),

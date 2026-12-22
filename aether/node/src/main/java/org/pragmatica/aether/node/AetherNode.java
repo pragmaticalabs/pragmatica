@@ -2300,7 +2300,8 @@ public interface AetherNode extends ManageableNode {
                 // The webhook forwarder owns a JDK HttpClient (a selector thread) when webhooks are enabled.
                 alertManager.closeForwarder();
                 observabilityBaseline.sampler().onPresent(AdaptiveSampler::stop);
-                discoveryProvider.onPresent(this::deregisterFromDiscovery);
+                discoveryProvider.onPresent(this::stopDiscoveryWatching);
+                components.formationEffects().stoppedNow(this::deregisterFromDiscovery);
 
                 return backupFlushed.flatMap(() -> streamsStopped);
             }
@@ -2404,7 +2405,7 @@ public interface AetherNode extends ManageableNode {
             private void awaitRelease(CountDownLatch release) {
                 Result.lift(Causes::fromThrowable,
                             () -> release.await())
-                      .onFailure(cause -> log.warn("Held stop stage interrupted: {}",
+                      .onFailure(cause -> log.warn("Held start/stop stage interrupted: {}",
                                                    cause.message()));
             }
 
@@ -2522,9 +2523,24 @@ public interface AetherNode extends ManageableNode {
 
             // Detached on purpose: `registerSelf` is awaited (it blocks its thread) and the tag is an external signal;
             // nothing in this process reads either after the start resolves.
+            // #4273 (C-4273-STICKY): formation resolves after the cluster node is STARTED, so these effects are a component of their
+            // own: a stop claimed first refuses them, and a stop that comes while they run returns at once and this step's finish
+            // deregisters ("the starter cleans up"). FER: the refusal is absorbed with an INFO line. Guarantee earned: no discovery
+            // registration is left in force once stop() was called and this step settled. Mechanism: the CAS claim in
+            // [ComponentLifecycle]; the log line is the record.
             @Contract
             private void registerFormedNode() {
                 awaitStartHold(StartStage.FORMED);
+                components.formationEffects()
+                          .startedNow(this::applyFormationEffects, this::deregisterFromDiscovery)
+                          .onFailure(cause -> log.info("Formation side effects refused or withdrawn by a stop: {}",
+                                                       cause.message()));
+            }
+
+            // The instance tag has no partner on the stop side (stop never removed it): it records that formation happened on this
+            // instance, so a tag applied inside the starting window stays, as after any stop of a formed node.
+            @Contract
+            private void applyFormationEffects() {
                 discoveryProvider.onPresent(this::registerWithDiscovery);
                 applyNodeIdTag();
             }
@@ -2592,11 +2608,22 @@ public interface AetherNode extends ManageableNode {
                                          .findFirst());
             }
 
-            private void deregisterFromDiscovery(DiscoveryProvider dp) {
+            @Contract
+            private void stopDiscoveryWatching(DiscoveryProvider dp) {
                 dp.stopWatching()
                   .await()
                   .onFailure(cause -> log.warn("Failed to stop discovery watching: {}",
                                                cause.message()));
+            }
+
+            /// #4273: the stop of the formation effects; a stop before formation still deregisters (every stop did before #4273).
+            @Contract
+            private void deregisterFromDiscovery() {
+                discoveryProvider.onPresent(this::withdrawRegistration);
+            }
+
+            @Contract
+            private void withdrawRegistration(DiscoveryProvider dp) {
                 dp.deregisterSelf()
                   .await()
                   .onFailure(cause -> log.warn("Failed to deregister from discovery: {}",
