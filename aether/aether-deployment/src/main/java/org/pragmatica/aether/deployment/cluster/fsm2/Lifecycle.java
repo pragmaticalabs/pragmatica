@@ -13,6 +13,7 @@ import java.util.stream.Stream;
 import org.pragmatica.lang.Option;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Snapshot;
 import org.pragmatica.aether.deployment.membership.committed.Input;
+import org.pragmatica.aether.deployment.membership.committed.NodePhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.consensus.NodeId;
@@ -89,6 +90,7 @@ public sealed interface Lifecycle {
                  ctx,
                  TimerId.timerId(Kind.TICK),
                  ctx.settings().timing().tick());
+        armJoinTimeouts(m, ctx);
         schedule(m,
                  ctx,
                  TimerId.timerId(Kind.HEARTBEAT),
@@ -247,6 +249,58 @@ public sealed interface Lifecycle {
         };
     }
 
+    /// Lane L7c (C-L5A-1): arms `node`'s `join_timeout` while its committed record is `ADMITTED`, due at the record's
+    /// `phaseEnteredAtMs + join_timeout` (membership spec 7.2.1, row `ADMITTED -> DEPARTED`); a deadline already past fires at
+    /// once. Called on every committed put of the record; at `Rebuild` every committed record is armed the same way, but no
+    /// sooner than 2 x `nodeReadyResend` ([#armJoinTimeouts]): a new leader inherits no timer, so it re-arms each admitted record
+    /// from what the KV holds. Arming replaces the node's live timer
+    /// (`FsmTimers.schedule`), so a newer admitted life is timed from its own `phaseEnteredAtMs`. A record in any other phase
+    /// arms nothing; a timer it left armed fires into the step, which departs only an `ADMITTED` record.
+    static ClusterModel armJoinTimeout(ClusterModel m, Ctx ctx, NodeId node) {
+        return armJoinTimeoutAtLeast(m, ctx, node, 0L);
+    }
+
+    /// `Rebuild`'s arming: every committed record, in id order (a deterministic `Rebuild`), each at least 2 x `nodeReadyResend` out.
+    /// Ruling C-4275-REBUILD-FLOOR option (b): "At Rebuild only, arm JOIN_TIMEOUT at max(deadline - now, 2 x nodeReadyResend). The
+    /// first arm at ADMITTED is unchanged, and the model is unchanged (the floor refines within it)." Why: the deadline was stamped
+    /// by the committing leader's wall clock, so a new leader whose clock runs ahead would otherwise depart a joiner at once, before
+    /// its next `NodeReady` can arrive (v4275a F1), and in W1 that departure is permanent for the NodeId (v4275a F2).
+    private static ClusterModel armJoinTimeouts(ClusterModel m, Ctx ctx) {
+        var floor = 2 * ctx.settings().timing().nodeReadyResend();
+
+        m.membership.committed()
+                    .keySet()
+                    .stream()
+                    .sorted(Comparator.comparing(NodeId::id))
+                    .forEach(node -> armJoinTimeoutAtLeast(m, ctx, node, floor));
+
+        return m;
+    }
+
+    /// Arms `node`'s `join_timeout` at its deadline, or `floorMs` from now when the deadline is nearer: 0 on a put, the
+    /// C-4275-REBUILD-FLOOR floor at `Rebuild`.
+    private static ClusterModel armJoinTimeoutAtLeast(ClusterModel m, Ctx ctx, NodeId node, long floorMs) {
+        return joinDeadline(m, ctx, node).map(deadline -> schedule(m,
+                                                                   ctx,
+                                                                   TimerId.timerId(Kind.JOIN_TIMEOUT,
+                                                                                   node.id()),
+                                                                   Math.max(floorMs,
+                                                                            deadline - ctx.nowMs())))
+                           .or(m);
+    }
+
+    /// `phaseEnteredAtMs + join_timeout` of `node`'s committed record when its projection is `ADMITTED`; none otherwise (no
+    /// record, an unprojectable one, or another phase).
+    private static Option<Long> joinDeadline(ClusterModel m, Ctx ctx, NodeId node) {
+        return m.membership.state()
+                           .recordOf(node)
+                           .filter(record -> record.phase() == NodePhase.ADMITTED)
+                           .flatMap(_ -> m.membership.committed(node))
+                           .map(value -> value.phaseEnteredAtMs() + ctx.settings()
+                                                                       .timing()
+                                                                       .joinTimeout());
+    }
+
     /// Lane L7h (ruling C-L9-1): the leader's quorum heartbeat interval elapsed. The membership step commits the next
     /// `QuorumHeartbeatKey` slot over the committed voters when the leader is ready, and nothing otherwise; the timer is
     /// armed again either way, so the heartbeat runs for the whole activation (membership N-3, A-3).
@@ -259,8 +313,8 @@ public sealed interface Lifecycle {
         return MembershipSlice.onInput(m, ctx, Input.HeartbeatTick.heartbeatTick());
     }
 
-    /// Lane L5a: `join_timeout` fired for the node the timer names; the membership step decides (`ADMITTED` only). Nothing schedules
-    /// the timer until lane L7 (ruling C-L5A-1).
+    /// Lane L5a: `join_timeout` fired for the node the timer names; the membership step decides (`ADMITTED` only). Lane L7c
+    /// arms the timer ([#armJoinTimeout]).
     // Design-out: the timer's subject is written from a `NodeId`'s own id, so the parse cannot fail; an unparsable subject names no
     // node, and a timeout for no node changes nothing. Mechanism: `TimerId.timerId(JOIN_TIMEOUT, node.id())` is the only naming.
     private static ClusterModel joinTimedOut(ClusterModel m, Ctx ctx, String subject) {

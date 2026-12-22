@@ -115,6 +115,13 @@ public interface NodeLifecycleManager {
         return false;
     }
 
+    /// True when a COMMITTED capacity reservation is held for `nodeId`, whatever its origin. The operator's clear of an unconfirmed termination asks it before any
+    /// provider call: with no reservation there is nothing to return and no release is asked. A lifecycle that keeps no reservation records answers true, so the
+    /// release (its own idempotent no-op) is asked as before.
+    default boolean holdsReservation(NodeId nodeId) {
+        return true;
+    }
+
     /// Returns the capacity an EXTERNAL node held (slot and reservation) once it has left the cluster. Idempotent; a node with no
     /// reservation succeeds. Never a provider call.
     default Promise<Unit> releaseExternal(NodeId nodeId) {

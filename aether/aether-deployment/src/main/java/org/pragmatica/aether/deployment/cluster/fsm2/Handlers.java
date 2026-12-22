@@ -76,7 +76,8 @@ public sealed interface Handlers {
                                                                             DepartureCause.WORKER_LEAVE);
             case ClusterInput.ProcessKnown known -> Joins.onProcessKnown(m, ctx, known.node(), known.token());
             case ClusterInput.NodeDraining draining -> Drains.onDraining(m, ctx, draining.node());
-            // Lane L5a: the node-originated membership inputs reach the step; nothing produces them until L7 (ruling C-L5A-1).
+            // Lane L5a: the node-originated membership inputs reach the step. Lane L7c (C-L5A-1): a node's NodeReadyMessage produces
+            // NodeReady; nothing produces AdmitBootOffer until lane L7e2.
             case ClusterInput.NodeReady ready -> MembershipSlice.onInput(m,
                                                                          ctx,
                                                                          Input.NodeReady.nodeReady(ready.from(),
@@ -149,11 +150,13 @@ public sealed interface Handlers {
                                                                                                                                v),
                                                                                                           ctx);
             case FsmWarningKey k when value instanceof FsmWarningValue v -> Warnings.onPut(m, ctx, k, v);
-            // Lane L5a: a committed membership record updates the slice; the step does not react to it until L7 arms it. Lane L6b
-            // (C-L6B-1): the settled row may change the commanded set, so the leader sends the DrainCommands it now projects.
-            case NodeRecordKey k when value instanceof NodeRecordValue v -> DrainCommands.send(Indexer.indexNodeRecord(m,
-                                                                                                                       k.nodeId(),
-                                                                                                                       v),
+            // Lane L5a: a committed membership record updates the slice. Lane L7c (C-L5A-1): an ADMITTED one arms its join_timeout.
+            // Lane L6b (C-L6B-1): the settled row may change the commanded set, so the leader sends the DrainCommands it now projects.
+            case NodeRecordKey k when value instanceof NodeRecordValue v -> DrainCommands.send(Lifecycle.armJoinTimeout(Indexer.indexNodeRecord(m,
+                                                                                                                                                k.nodeId(),
+                                                                                                                                                v),
+                                                                                                                        ctx,
+                                                                                                                        k.nodeId()),
                                                                                                ctx);
             // Lane L5b2: a committed per-ring state (A-6) updates the slice, like the node record; a cleared fence may command
             // the ring's head again (lane L6b).
