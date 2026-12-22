@@ -36,8 +36,8 @@ class JsonbCollectionPostgresRoundTripTest {
             extra JSONB
         )""";
 
-    // Not in the schema files, so the processor cannot refuse a NULL document read into a plain List.
-    private static final String UNMAPPED = "CREATE TABLE unmapped (id BIGINT PRIMARY KEY, doc JSONB)";
+    // The schema files declare `doc` NOT NULL; here it is not, so a NULL can reach the plain List that reads it.
+    private static final String UNMAPPED = "CREATE TABLE loose_docs (id BIGINT PRIMARY KEY, doc JSONB)";
 
     private static final String SCENARIO = """
         package %1$s;
@@ -49,9 +49,9 @@ class JsonbCollectionPostgresRoundTripTest {
         import org.pragmatica.lang.Option;
 
         public final class Scenario {
-            static final Bag FULL = new Bag(1L, List.of("a", "Київ"), List.of(1, 2), List.of(5_000_000_000L), List.of(true, false),
+            static final CollectionRow FULL = new CollectionRow(1L, List.of("a", "Київ"), List.of(1, 2), List.of(5_000_000_000L), List.of(true, false),
                                             List.of(new Tag("x")), Map.of("k", "v"), Option.some(List.of("e")));
-            static final Bag EMPTY = new Bag(2L, List.of(), List.of(), List.of(), List.of(), List.of(), Map.of(), Option.none());
+            static final CollectionRow EMPTY = new CollectionRow(2L, List.of(), List.of(), List.of(), List.of(), List.of(), Map.of(), Option.none());
 
             public static List<Object> roundTrip(PgSqlConnector db) {
                 var repo = BagRepoFactory.bagRepo(db);
@@ -135,7 +135,7 @@ class JsonbCollectionPostgresRoundTripTest {
 
     @BeforeEach
     void freshTables() {
-        connector.update("DROP TABLE IF EXISTS collections, unmapped").await().unwrap();
+        connector.update("DROP TABLE IF EXISTS collections, loose_docs").await().unwrap();
         connector.update(COLLECTIONS).await().unwrap();
         connector.update(UNMAPPED).await().unwrap();
     }
@@ -152,14 +152,14 @@ class JsonbCollectionPostgresRoundTripTest {
 
     @Test
     void nestedDocuments_bindAndDecode() throws Exception {
-        connector.update("INSERT INTO unmapped VALUES (1, '[[\"a\"],[]]'), (2, '{\"g\":[{\"name\":\"y\"}]}')").await().unwrap();
+        connector.update("INSERT INTO loose_docs VALUES (1, '[[\"a\"],[]]'), (2, '{\"g\":[{\"name\":\"y\"}]}')").await().unwrap();
 
         assertPairs(invoke(marked, "unmapped"));
     }
 
     @Test
     void sqlNullOrNullElement_intoPlainList_fails() throws Exception {
-        connector.update("INSERT INTO unmapped VALUES (1, NULL), (2, '[\"a\",null]'), (3, '[\"a\"]')").await().unwrap();
+        connector.update("INSERT INTO loose_docs VALUES (1, NULL), (2, '[\"a\",null]'), (3, '[\"a\"]')").await().unwrap();
 
         var fails = List.of(marked.getMethods())
                         .stream()

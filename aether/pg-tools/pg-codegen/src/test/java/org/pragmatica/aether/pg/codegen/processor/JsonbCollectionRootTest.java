@@ -110,7 +110,7 @@ class JsonbCollectionRootTest {
 
             @PgSql
             public interface Refused {
-                @Query("SELECT count(*) AS count FROM unmapped WHERE doc = :doc")
+                @Query("SELECT count(*) AS count FROM loose_docs WHERE doc = :doc")
                 Promise<Long> count(@Jsonb %s doc);
             }
             """.formatted(type);

@@ -30,16 +30,16 @@ final class CollectionFixtures {
 
         @PgSql
         public interface BagRepo {
-            @Table(Bag.class)
-            Promise<Unit> insert(Bag row);
+            @Table(CollectionRow.class)
+            Promise<Unit> insert(CollectionRow row);
 
-            @Table(Bag.class)
-            Promise<Option<Bag>> findById(long id);
+            @Table(CollectionRow.class)
+            Promise<Option<CollectionRow>> findById(long id);
 
             @Query("SELECT count(*) AS count FROM collections WHERE tags = :tags")
             Promise<Long> countByTags(@Jsonb List<String> tags);
 
-            @Query("SELECT count(*) AS count FROM unmapped WHERE doc = :doc")
+            @Query("SELECT count(*) AS count FROM loose_docs WHERE doc = :doc")
             Promise<Long> countNested(@Jsonb List<List<String>> doc);
 
             @Jsonb
@@ -51,13 +51,13 @@ final class CollectionFixtures {
             Promise<List<List<Tag>>> allItems();
 
             @Jsonb
-            @Query("SELECT doc FROM unmapped WHERE id = :id")
+            @Query("SELECT doc FROM loose_docs WHERE id = :id")
             Promise<Option<Map<String, List<Tag>>>> grouped(long id);
 
-            @Query("SELECT id, doc FROM unmapped WHERE id = :id")
+            @Query("SELECT id, doc FROM loose_docs WHERE id = :id")
             Promise<Option<Loose>> loose(long id);
         }
-        """.formatted(TestCompilationHelper.rowRecord("Bag", COMPONENTS.formatted("@Jsonb"))
+        """.formatted(TestCompilationHelper.rowRecord("CollectionRow", COMPONENTS.formatted("@Jsonb"))
                       + "\n" + TestCompilationHelper.rowRecord("Loose", "long id, @Jsonb List<String> doc"));
 
     static final String INFERRED = "package inferred;\n\n" + IMPORTS + """
@@ -66,17 +66,17 @@ final class CollectionFixtures {
 
         @PgSql
         public interface BagRepo {
-            @Table(Bag.class)
-            Promise<Unit> insert(Bag row);
+            @Table(CollectionRow.class)
+            Promise<Unit> insert(CollectionRow row);
 
-            @Table(Bag.class)
-            Promise<Option<Bag>> findById(long id);
+            @Table(CollectionRow.class)
+            Promise<Option<CollectionRow>> findById(long id);
 
-            @Table(Bag.class)
-            Promise<List<Bag>> findByTags(List<String> tags);
+            @Table(CollectionRow.class)
+            Promise<List<CollectionRow>> findByTags(List<String> tags);
 
             @Query("SELECT count(*) AS count FROM collections WHERE labels = :labels")
             Promise<Long> countByLabels(Map<String, String> labels);
         }
-        """.formatted(TestCompilationHelper.rowRecord("Bag", COMPONENTS.formatted("")));
+        """.formatted(TestCompilationHelper.rowRecord("CollectionRow", COMPONENTS.formatted("")));
 }

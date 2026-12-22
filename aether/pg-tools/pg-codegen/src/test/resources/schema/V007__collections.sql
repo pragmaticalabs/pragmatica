@@ -9,3 +9,9 @@ CREATE TABLE collections (
     labels JSONB NOT NULL,
     extra JSONB
 );
+
+-- The live test creates `doc` without NOT NULL, to read the NULL a drifted database could hold into a plain List.
+CREATE TABLE loose_docs (
+    id BIGINT PRIMARY KEY,
+    doc JSONB NOT NULL
+);
