@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.AdditionalAnswers;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
@@ -68,7 +69,11 @@ import org.pragmatica.serialization.Serializer;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -199,6 +204,14 @@ class NodeReplacementRealRegistryReapTest {
 
             if (hook != null) {
                 hook.run();
+            }
+
+            if (deletesAMark(commands)) {
+                var afterDelete = afterMarkDeleteHook.getAndSet(null);
+
+                if (afterDelete != null) {
+                    afterDelete.run();
+                }
             }
 
             return Promise.success(applied);
@@ -2108,6 +2121,16 @@ class NodeReplacementRealRegistryReapTest {
     private final AtomicReference<Promise<List<InstanceInfo>>> oneShotListing = new AtomicReference<>();
     /// Runs once, after the next KV commit through the manager's writer has been applied and before its continuation.
     private final AtomicReference<Runnable> afterProcessHook = new AtomicReference<>();
+    /// Runs once, after the first KV commit through the manager's writer that deleted an unconfirmed-termination mark has been applied (the clear's last durable step).
+    private final AtomicReference<Runnable> afterMarkDeleteHook = new AtomicReference<>();
+
+    private static boolean deletesAMark(List<KVCommand<AetherKey>> commands) {
+        return commands.stream()
+                       .filter(KVCommand.LeaderTransaction.class::isInstance)
+                       .map(command -> (KVCommand.LeaderTransaction<?, ?>) command)
+                       .flatMap(tx -> tx.mutations().stream())
+                       .anyMatch(m -> m.key() instanceof AetherKey.UnconfirmedTerminationKey && m.replacement().isEmpty());
+    }
 
     /// What a later leader's re-mark does: a leader transaction that replaces the exact mark it read (a plain put of a leader-authorized value is refused).
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -2507,27 +2530,66 @@ class NodeReplacementRealRegistryReapTest {
 
     /// Round 2: an EXTERNAL node's mark that persists (its release is refused as inconsistent against an empty ledger) cannot be checked at any provider:
     /// refused with a cause that says so, unless forced.
+    ///
+    /// C-CTM4138-1.am5 (1) revised, must-fail (b): the node HOLDS a committed reservation, so the forced clear asks the release, and the release refused as
+    /// inconsistent STOPS the clear before the mark delete (am2 (5)): a typed StepFailed, the mark and the reservation stay. The retry after the fault clears
+    /// returns the slot once. (Before shape B the clear stood over the refused release and left the reservation.) The manager re-checks only hourly, so that the
+    /// departure reap does not return the slot before the retry does.
     @Test
     void clearUnconfirmed_anExternalNode_isRefusedWithACauseThatSaysThereIsNoProviderToCheck_unlessForced() {
         put(new AetherKey.CapacityReservationKey(OLD), new CapacityReservationValue("west", "", "core", CapacityReservationPhase.OBSERVED));
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(0, 1, true));
-        ctmUnderTest.markUnconfirmed(OLD, "operator's own node");
-        within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
-        settle();
-        assertThat(persistedMark(OLD).isPresent()).as("the mark persists: the external release is refused").isTrue();
+        ctmUnderTest.deactivate();
+        var slow = newManager(lifecycle, false, 3_600_000L, warnings);
 
-        var refusal = refusalOf(ctmUnderTest.clearUnconfirmed(OLD, "alice", "unknown"));
+        slow.markUnconfirmed(OLD, "operator's own node");
+        within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
+
+        var refusal = refusalOf(slow.clearUnconfirmed(OLD, "alice", "unknown"));
 
         assertThat(refusal).isEqualTo(new ClusterTopologyManager.UnconfirmedClearRefusal.ExternalNodeUnchecked(OLD));
         assertThat(refusal.message()).contains("no provider to check this external node; use --force after confirming it is gone");
         assertThat(persistedMark(OLD).isPresent()).isTrue();
 
-        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "unknown", true).await().isSuccess()).isTrue();
+        var stopped = refusalOf(slow.clearUnconfirmed(OLD, "alice", "unknown", true));
 
-        within(5, () -> assertThat(clearedWarning("(forced=true; provider state: external node: no provider to check; ")).isTrue());
-        settle();
-        assertThat(reservation(OLD).isPresent()).as("the ledger refuses the release as inconsistent: nothing is returned, and the clear still stands").isTrue();
+        assertThat(stopped).as("am5 (1) (b): the release of a held reservation is refused as inconsistent: the clear stops, typed")
+                           .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.StepFailed.class);
+        assertThat(persistedMark(OLD).isPresent()).as("am5 (1) (b): the mark stays").isTrue();
+        assertThat(reservation(OLD).isPresent()).as("am5 (1) (b): nothing was returned").isTrue();
         assertThat(allocated()).isEqualTo(0);
+
+        replaceLedger(new CapacityLedgerValue(0, 1, true), new CapacityLedgerValue(2, 2, true));
+        var retry = slow.clearUnconfirmed(OLD, "alice", "unknown", true).await();
+
+        assertThat(retry.isSuccess()).as("am5 (1) (b): the retry after the fault clears succeeds: " + retry).isTrue();
+        within(5, () -> assertThat(reservation(OLD).isEmpty()).as("the slot is returned").isTrue());
+        assertThat(allocated()).as("once").isEqualTo(1);
+        assertThat(persistedMark(OLD).isEmpty()).isTrue();
+        slow.deactivate();
+    }
+
+    /// C-CTM4138-1.am5 (1) revised, must-fail (a): a node that holds NO committed reservation has nothing to return: the clear succeeds and neither release is
+    /// asked, whatever the ledger would answer. The lifecycle the manager runs over is watched, so "never asked" is observed on the call.
+    @Test
+    void clearUnconfirmed_aForcedClearOfANodeWithNoReservation_succeeds_deletesTheMark_andAsksNoRelease() {
+        absentMark();
+        ctmUnderTest.deactivate();
+        var watched = mock(NodeLifecycleManager.class, AdditionalAnswers.delegatesTo(lifecycle));
+        var slow = newManager(watched, false, 3_600_000L, warnings);
+
+        within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
+        assertThat(reservation(OLD).isEmpty()).as("the node holds no reservation").isTrue();
+        clearInvocations(watched);
+
+        var answer = slow.clearUnconfirmed(OLD, "alice", "unknown", true).await();
+
+        assertThat(answer.isSuccess()).as("am5 (1) (a): a node with no reservation is cleared: " + answer).isTrue();
+        assertThat(persistedMark(OLD).isEmpty()).as("am5 (1) (a): the mark is deleted").isTrue();
+        verify(watched, never()).releaseExternal(any());
+        verify(watched, never()).releaseAfterOperatorClear(any(), any());
+        assertThat(allocated()).as("the ledger is untouched").isEqualTo(3);
+        slow.deactivate();
     }
 
     private void confirmedReservation() {
@@ -2565,35 +2627,79 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(allocated()).isEqualTo(2);
     }
 
-    /// The node rejoins between the clear's commit and the return of its capacity: the new incarnation keeps its reservation.
+    /// C-CTM4138-1.am5 (2), the success row AFTER THE DELETE (the name is the pre-shape-B one): the node rejoins after the clear's committed mark delete. Under shape B
+    /// the capacity return came BEFORE the delete, so the clear had COMPLETED: it answers success and the capacity was returned once. The in-flight window (the
+    /// rejoin before the capacity return) is [#clearUnconfirmed_aNodeThatRejoinsBeforeTheCapacityReturn_keepsItsReservation].
     @Test
     void clearUnconfirmed_aNodeThatRejoinsAfterTheCommit_keepsItsReservation() throws Exception {
         absentMark();
         confirmedReservation();
-        afterProcessHook.set(() -> {
+        afterMarkDeleteHook.set(() -> {
             joins(OLD);
             states.remove(OLD);
         });
 
-        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).isTrue();
+        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).as("after the delete: the clear had completed").isTrue();
 
         settle();
-        assertThat(reservation(OLD).isPresent()).as("the next incarnation's reservation is not returned by the old incarnation's clear").isTrue();
-        assertThat(allocated()).isEqualTo(3);
+        assertThat(reservation(OLD).isEmpty()).as("after the delete: the capacity return preceded it (completed clear)").isTrue();
+        assertThat(allocated()).as("after the delete: the capacity was returned once").isEqualTo(2);
     }
 
-    /// The node shows life after the commit: its capacity is not returned.
+    /// C-CTM4138-1.am5 (2), the success row AFTER THE DELETE (the name is the pre-shape-B one): the node shows life after the mark delete; the clear had completed, so
+    /// the capacity was returned once. The in-flight window is [#clearUnconfirmed_aNodeThatShowsLifeBeforeTheCapacityReturn_keepsItsReservation].
     @Test
     void clearUnconfirmed_aNodeThatShowsLifeAfterTheCommit_keepsItsReservation() throws Exception {
         absentMark();
         confirmedReservation();
-        afterProcessHook.set(() -> states.put(OLD, "Member"));
+        afterMarkDeleteHook.set(() -> states.put(OLD, "Member"));
 
-        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).isTrue();
+        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).as("after the delete: the clear had completed").isTrue();
 
         settle();
-        assertThat(reservation(OLD).isPresent()).isTrue();
-        assertThat(allocated()).isEqualTo(3);
+        assertThat(reservation(OLD).isEmpty()).as("after the delete: the capacity return preceded it (completed clear)").isTrue();
+        assertThat(allocated()).as("after the delete: the capacity was returned once").isEqualTo(2);
+    }
+
+    /// C-CTM4138-1.am5 (2), in flight: the node rejoins BEFORE the capacity return, while the provider is being read (the last asynchronous step ahead of it; the
+    /// return's own incarnation and liveness check is synchronous with its commit, so nothing sits between them to hook). The clear does not return the capacity
+    /// of the new incarnation: it keeps its reservation and the ledger still counts it.
+    @Test
+    void clearUnconfirmed_aNodeThatRejoinsBeforeTheCapacityReturn_keepsItsReservation() throws Exception {
+        absentMark();
+        confirmedReservation();
+        Promise<List<InstanceInfo>> held = Promise.promise();
+
+        oneShotListing.set(held);
+        var clear = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77");
+
+        joins(OLD);
+        states.remove(OLD);
+        held.succeed(List.of());
+        clear.await();
+
+        settle();
+        assertThat(reservation(OLD).isPresent()).as("the next incarnation's reservation is not returned by the old incarnation's clear").isTrue();
+        assertThat(allocated()).as("and the ledger still counts it").isEqualTo(3);
+    }
+
+    /// C-CTM4138-1.am5 (2), in flight: the node shows life BEFORE the capacity return, while the provider is being read: what it holds is kept.
+    @Test
+    void clearUnconfirmed_aNodeThatShowsLifeBeforeTheCapacityReturn_keepsItsReservation() throws Exception {
+        absentMark();
+        confirmedReservation();
+        Promise<List<InstanceInfo>> held = Promise.promise();
+
+        oneShotListing.set(held);
+        var clear = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77");
+
+        states.put(OLD, "Member");
+        held.succeed(List.of());
+
+        assertThat(refusalOf(clear)).as("a node that shows life is not cleared").isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.NodeLive.class);
+        settle();
+        assertThat(reservation(OLD).isPresent()).as("a node that shows life keeps its reservation").isTrue();
+        assertThat(allocated()).as("and the ledger still counts it").isEqualTo(3);
     }
 
     /// A forced clear over an instance that is still listed does not return its capacity: a read showed it live.
