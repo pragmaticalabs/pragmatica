@@ -99,7 +99,7 @@ class FileWorkersTest {
 
         running.countDown();
         try {
-            Thread.sleep(30_000);
+            new CountDownLatch(1).await(30, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             interrupted.set(true);
 
@@ -132,17 +132,23 @@ class FileWorkersTest {
     @Test
     void inOrder_endsItsThreads_whenAnItemFails() {
         var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         var started = ConcurrentHashMap.<Integer> newKeySet();
 
         assertThrows(IllegalStateException.class,
                      () -> FileWorkers.inOrder(IntStream.range(0, 10_000).boxed().toList(),
                                                2,
-                                               item -> failingBesideASlowItem(item, running, started)));
+                                               item -> failingBesideABlockedItem(item, running, release, started)));
         assertAllEnded();
         assertTrue(started.size() < 10_000, "every item was started after the failure");
     }
 
-    private int failingBesideASlowItem(int item, CountDownLatch running, Set<Integer> started) {
+    /// Every item but the first stays until it is interrupted. One that is never interrupted gives up and releases the
+    /// rest, so that the test fails instead of hanging.
+    private int failingBesideABlockedItem(int item,
+                                          CountDownLatch running,
+                                          CountDownLatch release,
+                                          Set<Integer> started) {
         recorded(item);
         started.add(item);
         if (item == 0) {
@@ -152,9 +158,19 @@ class FileWorkersTest {
         }
 
         running.countDown();
-        sleep(20);
+        blockUntilInterrupted(release);
 
         return item;
+    }
+
+    private static void blockUntilInterrupted(CountDownLatch release) {
+        try {
+            if (!release.await(10, TimeUnit.SECONDS)) {
+                release.countDown();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Test
@@ -195,14 +211,6 @@ class FileWorkersTest {
             assertTrue(latch.await(30, TimeUnit.SECONDS), "the other items did not run beside this one");
         } catch (InterruptedException e) {
             throw new IllegalStateException(e);
-        }
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         }
     }
 }

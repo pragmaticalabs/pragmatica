@@ -182,7 +182,6 @@ class LintRunThreadsTest {
     private static boolean collected(Queue<WeakReference<Object>> trees) {
         for (int i = 0; i < 100 && trees.stream().anyMatch(tree -> tree.get() != null); i++) {
             System.gc();
-            sleep(20);
         }
 
         return trees.stream()
@@ -236,14 +235,6 @@ class LintRunThreadsTest {
             assertTrue(latch.await(30, TimeUnit.SECONDS), "the other files were not parsed beside this one");
         } catch (InterruptedException e) {
             throw new IllegalStateException(e);
-        }
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         }
     }
 }
