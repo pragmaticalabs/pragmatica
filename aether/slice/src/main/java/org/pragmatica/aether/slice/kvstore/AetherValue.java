@@ -5642,6 +5642,15 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The unit value of [AetherKey.EncryptionMarkerCoveredKey] (O-1219-ENC-B): its presence records that a remote backup push
+    /// holding the namespace's encryption marker (`true`) completed; it does NOT mean that backup is restorable. A dedicated
+    /// value, never [EncryptionMarkerValue], so the key-to-value binding cannot be mis-bound (C-ENC-B-CENSUS Q1).
+    record EncryptionMarkerCoveredValue() implements AetherValue {
+        public static EncryptionMarkerCoveredValue encryptionMarkerCoveredValue() {
+            return new EncryptionMarkerCoveredValue();
+        }
+    }
+
     /// The pointer to an artifact's block manifest (DHT Wave 1 D2, U2): `manifestBlockId` is the raw 32-byte SHA-256 of the
     /// manifest block and `archivedAt` the epoch millis of the archive, absent while the version is live. The archived
     /// state lives here, in the pointer, because the pointer is committed after the manifest.

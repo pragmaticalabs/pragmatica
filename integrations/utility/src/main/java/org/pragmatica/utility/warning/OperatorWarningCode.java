@@ -76,6 +76,10 @@ public enum OperatorWarningCode {
     BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED("backup-restore-entity-checkpoints-dropped",
                                               "kv-backup",
                                               WarningLevel.WARNING),
+    /// A whole-cluster restore withheld a stream cursor whose consumer group the backup does not hold (ruling C-4291-ORPHAN): no
+    /// group can admit it, so the restore drops it and completes; that consumer position is lost. One event per cursor, naming it. A
+    /// point event with no recovery pairing: nothing an operator does clears it, which is why it is INFO.
+    BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED("backup-restore-orphan-cursor-dropped", "kv-backup", WarningLevel.INFO),
     /// A cold start cannot read the KV backup (unreachable, undecodable); cluster-state writes stay refused
     /// until it can, or until a restart with `[backup] restore = "fresh"` (#1533).
     BACKUP_RESTORE_BLOCKED("backup-restore-blocked", "kv-backup", WarningLevel.CRITICAL),
@@ -713,6 +717,13 @@ public enum OperatorWarningCode {
     /// at most once per seat by the node that installed the roster; the subject is the seat's node id. Closed by [#GENESIS_SEAT_REACHABLE],
     /// which the node publishes when a consensus tick sees the seat connected or out of the roster; an engine that never activates runs
     /// no such tick, so there the warning is not closed.
+    ///
+    /// Membership genesis reuses this code under two subjects of its own (#4272), raised only by the committed leader while no node
+    /// record is committed, once per entry into the condition: `membership-genesis-epoch` when the installed Rabia configuration is
+    /// past epoch 0 (genesis refuses: a later epoch is never a genesis roster), and `membership-genesis-tokens` when the leader has
+    /// waited longer than 3 genesis rounds (a provisional bound) for the live boot token of an epoch-0 roster member, the message
+    /// naming those members. Neither is closed by [#GENESIS_SEAT_REACHABLE]: the exit is genesis committing or the genesis reset
+    /// (stop every core and every connected worker or governor, then start the cores; durable-control-recovery.md).
     GENESIS_SEAT_UNREACHABLE("genesis-seat-unreachable", "consensus", WarningLevel.WARNING),
     /// The recovery of [#GENESIS_SEAT_UNREACHABLE], same subject (#1654): the seat is a connected peer again, or it left the voter
     /// roster (replaced); the message says which. INFO, published only after a published unreachable event for the seat (#752 mechanism).
