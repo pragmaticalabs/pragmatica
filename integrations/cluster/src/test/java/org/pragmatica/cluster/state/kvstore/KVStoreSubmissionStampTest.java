@@ -275,6 +275,32 @@ class KVStoreSubmissionStampTest {
         assertRefused(submit(39, put(KEY, "late")), KEY, 40);
     }
 
+    /// Submissions may apply out of stamp order, so a later eviction may carry a lower stamp.
+    @Test
+    void laterEvictionOfALowerStamp_doesNotLowerTheFloor() {
+        applied(50, remove(KEY));
+        applied(10, remove(OTHER));
+        applied(60, fillers(MARKER_LIMIT - 1));
+        applied(61, remove(new Key("one-more")));
+
+        assertRefused(submit(49, put(new Key("unknown"), "late")), new Key("unknown"), 50);
+    }
+
+    /// A plain-map install leaves present keys without a stamp; the floor still judges absent keys only.
+    @Test
+    void presentKeyWithoutAStamp_isNotJudgedByTheFloor() {
+        var codec = codec();
+        var target = codecStore(codec);
+
+        assertThat(target.restoreSnapshot(codec.canonical().encode(Map.of(KEY, "installed"))).isSuccess()).isTrue();
+        assertThat(submitTo(target, codec, 5, remove(OTHER)).isSuccess()).isTrue();
+        assertThat(submitTo(target, codec, 6, fillers(MARKER_LIMIT)).isSuccess()).isTrue();
+
+        assertRefused(submitTo(target, codec, 4, put(OTHER, "late")), OTHER, 5);
+        assertThat(submitTo(target, codec, 3, put(KEY, "next")).isSuccess()).isTrue();
+        assertThat(target.get(KEY)).isEqualTo(Option.some("next"));
+    }
+
     // --- Where the rule does not apply ---
 
     @Test
