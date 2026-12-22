@@ -438,12 +438,13 @@ class MembershipStepUnarmedTripwireTest {
                                                                           "QuorumServingRule.java",
                                                                           "ServingGate.java");
     /// #4271: the production sources reading the serving gate: the two shared-admission sites, the quorum-loss chain (which
-    /// skips the drain on an armed core), the consumer fence, and the node assembly that constructs and binds it.
+    /// skips the drain on an armed core), the consumer fence (`setServingGate`), and the node assembly that constructs and binds it.
     private static final List<String> SERVING_GATE_READERS = List.of("AetherNode.java",
                                                                      "DrainAssembly.java",
                                                                      "ServingGate.java",
                                                                      "SliceRuntimeAssembly.java",
-                                                                     "StreamAssembly.java");
+                                                                     "StreamAssembly.java",
+                                                                     "StreamConsumerManager.java");
 
     /// The serving halts of the production node: the quorum-loss drain assembly and what it drives and is driven by.
     private static final List<String> SERVING_HALT_SYMBOLS = List.of("DrainAssembly",

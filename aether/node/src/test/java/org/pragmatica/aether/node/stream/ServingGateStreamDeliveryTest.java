@@ -153,10 +153,10 @@ class ServingGateStreamDeliveryTest {
     void closedGate_abandonThenReconcile_deliversNothing_andReopeningResumesFromTheCommittedCursor() throws InterruptedException {
         wire(ErrorStrategy.RETRY);
         publish(new AppEvent("before-cut"));
-        await().atMost(10, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("before-cut")));
+        await("the open gate delivers before the cut").atMost(10, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("before-cut")));
 
         closeGate();
-        await().atMost(5, TimeUnit.SECONDS).until(() -> manager.activeSubscriptionCount() == 0);
+        await("the closing edge abandons every consumer").atMost(5, TimeUnit.SECONDS).until(() -> manager.activeSubscriptionCount() == 0);
         publish(new AppEvent("during-cut"));
         manager.reconcile();
         TimeUnit.MILLISECONDS.sleep(CLOSED_WINDOW_MS);
@@ -166,7 +166,7 @@ class ServingGateStreamDeliveryTest {
 
         openGate();
         manager.reconcile();
-        await().atMost(15, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("during-cut")));
+        await("reopening resumes from the committed cursor").atMost(15, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("during-cut")));
 
         assertThat(deadLetters.read(TOPIC_STREAM, 100).await().unwrap()).isEmpty();
         assertThat(stalled()).isEmpty();
@@ -193,7 +193,7 @@ class ServingGateStreamDeliveryTest {
 
         openGate();
         manager.reconcile();
-        await().atMost(20, TimeUnit.SECONDS).until(() -> seen.containsAll(events));
+        await(strategy + ": every event reaches the handler after reopening").atMost(20, TimeUnit.SECONDS).until(() -> seen.containsAll(events));
 
         assertThat(deadLetters.read(TOPIC_STREAM, 100).await().unwrap()).as("%s: no refused event is dead-lettered", strategy).isEmpty();
         assertThat(stalled()).as("%s: no consumer is stalled", strategy).isEmpty();

@@ -19,13 +19,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #4271 must-fail test h (the cuts): while the serving gate is closed, DHT get and digest (and the whole repair plane), stream
 /// replica apply (ReplicateEvents) and management status keep answering, because nothing on those planes reads the gate. The
 /// gate is read only where slice execution and stream delivery are admitted: the two shared-admission sites, the quorum-loss
-/// chain, the consumer fence, and the node assembly that binds it. A new reader is a new gated class and needs a ruling.
+/// chain, the consumer fence (`StreamConsumerManager.setServingGate`), and the node assembly that binds it. A new reader is a
+/// new gated class and needs a ruling.
 class ServingGateCutsTest {
     private static final List<String> GATE_READERS = List.of("AetherNode.java",
                                                              "DrainAssembly.java",
                                                              "ServingGate.java",
                                                              "SliceRuntimeAssembly.java",
-                                                             "StreamAssembly.java");
+                                                             "StreamAssembly.java",
+                                                             "StreamConsumerManager.java");
 
     @Test
     void servingGate_isReadOnlyByTheExecutionAndDeliverySites_neverByDhtReplicationOrManagement() {
