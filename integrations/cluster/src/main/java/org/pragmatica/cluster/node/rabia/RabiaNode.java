@@ -16,7 +16,7 @@ import java.util.stream.Collectors;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.rabia.ClusterConfig;
 import org.pragmatica.consensus.rabia.ReconfigurationError;
-import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -113,7 +113,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.messaging.MessageRouter.Entry.route;
 
 
-public interface RabiaNode<C extends Command> extends ClusterNode<C> {
+public interface RabiaNode<C extends Command> extends WorkerNode<C> {
     Logger log = LoggerFactory.getLogger(RabiaNode.class);
     ClusterNetwork network();
     LeaderManager leaderManager();
