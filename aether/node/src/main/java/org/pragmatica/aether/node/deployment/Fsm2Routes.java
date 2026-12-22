@@ -17,6 +17,7 @@ import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonito
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
@@ -112,6 +113,7 @@ public final class Fsm2Routes {
                                                                                         NodeRecordKey.class,
                                                                                         RingStateKey.class,
                                                                                         QuorumHeartbeatKey.class,
+                                                                                        AdmissionEpochKey.class,
                                                                                         DirectiveReceiptKey.class,
                                                                                         ArtifactJudgmentKey.class,
                                                                                         DeploymentApplyKey.class,
