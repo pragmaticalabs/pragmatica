@@ -476,7 +476,8 @@ public class AetherCli implements Runnable {
     }
 
     /// A line's `--api-key` is that line's alone, on both request paths: [#apiKey], which the next line's arguments are
-    /// assembled from, and `ClusterHttpClient`'s typed key are put back afterwards.
+    /// assembled from, and `ClusterHttpClient`'s whole connection state — the endpoint a `--cluster` on that line chose
+    /// included — are put back afterwards.
     @Contract
     private void runLineWithOwnKey(CommandLine cmd, String[] replArgs, String key) {
         var sessionKey = apiKey;

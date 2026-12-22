@@ -289,8 +289,7 @@ class AetherCliPostBootstrapKeyTest {
         Files.writeString(dir.resolve("clusters").resolve("other").resolve("api-key"),
                           savedKey);
         Files.writeString(dir.resolve("clusters.toml"),
-                          "\n[clusters.other]\nendpoint = \"http://127.0.0.1:" + otherCluster.getAddress()
-                                                                                          .getPort()
+                          "\n[clusters.other]\nendpoint = \"http://127.0.0.1:" + otherCluster.getAddress().getPort()
                          + "\"\n",
                           StandardOpenOption.APPEND);
     }
@@ -302,9 +301,11 @@ class AetherCliPostBootstrapKeyTest {
     }
 
     private void assertKeysReceived(CliRun run, List<String> byContext, List<String> byOther) {
-        assertThat(keysOf(requests)).as("keys the context's cluster received; output:\n%s", run.output())
+        assertThat(keysOf(requests)).as("keys the context's cluster received; output:\n%s",
+                                        run.output())
                   .containsExactlyElementsOf(byContext);
-        assertThat(keysOf(otherRequests)).as("keys the other cluster received; output:\n%s", run.output())
+        assertThat(keysOf(otherRequests)).as("keys the other cluster received; output:\n%s",
+                                             run.output())
                   .containsExactlyElementsOf(byOther);
     }
 

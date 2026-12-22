@@ -110,6 +110,33 @@ public sealed interface ClusterHttpClient {
     /// did not name. A typo'd or hostile `--connect` used to receive the active cluster's key.
     AtomicReference<Boolean> ENDPOINT_FROM_CONTEXT = new AtomicReference<>(false);
 
+    /// What decides where a request goes, where that address came from, which key travels and which server
+    /// certificate is trusted, taken and put back as ONE value. A new static of that kind belongs here: left out,
+    /// a REPL line with its own key leaves it behind for the next line, which can send one cluster's key to
+    /// another (#2745). [#REQUEST_TIMEOUT] decides none of these.
+    record ConnectionState(HttpOperations transport,
+                           String endpoint,
+                           boolean endpointFromContext,
+                           String apiKey,
+                           Option<String> explicitApiKey) {
+        static ConnectionState connectionState() {
+            return new ConnectionState(HTTP_OPS_REF.get(),
+                                       ENDPOINT_OVERRIDE.get(),
+                                       ENDPOINT_FROM_CONTEXT.get(),
+                                       API_KEY_OVERRIDE.get(),
+                                       EXPLICIT_API_KEY.get());
+        }
+
+        @Contract
+        void reinstate() {
+            HTTP_OPS_REF.set(transport);
+            ENDPOINT_OVERRIDE.set(endpoint);
+            ENDPOINT_FROM_CONTEXT.set(endpointFromContext);
+            API_KEY_OVERRIDE.set(apiKey);
+            EXPLICIT_API_KEY.set(explicitApiKey);
+        }
+    }
+
     @Contract
     static void setEndpointOverride(String endpointUrl) {
         ENDPOINT_OVERRIDE.set(endpointUrl);
@@ -138,17 +165,18 @@ public sealed interface ClusterHttpClient {
         return EXPLICIT_API_KEY.get();
     }
 
-    /// Runs `action` with `apiKey` standing as the operator's typed key, then puts back what stood before (a REPL
-    /// line's `--api-key`). `action` reports its own failures and does not throw.
+    /// Runs `action` with `apiKey` standing as the operator's typed key (a REPL line's `--api-key`), then puts the
+    /// whole [ConnectionState] back, whatever `action` changed in it and also when it throws.
     @Contract
     static void withExplicitApiKey(String apiKey, Runnable action) {
-        var explicit = EXPLICIT_API_KEY.get();
-        var override = API_KEY_OVERRIDE.get();
+        var before = ConnectionState.connectionState();
 
-        setExplicitApiKey(apiKey);
-        action.run();
-        EXPLICIT_API_KEY.set(explicit);
-        API_KEY_OVERRIDE.set(override);
+        try {
+            setExplicitApiKey(apiKey);
+            action.run();
+        } finally {
+            before.reinstate();
+        }
     }
 
     /// Fails exactly when a request sent now would fail for the saved key file. For an operation that goes on past a
