@@ -303,7 +303,7 @@ class RabiaEngineSlowApplyDiagnosticsTest {
         engine(ProtocolConfig.testConfig());
         activate();
         var c1 = Batch.create(SERIALIZER, List.of(new TestCommand("two-submissions")));
-        var c2 = Batch.create(SERIALIZER, List.of(new TestCommand("two-submissions")));
+        var c2 = ScheduledCluster.anotherSubmissionUnderTheSameId(c1);
         engine.handleNewBatch(new RabiaProtocolMessage.Asynchronous.NewBatch<>(NODE_2, c1));
         engine.handleNewBatch(new RabiaProtocolMessage.Asynchronous.NewBatch<>(NODE_3, c2));
         Thread.sleep(300);
@@ -395,15 +395,16 @@ class RabiaEngineSlowApplyDiagnosticsTest {
     }
 
     @Test
-    void aSecondSubmissionOfTheSameCommands_keepsTheEarlierArrival() throws Exception {
+    void aSecondDeliveryOfTheSameBatch_keepsTheEarlierArrival() throws Exception {
         engine(ProtocolConfig.testConfig());
         activate();
-        engine.apply(List.of(new TestCommand("identical")));
+        var newBatch = new RabiaProtocolMessage.Asynchronous.NewBatch<>(NODE_2, Batch.create(SERIALIZER, List.of(new TestCommand("redelivered"))));
+        engine.handleNewBatch(newBatch);
         Thread.sleep(500);
-        engine.apply(List.of(new TestCommand("identical")));
+        engine.handleNewBatch(newBatch);
         Thread.sleep(50);
 
-        assertThat(engine.pendingBatchCountForTesting()).as("precondition: the two submissions merged into one pending batch").isEqualTo(1);
+        assertThat(engine.pendingBatchCountForTesting()).as("precondition: the two deliveries are one pending batch").isEqualTo(1);
         assertThat(metrics.oldestPendingAgeMs.get().getAsLong())
             .as("a merge keeps the earlier arrival: the batch has been waiting about 550 ms, not 50")
             .isGreaterThanOrEqualTo(450L);

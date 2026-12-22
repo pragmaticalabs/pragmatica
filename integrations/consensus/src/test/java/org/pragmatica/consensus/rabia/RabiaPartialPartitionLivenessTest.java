@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
@@ -254,19 +255,19 @@ class RabiaPartialPartitionLivenessTest {
     /// every one of A's, so C's queue head is the global minimum and reaches A only through B's re-proposal.
     private static java.util.function.Consumer<Probe> q7Workload(Probe sizing) {
         var serializer = sizing.cluster.machines.getFirst().serializer();
-        Function<String, Batch.Id> idOf = value -> Batch.create(serializer, List.of(new TestCommand(value))).id();
-        var aliceValues = List.of("q7-a-0", "q7-a-1");
-        var smallestA = aliceValues.stream().map(idOf).min(Comparator.naturalOrder()).orElseThrow();
-        var cValues = new ArrayList<String>();
-        for (int candidate = 0; cValues.size() < 2; candidate++) {
-            var value = "q7-c-" + candidate;
-            if (idOf.apply(value).compareTo(smallestA) < 0) {
-                cValues.add(value);
-            }
-        }
+        Function<String, Batch<TestCommand>> submission = value -> Batch.create(serializer, List.of(new TestCommand(value)));
+        var aliceBatches = Stream.of("q7-a-0", "q7-a-1").map(submission).toList();
+        var smallestA = aliceBatches.stream().map(Batch::id).min(Comparator.naturalOrder()).orElseThrow();
+        // Every submission has its own id, so each of C's commands is submitted anew until its id sorts first.
+        var cBatches = Stream.of("q7-c-0", "q7-c-1")
+                             .map(value -> Stream.generate(() -> submission.apply(value))
+                                                 .filter(batch -> batch.id().compareTo(smallestA) < 0)
+                                                 .findFirst()
+                                                 .orElseThrow())
+                             .toList();
         return probe -> {
-            aliceValues.forEach(value -> probe.submit(0, value));
-            cValues.forEach(value -> probe.submit(2, value));
+            aliceBatches.forEach(batch -> probe.submit(0, batch));
+            cBatches.forEach(batch -> probe.submit(2, batch));
         };
     }
 
@@ -408,6 +409,13 @@ class RabiaPartialPartitionLivenessTest {
         /// The real submit path: the batch enters this voter's own pending queue; the NewBatch it broadcasts is lost.
         void submit(int submitter, String command) {
             cluster.engines.get(submitter).<String> apply(List.of(new TestCommand(command)));
+            cluster.settle();
+            submitted++;
+        }
+
+        /// Queues a prepared batch on the submitter, as `apply` does, for a workload that chooses the batch ids.
+        void submit(int submitter, Batch<TestCommand> batch) {
+            cluster.engines.get(submitter).handleNewBatch(new NewBatch<>(cluster.members.get(submitter), batch));
             cluster.settle();
             submitted++;
         }

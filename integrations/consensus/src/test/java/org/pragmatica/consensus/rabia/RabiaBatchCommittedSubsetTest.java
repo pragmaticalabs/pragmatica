@@ -35,7 +35,7 @@ class RabiaBatchCommittedSubsetTest {
         cluster.allowIdenticalCommands = true;
         var commands = List.of(new TestCommand("committed-and-resubmitted"));
         var c1 = Batch.create(cluster.machines.getFirst().serializer(), commands);
-        var c2 = Batch.create(cluster.machines.getFirst().serializer(), commands);
+        var c2 = ScheduledCluster.anotherSubmissionUnderTheSameId(c1);
         assertThat(c2.id()).as("CONTROL: same batch id").isEqualTo(c1.id());
         assertThat(c2.correlationIds()).as("CONTROL: different submission").isNotEqualTo(c1.correlationIds());
         var answering = cluster.engines.get(1);
@@ -70,7 +70,7 @@ class RabiaBatchCommittedSubsetTest {
         cluster.blocked = _ -> true;
         var commands = List.of(new TestCommand("half-answered"));
         var c1 = Batch.create(cluster.machines.getFirst().serializer(), commands);
-        var c2 = Batch.create(cluster.machines.getFirst().serializer(), commands);
+        var c2 = ScheduledCluster.anotherSubmissionUnderTheSameId(c1);
         var receiver = cluster.engines.getFirst();
         receiver.handleNewBatch(new NewBatch<>(cluster.members.get(1), c1));
         receiver.handleNewBatch(new NewBatch<>(cluster.members.get(2), c2));

@@ -17,8 +17,9 @@ class CommittedBatchLedgerTest {
     private static final CorrelationId C1 = new CorrelationId("c1");
     private static final CorrelationId C2 = new CorrelationId("c2");
 
+    /// The same `value` gives the same batch id, whatever the correlation ids: the ledger's partial entries need several ids under one.
     private static Batch<TestCommand> batch(String value, CorrelationId... cids) {
-        var base = Batch.create(new RabiaEngineTest.TestStateMachine().serializer(), List.of(new TestCommand(value)));
+        var base = Batch.create(new RabiaEngineTest.TestStateMachine().serializer(), new CorrelationId(value), List.of(new TestCommand(value)));
 
         return new Batch<>(base.id(), List.of(cids), base.timestamp(), base.commands());
     }

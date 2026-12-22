@@ -181,7 +181,7 @@ class RabiaReorderedDeliveryTest {
             cluster.start();
             var commands = List.of(new TestCommand("local-vs-decision"));
             local = Batch.create(cluster.machines.getFirst().serializer(), commands);
-            decided = Batch.create(cluster.machines.getFirst().serializer(), commands);
+            decided = ScheduledCluster.anotherSubmissionUnderTheSameId(local);
             voter = cluster.engines.getFirst();
             voter.handleNewBatch(new NewBatch<>(cluster.members.get(2), local));
             voter.processDecision(new Decision<>(cluster.members.get(1), voter.currentPhaseForTesting(), StateValue.V1, decided));
@@ -370,9 +370,7 @@ class RabiaReorderedDeliveryTest {
         cluster.allowIdenticalCommands = true;
         var commands = List.of(new TestCommand("merged-on-one-voter"));
         var c1 = Batch.create(cluster.machines.getFirst().serializer(), commands);
-        var c2 = Batch.create(cluster.machines.getFirst().serializer(), commands);
-        assertThat(c2.id()).isEqualTo(c1.id());
-        assertThat(c2.correlationIds()).isNotEqualTo(c1.correlationIds());
+        var c2 = ScheduledCluster.anotherSubmissionUnderTheSameId(c1);
         cluster.engines.forEach(engine -> engine.handleNewBatch(new NewBatch<>(cluster.members.getFirst(), c1)));
         cluster.settle();
         cluster.engines.get(1).handleNewBatch(new NewBatch<>(cluster.members.get(1), c2));
@@ -430,7 +428,7 @@ class RabiaReorderedDeliveryTest {
         var serializer = cluster.machines.getFirst().serializer();
         var commands = List.of(new TestCommand("requeued-head"));
         var c1 = Batch.create(serializer, commands);
-        var c2 = Batch.create(serializer, commands);
+        var c2 = ScheduledCluster.anotherSubmissionUnderTheSameId(c1);
         IntStream.range(0, 4).forEach(index -> cluster.engines.get(index).handleNewBatch(new NewBatch<>(cluster.members.getFirst(), c1)));
         IntStream.range(0, 2).forEach(index -> cluster.engines.get(index).handleNewBatch(new NewBatch<>(cluster.members.get(1), c2)));
         cluster.settle();
@@ -444,8 +442,8 @@ class RabiaReorderedDeliveryTest {
             .as("CONTROL: X applied once on voter %s", index).containsExactlyElementsOf(commands));
         assertThat(IntStream.range(2, 4).map(index -> cluster.engines.get(index).pendingBatchCountForTesting()).toArray())
             .as("CONTROL: X{c2} pending where it arrived after the commit").containsExactly(1, 1);
-        var later = sortingAbove(serializer, c1.id());
-        var h = Batch.create(serializer, List.of(later));
+        var later = new TestCommand("later");
+        var h = sortingLast(Batch.create(serializer, List.of(later)));
         assertThat(h.id().compareTo(c1.id())).as("CONTROL: H sorts above X").isPositive();
         var startPhase = cluster.engines.getFirst().currentPhaseForTesting().value();
         IntStream.range(0, 4).forEach(index -> cluster.engines.get(index).handleNewBatch(new NewBatch<>(cluster.members.getFirst(), h)));
@@ -453,12 +451,9 @@ class RabiaReorderedDeliveryTest {
         return new RequeuedHead(cluster, commands.getFirst(), later, startPhase);
     }
 
-    private static TestCommand sortingAbove(org.pragmatica.serialization.Serializer serializer, Batch.Id floor) {
-        return IntStream.range(0, 1_000)
-                        .mapToObj(index -> new TestCommand("later-" + index))
-                        .filter(command -> Batch.create(serializer, List.of(command)).id().compareTo(floor) > 0)
-                        .findFirst()
-                        .orElseThrow();
+    /// The same submission under the highest batch id.
+    private static Batch<TestCommand> sortingLast(Batch<TestCommand> batch) {
+        return new Batch<>(new Batch.Id("batch-" + "f".repeat(64)), batch.correlationIds(), batch.timestamp(), batch.commands());
     }
 
     /// The batch an `apply` broadcast, with its caller's correlation id: #2045 completes a caller only through a Decision
