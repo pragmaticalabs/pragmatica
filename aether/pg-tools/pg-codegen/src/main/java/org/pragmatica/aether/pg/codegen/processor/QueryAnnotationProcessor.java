@@ -1039,7 +1039,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             if (direct.isPresent()) {
                 reprs.put(name, direct.expect("checked with isPresent above"));
             } else if (isRecordType(param)) {
-                collectRecordFieldReprs(execElement, param, reprs, jsonTargets, listOperands);
+                collectRecordFieldReprs(execElement, param, reprs, jsonTargets);
             }
         }
 
@@ -1049,12 +1049,12 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     private void collectRecordFieldReprs(ExecutableElement execElement,
                                          VariableElement recordParam,
                                          Map<String, ColumnRepr> reprs,
-                                         Set<String> jsonTargets,
-                                         Set<String> listOperands) {
+                                         Set<String> jsonTargets) {
         for (var component : ((TypeElement) ((DeclaredType) recordParam.asType()).asElement()).getEnclosedElements()) {
             if (component.getKind() == ElementKind.RECORD_COMPONENT) {
                 var name = component.getSimpleName().toString();
-                reprFor(component, execElement, jsonTargets.contains(name), listOperands.contains(name))
+                // A component of an expanded record is a value of its own column, never part of `IN` or `LIKE`.
+                reprFor(component, execElement, jsonTargets.contains(name), false)
                     .onPresent(repr -> reprs.put(name, repr));
             }
         }

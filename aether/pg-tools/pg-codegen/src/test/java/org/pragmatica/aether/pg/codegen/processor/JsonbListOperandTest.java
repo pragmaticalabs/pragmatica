@@ -100,6 +100,7 @@ class JsonbListOperandTest {
         @Query("SELECT id FROM loose_docs WHERE doc BETWEEN :doc AND :doc") Promise<List<LooseDocRow>> between(List<String> doc)
         @Query("SELECT id FROM loose_docs WHERE doc @> :doc") Promise<List<LooseDocRow>> contains(@Jsonb List<String> doc)
         Promise<List<LooseDocRow>> findByDocIn(@Jsonb Tag doc)
+        @Query("SELECT id FROM loose_docs WHERE id IN (SELECT id FROM loose_docs WHERE doc = :doc)") Promise<List<LooseDocRow>> nested(List<String> doc)
         """)
     void containerAsOneValue_andRecordInIn_stillCompile(String method) throws Exception {
         var result = TestCompilationHelper.compileAndCompileGenerated(source(method), "listops/Repo.java", tempDir);
