@@ -75,3 +75,4 @@
 3170..3239 streams-w1 2026-12-17 C-DHT-1 Q10 / C-STR-1 Q1 streams ground-up redesign: identity types, KV keys/values, StreamRpc, DlqEnvelope
 3240..3299 dht-w1 2026-12-17 C-DHT-1 Q10 DHT redesign types (integrations/dht-api and later DHT waves)
 3300..3339 rabia-w1 2026-12-17 C-SEAM-1 S13 Rabia redesign wire tags
+3340..3343 i4226p2a 2026-12-22 #4226 P2a/P3 AdmissionEpochKey 3340, AdmissionEpochValue 3341, IncarnationPair 3342, ReapObservationKey 3343 (P3)
