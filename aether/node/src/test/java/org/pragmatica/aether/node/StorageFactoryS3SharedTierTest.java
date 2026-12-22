@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -220,6 +221,33 @@ class StorageFactoryS3SharedTierTest {
 
         assertThat(new String(Arrays.copyOf(rawObject(keyOf(id)), 4), StandardCharsets.US_ASCII)).as("the bucket must hold ciphertext")
                                                                                                   .isEqualTo("AEC1");
+    }
+
+    /// O-1219-ENC-B.am1/am2: an encrypted S3 instance keeps its marker in the bucket beside its blocks, so a DHT client on
+    /// the node and no `[backup]` do not refuse it; the backup requirement covers namespaces on a DHT tier only. It carries
+    /// no Core KV marker check.
+    @Test
+    void encryptedS3_withDhtClient_withoutBackup_boots() throws IOException {
+        var dht = Option.<DHTClient> some(new InMemoryDHTClient());
+        var ring = keyring("k1");
+        var configs = new LinkedHashMap<>(StorageFactory.withDerivedPaths(Map.of("content",
+                                                                                 StorageConfig.sharedOnly(s3Config(ACCESS_KEY,
+                                                                                                                   SECRET_KEY))),
+                                                                          defaults(),
+                                                                          true));
+        configs.put("artifacts", plainAt(tempDir.resolve("artifacts-disk"), false));
+
+        StorageFactory.createAll(configs,
+                                 NODE_ID,
+                                 dht,
+                                 Option.some(ring),
+                                 new StorageFactory.StreamSetupRequest(dht, tempDir.resolve("streams"), NODE_ID, Option.none()),
+                                 defaults(),
+                                 Runtime.getRuntime()::maxMemory,
+                                 StorageFactory.backupWithRemote(Option.none()))
+                      .onFailure(cause -> fail("an encrypted S3 instance must boot without [backup]: " + cause.message()))
+                      .onSuccess(setups -> assertThat(setups.get("content").dhtMarkerCheck().isEmpty()).isTrue());
+        assertThat(markerPresent()).as("its marker is in the bucket").isTrue();
     }
 
     /// #249/#2268 (owner ruling): a boot the post-formation DHT check refuses rolls back the disk markers it stamped,
