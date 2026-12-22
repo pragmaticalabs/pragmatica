@@ -204,3 +204,13 @@ DhtDataPlane	reach_repair	2	dht3	max of CI runs 50531217866 (small) and 50531231
 DhtDataPlane	reach_repair_gc	2	dht2	max of CI runs 50531217866 (small) and 50531231449 (full), hosted runner, row seconds in the job log
 DhtDataPlane	reach_restore_collect	5	dht3	max of CI runs 50531217866 (small) and 50531231449 (full), hosted runner, row seconds in the job log
 DhtDataPlane	reach_stale_digest	2	dht1	max of CI runs 50531217866 (small) and 50531231449 (full), hosted runner, row seconds in the job log
+StreamCursorRetention	code	51	-	CI run 50814304249 (row seconds in the job log)
+StreamCursorRetention	code_time	101	-	CI run 50814304249 (row seconds in the job log)
+StreamCursorRetention	code_count	2	-	CI run 50814304249 (row seconds in the job log)
+StreamCursorRetention	bad_until_consumed	2	-	CI run 50814304249 (row seconds in the job log)
+StreamCursorRetention	bad_until_consumed_cold	2	-	CI run 50814304249 (row seconds in the job log)
+StreamCursorRetention	bad_no_entity_floor	1	-	CI run 50814304249 (row seconds in the job log)
+StreamCursorRetention	bad_no_rewind_fence	1	-	CI run 50814304249 (row seconds in the job log)
+StreamCursorRetention	bad_count_yields	1	-	CI run 50814304249 (row seconds in the job log)
+StreamCursorRetention	bad_stalled_pins	1	-	CI run 50814304249 (row seconds in the job log)
+StreamCursorRetention	bad_silent_skip	1	-	CI run 50814304249 (row seconds in the job log)

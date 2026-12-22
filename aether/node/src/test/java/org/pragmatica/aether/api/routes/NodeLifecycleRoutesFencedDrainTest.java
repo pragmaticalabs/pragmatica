@@ -5,6 +5,7 @@
 package org.pragmatica.aether.api.routes;
 
 import java.lang.reflect.Proxy;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -254,6 +255,7 @@ class NodeLifecycleRoutesFencedDrainTest {
         assertThat(answered).isEqualTo(DrainOutcome.pending(HttpError.httpError(status, cause).message()));
         assertThat(registry).isEmpty();
         assertThat(fsm.memberStates().get(node(1))).isNotEqualTo("Departing");
+        assertAuditedNotQueued("DRAINING", cause);
 
         awaitNoneInFlight(node(1));
         var nextTick = NodeReplacementWiring.drainOutcomeOf(routes.admitReplacementDrain(node(1)));
@@ -262,6 +264,7 @@ class NodeLifecycleRoutesFencedDrainTest {
         scripted.accept(1);
         assertThat(nextTick.await(SETTLE).unwrap()).isEqualTo(DrainOutcome.admitted());
         assertThat(registry).containsExactly(node(1));
+        assertAudited(notQueued("DRAINING", cause), initiated("DRAINING"));
     }
 
     /// Another caller (the operator route) has the witness in flight; the replacement waits for that witness instead of submitting its
@@ -282,6 +285,7 @@ class NodeLifecycleRoutesFencedDrainTest {
         assertThat(answered.accepted()).isFalse();
         assertThat(failureOf(operator)).isInstanceOf(HttpError.class);
         assertThat(registry).isEmpty();
+        assertAuditedNotQueued("DRAINING", cause);
     }
 
     /// Another caller's witness is accepted, but its gate answers `false` and writes nothing: the target is not registered, so the
@@ -314,6 +318,7 @@ class NodeLifecycleRoutesFencedDrainTest {
         scripted.accept(0);
         assertThat(outcome.await(SETTLE).unwrap()).isEqualTo(DrainOutcome.admitted());
         assertThat(registry).containsExactly(node(1));
+        assertAudited(initiated("DRAINING"));
     }
 
     // ---- #3780 edit round ----
@@ -324,7 +329,7 @@ class NodeLifecycleRoutesFencedDrainTest {
     void replacementDrain_joinedWitnessRefused_answersTheSameHttpErrorAsAnOpenedOne() {
         var cause = new ConsensusError.ApplyTimeout(APPLY_TIMEOUT_MILLIS);
 
-        routes.drainNodeForTest(node(1).id());
+        var operator = routes.drainNodeForTest(node(1).id());
         var joined = routes.admitReplacementDrain(node(1));
 
         assertThat(scripted.submitted()).as("the replacement joined, it opened no witness").isEqualTo(1);
@@ -335,6 +340,10 @@ class NodeLifecycleRoutesFencedDrainTest {
         assertThat(refusal).as("an explicit HttpError, never the raw cause").isInstanceOf(HttpError.class);
         assertThat(((HttpStatusAware) refusal).httpStatus()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
         assertThat(refusal.message()).isEqualTo(HttpError.httpError(HttpStatus.GATEWAY_TIMEOUT, cause).message());
+        assertThat(failureOf(operator)).isInstanceOf(HttpError.class);
+        // #4247: the operator's refusal audits "not queued" in an event callback that runs after its derived promise settles, so only
+        // observing the line orders it before the row ends (otherwise it lands in a later row's capture).
+        assertAuditedNotQueued("DRAINING", cause);
     }
 
     /// A2 (P2): another caller's witness is accepted and its gate writes: the replacement that joined it is admitted. Red mutant: the
@@ -351,6 +360,7 @@ class NodeLifecycleRoutesFencedDrainTest {
         assertThat(outcome.await(SETTLE).unwrap()).as("expected: admitted, the witness's gate registered the target").isEqualTo(DrainOutcome.admitted());
         assertThat(operator.await(SETTLE).isSuccess()).isTrue();
         assertThat(registry).containsExactly(node(1));
+        assertAudited(initiated("DRAINING"));
     }
 
     /// Lane (b), replacement-admission-skips-ready: a replacement drain of a node that is not READY is refused for readiness, and no
@@ -406,6 +416,15 @@ class NodeLifecycleRoutesFencedDrainTest {
         return warnings.stream().map(OperatorWarning::code).toList();
     }
 
+    /// #4247: an accepted request's floor warning is raised by the commit's continuation, an event callback unordered against the
+    /// promise the row awaits, so a flush marker sent after that await can overtake it. Waits for `code` itself, then flushes so a
+    /// duplicate raised before it is counted too.
+    private List<OperatorWarningCode> warningCodesOnceRaised(OperatorWarningCode code) {
+        await().atMost(Duration.ofSeconds(5)).until(() -> warnings.stream().anyMatch(warning -> warning.code() == code));
+
+        return warningCodesAfterFlush();
+    }
+
     /// A3, forced breach: the operator's warning for a drain forced past the floor is raised with the response of an accepted request.
     /// A refused request raises none (the node is still drained by nobody), and the retry that the commit accepts raises exactly one.
     /// Red mutant: the warning raised in the admission, before the commit answers.
@@ -416,6 +435,7 @@ class NodeLifecycleRoutesFencedDrainTest {
 
         scripted.refuse(0, NotLeader.notLeader());
         assertRefusal(refused, NotLeader.notLeader(), HttpStatus.SERVICE_UNAVAILABLE);
+        assertAuditedNotQueued("DRAINING", NotLeader.notLeader());
         assertThat(warningCodesAfterFlush()).as("a refused drain raises no breach warning").doesNotContain(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE);
 
         awaitNoneInFlight(node(1));
@@ -423,8 +443,9 @@ class NodeLifecycleRoutesFencedDrainTest {
 
         scripted.accept(1);
         assertThat(retried.await(SETTLE).isSuccess()).isTrue();
-        assertThat(warningCodesAfterFlush()).as("the accepted retry raises the breach warning once")
+        assertThat(warningCodesOnceRaised(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE)).as("the accepted retry raises the breach warning once")
                                             .containsOnlyOnce(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE);
+        assertAudited(notQueued("DRAINING", NotLeader.notLeader()), initiated("DRAINING"));
     }
 
     /// A3, recovery: the "admitted that the floor had refused" warning follows the same rule. The floor refused the target, then
@@ -437,11 +458,14 @@ class NodeLifecycleRoutesFencedDrainTest {
         host(a, node(1), node(2));
         var judging = routesOver(judged());
         assertFloorRefusal(judging.drainNodeForTest(node(1).id()));
+        // The floor's "not queued" line carries the ledger's raw cause, not the refusal the route answers: matched by its prefix.
+        assertAudited(notQueued("DRAINING"));
         host(a, node(3));
         var refused = judging.drainNodeForTest(node(1).id());
 
         scripted.refuse(0, NotLeader.notLeader());
         assertRefusal(refused, NotLeader.notLeader(), HttpStatus.SERVICE_UNAVAILABLE);
+        assertAudited(notQueued("DRAINING"), notQueued("DRAINING", NotLeader.notLeader()));
         assertThat(warningCodesAfterFlush()).as("a refused drain raises no recovery warning").doesNotContain(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
 
         awaitNoneInFlight(node(1));
@@ -449,8 +473,9 @@ class NodeLifecycleRoutesFencedDrainTest {
 
         scripted.accept(1);
         assertThat(retried.await(SETTLE).isSuccess()).isTrue();
-        assertThat(warningCodesAfterFlush()).as("the accepted retry raises the recovery once")
+        assertThat(warningCodesOnceRaised(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED)).as("the accepted retry raises the recovery once")
                                             .containsOnlyOnce(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+        assertAudited(notQueued("DRAINING"), notQueued("DRAINING", NotLeader.notLeader()), initiated("DRAINING"));
     }
 
     /// A3: the principal who forced the drain is read in the admission, where the request's security context is bound: the warning
@@ -466,10 +491,11 @@ class NodeLifecycleRoutesFencedDrainTest {
         scripted.accept(0);
 
         assertThat(drain.get().await(SETTLE).isSuccess()).isTrue();
-        warningCodesAfterFlush();
+        warningCodesOnceRaised(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE);
         assertThat(warnings).filteredOn(warning -> warning.code() == OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE)
                             .singleElement()
                             .satisfies(warning -> assertThat(warning.message()).contains("ops-alice").doesNotContain("by unknown"));
+        assertAudited(initiated("DRAINING"));
     }
 
     /// A3, the control for both: while the commit is in flight nothing is raised either; the warnings come with the response.
@@ -482,7 +508,8 @@ class NodeLifecycleRoutesFencedDrainTest {
         assertThat(warningCodesAfterFlush()).doesNotContain(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE);
         scripted.accept(0);
         assertThat(drain.await(SETTLE).isSuccess()).isTrue();
-        assertThat(warningCodesAfterFlush()).containsOnlyOnce(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE);
+        assertThat(warningCodesOnceRaised(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE)).containsOnlyOnce(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE);
+        assertAudited(initiated("DRAINING"));
     }
 
     // ---- assertions ----
@@ -503,10 +530,27 @@ class NodeLifecycleRoutesFencedDrainTest {
     }
 
     private void assertAuditedNotQueued(String targetState, Cause cause) {
-        await().atMost(java.time.Duration.ofSeconds(5))
-               .untilAsserted(() -> assertThat(audit()).containsExactly(AUDIT_MARK + " nodeId=node-1 targetState=" + targetState
-                                                                        + " success=false message=drain not queued: "
-                                                                        + cause.message()));
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(audit()).containsExactly(notQueued(targetState, cause)));
+    }
+
+    /// #4247: waits until this row's capture holds exactly the audit lines the row caused, in order, each named by its prefix. An
+    /// audit line is written by an event callback (`onSuccess`/`onFailure`) that runs on its own virtual thread, unordered against the
+    /// derived promise a row awaits: only observing the line itself orders it before the row ends and the capture closes.
+    private void assertAudited(String... prefixes) {
+        await().atMost(Duration.ofSeconds(5))
+               .untilAsserted(() -> assertThat(audit()).zipSatisfy(List.of(prefixes), (line, prefix) -> assertThat(line).startsWith(prefix)));
+    }
+
+    private static String notQueued(String targetState, Cause cause) {
+        return notQueued(targetState) + cause.message();
+    }
+
+    private static String notQueued(String targetState) {
+        return AUDIT_MARK + " nodeId=node-1 targetState=" + targetState + " success=false message=drain not queued: ";
+    }
+
+    private static String initiated(String targetState) {
+        return AUDIT_MARK + " nodeId=node-1 targetState=" + targetState + " success=true";
     }
 
     private void assertNothingQueued() {

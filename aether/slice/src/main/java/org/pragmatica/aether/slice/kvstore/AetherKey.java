@@ -226,13 +226,21 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return asString();
         }
 
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+        public GlobalDeleteLogKey {
+            partition = checkedPartition(partition).fold(AetherKey::refuse, value -> value);
+        }
+
         public static Result<GlobalDeleteLogKey> globalDeleteLogKey(int partition) {
+            return checkedPartition(partition).map(GlobalDeleteLogKey::new);
+        }
+
+        private static Result<Integer> checkedPartition(int partition) {
             return Verify.ensure(partition,
                                  Verify.Is::between,
                                  0,
                                  GlobalRing.PARTITION_COUNT - 1,
-                                 _ -> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR.apply(PREFIX + partition))
-                         .map(GlobalDeleteLogKey::new);
+                                 _ -> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR.apply(PREFIX + partition));
         }
 
         public static Result<GlobalDeleteLogKey> globalDeleteLogKey(String key) {
@@ -263,8 +271,17 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return asString();
         }
 
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+        public EncryptionMarkerKey {
+            namespace = checkedNamespace(namespace).fold(AetherKey::refuse, value -> value);
+        }
+
         public static Result<EncryptionMarkerKey> forNamespace(String namespace) {
-            return Verify.ensure(namespace, Verify.Is::notBlank, ENCRYPTION_MARKER_KEY_FORMAT_ERROR).map(EncryptionMarkerKey::new);
+            return checkedNamespace(namespace).map(EncryptionMarkerKey::new);
+        }
+
+        private static Result<String> checkedNamespace(String namespace) {
+            return Verify.ensure(namespace, Verify.Is::notBlank, ENCRYPTION_MARKER_KEY_FORMAT_ERROR);
         }
 
         public static Result<EncryptionMarkerKey> encryptionMarkerKey(String key) {
@@ -296,6 +313,18 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         public static Result<ArtifactPointerKey> artifactPointerKey(ArtifactBase artifactBase,
                                                                     String version,
                                                                     String file) {
+            return checkedFile(artifactBase, version, file).map(checked -> new ArtifactPointerKey(artifactBase,
+                                                                                                  version,
+                                                                                                  checked));
+        }
+
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`). All three
+        /// checks run on every construction; the file is only the value the check hands back.
+        public ArtifactPointerKey {
+            file = checkedFile(artifactBase, version, file).fold(AetherKey::refuse, value -> value);
+        }
+
+        private static Result<String> checkedFile(ArtifactBase artifactBase, String version, String file) {
             var cause = ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(PREFIX + artifactBase.asString()
                                                                + "/" + version
                                                                + "/" + file);
@@ -303,7 +332,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return Result.all(Verify.ensure(version, Verify.Is::notBlank, cause),
                               Verify.ensure(version, Verify.Is::notContains, "/", cause),
                               Verify.ensure(file, Verify.Is::notBlank, cause))
-                         .map((_, _, _) -> new ArtifactPointerKey(artifactBase, version, file));
+                         .map((_, _, checked) -> checked);
         }
 
         public static Result<ArtifactPointerKey> artifactPointerKey(String key) {
@@ -1758,11 +1787,23 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         public static Result<DeclaredRouteKey> declaredRouteKey(Artifact artifact,
                                                                 String httpMethod,
                                                                 String pathTemplate) {
-            return Result.all(Verify.ensure(httpMethod,
-                                            HTTP_METHOD.asMatchPredicate(),
-                                            DECLARED_ROUTE_KEY_FORMAT_ERROR),
-                              Verify.ensure(pathTemplate, Verify.Is::notBlank, DECLARED_ROUTE_KEY_FORMAT_ERROR))
-                         .map((method, path) -> new DeclaredRouteKey(artifact, method, path));
+            return Result.all(checkedMethod(httpMethod), checkedTemplate(pathTemplate)).map((method, path) -> new DeclaredRouteKey(artifact,
+                                                                                                                                   method,
+                                                                                                                                   path));
+        }
+
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+        public DeclaredRouteKey {
+            httpMethod = checkedMethod(httpMethod).fold(AetherKey::refuse, value -> value);
+            pathTemplate = checkedTemplate(pathTemplate).fold(AetherKey::refuse, value -> value);
+        }
+
+        private static Result<String> checkedMethod(String httpMethod) {
+            return Verify.ensure(httpMethod, HTTP_METHOD.asMatchPredicate(), DECLARED_ROUTE_KEY_FORMAT_ERROR);
+        }
+
+        private static Result<String> checkedTemplate(String pathTemplate) {
+            return Verify.ensure(pathTemplate, Verify.Is::notBlank, DECLARED_ROUTE_KEY_FORMAT_ERROR);
         }
 
         public static Result<DeclaredRouteKey> declaredRouteKey(String key) {
@@ -3412,9 +3453,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return asString();
             }
 
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public PartitionMetaKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
             public static Result<PartitionMetaKey> partitionMetaKey(StreamUid uid, int partition) {
-                return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE).map(checked -> new PartitionMetaKey(uid,
-                                                                                                                                checked));
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.PartitionMetaKey(uid, checked));
             }
 
             public static Result<PartitionMetaKey> partitionMetaKey(String key) {
@@ -3453,10 +3498,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return asString();
             }
 
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public CursorKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
             public static Result<CursorKey> cursorKey(StreamUid uid, ConsumerGroupId group, int partition) {
-                return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE).map(checked -> new CursorKey(uid,
-                                                                                                                         group,
-                                                                                                                         checked));
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.CursorKey(uid, group, checked));
             }
 
             public static Result<CursorKey> cursorKey(String key) {
@@ -3524,9 +3572,14 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return asString();
             }
 
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public EntityCheckpointKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
             public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(StreamUid uid, int partition) {
-                return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE).map(checked -> new Streams.EntityCheckpointKey(uid,
-                                                                                                                                           checked));
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.EntityCheckpointKey(uid,
+                                                                                                              checked));
             }
 
             public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(String key) {
@@ -3569,14 +3622,19 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return asString();
             }
 
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public StreamHolderKey {
+                attempt = Streams.nonNegativeAttempt(attempt).fold(AetherKey::refuse, value -> value);
+            }
+
             public static Result<StreamHolderKey> streamHolderKey(StreamUid uid,
                                                                   NodeId node,
                                                                   Artifact artifact,
                                                                   long attempt) {
-                return Verify.ensure(attempt, Verify.Is::nonNegative, ATTEMPT_NEGATIVE).map(checked -> new StreamHolderKey(uid,
-                                                                                                                           node,
-                                                                                                                           artifact,
-                                                                                                                           checked));
+                return Streams.nonNegativeAttempt(attempt).map(checked -> new Streams.StreamHolderKey(uid,
+                                                                                                      node,
+                                                                                                      artifact,
+                                                                                                      checked));
             }
 
             public static Result<StreamHolderKey> streamHolderKey(String key) {
@@ -3685,5 +3743,21 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return Verify.ensure(text, Verify.Is::matches, ESCAPED, error).map(escaped -> escaped.replace("%2F", "/")
                                                                                                  .replace("%25", "%"));
         }
+
+        private static Result<Integer> nonNegativePartition(int partition) {
+            return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE);
+        }
+
+        private static Result<Long> nonNegativeAttempt(long attempt) {
+            return Verify.ensure(attempt, Verify.Is::nonNegative, ATTEMPT_NEGATIVE);
+        }
+    }
+
+    /// The refusal a key's compact constructor throws when a field fails the check its Result factory reports as `cause` (#4254). A record nested in
+    /// an interface is public, so its canonical constructor cannot be hidden, and the generated codec decodes through it (as for `OwnerEpoch`): the
+    /// constructor is the one enforcer, and the factory stays the typed path.
+    @SuppressWarnings("JBCT-EX-01")
+    private static <T> T refuse(Cause cause) {
+        throw new IllegalArgumentException(cause.message());
     }
 }

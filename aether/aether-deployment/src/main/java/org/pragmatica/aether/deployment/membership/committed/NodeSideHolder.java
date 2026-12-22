@@ -18,8 +18,8 @@ import static org.pragmatica.lang.Unit.unit;
 /// atomically, so a step never reads a side another step has already replaced. It is the only class that holds an
 /// `AtomicReference<NodeSide>` (pinned by `NodeSideHolderTripwireTest`).
 ///
-/// UNARMED: the core's deployment wiring constructs one and feeds it this node's committed `NodeRecordKey` puts, and
-/// nothing in production reads its side yet (the NodeReady sender and the quorum monitor read it from L7c/L7h).
+/// The core's deployment wiring constructs one and feeds it this node's committed `NodeRecordKey` puts. Its one production
+/// reader is the NodeReady sender (lane L7c); the quorum monitor reads it from L7h.
 public final class NodeSideHolder {
     private final AtomicReference<NodeSide> side;
 
