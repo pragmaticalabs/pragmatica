@@ -981,4 +981,46 @@ class TerminationRetirementTest {
         assertThat(store.get(DIRECTIVE)).isEqualTo(Option.none());
         assertThat(store.get(RECEIPT)).isEqualTo(Option.none());
     }
+
+    // -- #4226 P2: every read against the reference pair (design 3.5, 3.6 "every read", I-ID) --------------------------------------------------
+    /// The departure of the re-admitted node's NodeId by ANOTHER process under the same admission epoch: a known token unlike the first read's.
+    private static final NodeDepartureValue DEPARTED_AT_2_OTHER_PROCESS = new NodeDepartureValue(DepartureState.DEPARTED, 2L, new ProcessIncarnation(2L, 0xCCL), Option.some(DepartureCause.NODE_REMOVED), 30L);
+    /// The admission of the node at epoch 2 with its token not yet known (C8).
+    private static final NodeDepartureValue ADMITTED_AT_2_UNKNOWN_TOKEN = new NodeDepartureValue(DepartureState.ADMITTED, 2L, new ProcessIncarnation(2L, 0L), Option.none(), 20L);
+    /// Its departure after the late token arrived (Joins:108-116): the same incarnation, the token now known.
+    private static final NodeDepartureValue DEPARTED_AT_2_LATE_TOKEN = new NodeDepartureValue(DepartureState.DEPARTED, 2L, READMITTED_PROCESS, Option.some(DepartureCause.NODE_REMOVED), 30L);
+
+    /// F2 (design 3.6 "every read"): the retried read holds a DEPARTED record at the first read's epoch but of a different known process. The
+    /// reference pair is the first read's, at EVERY read, so the retirement ends `Readmitted` and removes nothing. Red at the pin, where the
+    /// retried read compares epochs only and removes the other process's unit; red under M-P2-3.
+    @Test
+    void aRetriedRead_ofAnotherProcessAtTheSameEpoch_endsReadmitted_andRemovesNothing() {
+        leaderAndALiveReadmittedUnit();
+        beforeAttempt.put(2, () -> seed(RECORD, DEPARTED_AT_2_OTHER_PROCESS));
+
+        var outcome = retried().retire(GONE).await(BOUND);
+
+        assertThat(causeOf(outcome)).isInstanceOf(TerminationRetirement.Readmitted.class);
+        assertThat(retirementBatches).as("no batch").hasValue(0);
+        assertAllThreeStandAsSeeded(DEPARTED_AT_2_OTHER_PROCESS);
+    }
+
+    /// F1(a), the late token: the first read holds the admission with an unknown token; the retried read holds its departure with the token now
+    /// known. No positive evidence of a different process, so it is the same incarnation and the unit is removed. Red under M-P2-1 (raw pair
+    /// equality ends it `Readmitted`).
+    @Test
+    void aRetriedRead_withTheLateToken_isTheSameIncarnation_andRemovesTheUnit() {
+        commitLeader();
+        seed(DIRECTIVE, ActivationDirectiveValue.worker("east-w-0", ""));
+        seed(RECORD, ADMITTED_AT_2_UNKNOWN_TOKEN);
+        seed(RECEIPT, RECEIPT_VALUE);
+        beforeAttempt.put(2, () -> seed(RECORD, DEPARTED_AT_2_LATE_TOKEN));
+
+        retried().retire(GONE).await(BOUND).onFailure(cause -> fail(cause.message()));
+
+        assertThat(retirementBatches).as("one wait, one removal").hasValue(1);
+        assertThat(store.get(RECORD)).isEqualTo(Option.none());
+        assertThat(store.get(DIRECTIVE)).isEqualTo(Option.none());
+        assertThat(store.get(RECEIPT)).isEqualTo(Option.none());
+    }
 }
