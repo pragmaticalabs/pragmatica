@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -466,6 +467,33 @@ class BootstrapModuleTest {
             fixture.module.onMembershipDecision(MembershipDecision.nodeShuttingDown(SELF, List.of(SELF)));
             // No exception thrown — single canonical channel coverage is the assertion.
         }
+
+        /// #1655: the recorded owner is still counted at leader gain, so the gain writes nothing; its later removal is
+        /// seen only through the membership decision, which must rewrite the record to a counted node.
+        @Test
+        void onMembershipDecision_recordedOwnerRemovedAfterLeaderGain_rewritesTheCoreRecordToSelf() {
+            var owner = new NodeId("node-owner");
+            var existing = DhtPartitionOwnershipValue.dhtPartitionOwnershipValue(owner,
+                                                                                 BootstrapModule.CORE_COMMUNITY_ID,
+                                                                                 Epoch.epoch(FIXTURE_INCARNATION, FIXTURE_RABIA_TERM, 1L),
+                                                                                 1L,
+                                                                                 HlcTimestamp.ZERO);
+            var fixture = newFixture(/* initialCoreSize */ 1);
+            fixture.coreMembers.set(Set.of(SELF, owner));
+            fixture.kv.put(DhtPartitionOwnershipKey.dhtPartitionOwnershipKey(BootstrapModule.CORE_PARTITION_ID), existing);
+
+            fixture.module.onLeaderGained();
+
+            assertThat(collectPuts(fixture.cluster.batches)).as("a counted owner keeps the record at leader gain")
+                                                            .noneMatch(p -> p.key() instanceof DhtPartitionOwnershipKey);
+
+            fixture.coreMembers.set(Set.of(SELF));
+            fixture.module.onMembershipDecision(MembershipDecision.nodeRemoved(owner, List.of(SELF)));
+
+            var ownership = coreOwnershipPut(fixture.cluster.batches);
+            assertThat(ownership.ownerNodeId()).isEqualTo(SELF);
+            assertThat(ownership.ownershipTerm()).isEqualTo(2L);
+        }
     }
 
     // ---- Fixture wiring ----
@@ -488,16 +516,17 @@ class BootstrapModuleTest {
         var isLeader = new AtomicBoolean(true);
         var cluster = new RecordingClusterNode(lateCommits);
         var incarnation = new AtomicLong(FIXTURE_INCARNATION);
+        var coreMembers = new AtomicReference<>(Set.<NodeId>of());
         var module = BootstrapModule.bootstrapModule(isLeader::get,
                                                       () -> Epoch.epoch(incarnation.get(), FIXTURE_RABIA_TERM, 0L),
                                                       () -> Option.<Long>none(),
                                                       hlcClock,
-                                                      () -> Set.<NodeId>of(),
+                                                      coreMembers::get,
                                                       () -> Map.copyOf(kv),
                                                       () -> SELF,
                                                       () -> baseline,
                                                       cluster);
-        return new Fixture(module, cluster, kv, incarnation);
+        return new Fixture(module, cluster, kv, incarnation, coreMembers);
     }
 
     @SuppressWarnings({"unchecked"})
@@ -529,12 +558,18 @@ class BootstrapModuleTest {
         final RecordingClusterNode cluster;
         final Map<AetherKey, AetherValue> kv;
         final AtomicLong incarnation;
+        final AtomicReference<Set<NodeId>> coreMembers;
 
-        Fixture(BootstrapModule module, RecordingClusterNode cluster, Map<AetherKey, AetherValue> kv, AtomicLong incarnation) {
+        Fixture(BootstrapModule module,
+                RecordingClusterNode cluster,
+                Map<AetherKey, AetherValue> kv,
+                AtomicLong incarnation,
+                AtomicReference<Set<NodeId>> coreMembers) {
             this.module = module;
             this.cluster = cluster;
             this.kv = kv;
             this.incarnation = incarnation;
+            this.coreMembers = coreMembers;
         }
     }
 
