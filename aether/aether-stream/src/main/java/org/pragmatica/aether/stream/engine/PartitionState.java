@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.stream.engine;
+
+import java.util.Map;
+import java.util.Set;
+
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
+import org.pragmatica.aether.slice.kvstore.StorageId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamUid;
+import org.pragmatica.lang.Option;
+
+
+/// The five states of one partition replica (streams spec 5.1). Shapes only: the transitions between them are not written yet, and nothing
+/// in production creates one.
+///
+/// **Storage identity.** Every replica is named by its [StorageId], never by a node address. Which node currently serves a [StorageId] is
+/// looked up when an effect is executed, and a lookup that finds none means "unreachable now". It is not a state, an event or an ISR change:
+/// only committed metadata ([PartitionEvent.MetaCommitted]) removes a replica from an ISR or appoints an owner.
+public sealed interface PartitionState {
+    StreamUid uid();
+    int partition();
+
+    /// Entry state on boot and after any owner-epoch change: refuses client reads, appends and replica acks. `meta` is none until the
+    /// partition's committed metadata was applied here, which says nothing about who owns it.
+    record Unproven(StreamUid uid, int partition, Option<PartitionMetaValue> meta) implements PartitionState {
+        public static Unproven unproven(StreamUid uid, int partition, Option<PartitionMetaValue> meta) {
+            return new Unproven(uid, partition, meta);
+        }
+    }
+
+    /// A replica that copies `owner`'s log under `epoch`.
+    record Follower(StreamUid uid,
+                    int partition,
+                    OwnerEpoch epoch,
+                    StorageId owner,
+                    SyncPhase sync,
+                    long leaderHighWatermark,
+                    long localDurable) implements PartitionState {
+        public static Follower follower(StreamUid uid,
+                                        int partition,
+                                        OwnerEpoch epoch,
+                                        StorageId owner,
+                                        SyncPhase sync,
+                                        long leaderHighWatermark,
+                                        long localDurable) {
+            return new Follower(uid, partition, epoch, owner, sync, leaderHighWatermark, localDurable);
+        }
+    }
+
+    /// The appointed owner of `targetEpoch` before its epoch start is committed. `isr` is the committed in-sync set; `probes` holds the
+    /// replies received so far, so a member missing from it has not answered, which does not remove it from `isr`.
+    record Promoting(StreamUid uid,
+                     int partition,
+                     OwnerEpoch targetEpoch,
+                     PromotionStage stage,
+                     Set<StorageId> isr,
+                     Map<StorageId, ProbeReply> probes) implements PartitionState {
+        public Promoting {
+            isr = Set.copyOf(isr);
+            probes = Map.copyOf(probes);
+        }
+
+        public static Promoting promoting(StreamUid uid,
+                                          int partition,
+                                          OwnerEpoch targetEpoch,
+                                          PromotionStage stage,
+                                          Set<StorageId> isr,
+                                          Map<StorageId, ProbeReply> probes) {
+            return new Promoting(uid, partition, targetEpoch, stage, isr, probes);
+        }
+    }
+
+    /// The owner whose epoch start is committed. `isr` is the in-sync set of the metadata this owner last applied.
+    record Owner(StreamUid uid,
+                 int partition,
+                 OwnerEpoch epoch,
+                 Set<StorageId> isr,
+                 Map<StorageId, ReplicaProgress> followers,
+                 long durableOffset,
+                 long highWatermark,
+                 long leaseExpiresAtMs,
+                 AckTracker acks) implements PartitionState {
+        public Owner {
+            isr = Set.copyOf(isr);
+            followers = Map.copyOf(followers);
+        }
+
+        public static Owner owner(StreamUid uid,
+                                  int partition,
+                                  OwnerEpoch epoch,
+                                  Set<StorageId> isr,
+                                  Map<StorageId, ReplicaProgress> followers,
+                                  long durableOffset,
+                                  long highWatermark,
+                                  long leaseExpiresAtMs,
+                                  AckTracker acks) {
+            return new Owner(uid, partition, epoch, isr, followers, durableOffset, highWatermark, leaseExpiresAtMs, acks);
+        }
+
+        /// The replicas in the first phase of an ISR expand. Derived from the tracker, so the set and the offset each of them must reach
+        /// cannot disagree.
+        public Set<StorageId> pendingIsrAdditions() {
+            return acks.pendingFrom()
+                       .keySet();
+        }
+    }
+
+    /// Terminal: the stream was tombstoned, or this replica was removed by committed metadata.
+    record Closed(StreamUid uid, int partition) implements PartitionState {
+        public static Closed closed(StreamUid uid, int partition) {
+            return new Closed(uid, partition);
+        }
+    }
+
+    /// How far a follower's copy is.
+    sealed interface SyncPhase {
+        /// Fetching up to `targetOffset`; serves no read and sends no ack.
+        record CatchingUp(long targetOffset) implements SyncPhase {
+            public static CatchingUp catchingUp(long targetOffset) {
+                return new CatchingUp(targetOffset);
+            }
+        }
+
+        record InSync() implements SyncPhase {
+            public static InSync inSync() {
+                return new InSync();
+            }
+        }
+    }
+}
