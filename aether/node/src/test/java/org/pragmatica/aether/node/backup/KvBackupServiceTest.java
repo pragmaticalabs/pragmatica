@@ -1804,6 +1804,7 @@ class KvBackupServiceTest {
     @Nested
     class MarkerCoverageAttestation {
         private static final String NAMESPACE = "orders-ns";
+        private static final TimeSpan DEADLINE = TimeSpan.timeSpan(5).seconds();
 
         @Test
         void noRemote_isALocalCommitOnly_andNeverAttests() {
