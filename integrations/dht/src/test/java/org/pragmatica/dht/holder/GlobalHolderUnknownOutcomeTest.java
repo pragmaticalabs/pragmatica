@@ -57,7 +57,8 @@ class GlobalHolderUnknownOutcomeTest {
     /// their journal write and timed-out unlink run on one store, and the bound is per store.
     private static final TimeSpan CALL_TIMEOUT = timeSpan(10).seconds();
 
-    /// Only for a tier put that answers late, on a store reopened over a written journal: it forces no record.
+    /// Only for a tier put that answers late, on a store reopened over a written journal: the late put forces no record
+    /// (the reopen writes the genesis record again and forces it while opening, outside the call timeout).
     private static final TimeSpan LATE_PUT_TIMEOUT = timeSpan(300).millis();
 
     @TempDir
@@ -71,7 +72,8 @@ class GlobalHolderUnknownOutcomeTest {
         return holderOver(tier, forcer, CALL_TIMEOUT);
     }
 
-    /// The first boot forces the genesis record under [#CALL_TIMEOUT]; the reopen replays it and writes nothing.
+    /// The first boot forces the genesis record under [#CALL_TIMEOUT]; the reopen replays it, writes it again and
+    /// forces it while opening, outside the call timeout.
     private GlobalHolder latePutHolderOver(FakeTier tier) {
         holderOver(tier);
 
