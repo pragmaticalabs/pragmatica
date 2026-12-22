@@ -268,25 +268,28 @@ else fail "P3 st=$(cat "$WORK/put.p3") calls=$(cat "$WORK/calls.put.p3")"; fi
 REAL_STATUS="${SCRIPT_DIR}/fixtures/node-status-real-stable.json"
 # REQUESTED is DERIVED from the real body (stage + a targetVoters roster, as the record serializes a pending request), not captured.
 sed 's/"stage":"STABLE"/"stage":"REQUESTED"/; s/"installedVoters":\(\[[^]]*\]\)/"installedVoters":\1,"targetVoters":["bh-1","bh-2","bh-3"]/' "$REAL_STATUS" > "$WORK/status.requested.json"
-settled_run() {  # <label> <body file> <members> [first N polls answer with the REQUESTED body]
-    local label="$1" body="$2" members="$3" unsettled="${4:-0}"
+# <budget> (default 2 s) is integer SECONDS: a settle-expected case gets 30 so a loaded runner cannot fail it on wall clock
+# (#4292); _seed_membership_settled returns as soon as it settles, so 30 costs nothing when green, and the
+# expected-NOT-to-settle cases keep 2 so they still fail fast.
+settled_run() {  # <label> <body file> <members> [first N polls answer with the REQUESTED body] [budget seconds]
+    local label="$1" body="$2" members="$3" unsettled="${4:-0}" budget="${5:-2}"
     echo 0 > "$WORK/polls.$label"
-    ( export CALLS="$WORK/polls.$label" SEED_SETTLE_POLL_S=0.1 UNSETTLED="$unsettled" BODY="$body" REQ="$WORK/status.requested.json" M="$members"
+    ( export CALLS="$WORK/polls.$label" SEED_SETTLE_POLL_S=0.1 UNSETTLED="$unsettled" BUDGET="$budget" BODY="$body" REQ="$WORK/status.requested.json" M="$members"
       log_fail() { echo "FAIL $*" > "$WORK/logfail.$label"; }
       api_get() { local n; n=$(cat "$CALLS"); echo $((n + 1)) > "$CALLS"; if [ "$n" -lt "$UNSETTLED" ]; then cat "$REQ"; else [ -n "$BODY" ] && cat "$BODY"; fi; }
       cluster_member_count() { echo "$M"; }
       eval "$(extract _voters_in)"; eval "$(extract _seed_membership_settled)"
-      _seed_membership_settled 2; echo $? > "$WORK/msrc.$label" )
+      _seed_membership_settled "$BUDGET"; echo $? > "$WORK/msrc.$label" )
 }
 printf '{"voterReconfiguration":{"installedVoters":"bh-1"}}' > "$WORK/body.nostage"                    # parser-blind shape 1
 printf '{"voterReconfiguration":{"stage":"STABLE","installedVoters":"bh-1,bh-2"}}' > "$WORK/body.badlist"  # parser-blind shape 2
 # CATCHING_UP is DERIVED too: a change was applied and a member has not caught up; no requested roster, so NO targetVoters key
 sed 's/"stage":"STABLE"/"stage":"CATCHING_UP"/' "$REAL_STATUS" > "$WORK/status.catchingup.json"
-settled_run m1 "$REAL_STATUS" 5
+settled_run m1 "$REAL_STATUS" 5 0 30
 settled_run m8 "$WORK/status.catchingup.json" 5
 settled_run m2 "$WORK/status.requested.json" 5
 settled_run m3 "$REAL_STATUS" 7
-settled_run m4 "$REAL_STATUS" 5 3
+settled_run m4 "$REAL_STATUS" 5 3 30
 settled_run m5 "$WORK/body.nostage" 5
 settled_run m6 "$WORK/body.badlist" 5
 settled_run m7 "" 5
