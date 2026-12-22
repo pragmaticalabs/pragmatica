@@ -66,7 +66,7 @@ public sealed interface DepartureFlow {
 
     /// A committed membership record. One that says `node` departed is also a removal input for it. The removal runs before the record is
     /// indexed, because its guard asks whether the node was departed before this record: once the record is indexed, a node whose
-    /// re-admission is in flight reads as departed, no departure would be recorded, and the admission would land unopposed.
+    /// re-admission is in flight reads as departed, and its removal would be recorded only when that admission lands (`admitted`), not now.
     static ClusterModel onNodeRecordPut(ClusterModel m, Ctx ctx, NodeId node, NodeRecordValue value) {
         var next = MembershipSlice.hasDeparted(value)
                    ? onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED)

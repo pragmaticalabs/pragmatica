@@ -183,6 +183,7 @@ class LegacyMembershipGateTest {
         var admission = rig.rowsOf(D).getFirst();
 
         rig.step(record(D, NodePhase.DEPARTED));
+        assertThat(rig.model().departing.containsKey(D)).as("the removal is recorded before the admission lands").isTrue();
         rig.step(new KvPut(NodeDepartureKey.nodeDepartureKey(D), admission));
 
         assertThat(rig.model().departing.containsKey(D)).as("the removal is still owed").isTrue();
