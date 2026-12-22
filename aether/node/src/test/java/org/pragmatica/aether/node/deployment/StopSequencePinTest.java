@@ -57,7 +57,7 @@ class StopSequencePinTest {
                                                                "this::stopDeploymentWiring,",
                                                                "() -> stopNodeComponents(backupFlushed),",
                                                                "this::releaseWatchesThenDeactivate,",
-                                                               "listenerStopped(managementServer.map(ManagementServer::stop)",
+                                                               "listenerStopped(managementServerRef.get()",
                                                                "listenerStopped(appHttpServer.stop()),",
                                                                "sliceInvoker::stop,",
                                                                "this::closeSharedResources,",

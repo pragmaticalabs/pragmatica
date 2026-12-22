@@ -1263,6 +1263,12 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     }
 
     @Override
+    public boolean holdsReservation(NodeId node) {
+        return records().reservation(node)
+                      .isPresent();
+    }
+
+    @Override
     public boolean externalNode(NodeId node) {
         return records().reservation(node)
                       .filter(value -> isExternalBinding(value.sourceBinding()))
