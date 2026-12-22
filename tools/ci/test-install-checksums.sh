@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # #3939: the installers install no downloaded artifact unless SHA256SUMS has its line and the hash matches, and a refused run
-# leaves the install directory as it was.
+# leaves the install directory as it was. A failed step exits non-zero and never reports success.
 #
 #   tools/ci/test-install-checksums.sh
 #
-# Runs the real aether/install.sh, aether/upgrade.sh and jbct/install.sh offline: PATH holds only wrappers for the tools they use (so a missing
+# Runs the real install.sh, aether/install.sh, aether/upgrade.sh and jbct/install.sh offline: PATH holds only wrappers for the tools they use (so a missing
 # sha tool can be simulated), with a stub curl serving files from a fixture directory, and HOME is a throwaway directory.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+UNIFIED="$ROOT/install.sh"
 AETHER="$ROOT/aether/install.sh"
 JBCT="$ROOT/jbct/install.sh"
 UPGRADE="$ROOT/aether/upgrade.sh"
@@ -56,14 +57,19 @@ while [ $# -gt 0 ]; do
     shift
 done
 if [ "$code" = 1 ]; then printf 200; exit 0; fi
-name="${url##*/}"
+case "$url" in
+    */jbct/install.sh) name=jbct-install.sh ;;
+    */aether/install.sh) name=aether-install.sh ;;
+    *) name="${url##*/}" ;;
+esac
 [ -f "$FIXTURES/$name" ] || exit 22
 [ "$head" = 1 ] && exit 0
+emit() { if [ -n "$out" ]; then "$@" > "$out"; else "$@"; fi; }
 if [ "$name" = "${STUB_PARTIAL:-}" ]; then
-    printf partial > "$out"
+    emit printf 'exit 0\n'
     exit 18
 fi
-cat "$FIXTURES/$name" > "$out"
+emit cat "$FIXTURES/$name"
 STUB
     chmod +x "$bin/java" "$bin/pgrep" "$bin/curl"
 }
@@ -138,8 +144,25 @@ installed() {  # <name> <file that must exist afterwards> <expected content or '
     else ok "$name"; fi
 }
 
+# failed <name> <success message> <expected output> <bin> <script> [args...]: a failed step, seen in the output, gives a
+# non-zero exit and no success report.
+failed() {
+    local name="$1" success="$2" message="$3"
+    shift 3
+    run "$@"
+    if [ "$RC" = 0 ]; then bad "$name: exit 0"
+    elif printf '%s\n' "$OUT" | grep -qF -- "$success"; then bad "$name: rc=$RC but reports success"
+    elif ! printf '%s\n' "$OUT" | grep -qF -- "$message"; then bad "$name: rc=$RC but no '$message'"
+    else ok "$name"; fi
+}
+
 BIN="$WORK/bin"
 make_bin "$BIN" "${SHA[0]}"
+# One bin per install step, with that step's tool failing.
+for t in tar mkdir ln; do
+    make_bin "$WORK/no-$t" "${SHA[0]}"
+    printf '#!/bin/sh\necho "injected %s failure" >&2\nexit 1\n' "$t" > "$WORK/no-$t/$t"
+done
 NOSHA="$WORK/nosha"
 make_bin "$NOSHA"
 
@@ -150,6 +173,8 @@ new_case; rm "$F/SHA256SUMS"
 refused "archive: SHA256SUMS download fails" "$H/.aether" "could not download SHA256SUMS" "$BIN" "$AETHER"
 new_case; sums "$F" "" "${ARCHIVES[0]}" "${ARCHIVES[2]}"
 refused "archive: no SHA256SUMS line" "$H/.aether" "no entry for ${ARCHIVES[1]}" "$BIN" "$AETHER"
+new_case; sums "$F" "" "${JARS[@]}"
+refused "archive: no SHA256SUMS line names --jar-only" "$H/.aether" "--jar-only" "$BIN" "$AETHER"
 new_case; echo tampered >> "$F/${ARCHIVES[2]}"
 refused "archive: hash differs" "$H/.aether" "Checksum mismatch for ${ARCHIVES[2]}" "$BIN" "$AETHER"
 new_case
@@ -157,6 +182,11 @@ refused "archive: no sha tool" "$H/.aether" "neither sha256sum nor shasum" "$NOS
 new_case; PARTIAL="${ARCHIVES[1]}"
 refused "archive: download fails leaving a file" "$H/.aether" "Failed to download ${ARCHIVES[1]}" "$BIN" "$AETHER"
 PARTIAL=""
+
+for t in tar mkdir ln; do
+    new_case
+    failed "archive: $t fails" "installed to" "injected $t failure" "$WORK/no-$t" "$AETHER"
+done
 
 # --- aether, JARs only ---
 new_case
@@ -197,6 +227,8 @@ new_case; archive_install; rm "$F/SHA256SUMS"
 refused "upgrade archive: SHA256SUMS download fails" "$H/.aether" "could not download SHA256SUMS" "$BIN" "$UPGRADE" "${up[@]}"
 new_case; archive_install; sums "$F" "" "${ARCHIVES[0]}" "${ARCHIVES[2]}"
 refused "upgrade archive: no SHA256SUMS line" "$H/.aether" "no entry for ${ARCHIVES[1]}" "$BIN" "$UPGRADE" "${up[@]}"
+new_case; archive_install; sums "$F" "" "${JARS[@]}"
+refused "upgrade archive: no SHA256SUMS line names --jar-only" "$H/.aether" "--jar-only" "$BIN" "$UPGRADE" "${up[@]}"
 new_case; archive_install; echo tampered >> "$F/${ARCHIVES[2]}"
 refused "upgrade archive: hash differs" "$H/.aether" "Checksum mismatch for ${ARCHIVES[2]}" "$BIN" "$UPGRADE" "${up[@]}"
 new_case; archive_install
@@ -225,6 +257,29 @@ if command -v shasum >/dev/null 2>&1; then
     new_case; echo tampered >> "$F/jbct.jar"
     refused "shasum only: hash differs" "$H/.jbct" "Checksum mismatch for jbct.jar" "$SHASUM" "$JBCT"
 fi
+
+# --- unified installer: each sub-installer is downloaded, then run ---
+unified_case() {
+    new_case
+    printf 'echo "jbct $*" >> "$HOME/ran"\n' > "$F/jbct-install.sh"
+    printf 'echo "aether $*" >> "$HOME/ran"\n' > "$F/aether-install.sh"
+}
+done_msg="All tools installed successfully"
+
+unified_case
+installed "unified: both installers run" "$H/ran" "$(printf 'jbct \naether ')" "$BIN" "$UNIFIED"
+unified_case
+installed "unified: versions are passed on" "$H/ran" "$(printf 'jbct --version 1.2.3\naether --version 4.5.6')" \
+    "$BIN" "$UNIFIED" --jbct-version 1.2.3 --aether-version 4.5.6
+for tool in jbct aether; do
+    unified_case; rm "$F/$tool-install.sh"
+    failed "unified: $tool installer download fails" "$done_msg" "could not download" "$BIN" "$UNIFIED"
+    unified_case; PARTIAL="$tool-install.sh"
+    failed "unified: $tool installer download fails partway" "$done_msg" "could not download" "$BIN" "$UNIFIED"
+    PARTIAL=""
+    unified_case; echo 'exit 3' > "$F/$tool-install.sh"
+    failed "unified: $tool installer fails" "$done_msg" "Installing" "$BIN" "$UNIFIED"
+done
 
 echo "install-checksums: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
