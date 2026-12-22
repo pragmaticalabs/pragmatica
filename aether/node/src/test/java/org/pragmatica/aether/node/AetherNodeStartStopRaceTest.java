@@ -37,10 +37,12 @@ import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.net.tcp.security.CertificateProvider;
 import org.pragmatica.net.tcp.security.CertificateRenewalScheduler;
@@ -54,6 +56,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -86,6 +89,7 @@ class AetherNodeStartStopRaceTest {
     private static final String FORMED_HELD = "Start stage FORMED held";
     private static final String ELECTION_KICK_HELD = "Start stage ELECTION_KICK held";
     private static final String REGISTER = "registerSelf";
+    private static final String REGISTERED = "Registered self with discovery provider";
     private static final String CERT_RENEWAL_STARTED = "Certificate renewal scheduler started";
     private static final String CERT_RENEWAL_STOPPED = "Certificate renewal scheduler stopped";
     private static final String WIRING_STARTED = "Deployment wiring started";
@@ -99,6 +103,8 @@ class AetherNodeStartStopRaceTest {
     private static final String INVOKER_LOGGER = "org.pragmatica.aether.invoke";
     private static final String INVOKER_STOPPING = "Stopping SliceInvoker";
     private static final String DEREGISTER_THREW = "the discovery provider threw on deregister";
+    private static final String REGISTRATION_REFUSED = "Failed to register with discovery";
+    private static final Cause NOT_SUPPORTED = Causes.cause("the discovery provider refused the call");
     /// How long a stop is watched not to pass the step that owes a teardown; under every step bound, so the release lands inside it.
     private static final Duration HELD_WINDOW = Duration.ofSeconds(1);
 
@@ -115,7 +121,9 @@ class AetherNodeStartStopRaceTest {
     private LogCapture collectorLog;
     private LogCapture aggregatorLog;
     private final List<String> registrationCalls = new CopyOnWriteArrayList<>();
+    private Supplier<Promise<Unit>> registration = Promise::unitPromise;
     private Supplier<Promise<Unit>> deregistration = Promise::unitPromise;
+    private Supplier<Promise<Unit>> watchingStop = Promise::unitPromise;
 
     @AfterEach
     void tearDown() {
@@ -385,6 +393,68 @@ class AetherNodeStartStopRaceTest {
                                                                                          .contains(DEREGISTER_THREW));
     }
 
+    /// A provider that refuses both calls (every cloud node today: nothing sets `selfServerId`): this node was never registered, so the failed
+    /// deregistration, returned or thrown, is logged with its cause and the stop's report is clean.
+    @ParameterizedTest(name = "deregistration throws: {0}")
+    @ValueSource(booleans = {false, true})
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_ofANodeDiscoveryNeverRegistered_logsTheFailedDeregistration_andReportsClean(boolean throwing) {
+        registration = NOT_SUPPORTED::promise;
+        deregistration = throwing
+                         ? AetherNodeStartStopRaceTest::throwingDeregistration
+                         : NOT_SUPPORTED::promise;
+
+        var stopLog = capture(LogCapture.capture(NodeStopSequence.class, Level.INFO, true));
+        var report = stopOnceRegistrationLogged(REGISTRATION_REFUSED);
+
+        assertThat(registrationCalls).as("control: both calls were made").containsExactly(REGISTER, DEREGISTER);
+        assertThat(report.failures()).as("the stop's failures").isEmpty();
+        assertThat(logged(stopLog, "Discovery deregistration failed")).as("the failure is logged").isTrue();
+    }
+
+    /// The other side of the row above: a registration that succeeded, then a refused deregistration, leaves the node registered, so the
+    /// report carries it under the component's name.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_ofARegisteredNode_reportsTheFailedDeregistration_underItsComponent() {
+        deregistration = NOT_SUPPORTED::promise;
+
+        var report = stopOnceRegistrationLogged(REGISTERED);
+
+        assertThat(registrationCalls).as("control: both calls were made").containsExactly(REGISTER, DEREGISTER);
+        assertThat(report.failures()).as("the failed deregistration is in the report, by name").singleElement()
+                                     .satisfies(failure -> assertThat(failure.describe()).startsWith("Node components: ")
+                                                                                         .contains("formation effects")
+                                                                                         .contains(NOT_SUPPORTED.message()));
+    }
+
+    /// No wait in the stop is unbounded: a provider whose `stopWatching` never resolves is cut at the step's bound and named.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_whoseDiscoveryWatchingNeverStops_returnsWithinItsBound_andNamesIt() {
+        var neverStopped = Promise.<Unit> promise();
+
+        watchingStop = () -> neverStopped;
+
+        var report = stopOnceRegistrationLogged(REGISTERED);
+
+        assertThat(report.failures()).as("the wait that was cut is in the report, by name").singleElement()
+                                     .satisfies(failure -> assertThat(failure.describe()).startsWith("Node components: ")
+                                                                                         .contains("discovery watching is torn down late"));
+    }
+
+    /// Boots with the discovery environment, waits for the registration's outcome (the line it logs), then stops.
+    private StopReport stopOnceRegistrationLogged(String outcome) {
+        boot(Option.some(discoveryEnvironment()));
+
+        var start = startAsync();
+
+        awaitLogged(nodeLog, outcome);
+        assertThat(settled(start).isSuccess()).as("control: the start succeeds").isTrue();
+
+        return reportOf(stopAsync());
+    }
+
     private StopReport stopReleasedDuringTheFormationEffects() {
         boot(Option.some(discoveryEnvironment()));
         var appHttpLog = capture(LogCapture.capture(APP_HTTP_LOGGER, Level.INFO, true));
@@ -579,12 +649,21 @@ class AetherNodeStartStopRaceTest {
         return EnvironmentIntegration.environmentIntegration(Option.none(),
                                                              Option.none(),
                                                              Option.none(),
-                                                             Option.some(RecordingDiscovery.recordingDiscovery(registrationCalls, deregistration)));
+                                                             Option.some(RecordingDiscovery.recordingDiscovery(registrationCalls,
+                                                                                                               registration,
+                                                                                                               deregistration,
+                                                                                                               watchingStop)));
     }
 
-    private record RecordingDiscovery(List<String> calls, Supplier<Promise<Unit>> deregistration) implements DiscoveryProvider {
-        static RecordingDiscovery recordingDiscovery(List<String> calls, Supplier<Promise<Unit>> deregistration) {
-            return new RecordingDiscovery(calls, deregistration);
+    private record RecordingDiscovery(List<String> calls,
+                                      Supplier<Promise<Unit>> registration,
+                                      Supplier<Promise<Unit>> deregistration,
+                                      Supplier<Promise<Unit>> watchingStop) implements DiscoveryProvider {
+        static RecordingDiscovery recordingDiscovery(List<String> calls,
+                                                     Supplier<Promise<Unit>> registration,
+                                                     Supplier<Promise<Unit>> deregistration,
+                                                     Supplier<Promise<Unit>> watchingStop) {
+            return new RecordingDiscovery(calls, registration, deregistration, watchingStop);
         }
 
         @Override
@@ -599,12 +678,14 @@ class AetherNodeStartStopRaceTest {
 
         @Override
         public Promise<Unit> stopWatching() {
-            return Promise.unitPromise();
+            return watchingStop.get();
         }
 
         @Override
         public Promise<Unit> registerSelf(PeerInfo self) {
-            return recorded(REGISTER);
+            calls.add(REGISTER);
+
+            return registration.get();
         }
 
         @Override
@@ -612,12 +693,6 @@ class AetherNodeStartStopRaceTest {
             calls.add(DEREGISTER);
 
             return deregistration.get();
-        }
-
-        private Promise<Unit> recorded(String call) {
-            calls.add(call);
-
-            return Promise.unitPromise();
         }
     }
 }
