@@ -20,6 +20,8 @@ import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.node.backup.GitBackupRepository;
+import org.pragmatica.aether.node.backup.KvBackupService;
 import org.pragmatica.aether.stream.segment.SegmentProvenance;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
@@ -130,6 +132,14 @@ public final class StorageFactory {
     /// #1052: the stop signal for callers that own no node lifecycle (tests, [#verifyKvMarker]'s
     /// two-argument entry point). `AetherNode` passes its `PeriodicTasks` cancellation instead.
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
+
+    /// C-ENC-B-CENSUS Q3: how long a check whose namespace is not yet in a remote backup
+    /// ([EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp]) logs at INFO before it warns and degrades. It
+    /// spans one backup flush at its longest deferral (`KvBackupService.Timing.DEFAULT` maxDelay) plus one push at its bound
+    /// (`GitBackupRepository.DEFAULT_TIMEOUT`). The bound is a matter of taste, not a derived guarantee: a slower remote only
+    /// turns the INFO line into a WARN plus the `STORAGE_DHT_MARKER_UNVERIFIED` degrade; the gate is the same either way.
+    private static final org.pragmatica.lang.io.TimeSpan MARKER_NOT_BACKED_UP_INFO_WINDOW = timeSpan(KvBackupService.Timing.DEFAULT.maxDelayMillis() + GitBackupRepository.DEFAULT_TIMEOUT.millis()).millis();
+
     /// D6: the Core KV marker records that a namespace is encrypted, not under which key id (the DHT marker did).
     static final String KEY_ID_NOT_RECORDED = EncryptionError.EncryptedTierRequiresKeyring.KEY_ID_NOT_RECORDED;
     /// #1473: the node state directory holds the volume sentinels. It must be on the BOOT filesystem and
@@ -1711,7 +1721,24 @@ public final class StorageFactory {
                                         org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                         BackoffStrategy backoff,
                                         BooleanSupplier stopped) {
-        return settleGateWith(retryKvMarker(kv, check, attemptTimeout, backoff, stopped, MarkerPass.OPEN),
+        return verifyKvMarker(kv, check, attemptTimeout, backoff, stopped, MARKER_NOT_BACKED_UP_INFO_WINDOW);
+    }
+
+    /// As the five-argument [#verifyKvMarker], with the INFO window of a not-yet-backed-up namespace explicit
+    /// ([#MARKER_NOT_BACKED_UP_INFO_WINDOW] in production), so a test can drive the warning past it.
+    static Promise<Unit> verifyKvMarker(EncryptionMarkerKv kv,
+                                        EncryptionMarkerCheck check,
+                                        org.pragmatica.lang.io.TimeSpan attemptTimeout,
+                                        BackoffStrategy backoff,
+                                        BooleanSupplier stopped,
+                                        org.pragmatica.lang.io.TimeSpan notBackedUpInfoWindow) {
+        return settleGateWith(retryKvMarker(kv,
+                                            check,
+                                            attemptTimeout,
+                                            backoff,
+                                            stopped,
+                                            MarkerPass.OPEN,
+                                            notBackedUpInfoWindow),
                               check.readGate());
     }
 
@@ -1728,8 +1755,10 @@ public final class StorageFactory {
                                                org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                                BackoffStrategy backoff,
                                                BooleanSupplier stopped,
-                                               MarkerPass pass) {
+                                               MarkerPass pass,
+                                               org.pragmatica.lang.io.TimeSpan notBackedUpInfoWindow) {
         var attempts = new AtomicInteger();
+        var withinInfoWindow = withinWindowFromNow(notBackedUpInfoWindow);
 
         return Retry.retry()
                     .attempts(Integer.MAX_VALUE)
@@ -1739,7 +1768,15 @@ public final class StorageFactory {
                                                         attemptTimeout,
                                                         stopped,
                                                         pass,
-                                                        attempts.incrementAndGet()));
+                                                        attempts.incrementAndGet(),
+                                                        withinInfoWindow));
+    }
+
+    /// Whether `window` has not yet elapsed since this call, read when the supplier is asked.
+    private static BooleanSupplier withinWindowFromNow(org.pragmatica.lang.io.TimeSpan window) {
+        var start = System.nanoTime();
+
+        return () -> System.nanoTime() - start < window.nanos();
     }
 
     /// Settles `gate` with the outcome in chain order (`withResult`), before any dependent of `outcome` runs: a caller
@@ -1757,13 +1794,15 @@ public final class StorageFactory {
                                                       org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                                       BooleanSupplier stopped,
                                                       MarkerPass pass,
-                                                      int attempt) {
+                                                      int attempt,
+                                                      BooleanSupplier withinInfoWindow) {
         return stopped.getAsBoolean()
                ? new EncryptionError.DhtMarkerCheckAbandoned(check.instanceName()).promise()
-               : attemptAndReport(kv, check, attemptTimeout, pass, attempt);
+               : attemptAndReport(kv, check, attemptTimeout, pass, attempt, withinInfoWindow);
     }
 
-    /// #1052: one WARN per failed attempt, naming the instance and the attempt number (1-based, counted per
+    /// #1052: one WARN per failed attempt (INFO for a namespace not yet in a remote backup while
+    /// [#MARKER_NOT_BACKED_UP_INFO_WINDOW] lasts), naming the instance and the attempt number (1-based, counted per
     /// [#verifyKvMarker] call -- core `Retry` does not hand its attempt index to the operation). The rate is bounded by
     /// [#DHT_MARKER_RETRY_BACKOFF]: at most one line per 30 s per instance once the backoff has reached its cap. core
     /// `Retry` logs per-attempt progress only at DEBUG (#718), which would leave a node that is not ready silent at the
@@ -1773,9 +1812,10 @@ public final class StorageFactory {
                                                   EncryptionMarkerCheck check,
                                                   org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                                   MarkerPass pass,
-                                                  int attempt) {
+                                                  int attempt,
+                                                  BooleanSupplier withinInfoWindow) {
         return attemptKvMarker(kv, check, attemptTimeout, pass).onSuccess(_ -> reportPassed(check, pass))
-                              .onFailure(cause -> reportMarkerAttemptFailed(check, attempt, cause));
+                              .onFailure(cause -> reportMarkerAttemptFailed(check, attempt, withinInfoWindow, cause));
     }
 
     /// A passed phase-1 read admits nothing, so only the `OPEN` pass closes the warning (C-ENC-A-PHASES).
@@ -1788,7 +1828,30 @@ public final class StorageFactory {
     /// A0b: the first failed attempt of an instance raises ONE operator warning (a later attempt that fails the same way is the
     /// WARN above and nothing more), and the attempt that completes closes it. A terminal cause is not reported: it is a refusal
     /// or a stop, and ends the boot, which is its own signal.
-    private static void reportMarkerAttemptFailed(EncryptionMarkerCheck check, int attempt, Cause cause) {
+    ///
+    /// C-ENC-B-CENSUS Q3: a namespace not yet in a remote backup is the expected state of a first boot until the backup worker
+    /// pushes its marker, so inside [#MARKER_NOT_BACKED_UP_INFO_WINDOW] it is an INFO line naming the cause, from attempt 1,
+    /// and no degrade; past the window it is the WARN plus degrade below.
+    private static void reportMarkerAttemptFailed(EncryptionMarkerCheck check,
+                                                  int attempt,
+                                                  BooleanSupplier withinInfoWindow,
+                                                  Cause cause) {
+        if (cause instanceof EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp && withinInfoWindow.getAsBoolean()) {
+            reportNotYetBackedUp(check, attempt, cause);
+        } else {
+            warnMarkerAttemptFailed(check, attempt, cause);
+        }
+    }
+
+    private static void reportNotYetBackedUp(EncryptionMarkerCheck check, int attempt, Cause cause) {
+        log.info("DHT encryption-marker check attempt {} for instance '{}' is waiting for a remote backup: {} "
+                + "(operations on its DHT tier stay gated and the node stays not-ready until a backup push holds the marker)",
+                 attempt,
+                 check.instanceName(),
+                 cause.message());
+    }
+
+    private static void warnMarkerAttemptFailed(EncryptionMarkerCheck check, int attempt, Cause cause) {
         log.warn("DHT encryption-marker check attempt {} for instance '{}' did not complete: {} "
                 + "(operations on its DHT tier stay gated and the node stays not-ready until the check completes)",
                  attempt,
@@ -1836,7 +1899,7 @@ public final class StorageFactory {
                                                  org.pragmatica.lang.io.TimeSpan timeout,
                                                  MarkerPass pass) {
         return kv.isObserving()
-               ? observeKvMarker(kv, check, key)
+               ? observeKvMarker(kv, check, key, pass)
                : voterAttempt(kv, check, key, timeout, pass);
     }
 
@@ -1891,6 +1954,7 @@ public final class StorageFactory {
                                                        timeout))
                  .flatMap(committed -> committed.toResult(new EncryptionMarkerKv.MarkerReadPending.OwnWritePending())
                                                 .flatMap(value -> requireOwnMode(value, check))
+                                                .flatMap(_ -> awaitCovered(kv, check, key))
                                                 .async());
     }
 
@@ -1906,11 +1970,38 @@ public final class StorageFactory {
     /// next attempt.
     private static Promise<Unit> observeKvMarker(EncryptionMarkerKv kv,
                                                  EncryptionMarkerCheck check,
-                                                 EncryptionMarkerKey key) {
+                                                 EncryptionMarkerKey key,
+                                                 MarkerPass pass) {
         return kv.observedMarker(key)
                  .flatMap(marker -> marker.toResult(new EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark()))
                  .flatMap(value -> requireOwnMode(value, check))
+                 .flatMap(_ -> awaitCoveredInPass(kv, check, key, pass))
                  .async();
+    }
+
+    /// An observer's attempt serves both passes; only the `OPEN` pass waits for coverage (C-ENC-A-PHASES phase 1 admits
+    /// nothing, G6).
+    private static Result<Unit> awaitCoveredInPass(EncryptionMarkerKv kv,
+                                                   EncryptionMarkerCheck check,
+                                                   EncryptionMarkerKey key,
+                                                   MarkerPass pass) {
+        return pass == MarkerPass.OPEN
+               ? awaitCovered(kv, check, key)
+               : Result.unitResult();
+    }
+
+    /// O-1219-ENC-B (am1/am2): once an encrypted own mode passed the open rule, the `OPEN` pass of every branch (voter,
+    /// worker, observer) also requires the marker's coverage attestation ([EncryptionMarkerKv#covered]); its absence is the
+    /// retryable [EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp], so the existing loop polls it while the
+    /// tier stays gated. "Covered" means a remote push holding the marker capture completed; it does NOT mean that backup is
+    /// restorable. A plaintext own mode never waits (G3). Runs after [#requireOwnMode], so an encrypted own mode here
+    /// means a committed `true` marker.
+    private static Result<Unit> awaitCovered(EncryptionMarkerKv kv,
+                                             EncryptionMarkerCheck check,
+                                             EncryptionMarkerKey key) {
+        return ownMode(check).encrypted()
+               ? kv.covered(key.namespace())
+               : Result.unitResult();
     }
 
     /// O-1219-ENC-A, the one open rule of every branch: the committed mode equals this node's own. No keyring over encrypted
@@ -1978,7 +2069,13 @@ public final class StorageFactory {
     private static Promise<Unit> readKvMarker(EncryptionMarkerKv kv,
                                               EncryptionMarkerCheck check,
                                               BooleanSupplier stopped) {
-        return retryKvMarker(kv, check, DHT_MARKER_TIMEOUT, DHT_MARKER_RETRY_BACKOFF, stopped, MarkerPass.READ_ONLY);
+        return retryKvMarker(kv,
+                             check,
+                             DHT_MARKER_TIMEOUT,
+                             DHT_MARKER_RETRY_BACKOFF,
+                             stopped,
+                             MarkerPass.READ_ONLY,
+                             MARKER_NOT_BACKED_UP_INFO_WINDOW);
     }
 
     private static Promise<Unit> openKvMarker(EncryptionMarkerKv kv,
