@@ -2,7 +2,6 @@ package org.pragmatica.cluster.node.rabia;
 
 import java.util.Set;
 
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.net.JoinGenerationGuard;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.topology.TopologyConfig;
@@ -31,10 +30,6 @@ public interface NodeConfig {
         return Set.of();
     }
 
-    default ClusterFormationConfig clusterFormation() {
-        return ClusterFormationConfig.defaults();
-    }
-
     static NodeConfig nodeConfig(ProtocolConfig protocol, TopologyConfig topology) {
         record nodeConfig(ProtocolConfig protocol, TopologyConfig topology) implements NodeConfig {}
 
@@ -45,17 +40,5 @@ public interface NodeConfig {
         record gatedNodeConfig(ProtocolConfig protocol, TopologyConfig topology, boolean activationGated) implements NodeConfig {}
 
         return new gatedNodeConfig(protocol, topology, activationGated);
-    }
-
-    static NodeConfig nodeConfig(ProtocolConfig protocol,
-                                 TopologyConfig topology,
-                                 boolean activationGated,
-                                 ClusterFormationConfig clusterFormation) {
-        record fullNodeConfig(ProtocolConfig protocol,
-                              TopologyConfig topology,
-                              boolean activationGated,
-                              ClusterFormationConfig clusterFormation) implements NodeConfig {}
-
-        return new fullNodeConfig(protocol, topology, activationGated, clusterFormation);
     }
 }

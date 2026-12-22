@@ -75,6 +75,15 @@ class MembershipAssemblyAlertWiringTest {
         return AlertManager.readOnly((KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class));
     }
 
+    /// #4280: the boot seed's JOINED edges drain through this router while `membershipJournal` runs, so it is wired
+    /// before anything emits. The test reads the FSM and the AlertManager, not the routed decisions, so the wired router
+    /// has no routes.
+    private static MessageRouter.DelegateRouter wiredRouter() {
+        var router = MessageRouter.DelegateRouter.delegate();
+        router.replaceDelegate(MessageRouter.mutable());
+        return router;
+    }
+
     @SuppressWarnings("unchecked")
     private static MembershipAssembly.MembershipJournalInputs inputs(MembershipFsm fsm, AlertManager alerts) {
         var config = Mockito.mock(AetherNodeConfig.class);
@@ -91,7 +100,7 @@ class MembershipAssemblyAlertWiringTest {
         when(clusterNode.network()).thenReturn(Mockito.mock(ClusterNetwork.class));
         when(topologyObserver.inQuorum()).thenReturn(() -> true);
         return new MembershipAssembly.MembershipJournalInputs(config,
-                                                              MessageRouter.DelegateRouter.delegate(),
+                                                              wiredRouter(),
                                                               (RabiaNode<KVCommand<AetherKey>>) clusterNode,
                                                               Mockito.mock(HlcClock.class),
                                                               Mockito.mock(GenerationSnapshotSource.class),

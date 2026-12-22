@@ -12,6 +12,8 @@ import java.util.stream.Stream;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Snapshot;
+import org.pragmatica.aether.deployment.membership.committed.Input;
+import org.pragmatica.aether.deployment.membership.committed.NodePhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.consensus.NodeId;
@@ -27,7 +29,7 @@ public sealed interface Lifecycle {
     /// `announcementSeenAt` start **empty** (R-2.14c, R-2.15), `joined` starts **empty** (R-2.11, D-4 (ii): the seed never
     /// supersedes a committed DEPARTED), `inherited` is seeded from the snapshot's non-STALE DEPARTED records (H-1), and
     /// `incarnationStart` is taken from the monotonic clock. The `coreView` of the snapshot only starts the liveness clocks
-    /// (R-2.11 (b)). Then schedule the two timers (NT-07) and queue the first reconcile; strays, intake re-drive and departed rows are
+    /// (R-2.11 (b)). Then schedule the two timers (NT-07) and the leader's quorum heartbeat (lane L7h) and queue the first reconcile; strays, intake re-drive and departed rows are
     /// handled by that reconcile. `inherit` seeds the family state from the committed rows (#3274, rule O); a family warning the rebuild
     /// raises after it is announced when the WARNINGS row recording it commits (`Warnings.accepted`), as a step's is.
     ///
@@ -73,6 +75,7 @@ public sealed interface Lifecycle {
         m.seams = snapshot.seams();
         snapshot.admissions().forEach((node, admission) -> m.admissions = m.admissions.put(node, admission));
         snapshot.entries().forEach(entry -> Indexer.indexPut(m, ctx, entry.key(), entry.value()));
+        m.membership = m.membership.withLeader(snapshot.leader());
         Warnings.inherit(m, ctx);
         m.inherited = inheritedAtRebuild(m);
         m.announcementSeenAt = PMap.empty(m.scans);
@@ -87,8 +90,15 @@ public sealed interface Lifecycle {
                  ctx,
                  TimerId.timerId(Kind.TICK),
                  ctx.settings().timing().tick());
+        armJoinTimeouts(m, ctx);
+        schedule(m,
+                 ctx,
+                 TimerId.timerId(Kind.HEARTBEAT),
+                 ctx.settings().timing().heartbeatInterval());
         Schemas.resumeMigrations(m, ctx);
         Slices.activateLoadedAtRebuild(m, ctx);
+        // C-W1-GENESIS (#4268): every activation attempts membership genesis (fairness, GenesisEventuallyCommits).
+        MembershipSlice.attemptGenesis(m, ctx);
         Reconcile.request(m, ctx);
 
         return Warnings.clean(m, ctx);
@@ -167,6 +177,9 @@ public sealed interface Lifecycle {
         var wasSuspended = isSuspended(m, ctx);
 
         m.leader = Option.some(value);
+        m.membership = m.membership.withLeader(m.leader);
+        // C-W1-GENESIS (#4268): a leader change is an activation of the membership step; genesis is attempted again.
+        MembershipSlice.attemptGenesis(m, ctx);
         if (wasSuspended && !isSuspended(m, ctx)) {
             Schemas.resetStalledMigrations(m, ctx);
             Schemas.announceWithheld(m, ctx);
@@ -199,6 +212,8 @@ public sealed interface Lifecycle {
 
         m.seams = seams;
         m.sampledAfterRebuild = true;
+        // C-W1-GENESIS (#4268): a refreshed sample may carry the installed Rabia roster or the last boot token genesis waits for.
+        MembershipSlice.attemptGenesis(m, ctx);
         Liveness.refresh(m, ctx);
         Absence.refreshAll(m, ctx);
         if (!before.countedCores().equals(seams.countedCores()) || !before.ready().equals(seams.ready()) || !before.draining()
@@ -235,10 +250,86 @@ public sealed interface Lifecycle {
             case POST_ACTIVATION, RECONCILE -> Reconcile.request(m, ctx);
             case DEPARTING_REREAD -> DepartureFlow.reread(m, ctx, timer.subject());
             case DRAIN_STEP -> Drains.step(m, ctx, timer.subject());
+            case JOIN_TIMEOUT -> joinTimedOut(m, ctx, timer.subject());
+            case HEARTBEAT -> heartbeat(m, ctx);
         };
     }
 
-    /// The 30 s tick: sample-driven work (completion repair, record GC, pending joins) rides the reconcile it queues.
+    /// Lane L7c (C-L5A-1): arms `node`'s `join_timeout` while its committed record is `ADMITTED`, due at the record's
+    /// `phaseEnteredAtMs + join_timeout` (membership spec 7.2.1, row `ADMITTED -> DEPARTED`); a deadline already past fires at
+    /// once. Called on every committed put of the record; at `Rebuild` every committed record is armed the same way, but no
+    /// sooner than 2 x `nodeReadyResend` ([#armJoinTimeouts]): a new leader inherits no timer, so it re-arms each admitted record
+    /// from what the KV holds. Arming replaces the node's live timer
+    /// (`FsmTimers.schedule`), so a newer admitted life is timed from its own `phaseEnteredAtMs`. A record in any other phase
+    /// arms nothing; a timer it left armed fires into the step, which departs only an `ADMITTED` record.
+    static ClusterModel armJoinTimeout(ClusterModel m, Ctx ctx, NodeId node) {
+        return armJoinTimeoutAtLeast(m, ctx, node, 0L);
+    }
+
+    /// `Rebuild`'s arming: every committed record, in id order (a deterministic `Rebuild`), each at least 2 x `nodeReadyResend` out.
+    /// Ruling C-4275-REBUILD-FLOOR option (b): "At Rebuild only, arm JOIN_TIMEOUT at max(deadline - now, 2 x nodeReadyResend). The
+    /// first arm at ADMITTED is unchanged, and the model is unchanged (the floor refines within it)." Why: the deadline was stamped
+    /// by the committing leader's wall clock, so a new leader whose clock runs ahead would otherwise depart a joiner at once, before
+    /// its next `NodeReady` can arrive (v4275a F1), and in W1 that departure is permanent for the NodeId (v4275a F2).
+    private static ClusterModel armJoinTimeouts(ClusterModel m, Ctx ctx) {
+        var floor = 2 * ctx.settings().timing().nodeReadyResend();
+
+        m.membership.committed()
+                    .keySet()
+                    .stream()
+                    .sorted(Comparator.comparing(NodeId::id))
+                    .forEach(node -> armJoinTimeoutAtLeast(m, ctx, node, floor));
+
+        return m;
+    }
+
+    /// Arms `node`'s `join_timeout` at its deadline, or `floorMs` from now when the deadline is nearer: 0 on a put, the
+    /// C-4275-REBUILD-FLOOR floor at `Rebuild`.
+    private static ClusterModel armJoinTimeoutAtLeast(ClusterModel m, Ctx ctx, NodeId node, long floorMs) {
+        return joinDeadline(m, ctx, node).map(deadline -> schedule(m,
+                                                                   ctx,
+                                                                   TimerId.timerId(Kind.JOIN_TIMEOUT,
+                                                                                   node.id()),
+                                                                   Math.max(floorMs,
+                                                                            deadline - ctx.nowMs())))
+                           .or(m);
+    }
+
+    /// `phaseEnteredAtMs + join_timeout` of `node`'s committed record when its projection is `ADMITTED`; none otherwise (no
+    /// record, an unprojectable one, or another phase).
+    private static Option<Long> joinDeadline(ClusterModel m, Ctx ctx, NodeId node) {
+        return m.membership.state()
+                           .recordOf(node)
+                           .filter(record -> record.phase() == NodePhase.ADMITTED)
+                           .flatMap(_ -> m.membership.committed(node))
+                           .map(value -> value.phaseEnteredAtMs() + ctx.settings()
+                                                                       .timing()
+                                                                       .joinTimeout());
+    }
+
+    /// Lane L7h (ruling C-L9-1): the leader's quorum heartbeat interval elapsed. The membership step commits the next
+    /// `QuorumHeartbeatKey` slot over the committed voters when the leader is ready, and nothing otherwise; the timer is
+    /// armed again either way, so the heartbeat runs for the whole activation (membership N-3, A-3).
+    private static ClusterModel heartbeat(ClusterModel m, Ctx ctx) {
+        schedule(m,
+                 ctx,
+                 TimerId.timerId(Kind.HEARTBEAT),
+                 ctx.settings().timing().heartbeatInterval());
+
+        return MembershipSlice.onInput(m, ctx, Input.HeartbeatTick.heartbeatTick());
+    }
+
+    /// Lane L5a: `join_timeout` fired for the node the timer names; the membership step decides (`ADMITTED` only). Lane L7c
+    /// arms the timer ([#armJoinTimeout]).
+    // Design-out: the timer's subject is written from a `NodeId`'s own id, so the parse cannot fail; an unparsable subject names no
+    // node, and a timeout for no node changes nothing. Mechanism: `TimerId.timerId(JOIN_TIMEOUT, node.id())` is the only naming.
+    private static ClusterModel joinTimedOut(ClusterModel m, Ctx ctx, String subject) {
+        return NodeId.nodeId(subject).fold(_ -> m,
+                                           node -> MembershipSlice.onInput(m, ctx, Input.JoinTimeout.joinTimeout(node)));
+    }
+
+    /// The 30 s tick: sample-driven work (completion repair, record GC, pending joins) rides the reconcile it queues; the
+    /// commanded drains are sent again ([DrainCommands]); membership genesis is attempted again.
     private static ClusterModel tick(ClusterModel m, Ctx ctx) {
         m.tickCount = m.tickCount + 1;
         m.joinWarningsDue = true;
@@ -248,8 +339,12 @@ public sealed interface Lifecycle {
                  ctx,
                  TimerId.timerId(Kind.TICK),
                  ctx.settings().timing().tick());
-
-        return Reconcile.request(m, ctx);
+        // C-W1-GENESIS (#4268): the tick re-attempts membership genesis (fairness, GenesisEventuallyCommits; the leader heartbeat timer of
+        // lane L7h is not wired yet, so this 30 s tick is the leader's periodic attempt).
+        // STAND-IN for the L7h heartbeat timer (PR #4271): whichever of #4271 and #4272 lands second moves this retry onto that tick.
+        MembershipSlice.attemptGenesis(m, ctx);
+        // Lane L6b (C-L6B-1): the tick is the DrainCommand retry interval; a dropped send is repeated here.
+        return Reconcile.request(DrainCommands.send(m, ctx), ctx);
     }
 
     record unused() implements Lifecycle {}

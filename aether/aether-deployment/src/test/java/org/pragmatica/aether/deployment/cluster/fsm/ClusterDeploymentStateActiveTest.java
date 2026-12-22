@@ -65,7 +65,6 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 
 import io.netty.buffer.ByteBuf;
-import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -816,7 +815,7 @@ class ClusterDeploymentStateActiveTest {
                 activeWithSchemaRecord(SchemaStatus.PENDING,
                                        new RecordingSchemaOrchestrator(SchemaError.OrchestratorStopped.orchestratorStopped(DATASOURCE)));
 
-                assertThat(ownThreadMessages(capture, Level.ERROR)).as("a refusal at stop is no failed migration").isEmpty();
+                assertThat(capture.messages(Level.ERROR)).as("a refusal at stop is no failed migration").isEmpty();
                 assertThat(capture.messages(Level.INFO)).anyMatch(message -> message.contains("not started")
                                                                              && message.contains(DATASOURCE));
             }
@@ -825,49 +824,10 @@ class ClusterDeploymentStateActiveTest {
                 activeWithSchemaRecord(SchemaStatus.PENDING,
                                        new RecordingSchemaOrchestrator(SchemaError.LockAcquisitionFailed.lockAcquisitionFailed(DATASOURCE)));
 
-                assertThat(ownThreadMessages(capture, Level.ERROR)).as("control: a genuine failure is logged at ERROR")
-                                                                   .hasSize(1)
+                assertThat(capture.messages(Level.ERROR)).as("control: a genuine failure is logged at ERROR, and it is the only one")
+                                                         .hasSize(1)
                                                          .allMatch(message -> message.contains("Schema migration failed"));
             }
-        }
-
-        /// #3993: the capture is per logger NAME, and every `Active` logs to the one `ClusterDeploymentState$Active` logger. The FSMs of
-        /// earlier tests are never ended, so their lifetimes keep re-arming a 5 s reconcile on the shared scheduler
-        /// (`handleSliceNodeWriteFailure`: ERROR "DHT write failed", then `scheduleInTerm(reconcile, 5 s)`), and one of those timers
-        /// fired inside this test's window: `Expected size: 1 but was: 20`. This test puts such an ERROR into the window from another
-        /// thread, the way a leaked timer does, and asserts the count is of this test's own events. The `hasSize(2)` precondition is
-        /// the control that the foreign event really reached the capture, so the second assertion cannot pass by the capture missing it.
-        @Test
-        void aLeakedFsmTimersError_inTheCaptureWindow_isNotCountedAgainstThisTest() throws InterruptedException {
-            try (var capture = LogCapture.capture(ClusterDeploymentState.Active.class, Level.INFO, false)) {
-                var leakedTimer = new Thread(() -> LoggerFactory.getLogger(ClusterDeploymentState.Active.class)
-                                                                .error("DHT write failed for {}: {}",
-                                                                       "slices/node-self/org.example:orders-api:1.0.0",
-                                                                       "Write LOAD not issued: the committed leader record names None()"));
-
-                leakedTimer.start();
-                leakedTimer.join();
-                activeWithSchemaRecord(SchemaStatus.PENDING,
-                                       new RecordingSchemaOrchestrator(SchemaError.LockAcquisitionFailed.lockAcquisitionFailed(DATASOURCE)));
-
-                assertThat(capture.messages(Level.ERROR)).as("control: the foreign ERROR is in the window, next to this test's own")
-                                                         .hasSize(2);
-                assertThat(ownThreadMessages(capture, Level.ERROR)).as("only the event logged on this test's thread counts")
-                                                                   .hasSize(1)
-                                                                   .allMatch(message -> message.contains("Schema migration failed"));
-            }
-        }
-
-        /// The messages at `level` that this test's own thread logged. The harness dispatches on the calling thread and the recording
-        /// orchestrator answers with an already-resolved promise, so everything the code under test logs for this test is on this thread.
-        private static List<String> ownThreadMessages(LogCapture capture, Level level) {
-            var self = Thread.currentThread().threadId();
-
-            return capture.events()
-                          .stream()
-                          .filter(event -> event.getLevel() == level && event.getThreadId() == self)
-                          .map(event -> event.getMessage().getFormattedMessage())
-                          .toList();
         }
 
         @Test

@@ -107,7 +107,6 @@ class SchemaRoutesVersionIntegrityTest {
                                                                                             PoolConfig.DEFAULT,
                                                                                             Map.of(),
                                                                                             Option.none(),
-                                                                                            Option.none(),
                                                                                             Option.none());
 
     private InMemoryKvStore store;

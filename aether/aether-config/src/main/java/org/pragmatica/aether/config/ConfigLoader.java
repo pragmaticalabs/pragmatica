@@ -178,7 +178,7 @@ public final class ConfigLoader {
                                                    .flatMap(config -> refuseBlankStoragePaths(doc).flatMap(_ -> attachSharedTiers(doc,
                                                                                                                                   config)));
         } catch (IllegalArgumentException e) {
-            return ConfigError.invalidConfig(e.getMessage()).result();
+            return ConfigError.rejectedValue(e).result();
         }
     }
 
@@ -1649,8 +1649,30 @@ public final class ConfigLoader {
             }
         }
 
+        /// A value the assembly refused by throwing: the exception's text names the offending value and the layers it passed
+        /// through, so it stays in [#message()] for the log and never reaches [#clientMessage()] (C-2108-2).
+        record RejectedValue(IllegalArgumentException failure) implements ConfigError {
+            public static Result<RejectedValue> rejectedValue(IllegalArgumentException failure, boolean validated) {
+                return success(new RejectedValue(failure));
+            }
+
+            @Override
+            public String message() {
+                return "Invalid configuration: " + failure.getMessage();
+            }
+
+            @Override
+            public String clientMessage() {
+                return "Invalid configuration: a value was rejected";
+            }
+        }
+
         static ConfigError invalidConfig(String reason) {
             return InvalidConfig.invalidConfig(reason, true).unwrap();
+        }
+
+        static ConfigError rejectedValue(IllegalArgumentException failure) {
+            return RejectedValue.rejectedValue(failure, true).unwrap();
         }
     }
 }

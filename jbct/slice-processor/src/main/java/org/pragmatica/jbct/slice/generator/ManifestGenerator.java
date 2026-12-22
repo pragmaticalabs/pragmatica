@@ -60,13 +60,6 @@ public class ManifestGenerator {
         return groupId + ":" + artifactId;
     }
 
-    private String getSliceArtifact(String sliceName) {
-        var groupId = options.getOrDefault("slice.groupId", "unknown");
-        var artifactId = options.getOrDefault("slice.artifactId", "unknown");
-
-        return groupId + ":" + artifactId + "-" + toKebabCase(sliceName);
-    }
-
     /// Generate per-slice manifest with class listings for multi-artifact packaging.
     /// Written to META-INF/slice/{SliceName}.manifest
     public Result<Unit> generateSliceManifest(SliceModel model) {
@@ -173,7 +166,7 @@ public class ManifestGenerator {
                                            .filter(dep -> dep.isPublisher())
                                            .flatMap(dep -> dep.publisherMessageType()
                                                               .stream())
-                                           .filter(name2 -> !isStandardType(name2))
+                                           .filter(name2 -> !ProvidedTypes.isProvided(name2))
                                            .distinct()
                                            .collect(Collectors.toList());
 
@@ -366,15 +359,10 @@ public class ManifestGenerator {
         classes.add(model.qualifiedName());
         // Generated factory class
         classes.add(model.packageName() + "." + model.simpleName() + "Factory");
-        // Factory inner classes (adapter record for createSlice)
-        var adapterName = Character.toLowerCase(model.simpleName().charAt(0)) + model.simpleName().substring(1)
-                        + "Slice";
-
-        classes.add(model.packageName() + "." + model.simpleName() + "Factory$" + adapterName);
-        // Proxy records for all dependencies
-        for (var dep : model.dependencies()) {
-            classes.add(model.packageName() + "." + model.simpleName() + "Factory$" + dep.localRecordName());
-        }
+        // The adapter record of createSlice and the proxy records of the dependencies are declared INSIDE factory
+        // methods. javac names a local class `Factory$<n>name`, a number unknown here, so no name declared from
+        // source can match a class file; they ship as nested classes of the factory and are gated through its
+        // bytecode references (#767).
         // For resource deps where the interface type differs from the resource type
         // (e.g., @PgSql persistence interfaces), include the interface and its generated factory
         for (var dep : model.dependencies()) {
@@ -483,7 +471,7 @@ public class ManifestGenerator {
                                    .stream()
                                    .map(MethodModel.MethodParameterInfo::type))
                     .map(this::getQualifiedTypeName)
-                    .filter(name -> !isStandardType(name))
+                    .filter(name -> !ProvidedTypes.isProvided(name))
                     .distinct()
                     .collect(Collectors.toList());
     }
@@ -493,7 +481,7 @@ public class ManifestGenerator {
                     .stream()
                     .map(MethodModel::responseType)
                     .map(this::getQualifiedTypeName)
-                    .filter(name -> !isStandardType(name))
+                    .filter(name -> !ProvidedTypes.isProvided(name))
                     .distinct()
                     .collect(Collectors.toList());
     }
@@ -506,10 +494,6 @@ public class ManifestGenerator {
         }
 
         return type.toString();
-    }
-
-    private boolean isStandardType(String typeName) {
-        return typeName.startsWith("java.lang.") || typeName.startsWith("java.util.") || typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float");
     }
 
     /// Collect all distinct stream event types from publishers, subscribers, and access resources.
@@ -530,7 +514,7 @@ public class ManifestGenerator {
              .forEach(types::add);
 
         return types.stream()
-                    .filter(name -> !isStandardType(name))
+                    .filter(name -> !ProvidedTypes.isProvided(name))
                     .distinct()
                     .collect(Collectors.toList());
     }

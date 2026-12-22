@@ -3,8 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.stream;
 
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.cli.AetherCli;
 import org.pragmatica.aether.cli.OutputFormatter;
@@ -15,6 +18,8 @@ import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Causes;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -24,13 +29,14 @@ import picocli.CommandLine.Parameters;
 /// `aether stream` command group — operator surface for stream namespaces.
 ///
 /// Spec event-stream-namespaces §8.6: six commands wrap the HTTP route surface added in Wave 4A
-/// (`StreamApiRoutes`). Address parsing delegates to the canonical `ResourceAddress.resourceAddress`
-/// from slice-api so error messages stay aligned with the rest of the platform.
+/// (`StreamApiRoutes`); `publish` and `read` joined them when the plural `aether streams` tree was
+/// removed (streams Wave 0), so one tree remains. Address parsing delegates to the canonical
+/// `ResourceAddress.resourceAddress` from slice-api so error messages stay aligned with the rest of the platform.
 ///
 /// Exit codes follow [StreamExitCode]: 0=success, 1=error, 2=validation, 3=user-cancelled,
 /// 4=not-found, 5=conflict, 6=gone. HTTP errors are scraped from the JSON envelope returned by
 /// the base CLI HTTP helpers (see [StreamHttpResponse]).
-@Command(name = "stream", description = "Manage event streams (create, list, show, tail, delete, group create/delete)", subcommands = {StreamCommand.ListCommand.class, StreamCommand.ShowCommand.class, StreamCommand.ReplicasCommand.class, StreamCommand.HydrationCommand.class, StreamCommand.TailCommand.class, StreamCommand.CreateCommand.class, StreamCommand.DeleteCommand.class, StreamCommand.GroupCommand.class})
+@Command(name = "stream", description = "Manage event streams (create, list, show, tail, publish, read, delete, group create/delete)", subcommands = {StreamCommand.ListCommand.class, StreamCommand.ShowCommand.class, StreamCommand.ReplicasCommand.class, StreamCommand.HydrationCommand.class, StreamCommand.TailCommand.class, StreamCommand.PublishCommand.class, StreamCommand.ReadCommand.class, StreamCommand.CreateCommand.class, StreamCommand.DeleteCommand.class, StreamCommand.GroupCommand.class})
 public class StreamCommand implements Runnable {
     @CommandLine.ParentCommand
     private AetherCli parent;
@@ -142,6 +148,110 @@ public class StreamCommand implements Runnable {
                                                                                                               maxEvents,
                                                                                                               follow,
                                                                                                               intervalMs)));
+        }
+    }
+
+    /// A stream address must be the full `namespace:stream:version`. A bare name is REFUSED (#1044).
+    ///
+    /// It previously defaulted to the system-namespace catalog address, preserving the original
+    /// single-name UX for `status`/`publish`/`read`/`delete`. That convenience became a silent wrong
+    /// answer when #1040 qualified application streams: a bare name resolved to `system:<name>:1.0.0`,
+    /// which `StreamEngineKey` then reduced to a bare engine key (since #1338 it keys by the full address), while the application stream now
+    /// lives under `<blueprint-ns>:<stream>:<version>`. The command then succeeded and returned an
+    /// EMPTY result — indistinguishable from a stream with no events. Measured on a live 5-node
+    /// cluster 2026-09-13 with 20 events present: the bare name returned 0 of 20, the full identity
+    /// returned 20 of 20, same instant.
+    ///
+    /// This file already made the argument for the neighbouring replicas route: "a stream identity
+    /// that could silently mean two different engine keys is worse than requiring the caller to say
+    /// which one". The same now holds for `publish` and `read`, so they refuse rather than guess.
+    /// `system` streams are unaffected in substance — they are still reachable, spelled in full.
+    /// #1480 — the help text for every command that takes a stream address. It used to advertise the
+    /// bare-name default #1044 removed, sending operators to the one form the parser refuses.
+    static final String STREAM_ADDRESS_HELP = "Stream address: namespace:stream:version. A bare name is refused; "
+                                            + "use system:<name>:1.0.0 for a system stream";
+
+    @Command(name = "publish", description = "Publish a message to a stream")
+    public static class PublishCommand implements Callable<Integer> {
+        @CommandLine.ParentCommand
+        private StreamCommand streamParent;
+
+        @Parameters(index = "0", description = STREAM_ADDRESS_HELP)
+        private String address;
+
+        @Parameters(index = "1", description = "Message content")
+        private String message;
+
+        /// #524: Management-API publish writes untyped bytes, so it cannot extract an
+        /// `@PartitionKey` the way an app publish does — an explicit `--partition` here is the
+        /// operator choosing a target directly, not key-based routing. Omitted keeps the
+        /// unchanged default: partition 0.
+        @CommandLine.Option(names = "--partition", description = "Target partition (default: 0). Management-API publish does no key-based routing -- it writes untyped bytes with no event to extract a key from, so this is a direct, deliberate target choice.")
+        private Integer partition;
+
+        @Override
+        public Integer call() {
+            return resolveStreamAddress(address).fold(StreamCommand::handleAddressError, this::publish);
+        }
+
+        private int publish(ResourceAddress addr) {
+            var encoded = Base64.getEncoder().encodeToString(message.getBytes());
+            var body = partition == null
+                       ? "{\"data\":\"" + encoded + "\"}"
+                       : "{\"data\":\"" + encoded + "\",\"partition\":" + partition + "}";
+            var response = streamParent.parent()
+                                       .post(ManagementRoute.STREAMS_PUBLISH,
+                                             List.of(addr.namespace().value(),
+                                                     addr.name().value(),
+                                                     addr.version().asString()),
+                                             body);
+
+            return OutputFormatter.printAction(response,
+                                               streamParent.parent().outputOptions(),
+                                               "Published to stream " + addr.asString());
+        }
+    }
+
+    @Command(name = "read", description = "Read events from a stream partition")
+    public static class ReadCommand implements Callable<Integer> {
+        @CommandLine.ParentCommand
+        private StreamCommand streamParent;
+
+        @Parameters(index = "0", description = STREAM_ADDRESS_HELP)
+        private String address;
+
+        @Parameters(index = "1", description = "Partition number")
+        private String partition;
+
+        @CommandLine.Option(names = "--since", description = "Starting offset (maps to ?from=)")
+        private Long since;
+
+        @CommandLine.Option(names = "--limit", description = "Maximum number of events (maps to ?max=)")
+        private Integer limit;
+
+        @Override
+        public Integer call() {
+            return resolveStreamAddress(address).fold(StreamCommand::handleAddressError, this::read);
+        }
+
+        private int read(ResourceAddress addr) {
+            var response = streamParent.parent()
+                                       .fetch(ManagementRoute.STREAM_READ,
+                                              List.of(addr.namespace().value(),
+                                                      addr.name().value(),
+                                                      addr.version().asString(),
+                                                      partition),
+                                              buildReadQuery());
+
+            return OutputFormatter.printQuery(response,
+                                              streamParent.parent().outputOptions());
+        }
+
+        private String buildReadQuery() {
+            return Stream.of(Option.option(since).map(v -> "from=" + v),
+                             Option.option(limit).map(v -> "max=" + v))
+                         .flatMap(Option::stream)
+                         .collect(Collectors.joining("&"));
         }
     }
 
@@ -258,6 +368,25 @@ public class StreamCommand implements Runnable {
     }
 
     // ====================== Helpers (Leaves) ======================
+    private static Result<ResourceAddress> resolveStreamAddress(String raw) {
+        return raw.contains(":")
+               ? StreamAddressArg.parse(raw)
+               : bareStreamNameRefused(raw);
+    }
+
+    /// Names the exact form to retype, including the `system:` spelling for the case the bare name
+    /// used to mean — a refusal that does not say what to write instead just relocates the problem.
+    private static Result<ResourceAddress> bareStreamNameRefused(String raw) {
+        return Causes.cause("'" + raw
+                           + "' is a bare stream name, which is ambiguous: it names no "
+                           + "namespace. Use the full namespace:stream:version — e.g. "
+                           + "'<your-namespace>:" + raw
+                           + ":1.0.0', or 'system:" + raw
+                           + ":1.0.0' for a "
+                           + "system stream. 'aether stream list' shows the catalog address of every "
+                           + "stream.").result();
+    }
+
     private static int handleAddressError(org.pragmatica.lang.Cause cause) {
         System.err.println("Error: invalid stream address: " + cause.message());
 

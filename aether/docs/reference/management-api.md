@@ -609,7 +609,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `observer-consensus-resumed` (INFO — the recovery: the observer applies committed decisions again, or left the lagging state by being promoted to a voter, removed from the cluster or shut down (the message says which); published only after a published `observer-consensus-lagging` for the same `subject`, so an observer that never lagged shows none)
 - `core-voter-syncing-stuck` (WARNING — raised by the leader, once per episode: a core voter stayed in one SYNCING episode for the stuck bound (5 minutes, a guess, not measured) while this leader led without interruption, its own consensus was active and the voter's reports kept arriving; it now counts as failed for the core voter reconciler: at most one such voter at a time, only while no voter has other failure evidence, replaced only by an admitted READY candidate, one seat per settled roster change; with no candidate nothing is removed; `subject` is the voter, the message names the elapsed time; recovery action: none when a candidate exists, otherwise restart or replace the voter or add core capacity; issue #2136)
 - `core-voter-syncing-ended` (INFO — the recovery: the voter's SYNCING episode ended (a READY, missing or stale report, the raising node lost leadership (raised by that node on the loss itself) or its own consensus went inactive, the voter left the roster, for example by being healed, or the raising node did not evaluate for more than 5 seconds, for example during a reconfiguration: then the voter may still be stuck and a new episode starts from zero); exactly one per `core-voter-syncing-stuck`, from the node that raised it; published only after a published `core-voter-syncing-stuck` for the same `subject`)
-- `genesis-seat-unreachable` (WARNING — genesis formed with a seat of the agreed roster that was not a connected peer when the roster was installed and was still not connected when checked once, 5 seconds after the install (a seat that is connected at that check is never named; the check needs no activation, so a node that installed genesis and never activates names its dead seat too): the seat reported the view earlier and is probably gone; formation is not blocked and auto-heal is expected to replace the seat; `subject` is the seat's node id. The seat that is named stays open until the node sees it connected or out of the roster on a consensus tick, which an activated node runs)
+- `genesis-seat-unreachable` (WARNING — genesis formed with a seat of the agreed roster that was not a connected peer when the roster was installed and was still not connected when checked once, 5 seconds after the install (a seat that is connected at that check is never named; the check needs no activation, so a node that installed genesis and never activates names its dead seat too): the seat reported the view earlier and is probably gone; formation is not blocked and auto-heal is expected to replace the seat; `subject` is the seat's node id. The seat that is named stays open until the node sees it connected or out of the roster on a consensus tick, which an activated node runs. Membership genesis raises the same code under two subjects of its own, from the committed leader only, while no node record is committed, once per entry into the condition: `membership-genesis-epoch` when the installed Rabia configuration is past epoch 0, so genesis refuses (a later epoch is never a genesis roster), and `membership-genesis-tokens` when the leader has waited longer than 3 genesis rounds (a provisional bound) for the live boot token of an epoch-0 roster member, the message naming those members. Neither is closed by `genesis-seat-reachable`: the exit is genesis committing or the genesis reset (stop every core and every connected worker or governor, then start the cores; see `operators/durable-control-recovery.md`))
 - `genesis-seat-reachable` (INFO — the recovery: the seat is a connected peer again, or it left the voter roster (replaced); the message says which; published only after a published `genesis-seat-unreachable` for the same `subject`)
 - `topic-tier-mismatch` (WARNING — an ephemeral-tier publisher delivered to a subscriber whose handler takes the delivery context (a durable-topic handler, which needs an envelope an ephemeral delivery does not carry); the delivery was refused and that event was NOT delivered to the subscriber, while the publish itself still succeeds (the ephemeral tier is at-most-once). Raised once per subscriber until a delivery to it succeeds; every refusal is counted on `aether.topic.delivery.undelivered` (tags `topic`, `address`, `slice`, `reason=tier-mismatch`). `subject` is `<topic address>/<subscriber artifact>:<method>`; declare the topic `durable` in the publisher slice's `resources.toml`, or drop the `MessageContext` parameter from the subscriber, issue #1337)
 - `topic-tier-mismatch-resolved` (INFO — the recovery: a later delivery from the same publisher reached the same subscriber; published only after a published `topic-tier-mismatch` for the same `subject`)
@@ -702,6 +702,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `dht-departure-sole-copy-delivered` (INFO — recovery of `dht-departure-sole-copy-at-risk`, same subject: every sole-copy key was acknowledged by a target in its post-departure responsible set before the draining node halted)
 - `dht-departure-hold-ended` (INFO — the other recovery of `dht-departure-sole-copy-at-risk`, same subject: a held drain ended without every sole-copy key acknowledged, because an operator accepted the loss or because the node was declared dead while held. The message names the keys owed as of the last report and their digest; they may be lost: restore them from their source of truth. Raised by the leader, which opens the at-risk warning on its own event layer first when it has not seen it, so the log may show that warning twice for one episode. Not raised yet: the drain hold that raises it is later work of #3345)
 - `dht-departure-loss-accepted` (INFO — standalone, closes nothing: an operator accepted the loss of a held drain's unacknowledged DHT keys. Subject is the drain episode; the event carries the key count, the digest the operator confirmed, a sample of the keys and the time of the report they were read from. The at-risk warning stays open until `dht-departure-hold-ended`. Not raised yet: the drain hold that raises it is later work of #3345)
+- `backup-restore-orphan-cursor-dropped` (INFO — standalone, closes nothing: a whole-cluster restore withheld a stream cursor whose consumer group the backup does not hold, because no group can admit it; the restore completes and that consumer position is lost. One event per cursor; subject `kv-backup`, the message names the cursor key)
 
 Best-effort like every per-node event: during a partition or bootstrap the publish can be dropped, and the log line is then the only record.
 
@@ -2005,30 +2006,39 @@ Get current controller configuration.
 
 ### POST /api/v1/controller/config
 
-Update controller configuration. All fields are optional; only provided fields will be updated.
+Accepts only fields the control loop reads. The loop reads `warmUpPeriod`, `sliceCooldown` and `scalingConfig`, none of which the request
+carries, so a request that names nothing changes nothing.
+
+The four fields the loop never read are refused with `400`, naming the field and the scaling setting to use instead:
+
+| Field | Use instead |
+|-------|-------------|
+| `cpuScaleUpThreshold` | `scalingConfig.scaleUpThreshold` |
+| `cpuScaleDownThreshold` | `scalingConfig.scaleDownThreshold` |
+| `callRateScaleUpThreshold` | `scalingConfig.weights` |
+| `evaluationIntervalMs` | `scalingConfig.evaluationInterval` |
 
 **Request:**
 ```json
 {
-  "cpuScaleUpThreshold": 0.75,
-  "cpuScaleDownThreshold": 0.15,
-  "callRateScaleUpThreshold": 500.0,
-  "evaluationIntervalMs": 2000
+  "cpuScaleUpThreshold": 0.75
 }
 ```
 
-**Response:**
+**Response (400)**, `application/problem+json` (see [Error Responses](#error-responses)); one refusal per named field in `detail`,
+joined by `; `:
 ```json
 {
-  "status": "updated",
-  "config": {
-    "cpuScaleUpThreshold": 0.75,
-    "cpuScaleDownThreshold": 0.15,
-    "callRateScaleUpThreshold": 500.0,
-    "evaluationIntervalMs": 2000
-  }
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "cpuScaleUpThreshold is not read by the control loop; use scalingConfig.scaleUpThreshold in the scaling configuration",
+  "instance": "/api/v1/controller/config",
+  "requestId": "a1b2c3d4"
 }
 ```
+
+**Response to an empty request `{}`:** `{"status": "unchanged", "config": {...}}` with the live configuration.
 
 ### GET /api/v1/controller/status
 
@@ -2038,7 +2048,7 @@ Get controller status including whether it is enabled and its configuration.
 ```json
 {
   "enabled": true,
-  "evaluationIntervalMs": 1000,
+  "evaluationIntervalMs": 5000,
   "config": {
     "cpuScaleUpThreshold": 0.8,
     "cpuScaleDownThreshold": 0.2,
@@ -2362,57 +2372,6 @@ matching the supplied `prefix` (or full storage size when no prefix is
 given); `returned` is bounded by `limit`. See
 `aether/docs/.internal/production-readiness-followup-2026-05-21.md` P-NEW-F.
 
-### POST /api/v1/dht/inject
-
-**Dev-mode-only.** Writes a value into the local DHT storage tier with an
-operator-supplied HLC timestamp, bypassing the regular `DHTClient.put` path
-that always advances the node's clock to `now()`. Enables TC-10-G2 (DHT
-versioned writes) to build deterministic version-conflict scenarios without
-racing the live clock.
-
-Gated by `AETHER_INSECURE_DEV_MODE=true` — same gate pattern as
-`/api/v1/alerts/inject`, `/api/v1/scheduled-tasks/inject`, and
-`/api/v1/metrics/backfill`. Route target is `LOCAL` — tests POST directly to
-the node they wish to mutate (no leader forwarding). Precondition: a node with
-operator-provided TLS certificates refuses to start in dev-mode, so this route is never
-reachable on a node configured with real TLS.
-
-**Request body:**
-```json
-{
-  "key":   "user:1",
-  "value": "alice",
-  "hlc":   {"physical": 1716280000000000, "logical": 0}
-}
-```
-
-Fields:
-- `key` — DHT key (UTF-8); MUST be non-blank.
-- `value` — DHT value (UTF-8 string; serialized to bytes server-side).
-- `hlc.physical` — physical-microseconds component of the explicit timestamp.
-- `hlc.logical` — logical-counter component of the explicit timestamp.
-
-**Response:**
-```json
-{
-  "key":          "user:1",
-  "committedHlc": {"physical": 1716280000000000, "logical": 0},
-  "written":      true
-}
-```
-
-`committedHlc` is the timestamp actually recorded for the write. It MAY be
-advanced relative to the request when the node's local clock had already
-moved past the supplied timestamp (HLC merge rule guarantees monotonic
-advancement). `written` is `true` when the storage layer accepted the value
-as the newest version, `false` when a stale-version write was suppressed.
-
-**Error responses (all surface a structured cause message):**
-- Missing/blank `key` field → `key field is required`.
-- Missing/null `value` field → `value field is required`.
-- Missing/null `hlc` field → `hlc field is required`.
-- `AETHER_INSECURE_DEV_MODE` unset / `false` → `dht inject requires AETHER_INSECURE_DEV_MODE=true`.
-
 ---
 
 ## Storage (Hierarchical Storage Engine)
@@ -2508,7 +2467,8 @@ exists on the node.
   },
   "wal": null,
   "prefetch": {"active": true, "tracked": 12, "hintsSent": 40, "hintsReceived": 31, "started": 9, "warmed": 7,
-               "droppedCooldown": 3, "droppedInFlight": 0, "droppedUntracked": 0, "droppedDormant": 0},
+               "droppedCooldown": 3, "droppedInFlight": 0, "droppedUntracked": 0, "droppedDormant": 0,
+               "failed": 1, "notCopied": 1, "expired": 0},
   "gossip": {"sent": 120, "received": 98, "dropped": 4, "droppedUnknownInstance": 0, "droppedMalformed": 0, "trimmed": 1}
 }
 ```
@@ -2518,7 +2478,7 @@ exists on the node.
 - The same counters are on the Prometheus endpoint as `aether_storage_promotion_blocks`, `_bytes`, `_failed` and `_cycles`, tagged `instance` (instances that promote only).
 - **Operator event `storage-promotion-stalled`** (`OPERATOR_WARNING`, subject = the instance): three consecutive promotion cycles copied nothing while copy attempts failed, that is, the faster tier rejects the write or the source tier cannot be read. It detects failing copies only: a tier sitting above its promotion watermark is skipped without an attempt and raises nothing. Recovery: check both tiers' health and free space (`memory_max_bytes` / `disk_max_bytes` in `[storage.<name>]`), or set `[storage.<name>] promotion = false`. `storage-promotion-resumed` (INFO) closes it, and only a cycle that copied a block successfully does: a cycle with nothing to copy leaves it raised.
 - `wal`: same semantics as on `GET /api/v1/storage` — non-`null` only when `{name}` is `streams`.
-- `prefetch`: this node's cross-node block prefetching for the instance; `null` when the instance does not take part (`[storage.<name>] prefetch = false`, and always for `streams`). `active` is false until the node reports ready. `tracked` is the blocks with a live read counter; `hintsSent` / `hintsReceived` count hints handed to SWIM gossip and received from it; `started` is prefetches that got a slot and `warmed` the ones that copied a block into a local cache tier (the rest found it already local or absent). Hints are advisory and dropped, never queued: `droppedCooldown` (block tried less than 30 s ago), `droppedInFlight` (`prefetch_max_in_flight` prefetches already running, default 4), `droppedUntracked` (reads not counted because 10,000 blocks were already tracked), `droppedDormant` (hints that arrived before the node was ready, or while it stopped).
+- `prefetch`: this node's cross-node block prefetching for the instance; `null` when the instance does not take part (`[storage.<name>] prefetch = false`, and always for `streams`). `active` is false until the node reports ready. `tracked` is the blocks with a live read counter; `hintsSent` / `hintsReceived` count hints handed to SWIM gossip and received from it; `started` is prefetches that got a slot and `warmed` the ones that copied a block into a local cache tier. Every other started prefetch is counted: `notCopied` (the block was already local, absent, or could not be tracked) or `failed` (the fetch failed); `expired` is the part of `failed` that held its slot for the 30 s slot bound without finishing (the slot is then given back and the fetch is no longer awaited). A started prefetch is exactly one of `warmed`, `notCopied`, `failed` or still running. Hints are advisory and dropped, never queued: `droppedCooldown` (block tried less than 30 s ago), `droppedInFlight` (`prefetch_max_in_flight` prefetches already running, default 4), `droppedUntracked` (reads not counted because 10,000 blocks were already tracked), `droppedDormant` (hints that arrived before the node was ready, or while it stopped).
 - `gossip`: the node's prefetch gossip, the same numbers for every instance that prefetches (one SWIM channel carries them all); `null` for an instance that does not, and while SWIM is not running. `sent` / `received` count the datagrams SWIM sent and accepted on the prefetch channel; `dropped` counts those it refused to send (the hint list did not fit the datagram budget even trimmed) or to accept (unknown channel, sender not a member, more than 8 per second). `droppedUnknownInstance` is hints naming an instance this node does not have, `droppedMalformed` bytes that did not decode, `trimmed` hint lists cut to fit the budget (the hottest are kept). A rising `dropped` or `trimmed` means hints are being lost to the budget, not that anything is broken: they are advisory.
 
 ### POST /api/v1/storage/snapshot/{name}
@@ -4734,7 +4694,6 @@ separate, still in-flight consolidation effort (spec §3.2–§3.3) owns that su
 | POST | `/api/v1/observability/config` | Observability Config |
 | DELETE | `/api/v1/observability/config/{artifactBase}/{methodName}` | Observability Config |
 | GET | `/api/v1/dht/replication-map` | DHT |
-| POST | `/api/v1/dht/inject` | DHT (dev-mode only) |
 | GET | `/api/v1/storage` | Storage (per-node) |
 | GET | `/api/v1/storage/{name}` | Storage (per-node) |
 | GET | `/api/v1/storage/retention` | Storage (per-node) |
@@ -5400,7 +5359,7 @@ A malformed integer path or query parameter (`partition=abc`, `max=abc`) and a m
 | `404` | unknown to this node's engine | `StreamNotFound`, `CONSUMER_NOT_FOUND` |
 | `409` | conflicts with what exists | `STREAM_ALREADY_EXISTS`, `CONSUMER_ALREADY_SUBSCRIBED`, `ReplicationRefused`, `ImmutableKeyChanged`, `EpochDiverged` (a cursor from a replaced owner lineage) |
 | `410` | the cursor's offset was reclaimed by retention (a judgement call: the offset was valid) | `CursorExpired` |
-| `503` | retry later or elsewhere | `PARTITION_NOT_LOCAL`, `PartitionHeldNotMaterialized`, `MaterializeBudgetExceeded`, `ReshufflePaced`, `STREAM_MEMORY_EXCEEDED`, `SEGMENT_TIER_FULL`, `SEALING_BEHIND`, `BUFFER_FULL`, `StreamConfigNotYetVisible`, the ownership and epoch refusals (`NotOwnerAppend`, `OwnerNotActivated`, `NotCurrentOwner`, `StaleEpochAppend`, `StaleEpochRead`, `OwnerCatchupPending`, `LinearizableRoundTimeout`, `ReplicaQuarantined`, `ReplicaNotVerified`, `RepairNotAuthorized`, `RepairWitnessFailed`), the closed and stalled signals, `CONSENSUS_PATH_UNAVAILABLE` |
+| `503` | retry later or elsewhere | `PARTITION_NOT_LOCAL`, `PartitionHeldNotMaterialized`, `MaterializeBudgetExceeded`, `ReshufflePaced`, `STREAM_MEMORY_EXCEEDED`, `SEGMENT_TIER_FULL`, `SEALING_BEHIND`, `BUFFER_FULL`, `StreamConfigNotYetVisible`, the ownership and epoch refusals (`NotOwnerAppend`, `OwnerNotActivated`, `NotCurrentOwner`, `StaleEpochAppend`, `PresentedEpochNotAdmitted`, `StaleEpochRead`, `OwnerCatchupPending`, `LinearizableRoundTimeout`, `ReplicaQuarantined`, `ReplicaNotVerified`, `RepairNotAuthorized`, `RepairWitnessFailed`), the closed and stalled signals, `CONSENSUS_PATH_UNAVAILABLE` |
 | `500` | engine integrity or an internal signal | `WalReplayMismatch`, `WalHeadLost`, `STREAM_CONFIG_COMMIT_FAILED`, `RingIndexCorrupted`, `EventProcessingFailed`, `SeedRejected`, `ProvenanceRegression`, `ProvenanceMismatch`, `ReplicaOffsetGap`, `ReplicaEntryConflict`, `UNREADABLE_CONSISTENCY_MODE`, `BUFFER_EMPTY`, `RUN_DOES_NOT_FIT`, `DivergenceNotEstablished`, `TruncateBelowRetained` |
 
 On `STREAM_PARTITION`, `STREAM_GET`, `STREAM_CONSUMERS`, `STREAM_READ` and `STREAMS_EVENTS` the `404` comes from the catalog alone (registry entry or committed stream config), decided before the engine is asked (#1753, #1963). An engine `StreamNotFound` for a stream the catalog knows means this node has not materialized it yet and answers `503`, retry; a partition the stream does not declare is `400` at whichever node answers.
@@ -6106,7 +6065,7 @@ GET /api/v1/streams/declarative-consumers
 
 **Auth:** ALL_AUTHENTICATED · **Routing:** LOCAL (per-node)
 
-**CLI:** `aether streams consumers`
+**CLI:** none. This route is reachable over HTTP only.
 
 What this node knows about declarative `[streams.X]` consumers — slice methods annotated with a `@ResourceQualifier(type = StreamSubscriber.class)` qualifier, which the runtime invokes for every event on the partitions assigned to them (#488). The declaration itself is cluster-wide committed KV, so **every node answers with the same declarations**; what differs per node is which partitions that node has actually attached.
 
@@ -6344,7 +6303,7 @@ registered but its config is not yet committed and the node has no ring, the rea
 
 **CLI:**
 ```bash
-aether streams read <name> <partition> [--since <offset>] [--limit <count>]
+aether stream read <namespace:stream:version> <partition> [--since <offset>] [--limit <count>]
 ```
 
 **Response:**
@@ -6396,10 +6355,7 @@ not change which events any consumer receives. Declarative `[streams.X]` consume
 }
 ```
 
-**CLI:**
-```bash
-aether streams consumer-group join <group> <stream> --consumer-id <id> [--partitions <N>]
-```
+**CLI:** none. This route is reachable over HTTP only.
 
 **Response:**
 ```json
@@ -6433,10 +6389,7 @@ already-absent consumer is a no-op.
 }
 ```
 
-**CLI:**
-```bash
-aether streams consumer-group leave <group> <stream> --consumer-id <id>
-```
+**CLI:** none. This route is reachable over HTTP only.
 
 **Response:** Same envelope as join — the post-departure `GroupStatusResponse`.
 
@@ -6451,10 +6404,7 @@ GET /api/v1/streams/groups/{id}
 Returns the per-stream members of the given group (`consumerId` and the `nodeId` that registered it). The
 response covers every stream the group is bound to. It does not list partitions: see the note under Join Consumer Group.
 
-**CLI:**
-```bash
-aether streams consumer-group status <group> [<stream>]
-```
+**CLI:** none. This route is reachable over HTTP only.
 
 **Response:**
 ```json
@@ -6500,7 +6450,7 @@ does not hold is `404`) and the same `503` when the owner cannot answer, on whic
 event response's `address` is the engine key. Any engine key the catalog holds is accepted, including a three-part catalog
 address. Read-only: there is no raw-key write route, and a write verb on these paths is `405` with `Allow: GET`.
 
-**CLI:** none. These routes are reachable over HTTP only; the `aether streams` commands address a stream by catalog name.
+**CLI:** none. These routes are reachable over HTTP only; the `aether stream` commands address a stream by its full catalog address.
 
 ---
 

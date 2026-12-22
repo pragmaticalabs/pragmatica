@@ -500,6 +500,42 @@ class ConfigLoaderTest {
         assertThat(message).contains("target_rf").contains("[replication]");
     }
 
+    /// C-DEL-1218 (#4096): the Rabia stall check is fixed by the protocol, so `phase_stall_check` is refused, not ignored.
+    @Test
+    void loadFromString_phaseStallCheck_isRefused() {
+        var toml = """
+            [cluster]
+            environment = "docker"
+            nodes = 3
+
+            [timeouts.consensus]
+            phase_stall_check = "500ms"
+            """;
+
+        var message = ConfigLoader.loadFromString(toml)
+                                  .fold(cause -> cause.message(), _ -> "loaded");
+
+        assertThat(message).contains("phase_stall_check").contains("removed");
+    }
+
+    /// C-DEL-1218 (#4096): the Rabia stall check is fixed by the protocol, so `git_persistence` is refused, not ignored.
+    @Test
+    void loadFromString_gitPersistence_isRefused() {
+        var toml = """
+            [cluster]
+            environment = "docker"
+            nodes = 3
+
+            [timeouts.consensus]
+            git_persistence = "30s"
+            """;
+
+        var message = ConfigLoader.loadFromString(toml)
+                                  .fold(cause -> cause.message(), _ -> "loaded");
+
+        assertThat(message).contains("git_persistence").contains("removed");
+    }
+
     @Test
     void loadFromString_appliesCliOverrides() {
         var toml = """

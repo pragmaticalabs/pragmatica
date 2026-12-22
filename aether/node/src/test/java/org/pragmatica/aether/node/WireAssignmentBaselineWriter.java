@@ -51,8 +51,8 @@ class WireAssignmentBaselineWriter {
                          #
                          # SEMANTIC <value> <old->new>        a declared SEMANTIC wire break: replicas now JUDGE an existing wire value
                          #                                    differently while no TAG, SHAPE or ENUM line moved. Written BY HAND, in the PR that
-                         #                                    changes the judgement, and kept by the writer on every re-record. Adding one requires
-                         #                                    GENERATION = base + 1 (scripts/wire-generation-check.sh); history is append-only, so
+                         #                                    changes the judgement, and kept by the writer on every re-record. Adding one owes no bump
+                         #                                    (GENERATION is pinned until GA, O-1216-WIRE; scripts/wire-generation-check.sh); history is append-only, so
                          #                                    removing or editing one is refused. Form: SEMANTIC <value> <one-line old->new judgement>
                          #                                    A line whose first token is SEMANTIC in any case (or after leading whitespace) that is not
                          #                                    of this exact form is refused as malformed. A SEMANTIC line textually identical to a line

@@ -229,7 +229,7 @@ public final class OlderCheckpointCluster {
 
             @Override
             public Option<NodeState> getState(NodeId id) {
-                return Option.some(NodeState.discovered(self, java.time.Instant.now()));
+                return Option.some(NodeState.discovered(self));
             }
 
             @Override
@@ -278,6 +278,10 @@ public final class OlderCheckpointCluster {
                 case RabiaProtocolMessage.Asynchronous.GenesisAnnouncement announcement -> engine.genesisAnnouncement(announcement);
                 case RabiaProtocolMessage.Asynchronous.NewBatch<?> newBatch -> engine.handleNewBatch((RabiaProtocolMessage.Asynchronous.NewBatch<KVCommand<StringKey>>) newBatch);
                 case RabiaProtocolMessage.Asynchronous.BatchCommitted committed -> engine.handleBatchCommitted(committed);
+                // Rabia W1 RG records: not routed until the engine wave.
+                case RabiaProtocolMessage.Asynchronous.VoterHeartbeat _, RabiaProtocolMessage.Asynchronous.SyncMetaReq _,
+                     RabiaProtocolMessage.Asynchronous.SyncMetaResp _, RabiaProtocolMessage.Asynchronous.SnapshotReq _,
+                     RabiaProtocolMessage.Asynchronous.SnapshotResp _ -> {}
             }
         };
     }

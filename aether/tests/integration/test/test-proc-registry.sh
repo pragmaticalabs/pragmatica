@@ -19,7 +19,25 @@ ok()   { echo "  PASS  $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
 WORK=$(mktemp -d)
 REAL_PGREP=$(command -v pgrep)
-cleanup() { [ -n "${PIDLIST:-}" ] && for p in $(cat "$WORK"/*.pids 2> /dev/null); do kill -CONT "$p" 2> /dev/null; kill -KILL "$p" 2> /dev/null; done; rm -rf "$WORK"; }
+# cleanup: KILL every recorded pid, then REAP the ones that are children of this shell (`wait`) and give the rest a bounded
+# window to die (#4240: a KILLed, unreaped child is still a member of the suite's process group when the suite exits).
+cleanup() {
+    local p s i alive
+    if [ -n "${PIDLIST:-}" ]; then
+        for p in $(cat "$WORK"/*.pids 2> /dev/null); do kill -CONT "$p" 2> /dev/null; kill -KILL "$p" 2> /dev/null; done
+        for p in $(cat "$WORK"/*.pids 2> /dev/null); do wait "$p" 2> /dev/null; done
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            alive=0
+            for p in $(cat "$WORK"/*.pids 2> /dev/null); do
+                s=$(ps -o stat= -p "$p" 2> /dev/null | tr -d ' ')
+                case "$s" in '' | Z*) ;; *) alive=1; kill -KILL "$p" 2> /dev/null ;; esac
+            done
+            [ "$alive" = 0 ] && break
+            sleep 0.1  # sleep-ok: bounded wait for a KILLed process to leave the table
+        done
+    fi
+    rm -rf "$WORK"
+}
 PIDLIST=1; trap cleanup EXIT
 export TARGET_HOST=localhost; source "${INTEG_DIR}/lib/common.sh" > /dev/null 2>&1
 type proc_reap > /dev/null 2>&1 || { echo "  FAIL  proc_reap is not defined in lib/common.sh"; echo "  passed: 0"; echo "  failed: 1"; exit 1; }

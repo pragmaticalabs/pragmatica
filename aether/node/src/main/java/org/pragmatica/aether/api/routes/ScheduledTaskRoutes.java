@@ -416,7 +416,7 @@ public final class ScheduledTaskRoutes implements RouteSource {
                                         long firedAt) {
         var value = cause instanceof SliceInvokerError.CompletionUnknown
                     ? ScheduledTaskStateValue.unknownOutcomeState(priorState, 0, firedAt)
-                    : ScheduledTaskStateValue.failureState(priorState, 0, firedAt, cause.message());
+                    : ScheduledTaskStateValue.failureState(priorState, 0, firedAt, cause.clientMessage());
         KVCommand<AetherKey> command = new KVCommand.Put<>(stateKey, value);
 
         nodeSupplier.get().apply(List.of(command));
@@ -431,7 +431,7 @@ public final class ScheduledTaskRoutes implements RouteSource {
                                                          value,
                                                          base -> ScheduledTaskStateValue.lateFailureState(base,
                                                                                                           fireSeq,
-                                                                                                          late.message())));
+                                                                                                          late.clientMessage())));
         }
     }
 

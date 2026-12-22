@@ -2,6 +2,7 @@ package org.pragmatica.jbct.maven;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,12 +13,15 @@ import java.util.jar.JarFile;
 
 import org.pragmatica.jbct.slice.SliceManifest;
 
+import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.archiver.jar.JarArchiver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
 
 /// A slice bundle must be closed under bytecode reference, and closed under nothing more.
 ///
@@ -64,7 +68,6 @@ class PackageSlicesReferenceClosureTest {
         writeClass(classesDir, SHARED_DIR + "/Currency.class");
         // Nested class of a closure-pulled class, referenced by nobody directly
         writeClass(classesDir, SHARED_DIR + "/Money$Rounding.class");
-
         var entries = buildSliceJar(MANIFEST_TEXT, classesDir, "buy-ticket.jar");
 
         assertTrue(entries.contains(SHARED_DIR + "/Money.class"),
@@ -91,7 +94,6 @@ class PackageSlicesReferenceClosureTest {
         writeClass(classesDir, SHARED_DIR + "/Unreferenced.class", SHARED_DIR + "/Money");
         writeClass(classesDir, SHARED_DIR + "/Unreferenced$Nested.class");
         writeClass(classesDir, OTHER_SLICE_DIR + "/QuotePrice.class", SHARED_DIR + "/Money");
-
         var entries = buildSliceJar(MANIFEST_TEXT, classesDir, "buy-ticket-negative.jar");
 
         assertTrue(entries.contains(SHARED_DIR + "/Money.class"),
@@ -115,7 +117,6 @@ class PackageSlicesReferenceClosureTest {
         writeClass(classesDir, "org/example/flat/order/OrderFactory.class");
         writeClass(classesDir, "org/example/flat/shared/Money.class");
         writeClass(classesDir, "org/example/flat/shared/Unreferenced.class");
-
         var entries = buildSliceJar(FLAT_MANIFEST_TEXT, classesDir, "flat-order.jar");
 
         assertTrue(entries.contains("org/example/flat/shared/Money.class"),
@@ -132,17 +133,14 @@ class PackageSlicesReferenceClosureTest {
     @Test
     void createImplJarClassSet_referenceOnlyInDescriptorForm_isBundled() throws Exception {
         var classesDir = tempDir.resolve("classes");
-
         // The real constant pool has no separator before a descriptor, so preceding bytes run into
         // the name: an annotation reads as `ALorg/example/...`, not `Lorg/...`. Reproduce that shape —
         // a test using a clean `L` prefix passes against a fix that cannot handle real class files.
-        writeClassRaw(classesDir,
-                      SLICE_DIR + "/BuyTicket.class",
-                      "\u0001\u0041L" + SHARED_DIR + "/SeatSoldPublisher;");
+        writeClassRaw(classesDir, SLICE_DIR + "/BuyTicket.class", "\u0001\u0041L" + SHARED_DIR + "/SeatSoldPublisher;");
         writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyRequest.class");
         writeClass(classesDir, SHARED_DIR + "/SeatSoldPublisher.class");
         writeClass(classesDir, SHARED_DIR + "/NeverMentioned.class");
-
         var entries = buildSliceJar(MANIFEST_TEXT, classesDir, "descriptor.jar");
 
         assertTrue(entries.contains(SHARED_DIR + "/SeatSoldPublisher.class"),
@@ -151,31 +149,33 @@ class PackageSlicesReferenceClosureTest {
                     "descriptor handling must not turn the closure into bundle-everything, got: " + entries);
     }
 
+    /// #767 inverts the former "skipped" behaviour: a project-root reference with no class file
+    /// anywhere is a non-closed bundle, and the build must say so instead of shipping it.
     @Test
-    void createImplJarClassSet_referenceWithNoCompiledClass_isSkipped() throws Exception {
+    void createImplJarClassSet_referenceWithNoCompiledClass_failsTheBuild() throws Exception {
         var classesDir = tempDir.resolve("classes");
-        // "org/example/app/shared/Ghost" matches the internal-name scan but has no class file:
-        // the intersection with compiled output is what makes a parser unnecessary here
+        // "org/example/app/shared/Ghost" has no class file in the output and on no classpath jar. The
+        // shared package is otherwise compiled into the module (Money, referenced by nobody), so the
+        // module output spans the app root and Ghost is a project-root name: with only the slice
+        // package compiled, the root is the slice package and Ghost would lie outside the gate's scope.
+        writeClass(classesDir, SHARED_DIR + "/Money.class");
         writeClass(classesDir, SLICE_DIR + "/BuyTicket.class", SHARED_DIR + "/Ghost", "java/lang/String");
         writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
         writeClass(classesDir, SLICE_DIR + "/BuyRequest.class");
+        var failure = assertThrows(InvocationTargetException.class,
+                                   () -> buildSliceJar(MANIFEST_TEXT, classesDir, "ghost.jar"));
 
-        var entries = buildSliceJar(MANIFEST_TEXT, classesDir, "ghost.jar");
-
-        assertFalse(entries.contains(SHARED_DIR + "/Ghost.class"),
-                    "a scan hit with no compiled class must be skipped, got: " + entries);
-        assertTrue(entries.contains(SLICE_DIR + "/BuyTicket.class"),
-                   "declared impl classes must still be bundled, got: " + entries);
+        assertTrue(failure.getCause().getMessage().contains(SHARED_DIR + "/Ghost"),
+                   "the unresolved reference must fail the build and be named, got: " + failure.getCause());
     }
 
     /// Drives the same collection walk createImplJar performs against a real JarArchiver.
     private Set<String> buildSliceJar(String manifestText, Path classesDir, String jarName) throws Exception {
-        var manifest = SliceManifest.load(new ByteArrayInputStream(manifestText.getBytes(StandardCharsets.UTF_8)))
-                                    .unwrap();
+        var manifest = SliceManifest.load(new ByteArrayInputStream(manifestText.getBytes(StandardCharsets.UTF_8))).unwrap();
         var mojo = new PackageSlicesMojo();
 
         setClassesDirectory(mojo, classesDir.toFile());
-
+        setProject(mojo, new MavenProject());
         var jarPath = tempDir.resolve(jarName);
         var archiver = new JarArchiver();
         var bundled = new HashSet<String>();
@@ -208,8 +208,7 @@ class PackageSlicesReferenceClosureTest {
     private static void writeClass(Path classesDir, String relativePath, String... references) throws Exception {
         var file = classesDir.resolve(relativePath);
         var magic = new byte[]{(byte) 0xCA, (byte) 0xFE, (byte) 0xBA, (byte) 0xBE, ' '};
-        var names = String.join(" ", references)
-                          .getBytes(StandardCharsets.UTF_8);
+        var names = String.join(" ", references).getBytes(StandardCharsets.UTF_8);
         var content = new byte[magic.length + names.length];
 
         System.arraycopy(magic, 0, content, 0, magic.length);
@@ -222,9 +221,7 @@ class PackageSlicesReferenceClosureTest {
         var entries = new HashSet<String>();
 
         try (var jar = new JarFile(jarPath.toFile())) {
-            jar.entries()
-               .asIterator()
-               .forEachRemaining(entry -> entries.add(entry.getName()));
+            jar.entries().asIterator().forEachRemaining(entry -> entries.add(entry.getName()));
         }
 
         return entries;
@@ -235,6 +232,13 @@ class PackageSlicesReferenceClosureTest {
 
         field.setAccessible(true);
         field.set(mojo, classesDir);
+    }
+
+    private static void setProject(PackageSlicesMojo mojo, MavenProject project) throws Exception {
+        var field = PackageSlicesMojo.class.getDeclaredField("project");
+
+        field.setAccessible(true);
+        field.set(mojo, project);
     }
 
     private static void invokeAddBundleClasses(PackageSlicesMojo mojo,

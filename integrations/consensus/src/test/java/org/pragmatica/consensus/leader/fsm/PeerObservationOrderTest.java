@@ -10,7 +10,6 @@
 
 package org.pragmatica.consensus.leader.fsm;
 
-import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -21,11 +20,8 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmRouter;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
-import org.pragmatica.consensus.leader.LeaderManager;
-import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ConsensusReady;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PeerRemovedFromView;
-import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
 import org.pragmatica.consensus.topology.TransportObservation.ObservationSource;
 import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
@@ -33,11 +29,8 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
 import org.pragmatica.consensus.topology.TransportView;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
-import org.pragmatica.statemachine.FsmTestHarness;
 
 import java.util.List;
 import java.util.Random;
@@ -47,7 +40,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -70,7 +62,7 @@ class PeerObservationOrderTest {
     private static final List<NodeId> WITHOUT_N3 = List.of(N1, N2);
     private static final TimeSpan LONG = TimeSpan.timeSpan(60).seconds();
 
-    private Node node;
+    private FollowerNode node;
 
     @AfterEach
     void tearDown() {
@@ -79,83 +71,32 @@ class PeerObservationOrderTest {
         }
     }
 
-    /// Node 2 with the real FSM, context and pre-vote, started in the state `initial` picks (no entry action runs).
-    private static final class Node {
-        final FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness;
-        final LeaderElectionContext ctx;
-        final FsmBackedLeaderManager manager;
-        final AtomicInteger sends = new AtomicInteger();
+    /// Node 2 following node 1 (the route `LeaderReconnectTripwireTest` takes into `Led`).
+    private static FollowerNode following() {
+        return following(true);
+    }
 
-        Node(Function<LeaderElectionContext, LeaderElectionState> initial) {
-            this(initial, true);
-        }
+    private static FollowerNode following(boolean preVote) {
+        return following(new FollowerNode(LeaderElectionContext::dormant, preVote));
+    }
 
-        /// `preVote = false`: a lost leader goes straight to `ReElecting`, so leaving `Led` is observable.
-        Node(Function<LeaderElectionContext, LeaderElectionState> initial, boolean preVote) {
-            var router = MessageRouter.mutable();
-            var holder = new AtomicReference<LeaderElectionContext>();
+    /// Local mode (no proposal handler, one condition for the context and the manager), pre-vote off.
+    private static FollowerNode followingLocal() {
+        return following(new FollowerNode(LeaderElectionContext::dormant, true, Option::none, LONG, false));
+    }
 
-            LeaderManager.LeaderProposalHandler handler = (candidate, viewSequence) -> Promise.success(Unit.unit());
-            harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent>harness("o2971-node", fsm -> {
-                var context = new LeaderElectionContext(fsm,
-                                                        N2,
-                                                        Option.some(handler),
-                                                        ALL,
-                                                        router,
-                                                        LONG,
-                                                        LONG,
-                                                        LONG,
-                                                        LONG,
-                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
-                                                        () -> true,
-                                                        Option::none,
-                                                        LONG,
-                                                        LONG,
-                                                        LONG,
-                                                        _ -> true,
-                                                        LONG);
+    private static FollowerNode following(FollowerNode node) {
+        OnDrainer.dispatch(node.harness, new ClusterFsmEvent.QuorumEstablished());
+        OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeAdded(N2, ALL, 1L));
+        OnDrainer.dispatch(node.harness, new ConsensusReady());
+        commitLeaderOnDrainer(node.harness, N1, 1L);
 
-                holder.set(context);
-                return initial.apply(context);
-            });
-            ctx = holder.get();
-            if (preVote) {
-                ctx.enablePreVote(LONG);
-            }
-            router.addRoute(Send.class, (Consumer<Send>) _ -> sends.incrementAndGet());
-            manager = LeaderInboundForTest.manager(ctx, false);
-        }
-
-        /// Node 2 following node 1 (the route `LeaderReconnectTripwireTest` takes into `Led`).
-        static Node following() {
-            return following(true);
-        }
-
-        static Node following(boolean preVote) {
-            var node = new Node(LeaderElectionContext::dormant, preVote);
-
-            OnDrainer.dispatch(node.harness, new ClusterFsmEvent.QuorumEstablished());
-            OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeAdded(N2, ALL, 1L));
-            OnDrainer.dispatch(node.harness, new ConsensusReady());
-            commitLeaderOnDrainer(node.harness, N1, 1L);
-
-            return node;
-        }
-
-        boolean followsTheLeader() {
-            return harness.state() instanceof LeaderElectionState.Led led && led.leader().equals(N1);
-        }
-
-        boolean suspectsTheLeader() {
-            return harness.state() instanceof LeaderElectionState.Led led && led.isLeaderSuspected();
-        }
+        return node;
     }
 
     @Test
     void lateJoin_afterANewerEviction_leavesTheLeaderSuspected() {
-        node = Node.following();
+        node = following();
 
         node.manager.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 2L));
         assertThat(node.suspectsTheLeader()).as("control: the eviction removed the leader from the view").isTrue();
@@ -167,7 +108,7 @@ class PeerObservationOrderTest {
 
     @Test
     void lateEviction_afterANewerReconnect_neitherDropsNorSuspectsTheLeader() {
-        node = Node.following();
+        node = following();
 
         node.manager.peerReconnected(new PeerReconnected(N1, ALL, ObservationSource.QUIC, 2L));
         node.manager.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 1L));
@@ -180,7 +121,7 @@ class PeerObservationOrderTest {
 
     @Test
     void lateEviction_afterANewerReconnectThatRestoredThePeer_keepsThePeer() {
-        node = Node.following();
+        node = following();
 
         node.manager.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 2L));
         node.manager.peerReconnected(new PeerReconnected(N1, ALL, ObservationSource.QUIC, 4L));
@@ -193,7 +134,7 @@ class PeerObservationOrderTest {
 
     @Test
     void applyTopology_storesTheViewSorted() {
-        node = Node.following();
+        node = following();
 
         node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, List.of(N3, N1, N2), 7L));
 
@@ -202,7 +143,7 @@ class PeerObservationOrderTest {
 
     @Test
     void equalSequence_isStale() {
-        node = Node.following();
+        node = following();
 
         node.manager.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 2L));
         node.manager.peerJoined(new PeerJoined(N1, ALL, ObservationSource.QUIC, 2L));
@@ -214,7 +155,7 @@ class PeerObservationOrderTest {
     /// unsequenced eviction, `NodeGone` and join reach neither the view nor the leader's suspicion.
     @Test
     void unsequencedWholesaleWrite_isDropped() {
-        node = Node.following();
+        node = following();
         node.manager.peerDisconnected(new PeerDisconnected(N3, List.of(N1, N2), ObservationSource.QUIC, 5L));
 
         node.manager.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC));
@@ -229,11 +170,10 @@ class PeerObservationOrderTest {
 
     @Test
     void localMode_evictionOfTheLeaderWithAnEmptyEligibleView_leavesNoLeader() {
-        node = Node.following(false);
-        var local = LeaderInboundForTest.manager(node.ctx, true);
+        node = followingLocal();
 
         node.ctx.installVoters(List.of(N1));
-        local.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 2L));
+        node.manager.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 2L));
 
         assertThat(node.followsTheLeader()).as("the evicted leader is absent from the eligible view and is not re-adopted").isFalse();
         assertThat(node.harness.state()).as("an empty eligible view yields re-election, not the evicted leader").isInstanceOf(LeaderElectionState.ReElecting.class);
@@ -241,7 +181,7 @@ class PeerObservationOrderTest {
 
     @Test
     void sequencedEmptyView_isStoredAndAdvancesTheFence() {
-        node = Node.following();
+        node = following();
 
         assertThat(node.ctx.applyTopology(new ClusterFsmEvent.NodeGone(N3, List.of(), 3L))).as("a newer empty view is not stale").isTrue();
         assertThat(node.ctx.currentTopology()).as("#3092 I1: an applied empty view is the view").isEmpty();
@@ -251,7 +191,7 @@ class PeerObservationOrderTest {
 
     @Test
     void unsequencedWholesaleWrite_changesNothing() {
-        node = Node.following();
+        node = following();
 
         assertThat(node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, ALL, 5L))).isTrue();
         assertThat(node.ctx.applyTopology(new ClusterFsmEvent.NodeGone(N3, List.of(N1, N2)))).as("an unsequenced write is dropped").isFalse();
@@ -266,7 +206,7 @@ class PeerObservationOrderTest {
     /// removes exactly the faulty peer.
     @Test
     void swimFaultyForAnotherPeer_afterTransportEvictionOfTheLeader_keepsTheLeaderSuspected() {
-        node = Node.following();
+        node = following();
         node.manager.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 2L));
         assertThat(node.suspectsTheLeader()).as("control: the eviction removed the leader from the view").isTrue();
 
@@ -283,7 +223,7 @@ class PeerObservationOrderTest {
     /// No pre-vote: the leader is ineligible.
     @Test
     void installVoterConfiguration_inLed_leaderDropped_dispatchesOneViewFreeRemoval_andLeavesLed() {
-        node = Node.following(false);
+        node = following(false);
         node.ctx.installVoters(List.of(N1, N2, N3, N4));
         node.manager.peerJoined(new PeerJoined(N4, List.of(N1, N2, N3, N4), ObservationSource.QUIC, 2L));
         var transitionsBefore = node.harness.transitions().size();
@@ -306,7 +246,7 @@ class PeerObservationOrderTest {
     /// the narrower voter set had filtered out); the removal deletes node 1 only.
     @Test
     void installVoterConfiguration_inLed_leaderDropped_removesExactlyTheLeaderFromTheStoredView() {
-        node = Node.following(false);
+        node = following(false);
         node.ctx.installVoters(List.of(N1, N2, N3, N4));
         node.manager.peerJoined(new PeerJoined(N4, List.of(N1, N2, N3, N4), ObservationSource.QUIC, 2L));
         assertThat(node.ctx.currentTopology()).as("control: the four-node view is stored").containsExactly(N1, N2, N3, N4);
@@ -322,7 +262,7 @@ class PeerObservationOrderTest {
     /// eligibility filtering stays inside the newest applied transport view: a removal never adds.
     @Test
     void removalDelta_neverAdds() {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var random = new Random(3044);
         var newest = ALL;
         var snapshotsAddingANode = 0;
@@ -358,7 +298,7 @@ class PeerObservationOrderTest {
     /// election, the fence drops it, so the router cannot reopen 3a. View and sequence stay as they were.
     @Test
     void clusterFsmRouter_faulty_isDroppedByTheLeaderElectionFence() {
-        node = Node.following();
+        node = following();
         var router = MessageRouter.mutable();
         ClusterFsmRouter.wire(router, node.harness.fsm(), new AtomicLong());
         assertThat(node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, ALL, 5L))).isTrue();
@@ -372,7 +312,7 @@ class PeerObservationOrderTest {
 
     @Test
     void firstSequencedObservation_appliesOnAFreshContext() {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
 
         assertThat(node.ctx.applyTopology(new ClusterFsmEvent.NodeGone(N1, WITHOUT_N1, 1L))).as("sequence 1 is the first observation, not stale").isTrue();
         assertThat(node.ctx.currentTopology()).containsExactlyElementsOf(WITHOUT_N1);
@@ -380,7 +320,7 @@ class PeerObservationOrderTest {
 
     @Test
     void staleTopologyEventInElecting_doesNotRescheduleTheTick() {
-        node = new Node(LeaderElectionContext::electing);
+        node = new FollowerNode(LeaderElectionContext::electing);
 
         OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeAdded(N1, ALL, 5L));
         var electing = (LeaderElectionState.Electing) node.harness.state();
@@ -393,7 +333,7 @@ class PeerObservationOrderTest {
 
     @Test
     void viewRestoringReconnect_dispatchesNodeAdded_andANoOpReconnectDoesNot() {
-        node = new Node(LeaderElectionContext::electing);
+        node = new FollowerNode(LeaderElectionContext::electing);
 
         node.manager.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 1L));
         var electing = (LeaderElectionState.Electing) node.harness.state();
@@ -414,7 +354,7 @@ class PeerObservationOrderTest {
     /// the interleaving, the higher sequence's view must win. Fence update done as get-then-set loses it.
     @Test
     void concurrentApplyTopology_higherSequenceAlwaysWins() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var rounds = 20_000;
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         var go = new AtomicInteger(-1);
@@ -484,7 +424,7 @@ class PeerObservationOrderTest {
     @ParameterizedTest
     @EnumSource(StoringState.class)
     void olderNodeAdded_afterANewerNodeGone_doesNotRestoreThePeer(StoringState state) {
-        node = new Node(state.initial);
+        node = new FollowerNode(state.initial);
 
         OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeGone(N1, WITHOUT_N1, 2L));
         OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeAdded(N1, ALL, 1L));
@@ -495,7 +435,7 @@ class PeerObservationOrderTest {
     @ParameterizedTest
     @EnumSource(StoringState.class)
     void olderNodeGone_afterANewerNodeAdded_doesNotRemoveThePeer(StoringState state) {
-        node = new Node(state.initial);
+        node = new FollowerNode(state.initial);
 
         OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeAdded(N1, ALL, 2L));
         OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeGone(N1, WITHOUT_N1, 1L));
@@ -507,7 +447,7 @@ class PeerObservationOrderTest {
 
     @Test
     void removal_lastNode_keepsView() {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, List.of(N1), 1L));
 
         assertThat(node.ctx.removeFromView(N1)).as("removing the last node is not applied").isFalse();
@@ -516,7 +456,7 @@ class PeerObservationOrderTest {
 
     @Test
     void removal_ofSelf_ignored() {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, ALL, 1L));
 
         assertThat(node.ctx.removeFromView(N2)).as("node-2 is self").isFalse();
@@ -527,7 +467,7 @@ class PeerObservationOrderTest {
     /// the fence), and the next sequence applies (the removal did not raise it).
     @Test
     void removal_thenStaleTransport_staysDropped() {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, ALL, 5L));
 
         assertThat(node.ctx.removeFromView(N3)).isTrue();
@@ -539,7 +479,7 @@ class PeerObservationOrderTest {
 
     @Test
     void removalDelta_thenNewerTransportView_restoresByTransportOnly() {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, ALL, 5L));
 
         assertThat(node.ctx.removeFromView(N3)).isTrue();
@@ -554,7 +494,7 @@ class PeerObservationOrderTest {
     /// under a fresh sequence and the node returns within the bound, with no other transport observation.
     @Test
     void removalAfterNewerRestore_nodeReturnsWithinBound() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var sequence = new AtomicLong(6L);
         node.ctx.installTransportView(() -> Option.some(TransportView.transportView(ALL, sequence.incrementAndGet())),
                                       TimeSpan.timeSpan(200).millis());
@@ -574,7 +514,7 @@ class PeerObservationOrderTest {
     /// dropped as well stays out, so an evicted node is never restored by it.
     @Test
     void reassertion_transportAlsoDroppedNode_staysOut() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var reads = new AtomicInteger();
         var sequence = new AtomicLong(6L);
         node.ctx.installTransportView(() -> countedView(reads, WITHOUT_N3, sequence), TimeSpan.timeSpan(100).millis());
@@ -590,7 +530,7 @@ class PeerObservationOrderTest {
     /// after it arms the next.
     @Test
     void reassertion_removalsInOnePeriod_shareOneRead() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var reads = new AtomicInteger();
         var sequence = new AtomicLong(6L);
         node.ctx.installTransportView(() -> countedView(reads, ALL, sequence), TimeSpan.timeSpan(300).millis());
@@ -611,7 +551,7 @@ class PeerObservationOrderTest {
     /// it re-asserts within the default bound.
     @Test
     void installedThroughTheManager_nodeReturnsWithinTheDefaultBound() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var sequence = new AtomicLong(6L);
         node.manager.installTransportView(() -> Option.some(TransportView.transportView(ALL, sequence.incrementAndGet())));
         node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, ALL, 6L));
@@ -628,7 +568,7 @@ class PeerObservationOrderTest {
     /// #3047: a host with no transport view (local election, stubs) never re-asserts.
     @Test
     void reassertion_withoutTransportView_neverRestores() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, ALL, 6L));
 
         OnDrainer.dispatch(node.harness, new PeerRemovedFromView(N3));
@@ -641,7 +581,7 @@ class PeerObservationOrderTest {
     /// next re-assertion: the read hook removes node-1, and a second read follows.
     @Test
     void reassertion_removalDuringTheRead_armsTheNextReassertion() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var reads = new AtomicInteger();
         var sequence = new AtomicLong(6L);
         var midReadRemovalApplied = new AtomicBoolean();
@@ -661,7 +601,7 @@ class PeerObservationOrderTest {
     /// #3047: a removal that does not apply arms nothing. Self is never removed, so no transport read follows.
     @Test
     void reassertion_removalOfSelf_armsNothing() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var reads = new AtomicInteger();
         var sequence = new AtomicLong(6L);
         node.ctx.installTransportView(() -> countedView(reads, ALL, sequence), TimeSpan.timeSpan(100).millis());
@@ -676,7 +616,7 @@ class PeerObservationOrderTest {
     /// #3047: a removal that does not apply arms nothing. The last node is never removed, so no transport read follows.
     @Test
     void reassertion_removalOfTheLastNode_armsNothing() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var reads = new AtomicInteger();
         var sequence = new AtomicLong(6L);
         node.ctx.installTransportView(() -> countedView(reads, ALL, sequence), TimeSpan.timeSpan(100).millis());
@@ -692,7 +632,7 @@ class PeerObservationOrderTest {
     /// restored. Asserted on the view alone, independent of the read count the burst tests use.
     @Test
     void reassertion_sequentialRemovals_eachIsRestored() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var sequence = new AtomicLong(6L);
         node.ctx.installTransportView(() -> Option.some(TransportView.transportView(ALL, sequence.incrementAndGet())),
                                       TimeSpan.timeSpan(150).millis());
@@ -709,7 +649,7 @@ class PeerObservationOrderTest {
     /// applied removals cost one transport read.
     @Test
     void reassertion_directRemovalsInOnePeriod_shareOneRead() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var reads = new AtomicInteger();
         var sequence = new AtomicLong(6L);
         node.ctx.installTransportView(() -> countedView(reads, ALL, sequence), TimeSpan.timeSpan(400).millis());
@@ -756,17 +696,17 @@ class PeerObservationOrderTest {
 
     /// The seven states that handle `NodeGone` handle the removal too (#3044 design §3.1).
     enum RemovingState {
-        DORMANT(() -> new Node(LeaderElectionContext::dormant)),
-        QUORUM_WAITING(() -> new Node(LeaderElectionContext::quorumWaiting)),
-        AWAITING_KV_SYNC(() -> new Node(LeaderElectionContext::awaitingKvSync)),
-        ELECTING(() -> new Node(LeaderElectionContext::electing)),
-        LED(Node::following),
-        RE_ELECTING(() -> new Node(LeaderElectionContext::reElecting)),
-        QUORUM_LOST(() -> new Node(LeaderElectionContext::quorumLost));
+        DORMANT(() -> new FollowerNode(LeaderElectionContext::dormant)),
+        QUORUM_WAITING(() -> new FollowerNode(LeaderElectionContext::quorumWaiting)),
+        AWAITING_KV_SYNC(() -> new FollowerNode(LeaderElectionContext::awaitingKvSync)),
+        ELECTING(() -> new FollowerNode(LeaderElectionContext::electing)),
+        LED(PeerObservationOrderTest::following),
+        RE_ELECTING(() -> new FollowerNode(LeaderElectionContext::reElecting)),
+        QUORUM_LOST(() -> new FollowerNode(LeaderElectionContext::quorumLost));
 
-        final Supplier<Node> node;
+        final Supplier<FollowerNode> node;
 
-        RemovingState(Supplier<Node> node) {
+        RemovingState(Supplier<FollowerNode> node) {
             this.node = node;
         }
     }
@@ -784,7 +724,7 @@ class PeerObservationOrderTest {
 
     @Test
     void removalOfLeader_inLed_losesLeader() {
-        node = Node.following(false);
+        node = following(false);
 
         OnDrainer.dispatch(node.harness, new PeerRemovedFromView(N1));
 
@@ -794,7 +734,7 @@ class PeerObservationOrderTest {
 
     @Test
     void removalOfAnotherPeer_inLed_keepsTheLeader() {
-        node = Node.following(false);
+        node = following(false);
 
         OnDrainer.dispatch(node.harness, new PeerRemovedFromView(N3));
 
@@ -805,7 +745,7 @@ class PeerObservationOrderTest {
     /// D-S1: the storage keeps the view, yet the leader is lost. Arm 1: the leader is the last node of the stored view.
     @Test
     void removal_lastNode_ofLeader_inLed_losesLeader_keepsView() {
-        node = Node.following(false);
+        node = following(false);
         node.ctx.applyTopology(new ClusterFsmEvent.NodeGone(N3, List.of(N1), 5L));
         assertThat(node.ctx.removeFromView(N1)).as("control: the storage keeps the last node").isFalse();
 
@@ -818,7 +758,7 @@ class PeerObservationOrderTest {
     /// D-S1, arm 2: the leader is already absent from the stored view (written without dispatching).
     @Test
     void removal_absentLeader_inLed_losesLeader_keepsView() {
-        node = Node.following(false);
+        node = following(false);
         node.ctx.applyTopology(new ClusterFsmEvent.NodeGone(N1, WITHOUT_N1, 5L));
         assertThat(node.followsTheLeader()).as("control: the direct write left Led alone").isTrue();
 
@@ -833,7 +773,7 @@ class PeerObservationOrderTest {
     /// `Led`; a bypass straight to `ReElecting` sends no question.
     @Test
     void removalOfLeader_inLed_withPreVote_asksTheElectorate_andStaysInLed() {
-        node = Node.following(true);
+        node = following(true);
         node.ctx.applyTopology(new ClusterFsmEvent.NodeGone(N3, List.of(N1), 5L));
         var before = node.sends.get();
 
@@ -846,7 +786,7 @@ class PeerObservationOrderTest {
     /// n6 (design 3.1): a removal-driven loss of the leader names no suspect.
     @Test
     void removalOfLeader_inLed_leavesNoSuspect() {
-        node = Node.following(false);
+        node = following(false);
 
         OnDrainer.dispatch(node.harness, new PeerRemovedFromView(N1));
 
@@ -858,7 +798,7 @@ class PeerObservationOrderTest {
     /// filter excludes self, so even with the pre-vote enabled the node goes to `ReElecting`.
     @Test
     void removalOfSelf_asLeader_inLed_stepsDown() {
-        node = Node.following(true);
+        node = following(true);
         commitLeaderOnDrainer(node.harness, N2, 2L);
         assertThat(node.harness.state()).as("control: self leads")
                   .isInstanceOfSatisfying(LeaderElectionState.Led.class, led -> assertThat(led.leader()).isEqualTo(N2));
@@ -897,7 +837,7 @@ class PeerObservationOrderTest {
     /// pre-replace view (get-then-set) writes back `[N2, N3]`, a node no applied transport view still holds.
     @Test
     void advance_concurrentReplaceAndRemove_isAtomic() throws InterruptedException {
-        node = new Node(LeaderElectionContext::dormant);
+        node = new FollowerNode(LeaderElectionContext::dormant);
         var rounds = 20_000;
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         var go = new AtomicInteger(-1);

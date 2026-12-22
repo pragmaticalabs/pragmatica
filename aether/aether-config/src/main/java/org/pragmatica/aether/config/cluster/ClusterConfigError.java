@@ -8,6 +8,7 @@ import java.util.List;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 
 
 public sealed interface ClusterConfigError extends Cause, HttpStatusAware, TypedRefusal {
@@ -128,10 +129,29 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
         }
     }
 
-    record ParseFailed(String detail) implements ClusterConfigError {
+    /// `detail` is the log text, `clientDetail` the client-safe text of the same sentence (#2108): a detail framed around
+    /// another cause is built with [#framing], which derives `clientDetail` from that cause's `clientMessage()`, never its
+    /// `message()`. The one-argument form is for fixed text, which has nothing hidden.
+    record ParseFailed(String detail, String clientDetail) implements ClusterConfigError {
+        public ParseFailed(String detail) {
+            this(detail, detail);
+        }
+
+        /// The refusal whose detail is `frame` applied to the cause's text: its `message()` for the log, its
+        /// `clientMessage()` for the client.
+        public static ParseFailed framing(Cause cause, Fn1<String, String> frame) {
+            return new ParseFailed(frame.apply(cause.message()),
+                                   frame.apply(cause.clientMessage()));
+        }
+
         @Override
         public String message() {
             return "Failed to parse cluster config: " + detail;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse cluster config: " + clientDetail;
         }
     }
 
@@ -149,13 +169,41 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
         }
     }
 
+    /// #2066: a cloud source's own region/zone and the `node_config` `[cloud.credentials]` location name different
+    /// places. The source's location used to overwrite the explicit one silently; now the operator picks one.
+    record CredentialLocationConflict(String sourceName,
+                                      String provider,
+                                      String key,
+                                      String nodeConfigValue,
+                                      String sourceValue) implements ClusterConfigError {
+        @Override
+        public String message() {
+            return "Source '" + sourceName
+                 + "' (provider " + provider
+                 + ") names two locations: [source." + sourceName
+                 + ".node_config.cloud.credentials] " + key
+                 + " = '" + nodeConfigValue
+                 + "' but the source's own region/zone is '" + sourceValue
+                 + "'. Remove one, or make them equal.";
+        }
+    }
+
     record ValidationFailed(List<ClusterConfigError> errors) implements ClusterConfigError {
         @Override
         public String message() {
+            return render(Cause::message);
+        }
+
+        @Override
+        public String clientMessage() {
+            return render(Cause::clientMessage);
+        }
+
+        private String render(Fn1<String, Cause> text) {
             var sb = new StringBuilder("Cluster config validation failed:\n");
 
             errors.forEach(e -> sb.append("- ")
-                                  .append(e.message())
+                                  .append(text.apply(e))
                                   .append('\n'));
 
             return sb.toString();

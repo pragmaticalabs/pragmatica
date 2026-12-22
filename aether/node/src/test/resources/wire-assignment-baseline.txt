@@ -7,8 +7,8 @@
 #
 # SEMANTIC <value> <old->new>        a declared SEMANTIC wire break: replicas now JUDGE an existing wire value
 #                                    differently while no TAG, SHAPE or ENUM line moved. Written BY HAND, in the PR that
-#                                    changes the judgement, and kept by the writer on every re-record. Adding one requires
-#                                    GENERATION = base + 1 (scripts/wire-generation-check.sh); history is append-only, so
+#                                    changes the judgement, and kept by the writer on every re-record. Adding one owes no bump
+#                                    (GENERATION is pinned until GA, O-1216-WIRE; scripts/wire-generation-check.sh); history is append-only, so
 #                                    removing or editing one is refused. Form: SEMANTIC <value> <one-line old->new judgement>
 #                                    A line whose first token is SEMANTIC in any case (or after leading whitespace) that is not
 #                                    of this exact form is refused as malformed. A SEMANTIC line textually identical to a line
@@ -67,11 +67,17 @@ ENUM org.pragmatica.aether.slice.kvstore.AetherValue$SliceGoal LOADED=0,ACTIVE=1
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$SliceObservedState LOADING=0,LOADED=1,ACTIVATING=2,ACTIVE=3,DEACTIVATING=4,FAILED=5,UNLOADING=6,UNLOADED=7,UNKNOWN=8
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$SpokesmanStatus ASSIGNED=0,ACTIVE=1,FAILED=2,UNKNOWN=3
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$StreamPartitionStateValue$PartitionState OPEN=0,CLOSED=1,RELEASED=2,UNKNOWN=3
+ENUM org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupKind DECLARATIVE=0,READER=1,UNKNOWN=2
+ENUM org.pragmatica.aether.slice.kvstore.AetherValue$Streams$RetentionCombinator ANY=0,ALL=1,UNKNOWN=2
+ENUM org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamLifecycleState ACTIVE=0,TOMBSTONED=1,UNKNOWN=2
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$TopicTier UNDECLARED=0,ANY=1,DURABLE=2,EPHEMERAL=3,UNKNOWN=4
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$UpgradeRunState RUNNING=0,PAUSED=1,COMPLETED=2,ABORTED=3,UNKNOWN=4
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$UpgradeStop NONE=0,PAUSE=1,ABORT=2,UNKNOWN=3
 ENUM org.pragmatica.aether.slice.kvstore.AetherValue$WorkflowState RUNNING=0,WAITING=1,PAUSED=2,DONE=3,FAILED=4,ESCALATED=5,UNKNOWN=6
 ENUM org.pragmatica.aether.slice.kvstore.CommunityState FORMING=0,ACTIVE=1,DEGRADED=2,DISSOLVING=3,DISSOLVED=4,UNKNOWN=5
+ENUM org.pragmatica.aether.slice.kvstore.DrainCause COMMANDED=0,REPLACE=1,MOVEMENT=2,UNKNOWN=3
+ENUM org.pragmatica.aether.slice.kvstore.NodePhase RESERVED=0,PROVISIONING=1,ADMITTED=2,ACTIVE=3,DRAINING=4,DEPARTED=5,TERMINATED=6,FREED=7,UNKNOWN=8
+ENUM org.pragmatica.aether.slice.kvstore.NodeRecordRole CORE=0,WORKER=1,UNKNOWN=2
 ENUM org.pragmatica.aether.slice.stream.RemovalCause RETENTION=0,AGE=1,COUNT=2,BYTES=3,RING_FROZEN=4,OVER_SHARE=5,DROPPED_RUN=6,BLOCK_PUT_FAILED=7,BLOCK_ABSENT=8,UNLISTED_TAIL=9,LIFE_LOST=10,UNRECORDED=11,NOT_APPLICABLE=12,UNKNOWN=13
 ENUM org.pragmatica.aether.slice.stream.StreamRegistryEntry$RegisteredByKind FRAMEWORK=0,BLUEPRINT=1,OPERATOR=2,UNKNOWN=3
 ENUM org.pragmatica.aether.stream.forward.ControlOutcomeDto$Kind ADMITTED=0,REFUSED=1,OUTCOME_UNKNOWN=2,INDEX_UNAVAILABLE=3,UNKNOWN=4
@@ -151,6 +157,8 @@ SHAPE org.pragmatica.aether.artifact.ArtifactBase (groupId:org.pragmatica.aether
 SHAPE org.pragmatica.aether.artifact.ArtifactId (id:java.lang.String)
 SHAPE org.pragmatica.aether.artifact.GroupId (id:java.lang.String)
 SHAPE org.pragmatica.aether.artifact.Version (major:int,minor:int,patch:int,qualifier:java.lang.String)
+SHAPE org.pragmatica.aether.deployment.membership.committed.DrainCommandMessage (sender:org.pragmatica.consensus.NodeId,to:org.pragmatica.consensus.NodeId,boot:long,ep:long,drainSeq:long,ringEp:long)
+SHAPE org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage (sender:org.pragmatica.consensus.NodeId,boot:long,ep:long)
 SHAPE org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardNotApplied (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,requestId:java.lang.String,reason:org.pragmatica.aether.http.forward.HttpForwardMessage$NotAppliedReason,pipeline:org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline)
 SHAPE org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardRequest (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,requestId:java.lang.String,requestData:byte[],pipeline:org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline,remainingMillis:long)
 SHAPE org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardResponse (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,requestId:java.lang.String,success:boolean,payload:byte[],pipeline:org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline)
@@ -207,6 +215,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ApiKeyKey (keyId:java.lang.S
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$AppBlueprintKey (blueprintId:org.pragmatica.aether.slice.blueprint.BlueprintId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ArtifactContentKey (artifactBase:org.pragmatica.aether.artifact.ArtifactBase,version:java.lang.String,file:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ArtifactJudgmentKey (artifact:org.pragmatica.aether.artifact.Artifact)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ArtifactPointerKey (artifactBase:org.pragmatica.aether.artifact.ArtifactBase,version:java.lang.String,file:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ArtifactVersionsKey (artifactBase:org.pragmatica.aether.artifact.ArtifactBase)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$AutoHealStateKey ()
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$BackupRestoreKey ()
@@ -232,12 +241,16 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$DhtReplicationChangeKey ()
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$DhtReplicationReportKey (nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$DirectiveReceiptKey (nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$DrainLedgerKey ()
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$EncryptionMarkerCoveredKey (namespace:java.lang.String)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$EncryptionMarkerKey (namespace:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$EndpointKey (artifact:org.pragmatica.aether.artifact.Artifact,methodName:org.pragmatica.aether.slice.MethodName,instanceNumber:int)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$EntityArcWaiverKey (keyspace:java.lang.String,child:int)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$EntityCheckpointKey (keyspace:java.lang.String,partition:int)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$EntityKeyspaceRegistrationKey (keyspace:java.lang.String,node:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$EntitySeedOfferKey (keyspace:java.lang.String,parent:int)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$FsmWarningKey (code:java.lang.String,subject:java.lang.String)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$GlobalDeleteLogKey (partition:int)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$GlobalGcSweepKey ()
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$GossipKeyRotationKey ()
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$GovernorAnnouncementKey (communityId:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$HttpNodeRouteKey (httpMethod:java.lang.String,pathPrefix:java.lang.String,nodeId:org.pragmatica.consensus.NodeId)
@@ -248,11 +261,14 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$NodeIdHighWaterKey (source:j
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$NodeIdentityKey (nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$NodeLeaseKey (nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$NodePlacementKey (nodeId:org.pragmatica.consensus.NodeId)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$NodeRecordKey (nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$NodeReplacementKey (original:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$NodeRoutesKey (nodeId:org.pragmatica.consensus.NodeId,artifact:org.pragmatica.aether.artifact.Artifact)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ObservabilityConfigKey (artifactBase:java.lang.String,methodName:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$PreviousVersionKey (artifactBase:org.pragmatica.aether.artifact.ArtifactBase)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ProvisioningSlotKey (slotId:java.lang.String)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$QuorumHeartbeatKey ()
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$RingStateKey (ringId:org.pragmatica.dht.api.RingId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskClaimKey (configSection:java.lang.String,artifact:org.pragmatica.aether.artifact.Artifact,methodName:org.pragmatica.aether.slice.MethodName)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskKey (configSection:java.lang.String,artifact:org.pragmatica.aether.artifact.Artifact,methodName:org.pragmatica.aether.slice.MethodName)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskPauseKey (configSection:java.lang.String,artifact:org.pragmatica.aether.artifact.Artifact,methodName:org.pragmatica.aether.slice.MethodName)
@@ -272,6 +288,13 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$StreamPartitionRecoveryKey (
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistrationKey (streamName:java.lang.String,configSection:java.lang.String,artifact:org.pragmatica.aether.artifact.Artifact,methodName:org.pragmatica.aether.slice.MethodName)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistryHolderKey (address:org.pragmatica.aether.slice.resource.ResourceAddress,node:org.pragmatica.consensus.NodeId,artifact:org.pragmatica.aether.artifact.Artifact,attempt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistryKey (address:org.pragmatica.aether.slice.resource.ResourceAddress)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$ConsumerGroupKey (uid:org.pragmatica.aether.slice.stream.StreamUid,group:org.pragmatica.aether.slice.stream.ConsumerGroupId)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$CursorKey (uid:org.pragmatica.aether.slice.stream.StreamUid,group:org.pragmatica.aether.slice.stream.ConsumerGroupId,partition:int)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$EntityCheckpointKey (uid:org.pragmatica.aether.slice.stream.StreamUid,partition:int)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$PartitionMetaKey (uid:org.pragmatica.aether.slice.stream.StreamUid,partition:int)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$StreamDefKey (uid:org.pragmatica.aether.slice.stream.StreamUid)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$StreamHolderKey (uid:org.pragmatica.aether.slice.stream.StreamUid,node:org.pragmatica.consensus.NodeId,artifact:org.pragmatica.aether.artifact.Artifact,attempt:long)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$Streams$StreamNameIndexKey (address:org.pragmatica.aether.slice.resource.ResourceAddress)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$TopicPublisherKey (address:org.pragmatica.aether.slice.resource.ResourceAddress,artifact:org.pragmatica.aether.artifact.Artifact,nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$TopicSubscriptionKey (address:org.pragmatica.aether.slice.resource.ResourceAddress,artifact:org.pragmatica.aether.artifact.Artifact,methodName:org.pragmatica.aether.slice.MethodName,nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$UnconfirmedTerminationKey (nodeId:org.pragmatica.consensus.NodeId)
@@ -287,6 +310,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ApiKeyValue (keyId:java.la
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$AppBlueprintValue (blueprint:org.pragmatica.aether.slice.blueprint.ExpandedBlueprint,registerOnly:boolean,attemptId:java.lang.String,declaredRoutes:java.util.Map<org.pragmatica.aether.artifact.Artifact, java.util.List<org.pragmatica.aether.slice.kvstore.AetherValue$DeclaredRoute>>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactContentValue (size:long,md5:java.lang.String,sha1:java.lang.String,sha256:java.lang.String,deployedAt:long,blocks:byte[])
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactJudgmentValue (permanentFailure:boolean,retries:java.util.Map<org.pragmatica.consensus.NodeId, java.lang.Integer>,unresponsive:java.util.Map<org.pragmatica.consensus.NodeId, org.pragmatica.aether.slice.kvstore.AetherValue$UnresponsiveEntry>,judgedAttempts:java.util.Set<java.lang.String>)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactPointerValue (manifestBlockId:byte[],archivedAt:org.pragmatica.lang.Option<java.lang.Long>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactVersionEntry (version:java.lang.String,archived:boolean)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactVersionsValue (entries:java.util.List<org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactVersionEntry>,maxLive:int)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$AutoHealStateValue (enabled:boolean,reason:java.lang.String,updatedAt:long,disabledAtConfigVersion:long,disabledAtScaling:java.util.Map<java.lang.String, java.lang.Integer>)
@@ -318,6 +342,8 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DhtReplicationChangeValue 
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DhtReplicationReportValue (appliedVersion:long,caughtUpVersion:long,replica:boolean)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DirectiveReceiptValue (role:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DrainLedger (queue:java.util.List<org.pragmatica.consensus.drain.OpenDrain>,ends:java.util.List<org.pragmatica.consensus.drain.DrainEnd>,endedAttempts:java.util.List<org.pragmatica.consensus.drain.EndedAttempt>,deadLives:java.util.List<org.pragmatica.consensus.drain.DeadLife>)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EncryptionMarkerCoveredValue ()
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EncryptionMarkerValue (encrypted:boolean)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EndpointValue (nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EntityArcWaiverValue (childLife:long,waiverCase:org.pragmatica.aether.slice.kvstore.AetherValue$EntityArcWaiverValue$WaiverCase,discarded:java.util.List<java.lang.String>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EntityFoldCheckpointValue (throughOffset:long,blockIdHex:java.lang.String,timestamp:long)
@@ -327,6 +353,8 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EntitySeedOfferValue$Offer
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EpochStart (epoch:org.pragmatica.aether.slice.generation.Epoch,startOffset:long,coversFrom:org.pragmatica.aether.slice.generation.Epoch,owner:org.pragmatica.lang.Option<org.pragmatica.consensus.NodeId>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$FsmWarningValue (members:java.util.Map<java.lang.String, java.lang.String>,open:boolean,message:java.lang.String,revision:long,writerNode:org.pragmatica.consensus.NodeId,writerProcess:org.pragmatica.aether.slice.kvstore.AetherValue$ProcessIncarnation,writerIncarnation:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Generation (viewSequence:long,counter:long)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$GlobalDeleteLogValue (partition:int,entries:java.util.List<org.pragmatica.aether.slice.kvstore.DeleteLogEntry>)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$GlobalGcSweepValue (activeSweepStart:org.pragmatica.dht.api.GcStamp)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$GossipKeyRotationValue (currentKeyId:int,currentKey:java.lang.String,previousKeyId:int,previousKey:java.lang.String,rotatedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$GovernorAnnouncementValue (governorId:org.pragmatica.consensus.NodeId,memberCount:int,members:java.util.List<org.pragmatica.consensus.NodeId>,tcpAddress:java.lang.String,announcedAt:long,communityTerm:long,communityEpoch:org.pragmatica.aether.slice.generation.Epoch,observedCoreEpoch:org.pragmatica.aether.slice.generation.Epoch,transitionedAt:org.pragmatica.hlc.HlcTimestamp,dissolved:boolean)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$HttpNodeRouteValue (artifactCoord:java.lang.String,sliceMethod:java.lang.String,state:java.lang.String,weight:int,registeredAt:long)
@@ -338,6 +366,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodeIdHighWaterValue (high
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodeLeaseValue (seq:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodeLifecycleValue (identity:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.AetherValue$IdentityFacet>,capacity:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.AetherValue$CapacityFacet>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodePlacementValue (sourceName:java.lang.String,observedZone:org.pragmatica.lang.Option<java.lang.String>,providerInstanceId:java.lang.String)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodeRecordValue (recordEpoch:long,phase:org.pragmatica.aether.slice.kvstore.NodePhase,role:org.pragmatica.aether.slice.kvstore.NodeRecordRole,communityId:org.pragmatica.lang.Option<org.pragmatica.dht.api.CommunityId>,storageId:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.StorageId>,placement:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.NodePlacement>,bootToken:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.BootToken>,drain:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.DrainSpec>,drainOutcome:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.DrainOutcome>,replacedBy:org.pragmatica.lang.Option<org.pragmatica.consensus.NodeId>,phaseEnteredAtMs:long,reapAttempts:int,freedAtMs:org.pragmatica.lang.Option<java.lang.Long>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodeReplacementValue (replacement:org.pragmatica.consensus.NodeId,role:java.lang.String,phase:org.pragmatica.aether.slice.kvstore.AetherValue$NodeReplacementPhase,phaseDeadlineMs:long,source:java.lang.String,targetVersion:java.lang.String,mode:java.lang.String,attempt:int,reason:java.lang.String,epoch:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodeRoutesValue (routes:java.util.List<org.pragmatica.aether.slice.kvstore.AetherValue$NodeRoutesValue$RouteEntry>,observedCoreEpoch:org.pragmatica.aether.slice.generation.Epoch)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodeRoutesValue$RouteEntry (httpMethod:java.lang.String,pathPrefix:java.lang.String,sliceMethod:java.lang.String,state:java.lang.String,weight:int,registeredAt:long,security:java.lang.String,declaredSecurity:java.lang.String,pathArity:int,spacers:java.util.List<java.lang.String>,spacerSlots:java.util.List<java.lang.Integer>,upload:boolean,maxBodyBytes:long,maxDurationMillis:long,maxFiles:long,maxFileBytes:long,maxFields:long,maxFieldBytes:long)
@@ -346,6 +375,8 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$PartitionRecoveryReason (k
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$PreviousVersionValue (artifactBase:org.pragmatica.aether.artifact.ArtifactBase,previousVersion:org.pragmatica.aether.artifact.Version,currentVersion:org.pragmatica.aether.artifact.Version,updatedAt:long,rollbackCount:int,lastRollbackAt:long,failedVersions:java.util.List<org.pragmatica.aether.artifact.Version>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ProcessIncarnation (bootIncarnation:long,bootToken:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ProvisioningSlotValue (spawnedAtMs:long,assignedNodeId:org.pragmatica.lang.Option<org.pragmatica.consensus.NodeId>,occupantEpoch:long,supersededNodeId:org.pragmatica.lang.Option<org.pragmatica.consensus.NodeId>)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$QuorumHeartbeatValue (slot:long,voters:java.util.Set<org.pragmatica.consensus.NodeId>,ballots:java.util.Set<org.pragmatica.consensus.NodeId>)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$RingStateValue (ringEpoch:org.pragmatica.lang.Option<java.lang.Long>,lastDrainSeq:long,fence:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.RingFence>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskClaimValue (holder:org.pragmatica.consensus.NodeId,term:long,token:java.lang.String,claimedAt:long,held:boolean,version:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskPauseValue (pausedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskStateValue (lastExecutionAt:long,nextFireAt:long,consecutiveFailures:int,totalExecutions:int,lastFailureMessage:java.lang.String,updatedAt:long,skippedOverlaps:int,lastOutcome:java.lang.String,fireSeq:int,newestFireAt:long,completionTimeouts:int,lateResolutions:int,boundHolder:org.pragmatica.lang.Option<java.lang.String>)
@@ -368,6 +399,18 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$StreamPartitionStateValue$
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$StreamRegistrationValue (nodeId:org.pragmatica.consensus.NodeId,consumerGroup:java.lang.String,batchMode:boolean,eventType:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$StreamRegistryHolderValue (acquiredAtEpochMillis:long,holderVersion:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$StreamRegistryValue (entry:org.pragmatica.aether.slice.stream.StreamRegistryEntry)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CheckpointBlockId (w0:long,w1:long,w2:long,w3:long)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$ConsumerGroupValue (generation:long,assignments:java.util.Map<java.lang.Integer, org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupAssignment>,kind:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupKind)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CursorValue (offset:long,ownerEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,rewindGen:long,updatedAtMs:long,groupGeneration:long)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$EntityCheckpointValue (throughOffset:long,blockId:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CheckpointBlockId,timestampMs:long)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$FenceTarget (node:org.pragmatica.aether.slice.kvstore.StorageId)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupAssignment (consumer:org.pragmatica.consensus.NodeId)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionEpochStart (epoch:org.pragmatica.aether.slice.stream.OwnerEpoch,startOffset:long)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionMetaValue (owner:org.pragmatica.aether.slice.kvstore.StorageId,activeOwner:org.pragmatica.aether.slice.kvstore.StorageId,epoch:org.pragmatica.aether.slice.stream.OwnerEpoch,isr:java.util.Set<org.pragmatica.aether.slice.kvstore.StorageId>,replicas:java.util.Set<org.pragmatica.aether.slice.kvstore.StorageId>,epochStarts:java.util.List<org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionEpochStart>,pendingFence:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.AetherValue$Streams$FenceTarget>,cf:int)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$RetentionPolicy (maxAgeMs:org.pragmatica.lang.Option<java.lang.Long>,maxBytes:org.pragmatica.lang.Option<java.lang.Long>,maxCount:org.pragmatica.lang.Option<java.lang.Long>,untilConsumed:boolean,combinator:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$RetentionCombinator)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamDefValue (address:org.pragmatica.aether.slice.resource.ResourceAddress,partitions:int,rf:int,cf:int,storageInstance:java.lang.String,retention:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$RetentionPolicy,state:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamLifecycleState,createdAtMs:long)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamHolderValue (acquiredAtMs:long,holderVersion:long,boundHolder:org.pragmatica.lang.Option<java.lang.String>)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamNameIndexValue (uid:org.pragmatica.aether.slice.stream.StreamUid)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$TopicPublisherValue (nodeId:org.pragmatica.consensus.NodeId,tier:org.pragmatica.aether.slice.kvstore.AetherValue$TopicTier)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$TopicSubscriptionValue (nodeId:org.pragmatica.consensus.NodeId,tier:org.pragmatica.aether.slice.kvstore.AetherValue$TopicTier)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$TopologyEntry (sourceName:java.lang.String,role:java.lang.String,count:int)
@@ -377,13 +420,31 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$UpgradeRunValue (targetVer
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$VersionRoutingValue (oldVersion:org.pragmatica.aether.artifact.Version,newVersion:org.pragmatica.aether.artifact.Version,newWeight:int,oldWeight:int,updatedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$WorkflowClaimValue (holderRunId:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$WorkflowRunValue (id:java.lang.String,kind:java.lang.String,params:java.util.Map<java.lang.String, java.lang.String>,stepIndex:int,attempts:int,effects:int,startedAt:long,deadline:long,issuedAt:long,state:org.pragmatica.aether.slice.kvstore.AetherValue$WorkflowState,detail:java.lang.String,conflictKeys:java.util.List<java.lang.String>,epoch:long)
+SHAPE org.pragmatica.aether.slice.kvstore.BootToken (value:long)
+SHAPE org.pragmatica.aether.slice.kvstore.DeleteLogEntry$DeleteEvent (authInc:long,delIdx:long,blockId:byte[],delGcStamp:org.pragmatica.dht.api.GcStamp)
+SHAPE org.pragmatica.aether.slice.kvstore.DeleteLogEntry$IncarnationClose (prevInc:long,lastRetainedIdx:long,nextInc:long)
+SHAPE org.pragmatica.aether.slice.kvstore.DrainOutcome$AtRisk (reason:java.lang.String)
+SHAPE org.pragmatica.aether.slice.kvstore.DrainOutcome$NoneNeverJoined ()
+SHAPE org.pragmatica.aether.slice.kvstore.DrainOutcome$NoneUnplannedFailure ()
+SHAPE org.pragmatica.aether.slice.kvstore.DrainOutcome$SafeHalt ()
+SHAPE org.pragmatica.aether.slice.kvstore.DrainSpec (ringId:org.pragmatica.dht.api.RingId,drainSeq:long,deadlineMs:long,cause:org.pragmatica.aether.slice.kvstore.DrainCause)
 SHAPE org.pragmatica.aether.slice.kvstore.LegacyScheduledTaskStateValue (lastExecutionAt:long,nextFireAt:long,consecutiveFailures:int,totalExecutions:int,lastFailureMessage:java.lang.String,updatedAt:long,skippedOverlaps:int,lastOutcome:java.lang.String,fireSeq:int,newestFireAt:long,completionTimeouts:int,lateResolutions:int)
 SHAPE org.pragmatica.aether.slice.kvstore.LegacySchemaVersionValue (datasourceName:java.lang.String,currentVersion:int,lastMigration:java.lang.String,status:org.pragmatica.aether.slice.kvstore.AetherValue$SchemaStatus,artifactCoords:java.lang.String,owningBlueprint:org.pragmatica.aether.slice.blueprint.BlueprintId,attemptCount:int,updatedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.LegacyTopicSubscriptionValue (nodeId:org.pragmatica.consensus.NodeId)
+SHAPE org.pragmatica.aether.slice.kvstore.NodePlacement (sourceName:java.lang.String,observedZone:org.pragmatica.lang.Option<java.lang.String>,providerInstanceId:java.lang.String)
+SHAPE org.pragmatica.aether.slice.kvstore.RingFence (nodeId:org.pragmatica.consensus.NodeId,bootToken:org.pragmatica.aether.slice.kvstore.BootToken,drainSeq:long)
 SHAPE org.pragmatica.aether.slice.kvstore.RouteState$Declared ()
 SHAPE org.pragmatica.aether.slice.kvstore.RouteState$Failed (reason:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.RouteState$Published ()
+SHAPE org.pragmatica.aether.slice.kvstore.StorageId (value:java.lang.String)
+SHAPE org.pragmatica.aether.slice.stream.CommandId (value:java.lang.String)
+SHAPE org.pragmatica.aether.slice.stream.ConsumerGroupId (namespace:java.lang.String,name:java.lang.String,blueprintVersion:org.pragmatica.lang.Option<java.lang.String>)
+SHAPE org.pragmatica.aether.slice.stream.OwnerEpoch (term:long,seq:long)
+SHAPE org.pragmatica.aether.slice.stream.ReadOrigin$At (uid:org.pragmatica.aether.slice.stream.StreamUid,epoch:org.pragmatica.aether.slice.stream.OwnerEpoch,offset:long)
+SHAPE org.pragmatica.aether.slice.stream.ReadOrigin$Earliest ()
+SHAPE org.pragmatica.aether.slice.stream.ReadOrigin$Latest ()
 SHAPE org.pragmatica.aether.slice.stream.StreamRegistryEntry (address:org.pragmatica.aether.slice.resource.ResourceAddress,retention:org.pragmatica.aether.slice.RetentionPolicy,registeredAtEpochMillis:long,registeredBy:org.pragmatica.aether.slice.stream.StreamRegistryEntry$RegisteredByKind,refCount:int)
+SHAPE org.pragmatica.aether.slice.stream.StreamUid (high:long,low:long)
 SHAPE org.pragmatica.aether.stream.consensus.StreamConsensusCommand (streamName:java.lang.String,partition:int,payload:byte[],timestamp:long)
 SHAPE org.pragmatica.aether.stream.forward.ControlOutcomeDto (kind:org.pragmatica.aether.stream.forward.ControlOutcomeDto$Kind,offset:long,message:java.lang.String,retryable:boolean)
 SHAPE org.pragmatica.aether.stream.forward.ControlRecordDto (kind:java.lang.String,key:java.lang.String,payload:byte[],hlc:long)
@@ -488,8 +549,13 @@ SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$GenesisAn
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$NewBatch (sender:org.pragmatica.consensus.NodeId,batch:org.pragmatica.consensus.StateMachine$Batch<C>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$ReconfigurationRequest (sender:org.pragmatica.consensus.NodeId,epoch:long,target:org.pragmatica.consensus.rabia.ClusterConfig)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$RoundRequest (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,round:long)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SnapshotReq (roundId:long,incarnationMsb:long,incarnationLsb:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SnapshotResp (roundId:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long,snapshotPhase:long,configIncarnationMsb:long,configIncarnationLsb:long,configEpoch:long,rosterNodeIds:java.util.List<org.pragmatica.consensus.NodeId>,rosterBootTokens:java.util.List<java.lang.Long>,snapshotDigest:byte[],snapshot:byte[])
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncMetaReq (roundId:long,incarnationMsb:long,incarnationLsb:long,epoch:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncMetaResp (roundId:long,incarnationMsb:long,incarnationLsb:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long,configIncarnationMsb:long,configIncarnationLsb:long,configEpoch:long,rosterNodeIds:java.util.List<org.pragmatica.consensus.NodeId>,rosterBootTokens:java.util.List<java.lang.Long>,currentPhase:long,snapshotDigest:byte[])
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncRejected (sender:org.pragmatica.consensus.NodeId,epoch:long)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncRequest (sender:org.pragmatica.consensus.NodeId)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$VoterHeartbeat (incarnationMsb:long,incarnationLsb:long,epoch:long,sender:org.pragmatica.consensus.NodeId,senderBootToken:long,beat:long)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Decision (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,stateValue:org.pragmatica.consensus.rabia.StateValue,value:org.pragmatica.consensus.StateMachine$Batch<C>,reconfiguration:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.ReconfigurationCommand>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Propose (sender:org.pragmatica.consensus.NodeId,epoch:long,phase:org.pragmatica.consensus.rabia.Phase,value:org.pragmatica.consensus.StateMachine$Batch<C>,reconfiguration:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.ReconfigurationCommand>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$SyncResponse (sender:org.pragmatica.consensus.NodeId,state:org.pragmatica.consensus.rabia.RabiaPersistence$SavedState<C>,responder:org.pragmatica.consensus.rabia.ResponderState)
@@ -516,6 +582,13 @@ SHAPE org.pragmatica.dht.DHTMessage$RemoveResponse (requestId:java.lang.String,s
 SHAPE org.pragmatica.dht.DHTMessage$StampDigestRequest (requestId:java.lang.String,sender:org.pragmatica.consensus.NodeId,partition:int)
 SHAPE org.pragmatica.dht.DHTMessage$VerifiedReadRequest (requestId:java.lang.String,sender:org.pragmatica.consensus.NodeId,key:byte[],sha256:byte[],existsOnly:boolean)
 SHAPE org.pragmatica.dht.Partition (value:int)
+SHAPE org.pragmatica.dht.api.CommunityId (value:java.lang.String)
+SHAPE org.pragmatica.dht.api.DelSeq (authInc:long,delIdx:long)
+SHAPE org.pragmatica.dht.api.GcStamp (authInc:long,gcEpoch:long)
+SHAPE org.pragmatica.dht.api.RingId$Community (communityId:org.pragmatica.dht.api.CommunityId)
+SHAPE org.pragmatica.dht.api.RingId$Global ()
+SHAPE org.pragmatica.dht.api.RingVersion (authInc:long,ringEpoch:long)
+SHAPE org.pragmatica.dht.api.RingView (ringId:org.pragmatica.dht.api.RingId,authInc:long,ringEpoch:long,gcEpoch:long,rf:int,cf:int,writeView:java.util.Set<org.pragmatica.consensus.NodeId>,readView:java.util.Set<org.pragmatica.consensus.NodeId>)
 SHAPE org.pragmatica.lang.Option$None ()
 SHAPE org.pragmatica.lang.Option$Some (value:T)
 SHAPE org.pragmatica.lang.Result$Failure (cause:org.pragmatica.lang.Cause)
@@ -547,7 +620,9 @@ TAG  java.lang.Integer 13
 TAG  java.lang.Long 14
 TAG  java.lang.Short 11
 TAG  java.lang.String 17
+TAG  java.math.BigDecimal 191
 TAG  java.net.InetSocketAddress 102
+TAG  java.time.Instant 190
 TAG  java.util.List 18
 TAG  java.util.Map 20
 TAG  java.util.Set 9
@@ -614,6 +689,8 @@ TAG  org.pragmatica.aether.artifact.ArtifactBase 193
 TAG  org.pragmatica.aether.artifact.ArtifactId 194
 TAG  org.pragmatica.aether.artifact.GroupId 195
 TAG  org.pragmatica.aether.artifact.Version 196
+TAG  org.pragmatica.aether.deployment.membership.committed.DrainCommandMessage 3150
+TAG  org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage 3152
 TAG  org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardNotApplied 521
 TAG  org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardRequest 512
 TAG  org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardResponse 513
@@ -686,6 +763,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ApiKeyKey 1093
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$AppBlueprintKey 1094
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ArtifactContentKey 2117
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ArtifactJudgmentKey 2146
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ArtifactPointerKey 3263
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ArtifactVersionsKey 2114
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$AutoHealStateKey 1674
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$BackupRestoreKey 1718
@@ -711,12 +789,16 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherKey$DhtReplicationChangeKey 2120
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$DhtReplicationReportKey 2122
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$DirectiveReceiptKey 3120
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$DrainLedgerKey 2971
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$EncryptionMarkerCoveredKey 3264
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$EncryptionMarkerKey 3262
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$EndpointKey 1105
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$EntityArcWaiverKey 3019
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$EntityCheckpointKey 1106
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$EntityKeyspaceRegistrationKey 1107
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$EntitySeedOfferKey 3018
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$FsmWarningKey 2902
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$GlobalDeleteLogKey 3261
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$GlobalGcSweepKey 3260
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$GossipKeyRotationKey 1108
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$GovernorAnnouncementKey 1109
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$HttpNodeRouteKey 1110
@@ -727,11 +809,14 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherKey$NodeIdHighWaterKey 2904
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$NodeIdentityKey 2193
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$NodeLeaseKey 2910
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$NodePlacementKey 1676
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$NodeRecordKey 3145
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$NodeReplacementKey 2129
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$NodeRoutesKey 1114
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ObservabilityConfigKey 1115
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$PreviousVersionKey 1116
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ProvisioningSlotKey 1117
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$QuorumHeartbeatKey 3146
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$RingStateKey 3147
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskClaimKey 2166
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskKey 1118
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskPauseKey 1707
@@ -751,6 +836,13 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherKey$StreamPartitionRecoveryKey 17
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistrationKey 1133
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistryHolderKey 2191
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$StreamRegistryKey 1134
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$ConsumerGroupKey 3196
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$CursorKey 3195
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$EntityCheckpointKey 3197
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$PartitionMetaKey 3194
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$StreamDefKey 3193
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$StreamHolderKey 3198
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$Streams$StreamNameIndexKey 3192
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$TopicPublisherKey 2174
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$TopicSubscriptionKey 1135
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$UnconfirmedTerminationKey 2132
@@ -766,6 +858,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ApiKeyValue 1605
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AppBlueprintValue 1606
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactContentValue 2990
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactJudgmentValue 2151
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactPointerValue 3251
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactVersionEntry 2116
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ArtifactVersionsValue 2115
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AutoHealStateValue 1675
@@ -806,6 +899,8 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DhtReplicationReportValue 2
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DhtReplicationStage 2126
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DirectiveReceiptValue 3121
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$DrainLedger 2973
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$EncryptionMarkerCoveredValue 3254
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$EncryptionMarkerValue 3250
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$EndpointValue 1619
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$EntityArcWaiverValue 3022
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$EntityArcWaiverValue$WaiverCase 3023
@@ -817,6 +912,8 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$EpochStart 1748
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$FreedCause 2200
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$FsmWarningValue 2903
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Generation 2153
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$GlobalDeleteLogValue 3249
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$GlobalGcSweepValue 3248
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$GossipKeyRotationValue 1622
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$GovernorAnnouncementValue 1623
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$HttpNodeRouteValue 1624
@@ -830,6 +927,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodeIdHighWaterValue 2905
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodeLeaseValue 2911
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodeLifecycleValue 2194
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodePlacementValue 1677
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodeRecordValue 3144
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodeReplacementPhase 2131
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodeReplacementValue 2130
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodeRoutesValue 1628
@@ -843,6 +941,8 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$PreviousVersionValue 1631
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ProcessIncarnation 2154
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ProvisioningSlotValue 1632
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ProvisioningSource 1633
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$QuorumHeartbeatValue 3151
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$RingStateValue 3148
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskClaimValue 2167
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskPauseValue 1708
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskStateValue 2168
@@ -871,6 +971,21 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$StreamPartitionStateValue$P
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$StreamRegistrationValue 1653
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$StreamRegistryHolderValue 2192
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$StreamRegistryValue 1654
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CheckpointBlockId 3191
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$ConsumerGroupValue 3181
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$CursorValue 3180
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$EntityCheckpointValue 3182
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$FenceTarget 3186
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupAssignment 3187
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupKind 3190
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionEpochStart 3185
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionMetaValue 3179
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$RetentionCombinator 3189
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$RetentionPolicy 3184
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamDefValue 3178
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamHolderValue 3183
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamLifecycleState 3188
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamNameIndexValue 3177
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$TopicPublisherValue 2175
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$TopicSubscriptionValue 2169
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$TopicTier 2170
@@ -884,16 +999,37 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$VersionRoutingValue 1657
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$WorkflowClaimValue 2224
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$WorkflowRunValue 2221
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$WorkflowState 2222
+TAG  org.pragmatica.aether.slice.kvstore.BootToken 3130
 TAG  org.pragmatica.aether.slice.kvstore.CommunityState 1659
+TAG  org.pragmatica.aether.slice.kvstore.DeleteLogEntry$DeleteEvent 3252
+TAG  org.pragmatica.aether.slice.kvstore.DeleteLogEntry$IncarnationClose 3253
+TAG  org.pragmatica.aether.slice.kvstore.DrainCause 3136
+TAG  org.pragmatica.aether.slice.kvstore.DrainOutcome$AtRisk 3143
+TAG  org.pragmatica.aether.slice.kvstore.DrainOutcome$NoneNeverJoined 3140
+TAG  org.pragmatica.aether.slice.kvstore.DrainOutcome$NoneUnplannedFailure 3141
+TAG  org.pragmatica.aether.slice.kvstore.DrainOutcome$SafeHalt 3142
+TAG  org.pragmatica.aether.slice.kvstore.DrainSpec 3139
 TAG  org.pragmatica.aether.slice.kvstore.LegacyScheduledTaskStateValue 1634
 TAG  org.pragmatica.aether.slice.kvstore.LegacySchemaVersionValue 1638
 TAG  org.pragmatica.aether.slice.kvstore.LegacyTopicSubscriptionValue 1655
+TAG  org.pragmatica.aether.slice.kvstore.NodePhase 3135
+TAG  org.pragmatica.aether.slice.kvstore.NodePlacement 3133
+TAG  org.pragmatica.aether.slice.kvstore.NodeRecordRole 3134
+TAG  org.pragmatica.aether.slice.kvstore.RingFence 3149
 TAG  org.pragmatica.aether.slice.kvstore.RouteState$Declared 3112
 TAG  org.pragmatica.aether.slice.kvstore.RouteState$Failed 3114
 TAG  org.pragmatica.aether.slice.kvstore.RouteState$Published 3113
+TAG  org.pragmatica.aether.slice.kvstore.StorageId 3132
+TAG  org.pragmatica.aether.slice.stream.CommandId 3176
+TAG  org.pragmatica.aether.slice.stream.ConsumerGroupId 3175
+TAG  org.pragmatica.aether.slice.stream.OwnerEpoch 3171
+TAG  org.pragmatica.aether.slice.stream.ReadOrigin$At 3174
+TAG  org.pragmatica.aether.slice.stream.ReadOrigin$Earliest 3172
+TAG  org.pragmatica.aether.slice.stream.ReadOrigin$Latest 3173
 TAG  org.pragmatica.aether.slice.stream.RemovalCause 3017
 TAG  org.pragmatica.aether.slice.stream.StreamRegistryEntry 1071062
 TAG  org.pragmatica.aether.slice.stream.StreamRegistryEntry$RegisteredByKind 1762131
+TAG  org.pragmatica.aether.slice.stream.StreamUid 3170
 TAG  org.pragmatica.aether.stream.consensus.StreamConsensusCommand 91
 TAG  org.pragmatica.aether.stream.forward.ControlOutcomeDto 2203
 TAG  org.pragmatica.aether.stream.forward.ControlOutcomeDto$Kind 2204
@@ -1009,8 +1145,13 @@ TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$GenesisAnn
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$NewBatch 28
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$ReconfigurationRequest 120
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$RoundRequest 113
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SnapshotReq 3303
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SnapshotResp 3304
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncMetaReq 3301
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncMetaResp 3302
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncRejected 1704
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$SyncRequest 29
+TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$VoterHeartbeat 3300
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Decision 30
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$Propose 31
 TAG  org.pragmatica.consensus.rabia.RabiaProtocolMessage$Synchronous$SyncResponse 32
@@ -1040,6 +1181,13 @@ TAG  org.pragmatica.dht.DHTMessage$RemoveResponse 67
 TAG  org.pragmatica.dht.DHTMessage$StampDigestRequest 2163
 TAG  org.pragmatica.dht.DHTMessage$VerifiedReadRequest 2176
 TAG  org.pragmatica.dht.Partition 68
+TAG  org.pragmatica.dht.api.CommunityId 3242
+TAG  org.pragmatica.dht.api.DelSeq 3244
+TAG  org.pragmatica.dht.api.GcStamp 3243
+TAG  org.pragmatica.dht.api.RingId$Community 3241
+TAG  org.pragmatica.dht.api.RingId$Global 3240
+TAG  org.pragmatica.dht.api.RingVersion 3245
+TAG  org.pragmatica.dht.api.RingView 3246
 TAG  org.pragmatica.lang.Option$None 1
 TAG  org.pragmatica.lang.Option$Some 2
 TAG  org.pragmatica.lang.Result$Failure 4

@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
@@ -20,20 +21,22 @@ import org.pragmatica.aether.node.OwnRestoreWatchdog;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #1468 — what `Main` adds around [OwnRestoreWatchdog]: the exit code, the bound it passes, the FATAL line, the
-/// flush before the halt, and the call that arms it before `start()` is awaited. The halt is an injected
-/// `IntConsumer`, so the exit code is asserted without killing the surefire fork.
+/// #4115, ruling C-RHa-2 (a): what `Main` adds around [OwnRestoreWatchdog] for `restoredStateSaveFailure`: the exit
+/// code, the bound it passes, the FATAL line, the flush before the halt, and the call that arms it before `start()` is
+/// awaited. The halt is an injected `IntConsumer`, so the exit code is asserted without killing the surefire fork.
+/// Deleted with the re-persist fence in RHc.
 ///
 /// The arming call sits in `startNodeAndWait`, which needs a started [AetherNode]; it is pinned by reading the
 /// source with comments stripped and whitespace removed (the approach of `NodeDepartureWiringTest`), so the pin says
 /// the call is PRESENT and ordered before `node.start()`, not that it ran.
 class MainOwnRestoreWatchdogTest {
     private static final String LOGGER_NAME = "org.pragmatica.aether.Main";
-    private static final org.pragmatica.lang.Cause UNREADABLE = Causes.cause("snapshot is corrupt and cannot be decoded");
+    private static final Cause SNAPSHOT_FAILED = Causes.cause("KVStore snapshot encode failed: Java heap space");
 
     private LogCapture capture;
 
@@ -48,118 +51,72 @@ class MainOwnRestoreWatchdogTest {
     }
 
     @Test
-    void exitCode_isSeventyFour_theDocumentedOperatorContract() {
-        assertThat(AetherNode.EXIT_CONSENSUS_RESTORE_FAILED).isEqualTo(74);
+    void exitCode_forAFailedRepersist_isSeventyFive() {
+        assertThat(AetherNode.EXIT_CONSENSUS_STATE_PERSIST_FAILED).isEqualTo(75);
     }
 
     @Test
-    void exit_haltsWithCodeSeventyFour() {
-        var events = new CopyOnWriteArrayList<String>();
-        var watchdog = Main.ownRestoreWatchdog(Option::none, Option::none, () -> events.add("flush"), code -> events.add("halt " + code));
-
-        watchdog.exit().accept(UNREADABLE);
-
-        assertThat(events).contains("halt 74");
-    }
-
-    @Test
-    void exit_logsTheFatalNamingTheCauseAndTheCode_thenFlushesBeforeTheHalt() {
+    void exit_haltsWithCodeSeventyFive_afterItsFatal_andTheFlush() {
         var events = new CopyOnWriteArrayList<String>();
         var watchdog = Main.ownRestoreWatchdog(Option::none,
-                                               Option::none,
                                                () -> events.add("flush after " + capture.messages().size() + " errors"),
                                                code -> events.add("halt " + code));
 
-        watchdog.exit().accept(UNREADABLE);
+        watchdog.exit().accept(SNAPSHOT_FAILED);
 
         assertThat(capture.messages()).as("the FATAL line is written before the process disappears")
-                                             .singleElement()
-                                             .satisfies(message -> assertThat(message).startsWith("FATAL: this node could not restore its own persisted consensus history")
-                                                                                      .contains(UNREADABLE.message())
-                                                                                      .contains("code 74"));
+                                      .singleElement()
+                                      .satisfies(message -> assertThat(message).startsWith("FATAL: this node restored consensus state but could not persist it")
+                                                                               .contains(SNAPSHOT_FAILED.message())
+                                                                               .contains("KVStore.makeSnapshot")
+                                                                               .contains("code 75")
+                                                                               .doesNotContain("disk")
+                                                                               .doesNotContain("storage"));
         assertThat(events).as("halt performs no appender flush of its own: the flush runs after the FATAL and before the halt")
-                          .containsExactly("flush after 1 errors", "halt 74");
+                          .containsExactly("flush after 1 errors", "halt 75");
     }
 
     @Test
     void exit_stillHalts_whenTheFlushThrows() {
         var halted = new CopyOnWriteArrayList<Integer>();
-        var watchdog = Main.ownRestoreWatchdog(Option::none, Option::none, MainOwnRestoreWatchdogTest::throwingFlush, halted::add);
+        var watchdog = Main.ownRestoreWatchdog(Option::none, MainOwnRestoreWatchdogTest::throwingFlush, halted::add);
 
         try {
-            watchdog.exit().accept(UNREADABLE);
+            watchdog.exit().accept(SNAPSHOT_FAILED);
         } catch (IllegalStateException expected) {
             // the flush failure propagates; what matters is that the halt was not preempted by it
         }
 
-        assertThat(halted).as("a wedged or failing appender must not keep a fenced node alive").containsExactly(74);
+        assertThat(halted).as("a wedged or failing appender must not keep a fenced node alive").containsExactly(75);
     }
 
     @Test
     void watchdog_isBoundedAtOneHundredTwentySeconds_andSamplesTheNodesAccessor() {
-        var watchdog = Main.ownRestoreWatchdog(() -> Option.some(UNREADABLE), Option::none, () -> {}, _ -> {});
+        var watchdog = Main.ownRestoreWatchdog(() -> Option.some(SNAPSHOT_FAILED), () -> {}, _ -> {});
 
         assertThat(watchdog.boundMillis()).isEqualTo(120_000L).isEqualTo(OwnRestoreWatchdog.BOUND.millis());
-        assertThat(unwrap(watchdog.failure().get())).isInstanceOf(OwnRestoreWatchdog.Fence.OwnRestoreUnreadable.class);
-        assertThat(watchdog.failure().get().map(org.pragmatica.lang.Cause::message)).isEqualTo(Option.some(UNREADABLE.message()));
+        assertThat(watchdog.failure().get()).isEqualTo(Option.some(SNAPSHOT_FAILED));
     }
 
     @Test
     void startNodeAndWait_armsTheWatchdog_beforeAwaitingStart() {
-        assertThat(mainCode()).contains("armOwnRestoreWatchdog(node);node.start()");
+        // The pinned property is ORDER, not adjacency: C-D6-1.am4 (oss 834a7be21) put failStopOnRefusal between the
+        // arming and start(); the watchdog still arms before start(), and so does the marker-refusal observer.
+        var code = mainCode();
+        var method = code.indexOf("voidstartNodeAndWait(");
+        var start = code.indexOf("node.start()", method);
+        var arm = code.indexOf("armOwnRestoreWatchdog(node);", method);
+        var failStop = code.indexOf("failStopOnRefusal(node.dhtMarkerCheck()", method);
+
+        assertThat(method).as("startNodeAndWait is found in Main.java").isNotNegative();
+        assertThat(start).as("startNodeAndWait calls node.start()").isGreaterThan(method);
+        assertThat(arm).as("the watchdog is armed in startNodeAndWait, before node.start()").isGreaterThan(method).isLessThan(start);
+        assertThat(failStop).as("the marker-refusal observer is wired in startNodeAndWait, before node.start()").isGreaterThan(method).isLessThan(start);
     }
 
     @Test
     void armOwnRestoreWatchdog_samplesTheNodesAccessor_andHaltsTheRealJvm() {
-        assertThat(mainCode()).contains("ownRestoreWatchdog(node::ownRestoreFailure,node::restoredStateSaveFailure,Main::flushLogs,Runtime.getRuntime()::halt).arm(OwnRestoreWatchdog.CHECK_INTERVAL);");
-    }
-
-    private static final org.pragmatica.lang.Cause DISK_FULL = Causes.cause("no space left on device");
-
-    @Test
-    void exitCode_forAFailedRepersist_isSeventyFive_distinctFromSeventyFour() {
-        assertThat(AetherNode.EXIT_CONSENSUS_STATE_PERSIST_FAILED).isEqualTo(75)
-                                                                  .isNotEqualTo(AetherNode.EXIT_CONSENSUS_RESTORE_FAILED);
-    }
-
-    @Test
-    void exit_forAFailedRepersist_haltsWithCodeSeventyFive_afterItsOwnFatal_andTheFlush() {
-        var events = new CopyOnWriteArrayList<String>();
-        var watchdog = Main.ownRestoreWatchdog(Option::none,
-                                               () -> Option.some(DISK_FULL),
-                                               () -> events.add("flush after " + capture.messages().size() + " errors"),
-                                               code -> events.add("halt " + code));
-
-        watchdog.exit().accept(OwnRestoreWatchdog.Fence.StatePersistFailed.FACTORY.apply(DISK_FULL.message()));
-
-        assertThat(capture.messages()).singleElement()
-                                             .satisfies(message -> assertThat(message).startsWith("FATAL: this node restored consensus state but could not persist it")
-                                                                                      .contains(DISK_FULL.message())
-                                                                                      .contains("code 75")
-                                                                                      .doesNotContain("code 74"));
-        assertThat(events).containsExactly("flush after 1 errors", "halt 75");
-    }
-
-    @Test
-    void exit_forAFailedRepersist_stillHalts_whenTheFlushThrows() {
-        var halted = new CopyOnWriteArrayList<Integer>();
-        var watchdog = Main.ownRestoreWatchdog(Option::none, Option::none, MainOwnRestoreWatchdogTest::throwingFlush, halted::add);
-
-        try {
-            watchdog.exit().accept(OwnRestoreWatchdog.Fence.StatePersistFailed.FACTORY.apply(DISK_FULL.message()));
-        } catch (IllegalStateException expected) {
-            // the flush failure propagates; the halt must not be preempted by it
-        }
-
-        assertThat(halted).containsExactly(75);
-    }
-
-    @Test
-    void watchdog_samplesTheRepersistAccessor_andTagsItAsTheRepersistFence() {
-        var watchdog = Main.ownRestoreWatchdog(Option::none, () -> Option.some(DISK_FULL), () -> {}, _ -> {});
-
-        assertThat(watchdog.failure().get().map(org.pragmatica.lang.Cause::message)).isEqualTo(Option.some(DISK_FULL.message()));
-        assertThat(unwrap(watchdog.failure().get())).isInstanceOf(OwnRestoreWatchdog.Fence.StatePersistFailed.class);
+        assertThat(mainCode()).contains("ownRestoreWatchdog(node::restoredStateSaveFailure,Main::flushLogs,Runtime.getRuntime()::halt).arm(OwnRestoreWatchdog.CHECK_INTERVAL);");
     }
 
     /// W9: the production clock converts nanoseconds to milliseconds. A wrong divisor moves the bound by orders of
@@ -171,14 +128,15 @@ class MainOwnRestoreWatchdogTest {
     }
 
     @Test
-    void productionClock_advancesOneMillisecondPerMillisecond() throws InterruptedException {
-        var watchdog = Main.ownRestoreWatchdog(Option::none, Option::none, () -> {}, _ -> {});
+    void productionClock_advancesOneMillisecondPerMillisecond() {
+        var watchdog = Main.ownRestoreWatchdog(Option::none, () -> {}, _ -> {});
         var before = watchdog.nowMillis().getAsLong();
 
-        Thread.sleep(200);
-        var elapsed = watchdog.nowMillis().getAsLong() - before;
+        var report = PollUntil.pollUntil(() -> watchdog.nowMillis().getAsLong() - before, ticked -> ticked >= 200L, Duration.ofSeconds(5))
+                              .assertMet("the watchdog's clock reads 200 ms");
 
-        assertThat(elapsed).as("a 200 ms sleep must read as about 200 ms on the watchdog's clock").isBetween(190L, 5_000L);
+        assertThat(report.elapsed().toMillis()).as("the clock must not run ahead of real time (a divisor that is too small)")
+                                               .isBetween(190L, 5_000L);
     }
 
     private static void throwingFlush() {
@@ -219,9 +177,5 @@ class MainOwnRestoreWatchdogTest {
         } catch (URISyntaxException e) {
             throw new AssertionError("Cannot locate module source root", e);
         }
-    }
-
-    private static Object unwrap(Option<Cause> failure) {
-        return failure.fold(() -> null, cause -> cause);
     }
 }

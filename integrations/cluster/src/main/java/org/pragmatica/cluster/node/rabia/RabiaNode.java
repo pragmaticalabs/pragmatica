@@ -64,6 +64,11 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.RoundReq
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRejected;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.ReconfigurationRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.GenesisAnnouncement;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
@@ -79,9 +84,6 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.consensus.topology.TransportObservation.SelfShutdown;
-import org.pragmatica.consensus.topology.TopologyManagementMessage;
-import org.pragmatica.consensus.topology.TopologyManagementMessage.SetClusterSize;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn0;
@@ -387,7 +389,7 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                          isDecommissioned,
                          Option::none,
                          GenerationSnapshotSource.noop(),
-                         TopologyObserver.ZERO_HLC_SUPPLIER);
+                         () -> HlcTimestamp.ZERO);
     }
 
     /// Full-arity overload accepting a `currentLeaderFromKvSupplier` — pull-side complement
@@ -511,7 +513,6 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                                                             delegateRouter,
                                                             snapshotSource,
                                                             isDecommissioned,
-                                                            hlcSupplier,
                                                             quorumPresenceRouter),
                           QuicTlsProvider.serverContext(tlsConfig),
                           QuicTlsProvider.clientContext(tlsConfig))
@@ -559,8 +560,7 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                                              deserializer,
                                              delegateRouter,
                                              serverSsl,
-                                             clientSsl,
-                                             config.clusterFormation());
+                                             clientSsl);
         var activationGated = config.activationGated();
         var consensusBridge = org.pragmatica.consensus.rabia.ConsensusBridge.consensusBridge(delegateRouter);
         var consensus = new RabiaEngine<>(topologyManager,
@@ -638,8 +638,6 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
             leaderManager.installTransportView(network::sequencedView);
         }
         // Collect sealed hierarchy entries
-        var topologyMgmtRoutes = SealedBuilder.from(TopologyManagementMessage.class).route(route(SetClusterSize.class,
-                                                                                                 topologyManager::handleSetClusterSize));
         var networkMsgRoutes = SealedBuilder.from(NetworkMessage.class).route(route(DiscoverNodes.class,
                                                                                     topologyManager::handleDiscoverNodes),
                                                                               route(DiscoveredNodes.class,
@@ -709,9 +707,7 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                                                                                               route(PeerObservedFaulty.class,
                                                                                                     leaderManager::peerObservedFaulty),
                                                                                               route(PeerReconnected.class,
-                                                                                                    leaderManager::peerReconnected),
-                                                                                              route(SelfShutdown.class,
-                                                                                                    leaderManager::selfShutdown));
+                                                                                                    leaderManager::peerReconnected));
         var syncRoutes = SealedBuilder.from(Synchronous.class).route(route(Propose.class, consensus::processPropose),
                                                                      route(VoteRound1.class,
                                                                            consensus::processVoteRound1),
@@ -733,11 +729,20 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                                                                        route(NewBatch.class,
                                                                              (NewBatch b) -> consensus.handleNewBatch(b)),
                                                                        route(BatchCommitted.class,
-                                                                             consensus::handleBatchCommitted));
+                                                                             consensus::handleBatchCommitted),
+                                                                       route(VoterHeartbeat.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SyncMetaReq.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SyncMetaResp.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SnapshotReq.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SnapshotResp.class,
+                                                                             RabiaNode::dropUnconsumedW1Record));
         // Collect all entries
         var allEntries = new ArrayList<Entry<?>>();
 
-        allEntries.add(topologyMgmtRoutes);
         allEntries.add(networkMsgRoutes);
         allEntries.add(networkServiceRoutes);
         allEntries.add(transportObservationRoutes);
@@ -1030,6 +1035,14 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
     @SuppressWarnings({"rawtypes"})
     private static void addToTable(Map<Class, List<Consumer>> table, Tuple2 tuple) {
         table.computeIfAbsent((Class) tuple.first(), _ -> new ArrayList<>()).add((Consumer) tuple.last());
+    }
+
+    /// Rabia Wave 1 records (RG, C-RAB-RG-1) are pinned on the wire and routed here, but no engine consumes them yet: the router
+    /// validates that every sealed `Asynchronous` subtype has a route, so each record lands here and is dropped loudly, never silently.
+    @Contract
+    private static void dropUnconsumedW1Record(Asynchronous message) {
+        log.warn("Rabia W1 record {} has no consumer yet",
+                 message.getClass().getSimpleName());
     }
 
     /// Leader-side KV-sync request handler. On arrival, computes a deadline-based hold via

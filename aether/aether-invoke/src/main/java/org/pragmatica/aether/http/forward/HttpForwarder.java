@@ -33,7 +33,6 @@ import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.OutboundMessageLimit;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.topology.MembershipDecision;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.http.HttpMethod;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
@@ -115,10 +114,6 @@ public interface HttpForwarder {
 
     @MessageReceiver
     void onNodeDecommissioned(MembershipDecision.NodeDecommissioned nodeDecommissioned);
-
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @MessageReceiver
-    void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown);
 
     Fn1<Result<NodeId>, TaskGroup> UNASSIGNED_RESOLVER = group -> org.pragmatica.aether.slice.delegation.TaskAssignmentError.notAssigned(group)
                                                                                                                             .result();
@@ -1005,12 +1000,6 @@ public interface HttpForwarder {
                 onNodeDeparture(nodeDecommissioned.nodeId());
             }
 
-            // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-            @Override
-            public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-                onNodeDeparture(selfShutdown.nodeId());
-            }
-
             private List<NodeId> filterConnectedNodes(Set<NodeId> nodes) {
                 var connected = clusterNetwork.connectedPeers();
                 var connectedNodes = nodes.stream().filter(connected::contains).toList();
@@ -1410,7 +1399,7 @@ public interface HttpForwarder {
                     log.trace("Completed forward request [{}]", pending.requestId());
                 } catch (Exception e) {
                     log.error("Failed to deserialize forward response [{}]: {}", pending.requestId(), e.getMessage());
-                    pending.promise().fail(Causes.cause("Response deserialization failed: " + e.getMessage()));
+                    pending.promise().fail(Causes.cause("Response deserialization failed"));
                 }
             }
 

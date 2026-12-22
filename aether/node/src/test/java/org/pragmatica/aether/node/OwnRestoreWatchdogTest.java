@@ -19,10 +19,11 @@ import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #1468 — a node whose own consensus history cannot be restored stays `JOINING` only up to a bound,
-/// then exits with a distinct code. The clock is injected, so the bound is crossed without sleeping.
+/// #4115, ruling C-RHa-2 (a): a node whose restored state could not be persisted stays `JOINING` only up to a bound,
+/// then exits with a distinct code. Deleted with the re-persist fence in RHc. The clock is injected, so the bound is
+/// crossed without sleeping.
 class OwnRestoreWatchdogTest {
-    private static final Cause UNREADABLE = Causes.cause("snapshot is corrupt and cannot be decoded");
+    private static final Cause SNAPSHOT_FAILED = Causes.cause("KVStore snapshot encode failed: Java heap space");
     private static final TimeSpan BOUND = TimeSpan.timeSpan(120).seconds();
     private static final long BOUND_MILLIS = BOUND.millis();
 
@@ -30,6 +31,11 @@ class OwnRestoreWatchdogTest {
     private final AtomicLong now = new AtomicLong(1_000);
     private final List<Cause> exits = new CopyOnWriteArrayList<>();
     private final OwnRestoreWatchdog watchdog = OwnRestoreWatchdog.ownRestoreWatchdog(failure::get, now::get, BOUND, exits::add);
+
+    @Test
+    void bound_isOneHundredTwentySeconds() {
+        assertThat(OwnRestoreWatchdog.BOUND.millis()).isEqualTo(120_000L);
+    }
 
     @Test
     void tick_neverExits_whenThereIsNoFailure() {
@@ -42,7 +48,7 @@ class OwnRestoreWatchdogTest {
 
     @Test
     void tick_doesNotExit_beforeTheBound() {
-        failure.set(Option.some(UNREADABLE));
+        failure.set(Option.some(SNAPSHOT_FAILED));
         watchdog.tick();
         now.addAndGet(BOUND_MILLIS - 1);
         watchdog.tick();
@@ -52,17 +58,17 @@ class OwnRestoreWatchdogTest {
 
     @Test
     void tick_exitsWithTheCause_atTheBound() {
-        failure.set(Option.some(UNREADABLE));
+        failure.set(Option.some(SNAPSHOT_FAILED));
         watchdog.tick();
         now.addAndGet(BOUND_MILLIS);
         watchdog.tick();
 
-        assertThat(exits).containsExactly(UNREADABLE);
+        assertThat(exits).containsExactly(SNAPSHOT_FAILED);
     }
 
     @Test
     void tick_exitsOnce_howeverLongTheFailurePersists() {
-        failure.set(Option.some(UNREADABLE));
+        failure.set(Option.some(SNAPSHOT_FAILED));
         watchdog.tick();
         now.addAndGet(BOUND_MILLIS);
         watchdog.tick();
@@ -76,13 +82,13 @@ class OwnRestoreWatchdogTest {
     /// starts a new bound rather than inheriting the time already spent.
     @Test
     void tick_restartsTheClock_whenTheFailureClearsAndReturns() {
-        failure.set(Option.some(UNREADABLE));
+        failure.set(Option.some(SNAPSHOT_FAILED));
         watchdog.tick();
         now.addAndGet(BOUND_MILLIS - 1);
         failure.set(Option.none());
         watchdog.tick();
         now.addAndGet(10);
-        failure.set(Option.some(UNREADABLE));
+        failure.set(Option.some(SNAPSHOT_FAILED));
         watchdog.tick();
         now.addAndGet(BOUND_MILLIS - 1);
         watchdog.tick();
@@ -94,7 +100,7 @@ class OwnRestoreWatchdogTest {
     @Test
     void arm_exitsOnItsOwn_whenTheFailurePersistsPastTheBound() throws InterruptedException {
         var fired = new CountDownLatch(1);
-        var armed = OwnRestoreWatchdog.ownRestoreWatchdog(() -> Option.some(UNREADABLE),
+        var armed = OwnRestoreWatchdog.ownRestoreWatchdog(() -> Option.some(SNAPSHOT_FAILED),
                                                           System::currentTimeMillis,
                                                           TimeSpan.timeSpan(60).millis(),
                                                           _ -> fired.countDown());
@@ -102,52 +108,5 @@ class OwnRestoreWatchdogTest {
         armed.arm(TimeSpan.timeSpan(10).millis());
 
         assertThat(fired.await(5, TimeUnit.SECONDS)).as("the scheduled sampler reached the exit").isTrue();
-    }
-
-    @Test
-    void fence_ownRestoreFailure_isTaggedAsTheOwnRestoreFence() {
-        var fenced = OwnRestoreWatchdog.fence(() -> Option.some(UNREADABLE), Option::none).get();
-
-        assertThat(unwrap(fenced)).isInstanceOf(OwnRestoreWatchdog.Fence.OwnRestoreUnreadable.class);
-        assertThat(fenced.map(Cause::message)).isEqualTo(Option.some(UNREADABLE.message()));
-    }
-
-    @Test
-    void fence_repersistFailureAlone_isTaggedAsTheRepersistFence() {
-        var disk = Causes.cause("no space left on device");
-        var fenced = OwnRestoreWatchdog.fence(Option::none, () -> Option.some(disk)).get();
-
-        assertThat(unwrap(fenced)).isInstanceOf(OwnRestoreWatchdog.Fence.StatePersistFailed.class);
-        assertThat(fenced.map(Cause::message)).isEqualTo(Option.some(disk.message()));
-    }
-
-    @Test
-    void fence_ownRestoreWinsOverRepersist_whenBothArePresent() {
-        var fenced = OwnRestoreWatchdog.fence(() -> Option.some(UNREADABLE), () -> Option.some(Causes.cause("no space left on device"))).get();
-
-        assertThat(unwrap(fenced)).isInstanceOf(OwnRestoreWatchdog.Fence.OwnRestoreUnreadable.class);
-    }
-
-    @Test
-    void fence_neither_isEmpty() {
-        assertThat(OwnRestoreWatchdog.fence(Option::none, Option::none).get()).isEqualTo(Option.none());
-    }
-
-    @Test
-    void tick_exitsWithTheRepersistFence_atTheBound_whenOnlyTheRepersistFailureIsPresent() {
-        var repersist = new AtomicReference<Option<Cause>>(Option.none());
-        var repersistExits = new CopyOnWriteArrayList<Cause>();
-        var guarded = OwnRestoreWatchdog.ownRestoreWatchdog(OwnRestoreWatchdog.fence(Option::none, repersist::get), now::get, BOUND, repersistExits::add);
-
-        repersist.set(Option.some(Causes.cause("no space left on device")));
-        guarded.tick();
-        now.addAndGet(BOUND_MILLIS);
-        guarded.tick();
-
-        assertThat(repersistExits).singleElement().isInstanceOf(OwnRestoreWatchdog.Fence.StatePersistFailed.class);
-    }
-
-    private static Object unwrap(Option<Cause> failure) {
-        return failure.fold(() -> null, cause -> cause);
     }
 }

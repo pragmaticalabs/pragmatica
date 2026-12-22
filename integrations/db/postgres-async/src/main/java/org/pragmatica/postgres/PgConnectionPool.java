@@ -182,6 +182,7 @@ public class PgConnectionPool extends PgConnectible {
     public Promise<Unit> close() {
         return locked(() -> {
             if (closing == null) {
+                dropDeadIdle();
                 closing = allOf(connections.stream().map(PgConnection::shutdown));
 
                 return closing;
@@ -189,6 +190,15 @@ public class PgConnectionPool extends PgConnectible {
                 return Promise.failure(SqlError.fromThrowable(new IllegalStateException("PG pool is already shutting down")));
             }
         });
+    }
+
+    /// An idle connection whose socket died after it was queued is dropped (as `firstAliveConnection` would), so `close()`
+    /// never shuts it down a second time; a live connection's shutdown failure still fails `close()` (#4261).
+    private void dropDeadIdle() {
+        var before = connections.size();
+
+        connections.removeIf(connection -> !connection.isConnected());
+        size -= before - connections.size();
     }
 
     private static final Runnable NO_OP = () -> {};

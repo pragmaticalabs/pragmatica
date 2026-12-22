@@ -77,7 +77,6 @@ import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyManager;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DHTNode;
 import org.pragmatica.hlc.HlcClock;
@@ -701,12 +700,6 @@ class BlueprintDeployStatusTest {
         @Contract
         public void onNodeDecommissioned(MembershipDecision.NodeDecommissioned nodeDecommissioned) {
             unsupported("onNodeDecommissioned");
-        }
-
-        @Override
-        @Contract
-        public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-            unsupported("onSelfShutdown");
         }
 
         @Override

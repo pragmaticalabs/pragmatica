@@ -26,9 +26,7 @@ public record Money(BigDecimal value) {
     }
 
     public static Result<Money> fromDecimal(BigDecimal amount) {
-        return Verify.ensure(amount,
-                             a -> a.compareTo(BigDecimal.ZERO) >= 0,
-                             NEGATIVE_AMOUNT)
+        return Verify.ensure(amount, Verify.Is::nonNegative, NEGATIVE_AMOUNT)
                      .map(a -> a.setScale(2, RoundingMode.HALF_UP))
                      .map(Money::new);
     }

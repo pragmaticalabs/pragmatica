@@ -107,6 +107,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
         if ( roundEnv.processingOver()) {
         return false;}
+        generateJsonbConverters(roundEnv);
         var processed = new java.util.HashSet<String>();
         for ( var element : roundEnv.getRootElements()) {
             if ( element.getKind() != ElementKind.INTERFACE) {
@@ -122,6 +123,21 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             }
         }
         return false;
+    }
+
+    /// A converter for every record or enum declared `@Jsonb` (#2392), whatever else the compilation holds: the marker
+    /// on the type, unlike the interface-driven factory, needs no `@PgSql` interface.
+    private void generateJsonbConverters(RoundEnvironment roundEnv) {
+        var converters = new JsonbConverters(processingEnv);
+        for ( var element : roundEnv.getElementsAnnotatedWith(Jsonb.class)) {
+            if ( element.getKind() == ElementKind.RECORD || element.getKind() == ElementKind.ENUM) {
+                var type = (TypeElement) element;
+                converters.generate(type)
+                          .onFailure(cause -> error(ProcessorError.jsonbTypeUnsupported(type.getQualifiedName().toString(),
+                                                                                       cause.message()),
+                                                    type));
+            }
+        }
     }
 
     /// Returns true if the given interface should be picked up by the processor.
@@ -860,8 +876,21 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         return isMarked(paramElement) || ValueMappingResolver.resolve(paramElement.asType()).isPresent();
     }
 
+    /// Whether `element` is a JSON document by its own marker or, for a param or a record component, by the marker on
+    /// its type (#2392), `Option` of it included. A method is marked by its own annotation only: its type is its call
+    /// signature.
     private static boolean isMarked(Element element) {
-        return element.getAnnotation(Jsonb.class) != null;
+        return element.getAnnotation(Jsonb.class) != null || hasMarkedType(element);
+    }
+
+    private static boolean hasMarkedType(Element element) {
+        var kind = element.getKind();
+        return (kind == ElementKind.PARAMETER || kind == ElementKind.RECORD_COMPONENT) && isMarkedType(optionElement(element.asType()).or(element.asType()));
+    }
+
+    private static boolean isMarkedType(TypeMirror type) {
+        return type instanceof DeclaredType declared && INFERRED_KINDS.contains(declared.asElement().getKind())
+               && declared.asElement().getAnnotation(Jsonb.class) != null;
     }
 
     private static boolean isScalarType(String typeName) {

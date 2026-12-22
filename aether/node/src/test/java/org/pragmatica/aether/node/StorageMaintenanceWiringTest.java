@@ -224,7 +224,7 @@ class StorageMaintenanceWiringTest {
         // (see `createAll_realMaintenanceDriverTick_reachesSynthesizedContentInstance` below), so
         // admission must run before the first write, as `AetherNode.start()` does.
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(ScriptedMarkerKv.scriptedMarkerKv().core(), check)
                                                .await()
                                                .onFailure(cause -> fail("admitting the streams DHT tier failed: " + cause.message())));
 
@@ -308,14 +308,14 @@ class StorageMaintenanceWiringTest {
         var contentSetup = setups.get("content");
 
         // #858 gated `DhtStorageTier.get()` on a per-instance `readGate` that only
-        // `StorageFactory.verifyDhtMarker` resolves; #874 extended that gate to `put`/`delete`/`exists`
+        // `StorageFactory.verifyKvMarker` resolves; #874 extended that gate to `put`/`delete`/`exists`
         // too, because `AetherNode.start()` brings the HTTP servers up before `verifyDhtMarkers()` runs
         // and an ungated write could persist a plaintext block into a namespace whose marker says
         // encrypted. So admission must happen BEFORE the first write here, not just before the read --
         // otherwise the `put` below sits out the tier's 30s bound and fails `TierNotAdmitted`. This is
         // the same order `AetherNode.start()` uses: verify markers, then serve.
         contentSetup.dhtMarkerCheck()
-                    .onPresent(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+                    .onPresent(check -> StorageFactory.verifyKvMarker(ScriptedMarkerKv.scriptedMarkerKv().core(), check)
                                                       .await()
                                                       .onFailure(cause -> fail("admitting content's DHT tier "
                                                                                + "failed: " + cause.message())));

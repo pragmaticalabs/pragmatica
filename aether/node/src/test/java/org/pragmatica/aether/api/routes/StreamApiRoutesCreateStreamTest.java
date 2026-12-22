@@ -21,7 +21,7 @@ import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitio
 /// register a [org.pragmatica.aether.slice.stream.StreamRegistryEntry] in the catalog in addition
 /// to materializing the rings — before the fix the handler only called
 /// [StreamPartitionManager#createStream], so a created stream never appeared in `GET /streams`
-/// (`aether streams list`). This is the counterpart of
+/// (`aether stream list`). This is the counterpart of
 /// [StreamApiRoutesDeleteStreamTest]: that file pins delete-side release/tolerance behavior; this
 /// one pins that create actually writes the entry the delete side later releases.
 class StreamApiRoutesCreateStreamTest {

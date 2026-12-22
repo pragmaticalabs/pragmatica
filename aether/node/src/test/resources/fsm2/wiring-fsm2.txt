@@ -39,8 +39,14 @@ B1.cluster.NodeDepartureKey.put -> fsm2:Fsm2Routes
 B1.cluster.NodeDepartureKey.remove -> fsm2:Fsm2Routes
 B1.cluster.NodePlacementKey.put -> fsm2:Fsm2Routes
 B1.cluster.NodePlacementKey.remove -> fsm2:Fsm2Routes
+B1.cluster.NodeRecordKey.put -> fsm2:Fsm2Routes
+B1.cluster.NodeRecordKey.remove -> fsm2:Fsm2Routes
 B1.cluster.NodeRoutesKey.put -> fsm2:Fsm2Routes
 B1.cluster.NodeRoutesKey.remove -> fsm2:Fsm2Routes
+B1.cluster.QuorumHeartbeatKey.put -> fsm2:Fsm2Routes
+B1.cluster.QuorumHeartbeatKey.remove -> fsm2:Fsm2Routes
+B1.cluster.RingStateKey.put -> fsm2:Fsm2Routes
+B1.cluster.RingStateKey.remove -> fsm2:Fsm2Routes
 B1.cluster.SchemaMigrationLockKey.put -> fsm2:Fsm2Routes
 B1.cluster.SchemaMigrationLockKey.remove -> fsm2:Fsm2Routes
 B1.cluster.SchemaVersionKey.put -> fsm2:Fsm2Routes
@@ -102,6 +108,8 @@ B6.SelfReady -> fsm2:SelfReady effect
 B7.LeaderChange -> fsm2:Fsm2System.onLeaderChange
 B8.LeaderKey -> fsm2:Fsm2Routes.leaderEntries
 B9.NodeJoined -> fsm2:MembershipInputs
+B9.NodeReadyMessage -> fsm2:ClusterInput.NodeReady
+B9.NodeReadySender -> fsm2:NodeReadySender
 B9.NodeRemoved -> fsm2:MembershipInputs
 B9.cdm.NodeDecommissioned -> dropped
 B9.cdm.NodeDraining -> dropped
@@ -110,7 +118,6 @@ B9.cdm.NodeJoined -> dropped
 B9.cdm.NodeJoining -> dropped
 B9.cdm.NodeRemoved -> dropped
 B9.cdm.NodeShuttingDown -> dropped
-B9.cdm.SelfShutdown -> dropped
 B9.cdm.WorkerLeave -> fsm2:MembershipInputs.onWorkerLeave
 B9.ndm.NodeShuttingDown -> dropped
 C3.ndm.ReplayEnd -> dropped

@@ -1,0 +1,2 @@
+### Added
+- Membership Wave 1 (L9, A-3, seams S4): `QuorumHeartbeatValue` (slot, voters, ballots) under `QuorumHeartbeatKey`, pinned at tag 3151; the membership step's heartbeat commits it as a CAS on the committed heartbeat, and the node-side `QuorumServingMonitor` drives `QuorumServingRule` from applied heartbeats and timer ticks. Both are UNARMED until lane L7 (C-L9-1): `QuorumLossDetector` stays the only production halt authority.

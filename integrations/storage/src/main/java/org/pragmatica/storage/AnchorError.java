@@ -68,17 +68,33 @@ public sealed interface AnchorError extends Cause {
     /// The newest version of an anchor on a tier cannot be read back as written: its frame is damaged, or names
     /// another version. Fails closed: the next-older version is never returned instead, because it would silently
     /// drop the acknowledged commits the newest one recorded. Recovery is an explicit operator action (A3-3).
-    record AnchorCorrupt(TierLevel tier, AnchorName name, long version, String detail) implements AnchorError {
+    ///
+    /// `detail` is the damage's log text; `clientDetail` is its client-safe counterpart: the same text when `detail` is a fixed
+    /// diagnostic of the frame, the held cause's `clientMessage()` when the damage is a failure to decrypt (#2108).
+    record AnchorCorrupt(TierLevel tier, AnchorName name, long version, String detail, String clientDetail) implements AnchorError {
         static AnchorCorrupt anchorCorrupt(TierLevel tier, AnchorName name, long version, String detail) {
-            return new AnchorCorrupt(tier, name, version, detail);
+            return new AnchorCorrupt(tier, name, version, detail, detail);
+        }
+
+        static AnchorCorrupt anchorCorrupt(TierLevel tier, AnchorName name, long version, Cause cause) {
+            return new AnchorCorrupt(tier, name, version, cause.message(), cause.clientMessage());
         }
 
         @Override
         public String message() {
+            return text(detail);
+        }
+
+        @Override
+        public String clientMessage() {
+            return text(clientDetail);
+        }
+
+        private String text(String damage) {
             return "Anchor " + name.value()
                  + " version " + version
                  + " on the " + tier
-                 + " tier is corrupt (" + detail
+                 + " tier is corrupt (" + damage
                  + "); older versions are not read in its place until an operator accepts one";
         }
     }

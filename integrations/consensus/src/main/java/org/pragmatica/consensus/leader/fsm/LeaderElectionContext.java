@@ -139,7 +139,7 @@ final class LeaderElectionContext {
     // factory. Replaces the global static FSM_REF.
     private final Fsm<LeaderElectionState, ClusterFsmEvent> fsm;
     /// The node's one serial executor (#3587): every leader-election event of this node enters the FSM through it.
-    final SerialExecutor serial = SerialExecutor.serialExecutor();
+    private final SerialExecutor serial = SerialExecutor.serialExecutor();
     /// Dispatches refused by [#dispatchConfined] because the caller was not on the serial drainer (#3605 round-4
     /// ruling). Counted because the refusal is otherwise easy to miss where it matters most: an unwrapped timer or
     /// promise callback throws on a scheduler thread, where the scheduler (SharedScheduler logs the throw at WARN and
@@ -915,8 +915,15 @@ final class LeaderElectionContext {
     /// `KVStoreNotification.ValuePut<LeaderKey>` listener — the FSM never gets stuck waiting
     /// for a notification that already fired (or never will).
     public Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier() {
-        return () -> currentLeaderFromKvSupplier.get()
-                                                .filter(committed -> isEligible(committed.leader()));
+        return () -> committedLeaderFromKv().filter(committed -> isEligible(committed.leader()));
+    }
+
+    /// The committed record as the KV-Store holds it, NOT filtered by eligibility ([#currentLeaderFromKvSupplier] filters
+    /// it for the states that adopt a cluster commit with no roster check of their own). `Passive`'s pull reads this one:
+    /// the one roster check of `observeCommittedLeader` decides there, so no second filter hides which line enforces it
+    /// (C-RV-LE-1, amendment 3).
+    public Option<LeaderCommitted> committedLeaderFromKv() {
+        return currentLeaderFromKvSupplier.get();
     }
 
     public boolean hasEverHadLeader() {
@@ -1196,6 +1203,25 @@ final class LeaderElectionContext {
         refusedInbound.incrementAndGet();
         log.error("Refused inbound {}: this receiver was not granted, or the call is outside the node's order",
                   operation);
+    }
+
+    /// #3587: `task` in the node's one total order ([SerialExecutor#execute]). The one way for [LeaderInbound#serially] to
+    /// reach the executor: the executor itself is private to this class.
+    @Contract
+    void executeInOrder(Runnable task) {
+        serial.execute(task);
+    }
+
+    /// The stop in the node's one total order ([#shutdownInOrder] as a task). The one way for [LeaderInbound#stop] to
+    /// reach the executor.
+    @Contract
+    void stopInOrder() {
+        serial.execute(this::shutdownInOrder);
+    }
+
+    /// Whether the caller is the node's serial drainer ([SerialExecutor#isConfined]): inside a task of the order.
+    boolean isOnDrainer() {
+        return serial.isConfined();
     }
 
     @Contract

@@ -970,7 +970,7 @@ public class AlertManager {
                                                  event.artifact().asString(),
                                                  event.method().name(),
                                                  event.attemptedNodes().stream().map(NodeId::id).toList(),
-                                                 event.lastError().map(Cause::message).or("unknown"));
+                                                 event.lastError().map(Cause::clientMessage).or("unknown"));
 
         while (!sliceFailureHistory.offerLast(entry)) {
             sliceFailureHistory.pollFirst();
@@ -1285,7 +1285,7 @@ public class AlertManager {
 
             sb.append("],");
             sb.append("\"lastError\":\"")
-              .append(escapeJson(alert.lastError.map(Cause::message).or("unknown")))
+              .append(escapeJson(alert.lastError.map(Cause::clientMessage).or("unknown")))
               .append("\",");
             sb.append("\"timestamp\":").append(alert.triggeredAt);
             sb.append("}");

@@ -503,7 +503,7 @@ sealed interface BootstrapStateJson {
                                                                                         BlankResourceId::new);
     }
 
-    record ParseError(Throwable cause) implements Cause {
+    record ParseError(Throwable cause) implements Cause.HoldsThrowable {
         @Override
         public String message() {
             return "Failed to parse bootstrap state JSON: " + cause.getMessage();

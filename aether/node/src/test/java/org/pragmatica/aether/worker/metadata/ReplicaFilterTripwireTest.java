@@ -17,6 +17,9 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
+import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -164,6 +167,28 @@ class ReplicaFilterTripwireTest {
         assertThat(filter.excludes(instanceOf(AetherKey.DirectiveReceiptKey.class))).as("cluster FSM only (#3828)").isTrue();
     }
 
+    /// Membership Wave 1, lane L2 (Q13, seams S4): the node record is INCLUDED (one row per core) and gives the projection no scope, as
+    /// `NodeIdentityKey` does; the quorum heartbeat row is EXCLUDED and gives no scope. Mutation: move `QuorumHeartbeatKey` to the INCLUDE arm
+    /// (the default for a new key) and the second assertion goes red.
+    @Test
+    void nodeRecordKey_isIncluded_andQuorumHeartbeatKey_isExcluded_andNeitherEntersAWorkerScope() {
+        var index = WorkerMetadataIndex.workerMetadataIndex();
+        var control = new AetherKey.LogLevelKey("org.example");
+
+        index.put(control, OPAQUE);
+        var before = index.revision();
+        var record = AetherKey.NodeRecordKey.nodeRecordKey(CORE);
+        var heartbeat = AetherKey.QuorumHeartbeatKey.INSTANCE;
+
+        index.put(record, OPAQUE);
+        index.put(heartbeat, OPAQUE);
+
+        assertThat(workerView(index)).as("control: a scoped key reaches the worker").contains(control);
+        assertThat(index.revision()).as("neither row moves a scope revision").isEqualTo(before);
+        assertThat(ReplicaFilter.replicaFilter().excludes(record)).as("the node record is replicated to workers").isFalse();
+        assertThat(ReplicaFilter.replicaFilter().excludes(heartbeat)).as("the heartbeat row is core-only").isTrue();
+    }
+
     @Disabled("enable at W3/W4 (worker replica): when the worker holds a full replica minus the exclusion set, re-point workerView at the filtered replica")
     @Test
     void replicaHoldsEveryKeyOutsideTheFilter_andNoneInsideIt() {
@@ -237,6 +262,57 @@ class ReplicaFilterTripwireTest {
         assertThat(filter.foreignKeyExclusions()).as("and counted").isEqualTo(before + 1);
     }
 
+    /// DHT Wave 1 D3: the sweep stamp, the delete log, the encryption marker and the artifact pointer are INCLUDED. GLOBAL_STORAGE workers read the
+    /// delete log and the sweep stamp from their replica, and the pointer and marker are cluster-wide facts a worker's storage reads. None enters a
+    /// projection scope, as `NodeRecordKey` does not.
+    @Test
+    void dhtCoreKeys_areIncluded_andEnterNoWorkerScope() {
+        var index = WorkerMetadataIndex.workerMetadataIndex();
+        var control = new AetherKey.LogLevelKey("org.example");
+
+        index.put(control, OPAQUE);
+        var before = index.revision();
+        var keys = List.<AetherKey>of(AetherKey.GlobalGcSweepKey.globalGcSweepKey(),
+                                      AetherKey.GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap(),
+                                      AetherKey.EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
+                                      AetherKey.EncryptionMarkerCoveredKey.forNamespace("orders-ns").unwrap(),
+                                      AetherKey.ArtifactPointerKey.artifactPointerKey(ARTIFACT_BASE, "1.0.0", "slice.jar").unwrap());
+
+        keys.forEach(key -> index.put(key, OPAQUE));
+
+        assertThat(workerView(index)).as("control: a scoped key reaches the worker").contains(control);
+        assertThat(index.revision()).as("none of the five moves a scope revision").isEqualTo(before);
+        assertThat(keys).as("each is replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
+    }
+
+    /// Streams Wave 1 lane K: `Streams.CursorKey` is EXCLUDED as the legacy cursor checkpoint is (declarative consumers are core-only); the other six
+    /// `Streams` keys are INCLUDED, and none enters a worker scope (no worker reads them yet).
+    @Test
+    void streamsKeys_areIncluded_exceptTheCursor_andEnterNoWorkerScope() {
+        var index = WorkerMetadataIndex.workerMetadataIndex();
+        var control = new AetherKey.LogLevelKey("org.example");
+
+        index.put(control, OPAQUE);
+        var before = index.revision();
+        var uid = StreamUid.streamUid(11L, 22L);
+        var group = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
+        var included = List.<AetherKey>of(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap()),
+                                          AetherKey.Streams.StreamDefKey.streamDefKey(uid),
+                                          AetherKey.Streams.PartitionMetaKey.partitionMetaKey(uid, 0).unwrap(),
+                                          AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(uid, group),
+                                          AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(uid, 0).unwrap(),
+                                          AetherKey.Streams.StreamHolderKey.streamHolderKey(uid, NodeId.nodeId("core-1").unwrap(), Artifact.artifact("org.example:orders:1.0.0").unwrap(), 0L).unwrap());
+        var cursor = AetherKey.Streams.CursorKey.cursorKey(uid, group, 0).unwrap();
+
+        included.forEach(key -> index.put(key, OPAQUE));
+        index.put(cursor, OPAQUE);
+
+        assertThat(workerView(index)).as("control: a scoped key reaches the worker").contains(control);
+        assertThat(index.revision()).as("none of the seven moves a scope revision").isEqualTo(before);
+        assertThat(included).as("six are replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
+        assertThat(ReplicaFilter.replicaFilter().excludes(cursor)).as("the cursor is EXCLUDED").isTrue();
+    }
+
     /// Every concrete `AetherKey` class, found by walking the sealed hierarchy from `AetherKey.getPermittedSubclasses()`.
     private static List<Class<?>> everyAetherKeyClass() {
         var classes = new java.util.ArrayList<Class<?>>();
@@ -273,7 +349,7 @@ class ReplicaFilterTripwireTest {
     }
 
     /// TW-O15, the full classification: every `AetherKey` class in the sealed hierarchy, not a sample, is classified, and the EXCLUDE set is
-    /// exactly the stream cursor checkpoints, the cluster configuration, the cluster-FSM-only keys (P3-D, F3; #2834; the directive receipt, #3828) and the drain ledger (#3413). Mutation: move
+    /// exactly the stream cursor checkpoints, the cluster configuration, the cluster-FSM-only keys (P3-D, F3; #2834; the directive receipt, #3828), the drain ledger (#3413), the core-only quorum heartbeat row (membership L2) and the core-only ring state rows (membership L5b1, A-6). Mutation: move
     /// any other class (say `SliceTargetKey`) to EXCLUDE, and the set has an extra member.
     @Test
     void everyAetherKeyClass_isIncluded_exceptTheCheckpointsTheConfigurationAndTheClusterFsmKeys() {
@@ -287,7 +363,7 @@ class ReplicaFilterTripwireTest {
                            .hasSizeGreaterThan(60)
                            .extracting(Class::getSimpleName)
                            .containsAll(unscopedKeys().keySet());
-        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey");
+        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey", "QuorumHeartbeatKey", "RingStateKey", "CursorKey");
     }
 
     /// The ring's byte measure sizes a key by `asString()` (R-07). `StructuredKey` gives a default for key families with no canonical text;

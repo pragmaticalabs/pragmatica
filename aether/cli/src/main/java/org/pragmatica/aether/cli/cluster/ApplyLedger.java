@@ -129,7 +129,7 @@ final class ApplyLedger {
               .onFailure(cause -> System.err.println("Warning: " + cause.message()));
     }
 
-    record SweepFailed(Path path, Throwable cause) implements org.pragmatica.lang.Cause {
+    record SweepFailed(Path path, Throwable cause) implements org.pragmatica.lang.Cause.HoldsThrowable {
         @Override
         public String message() {
             return "could not sweep stale apply-state temp files at " + path + ": " + cause.getMessage();

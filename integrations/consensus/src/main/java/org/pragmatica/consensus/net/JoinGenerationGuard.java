@@ -43,8 +43,10 @@ import org.pragmatica.lang.utils.SharedScheduler;
 /// Protects only the NEW node; an old binary rejoining an upgraded cluster is stopped only by the operator
 /// procedure (`aether/upgrade.sh`).
 public interface JoinGenerationGuard {
-    /// This binary's wire generation. Bump on every wire/codec change that an older node cannot decode; the
-    /// `GENERATION` line of `wire-assignment-baseline.txt` records it and `scripts/wire-generation-check.sh` gates it.
+    /// This binary's wire generation. PINNED until GA (owner ruling O-1216-WIRE): no backward compatibility is owed before GA, so wire
+    /// changes land WITHOUT a bump and `scripts/wire-generation-check.sh` refuses any PR that changes this value or the `GENERATION` line
+    /// of `wire-assignment-baseline.txt` (which records it). After GA, bump on every wire/codec change an older node cannot decode.
+    /// History of the bumps made before the pin:
     /// 3: #3303 RA-3b (`BackupRestoreValue` changed shape).
     /// 4: #420 flag day (`ArtifactContentValue` re-tagged, artifact-content binding added).
     /// 5: #3303 RA-2 (`TransactionResult` gained its refusal).

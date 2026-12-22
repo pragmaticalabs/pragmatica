@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
@@ -35,7 +36,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// without a reservation it is found only by hand-checking every open PR.
 class SystemTagsLedgerTest {
     private static final String LEDGER = "wire-tag-ranges.txt";
+    /// Tombstoned stream-mem tags (C-STR-1 Q15): never allocated, so no class may be pinned to any of them. Wave 2 adds 3010, 3014, 3017.
+    private static final Set<Integer> RETIRED_STREAM_TAGS = Set.of(3011, 3012, 3013, 3015, 3016);
     private static final String ARTIFACT_CONTENT_VALUE = "org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactContentValue";
+    /// The Rabia Wave 1 RG wire records (C-RAB-SEQ-1.am1).
+    private static final List<String> RABIA_W1_RECORDS = List.of("org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat",
+                                                                 "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq",
+                                                                 "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp",
+                                                                 "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq",
+                                                                 "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp");
 
     /// One ledger line: `<from>..<to> <owner> <date> <note>`.
     record Reservation(int from, int to, String owner, LocalDate date, String note, int line) {
@@ -224,10 +233,36 @@ class SystemTagsLedgerTest {
         assertArcPinInside(owned.getFirst(), "org.pragmatica.aether.slice.kvstore.AetherValue.EntityArcWaiverValue.WaiverCase");
     }
 
+    /// C-RAB-SEQ-1.am1: Rabia Wave 1 RG pins its wire records only inside the rabia-w1 reservation 3300..3339, and the
+    /// reservation is exact. A record pinned at 3340 or beyond goes red here even once a later reservation covers that number.
+    @Test
+    void rabiaW1Records_areInsideTheRabiaW1Reservation() throws Exception {
+        var owned = ledger().stream()
+                            .filter(reservation -> reservation.owner()
+                                                              .equals("rabia-w1"))
+                            .toList();
+
+        assertEquals(1, owned.size(), "rabia-w1 must hold exactly one reservation in " + LEDGER);
+        assertEquals(3300, owned.getFirst().from(), "rabia-w1 must start at 3300");
+        assertEquals(3339, owned.getFirst().to(), "rabia-w1 must end at 3339");
+        RABIA_W1_RECORDS.forEach(name -> assertArcPinInside(owned.getFirst(), name));
+    }
+
     private static void assertArcPinInside(Reservation reservation, String name) {
         var tag = SystemTags.tagFor(name);
 
         assertTrue(tag != SystemTags.NOT_PINNED, "PRECONDITION " + name + " is pinned in SystemTags.TAGS");
         assertTrue(reservation.contains(tag), name + " must lie in " + reservation.describe() + " but is " + tag);
+    }
+
+    /// C-STR-1 Q15: a tombstoned stream tag never gets a pin.
+    @Test
+    void retiredStreamTags_haveNoLiveClass() {
+        SystemTags.TAGS.forEach(SystemTagsLedgerTest::assertNotRetired);
+    }
+
+    private static void assertNotRetired(String name, int tag) {
+        assertFalse(RETIRED_STREAM_TAGS.contains(tag),
+                    "tag %d is RETIRED (never allocated) but %s is pinned to it".formatted(tag, name));
     }
 }

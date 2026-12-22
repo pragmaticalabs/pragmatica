@@ -1,0 +1,2 @@
+### Added
+- Membership Wave 1 (L7a): `NodeSideHolder`, the one mutable `NodeSide` of a core node; `QuorumServingMonitor` steps that same copy, and the core's deployment wiring feeds it this node's committed `NodeRecordKey` puts (replayed puts included) through `Fsm2Routes.registerNodeRecords`. UNARMED: nothing in production reads the holder yet (L7c/L7h) [mechanism: `NodeSideHolderTripwireTest` scans main sources for a second `AtomicReference<NodeSide>` and for any reader outside the holder and its wiring site].

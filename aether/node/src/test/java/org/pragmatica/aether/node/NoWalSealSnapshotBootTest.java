@@ -89,10 +89,13 @@ class NoWalSealSnapshotBootTest {
                          .unwrap();
         // The periodic snapshot tick would put the refs on disk by itself; cancelled, only the seals can.
         node.start().await(START_BOUND).onFailure(cause -> fail("start must succeed: " + cause.message()));
+        // #4288: the DHT marker check's stop signal is periodicTasks' cancellation (production cancels only in stop());
+        // settle the check before cancelling, or it abandons (C-D6-1.am4) and the DHT tier stays refused.
+        node.dhtMarkerCheck().await(START_BOUND).onFailure(cause -> fail("the DHT marker check must open: " + cause.message()));
         node.periodicTasks().cancel();
         var manager = node.streamPartitionManager();
         // #1555: this single-node harness never forms consensus, so the owner is admitted directly.
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         var snapshots = streamsSnapshotManager();
 
         createStream(manager);

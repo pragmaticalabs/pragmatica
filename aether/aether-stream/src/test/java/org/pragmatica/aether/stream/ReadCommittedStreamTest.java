@@ -345,7 +345,7 @@ class ReadCommittedStreamTest {
     private static void wireOwnerChecks(StreamPartitionManager target, boolean activated) {
         target.ownerLease(OwnerLease.TEST_VALID);
         target.ownershipRecords((_, _) -> Option.some(OWNER_RECORD));
-        target.ownerActivated((_, _) -> activated);
+        target.ownerActivated((_, _, _) -> activated);
     }
 
     @Test

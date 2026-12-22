@@ -25,7 +25,7 @@ def summary(rows, green, red=0, ns=0, word=None):
     return f'run-host: profile=full rows={rows} green={green} red={red} not-started={ns} wall=10s {word}\n'
 
 
-TWO_OK = results(('Fsm2Leader', 'code_goals', 'OK'), ('RabiaAdopt', 'rjT_resync_savefail', 'OK'))
+TWO_OK = results(('Fsm2Leader', 'code_goals', 'OK'), ('Beta', 'rjT_resync_savefail', 'OK'))
 
 
 class WeeklyVerdict(unittest.TestCase):
@@ -33,16 +33,16 @@ class WeeklyVerdict(unittest.TestCase):
         self.assertEqual(wv.verdict(summary(2, 2), TWO_OK), ('GREEN', 2, [], ''))
 
     def test_a_forced_red_row_is_red_and_named(self):
-        res = results(('Fsm2Leader', 'code_goals', 'OK'), ('RabiaAdopt', 'rjT_resync_savefail', 'RED'))
-        self.assertEqual(wv.verdict(summary(2, 1, red=1), res), ('RED', 2, ['RabiaAdopt/rjT_resync_savefail'], 'row-red'))
+        res = results(('Fsm2Leader', 'code_goals', 'OK'), ('Beta', 'rjT_resync_savefail', 'RED'))
+        self.assertEqual(wv.verdict(summary(2, 1, red=1), res), ('RED', 2, ['Beta/rjT_resync_savefail'], 'row-red'))
 
     def test_a_red_summary_cannot_be_hidden_by_ok_evidence_rows(self):
         self.assertEqual(wv.verdict(summary(2, 2, red=1, word='RED'), TWO_OK)[0], 'RED')
 
     def test_not_started_and_evidence_less_rows_are_named_red(self):
-        log = 'NOT-STARTED Fsm2Leader/code_goals budget 10800s/6g: MemAvailable 100 MB\nrun-host: RED RabiaAdopt/x: run.sh wrote no evidence row\n' + summary(2, 0, 1, 1)
+        log = 'NOT-STARTED Fsm2Leader/code_goals budget 10800s/6g: MemAvailable 100 MB\nrun-host: RED Beta/x: run.sh wrote no evidence row\n' + summary(2, 0, 1, 1)
         s, n, red, why = wv.verdict(log, '')
-        self.assertEqual((s, red), ('RED', ['Fsm2Leader/code_goals', 'RabiaAdopt/x']))
+        self.assertEqual((s, red), ('RED', ['Fsm2Leader/code_goals', 'Beta/x']))
 
     def test_run_host_exit_zero_with_nothing_to_run_is_not_green(self):
         log = "run-host: profile=full: no row over the hosted limit matches '.*' / '.*'; nothing to run\n"

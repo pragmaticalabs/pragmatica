@@ -476,11 +476,24 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                               .flatMap(this::unpublishScheduledTasks)
                                               .flatMap(this::unpublishHttpRoutes)
                                               .withSuccess(this::unregisterSliceFromInvocation)
-                                              .flatMap(key -> ctx.sliceStore()
-                                                                 .deactivateSlice(key.artifact()))
-                                              .flatMap(_ -> ctx.sliceStore()
-                                                               .unloadSlice(sliceKey.artifact()))
+                                              .flatMap(this::deactivateThenUnload)
                                               .onFailure(cause -> logCleanupFailure(sliceKey, cause));
+        }
+
+        /// #3933: the unload runs whatever the deactivation did, because a deactivation whose `stop()` failed or timed
+        /// out leaves the slice ACTIVE and registered, and the leader has already removed it. The unload stops it
+        /// again, unregisters it and closes its class loader; the first failure is what the cleanup reports.
+        private Promise<Unit> deactivateThenUnload(SliceNodeKey sliceKey) {
+            return ctx.sliceStore()
+                      .deactivateSlice(sliceKey.artifact())
+                      .fold(deactivated -> unloadAfter(sliceKey, deactivated));
+        }
+
+        private Promise<Unit> unloadAfter(SliceNodeKey sliceKey, Result<SliceStore.LoadedSlice> deactivated) {
+            return ctx.sliceStore()
+                      .unloadSlice(sliceKey.artifact())
+                      .fold(unloaded -> deactivated.flatMap(_ -> unloaded)
+                                                   .async());
         }
 
         private void logCleanupFailure(SliceNodeKey sliceKey, Cause cause) {
@@ -1769,14 +1782,14 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                                                                                          config.executionMode()))
                                                                    .mapError(cause -> INVALID_SCHEDULE_STRING.apply(taskName,
                                                                                                                     config.cron(),
-                                                                                                                    cause.message()))
+                                                                                                                    cause.clientMessage()))
                                                    : ScheduledTaskManager.IntervalParser.parse(config.interval())
                                                                                         .map(_ -> ScheduledTaskValue.intervalTask(ctx.self(),
                                                                                                                                   config.interval(),
                                                                                                                                   config.executionMode()))
                                                                                         .mapError(cause -> INVALID_SCHEDULE_STRING.apply(taskName,
                                                                                                                                          config.interval(),
-                                                                                                                                         cause.message()));
+                                                                                                                                         cause.clientMessage()));
 
             return validated.map(value -> new KVCommand.Put<>(key, value));
         }
@@ -2773,7 +2786,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                       cause.message());
             unregisterSliceFromInvocation(sliceKey);
             transitionToFailed(sliceKey,
-                               REACTIVATION_FAILED.apply(cause.message()),
+                               REACTIVATION_FAILED.apply(cause.clientMessage()),
                                Unrecognised.RETRY);
             unpublishTopicSubscriptions(sliceKey).flatMap(this::unpublishScheduledTasks)
                                        .flatMap(this::unpublishHttpRoutes);

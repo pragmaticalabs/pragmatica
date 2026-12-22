@@ -190,6 +190,6 @@ class ClusterNameOverridePersistenceTest {
 
     /// Same composition `BootstrapPhaseFormation.storeClusterConfig` applies before POSTing.
     private static String postedBody(String rawToml) {
-        return BootstrapPhaseFormation.buildConfigJson(SshAuthorizedKeysToml.withAuthorizedKeys(rawToml, List.of()));
+        return BootstrapPhaseFormation.buildConfigJson(SshAuthorizedKeysToml.withAuthorizedKeys(rawToml, List.of())).unwrap();
     }
 }

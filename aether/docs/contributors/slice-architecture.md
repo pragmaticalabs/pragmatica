@@ -286,9 +286,7 @@ api.classes=org.example.order.api.OrderService
 
 # Classes for Impl JAR
 impl.classes=org.example.order.OrderService,\
-             org.example.order.OrderServiceFactory,\
-             org.example.order.OrderServiceFactory$orderServiceSlice,\
-             org.example.order.OrderServiceFactory$inventoryService
+             org.example.order.OrderServiceFactory
 
 # Request/Response types (for Impl JAR)
 request.classes=org.example.order.PlaceOrderRequest

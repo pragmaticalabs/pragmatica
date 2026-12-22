@@ -142,7 +142,8 @@ public record BackupEntryCodec(SliceCodec codec) {
 
     /// One binding per key type a backup can hold or must name when refusing: the value type it holds and the
     /// parser accepting only its own prefix. `BackupEntryCodecTest` requires a round-tripping fixture for every
-    /// backed-up [ClusterStateKey][AetherKey.ClusterStateKey] type. The two artifact keys (#420) are bound but not
+    /// backed-up [ClusterStateKey][AetherKey.ClusterStateKey] type. The DHT keys (D3: sweep stamp, delete log,
+    /// encryption marker, artifact pointer) are bound AND backed up. The two artifact keys (#420) are bound but not
     /// backed up: `decodeKey` finds an old document's artifact line here, then refuses it `KeyNotBackedUp`
     /// instead of failing it as an unknown key.
     private static final List<KeyBinding> BINDINGS = List.of(KeyBinding.keyBinding(SliceTargetKey.class,
@@ -235,7 +236,40 @@ public record BackupEntryCodec(SliceCodec codec) {
                                                                                    DeploymentEngineKey::deploymentEngineKey),
                                                              KeyBinding.keyBinding(StreamPartitionRecoveryKey.class,
                                                                                    StreamPartitionRecoveryValue.class,
-                                                                                   StreamPartitionRecoveryKey::streamPartitionRecoveryKey));
+                                                                                   StreamPartitionRecoveryKey::streamPartitionRecoveryKey),
+                                                             KeyBinding.keyBinding(AetherKey.GlobalGcSweepKey.class,
+                                                                                   AetherValue.GlobalGcSweepValue.class,
+                                                                                   AetherKey.GlobalGcSweepKey::globalGcSweepKey),
+                                                             KeyBinding.keyBinding(AetherKey.GlobalDeleteLogKey.class,
+                                                                                   AetherValue.GlobalDeleteLogValue.class,
+                                                                                   AetherKey.GlobalDeleteLogKey::globalDeleteLogKey),
+                                                             KeyBinding.keyBinding(AetherKey.EncryptionMarkerKey.class,
+                                                                                   AetherValue.EncryptionMarkerValue.class,
+                                                                                   AetherKey.EncryptionMarkerKey::encryptionMarkerKey),
+                                                             KeyBinding.keyBinding(AetherKey.EncryptionMarkerCoveredKey.class,
+                                                                                   AetherValue.EncryptionMarkerCoveredValue.class,
+                                                                                   AetherKey.EncryptionMarkerCoveredKey::encryptionMarkerCoveredKey),
+                                                             KeyBinding.keyBinding(AetherKey.ArtifactPointerKey.class,
+                                                                                   AetherValue.ArtifactPointerValue.class,
+                                                                                   AetherKey.ArtifactPointerKey::artifactPointerKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.StreamNameIndexKey.class,
+                                                                                   AetherValue.Streams.StreamNameIndexValue.class,
+                                                                                   AetherKey.Streams.StreamNameIndexKey::streamNameIndexKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.StreamDefKey.class,
+                                                                                   AetherValue.Streams.StreamDefValue.class,
+                                                                                   AetherKey.Streams.StreamDefKey::streamDefKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.PartitionMetaKey.class,
+                                                                                   AetherValue.Streams.PartitionMetaValue.class,
+                                                                                   AetherKey.Streams.PartitionMetaKey::partitionMetaKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.CursorKey.class,
+                                                                                   AetherValue.Streams.CursorValue.class,
+                                                                                   AetherKey.Streams.CursorKey::cursorKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.ConsumerGroupKey.class,
+                                                                                   AetherValue.Streams.ConsumerGroupValue.class,
+                                                                                   AetherKey.Streams.ConsumerGroupKey::consumerGroupKey),
+                                                             KeyBinding.keyBinding(AetherKey.Streams.EntityCheckpointKey.class,
+                                                                                   AetherValue.Streams.EntityCheckpointValue.class,
+                                                                                   AetherKey.Streams.EntityCheckpointKey::entityCheckpointKey));
 
     private static final Map<Class<?>, Class<?>> VALUE_TYPES = BINDINGS.stream().collect(Collectors.toMap(KeyBinding::keyType,
                                                                                                           KeyBinding::valueType));

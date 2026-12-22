@@ -118,6 +118,14 @@ class NodeDeploymentStateRollbackOrphanTest {
         harness = FsmTestHarness.harness("ndm-rollback-orphan-test-" + SELF.id(), factory);
     }
 
+    /// The slice is loaded locally AFTER the node became Active. A slice already loaded when the node enters Active, with no delivered
+    /// `NodeArtifactKey` for this node, is the catch-up sweep's (#3028 rule 2) to unload. These tests pin what the node does with a
+    /// loaded slice once its entry arrives, so the slice must not be in the store at the sweep. (They used to load it first and survive
+    /// only because the recording store refuses `deactivateSlice`, which cut the sweep's cleanup short before the unload: #3933.)
+    private void loadedAfterQuorum() {
+        sliceStore.loaded.add(ARTIFACT);
+    }
+
     /// The store after a rollback whose UNLOAD never landed: no `SliceTargetKey`, a `NodeArtifactKey`
     /// still claiming ACTIVE for this node, and nothing loaded locally.
     private void seedRolledBackOrphan() {
@@ -257,8 +265,8 @@ class NodeDeploymentStateRollbackOrphanTest {
 
         @Test
         void liveActivate_targetRemoved_isNotActivated() {
-            sliceStore.loaded.add(ARTIFACT);
             harness.dispatch(new QuorumEstablished());
+            loadedAfterQuorum();
 
             dispatchNodeArtifactPut(SELF, ARTIFACT, SliceState.ACTIVATE);
 
@@ -270,8 +278,8 @@ class NodeDeploymentStateRollbackOrphanTest {
         @Test
         void liveActivate_targetCommitted_isActivated() {
             seedCommittedTarget(V1);
-            sliceStore.loaded.add(ARTIFACT);
             harness.dispatch(new QuorumEstablished());
+            loadedAfterQuorum();
 
             dispatchNodeArtifactPut(SELF, ARTIFACT, SliceState.ACTIVATE);
 
@@ -393,8 +401,8 @@ class NodeDeploymentStateRollbackOrphanTest {
 
         @Test
         void deferredActivate_afterQuorumCycle_isActivatedWhenTargetArrives() {
-            sliceStore.loaded.add(ARTIFACT);
             harness.dispatch(new QuorumEstablished());
+            loadedAfterQuorum();
             dispatchNodeArtifactPut(SELF, ARTIFACT, SliceState.ACTIVATE);
             settle();
             assertThat(sliceStore.activateRequests).isEmpty();
@@ -450,8 +458,8 @@ class NodeDeploymentStateRollbackOrphanTest {
         @Test
         void unload_neverPutsActive() {
             seedCommittedTarget(V1);
-            sliceStore.loaded.add(ARTIFACT);
             harness.dispatch(new QuorumEstablished());
+            loadedAfterQuorum();
             cluster.commands.clear();
 
             dispatchNodeArtifactPut(SELF, ARTIFACT, SliceState.UNLOAD);
@@ -633,8 +641,8 @@ class NodeDeploymentStateRollbackOrphanTest {
 
         @Test
         void activateParkedForAMissingTarget_escalatesLikeALoad() {
-            sliceStore.loaded.add(ARTIFACT);
             park(SliceState.ACTIVATE);
+            loadedAfterQuorum();
 
             clock.addAndGet(bound());
             fire();

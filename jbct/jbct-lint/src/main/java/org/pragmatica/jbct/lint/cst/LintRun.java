@@ -6,10 +6,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.jbct.format.FormatterConfig;
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
@@ -42,6 +45,7 @@ import org.pragmatica.jbct.lint.cst.RunOutcome.WriteFailed;
 import org.pragmatica.jbct.parser.Cursor;
 import org.pragmatica.jbct.parser.Java25Parser;
 import org.pragmatica.jbct.score.ScoreResult;
+import org.pragmatica.jbct.shared.SourceFile;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -64,15 +68,25 @@ public final class LintRun {
     static final String DISABLED_NOTE = "skipped, no format, no rule run";
     static final String INFRASTRUCTURE_NOTE = "structure checks off";
 
+    private static final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> DEFAULT_FORMATTERS = config -> FlowFormatter.flowFormatter(config)::formatParsed;
+
     private final List<Group> groups;
     private final Function<String, Result<Cursor>> parser;
+    private final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters;
     private final AtomicBoolean finished = new AtomicBoolean();
     private final int uncollectedTestFiles;
+    private final List<StructureRules.Entry> structure;
 
-    private LintRun(List<Group> groups, Function<String, Result<Cursor>> parser, int uncollectedTestFiles) {
+    private LintRun(List<Group> groups,
+                    Function<String, Result<Cursor>> parser,
+                    Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters,
+                    int uncollectedTestFiles,
+                    List<StructureRules.Entry> structure) {
         this.groups = groups;
         this.parser = parser;
+        this.formatters = formatters;
         this.uncollectedTestFiles = uncollectedTestFiles;
+        this.structure = structure;
     }
 
     private static List<Group> ordered(Stream<Group> groups) {
@@ -89,9 +103,45 @@ public final class LintRun {
 
     /// A run over a plan with the given parser: the seam through which a test counts the parses of [#perform].
     static LintRun lintRun(RootPlan plan, Function<String, Result<Cursor>> parser) {
-        return new LintRun(ordered(plan.roots().stream().map(root -> Group.group(root, Detail.detail(root, plan)))),
+        return lintRun(plan, parser, List.of());
+    }
+
+    /// A run over a plan whose every root also runs `extraRules` at run end: the seam through which a test reads what
+    /// the run hands a [RunRule].
+    static LintRun lintRun(RootPlan plan, Function<String, Result<Cursor>> parser, List<RunRule> extraRules) {
+        return lintRun(plan, parser, extraRules, StructureRules.ALL);
+    }
+
+    /// A run over a plan whose structure lines are those of `structure` rather than the registry: the seam through which
+    /// a test pins a row the registry does not carry (a whole-root row).
+    static LintRun lintRun(RootPlan plan,
+                           Function<String, Result<Cursor>> parser,
+                           List<RunRule> extraRules,
+                           List<StructureRules.Entry> structure) {
+        return lintRun(plan, parser, extraRules, structure, DEFAULT_FORMATTERS);
+    }
+
+    private static LintRun lintRun(RootPlan plan,
+                                   Function<String, Result<Cursor>> parser,
+                                   List<RunRule> extraRules,
+                                   List<StructureRules.Entry> structure,
+                                   Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters) {
+        return new LintRun(ordered(plan.roots()
+                                       .stream()
+                                       .map(root -> Group.group(root,
+                                                                Detail.detail(root, plan),
+                                                                extraRules))),
                            parser,
-                           plan.uncollectedTestFiles());
+                           formatters,
+                           plan.uncollectedTestFiles(),
+                           structure);
+    }
+
+    /// A run over a plan with the given parser and formatter: the seam through which a test makes the formatter refuse a file.
+    static LintRun lintRun(RootPlan plan,
+                           Function<String, Result<Cursor>> parser,
+                           Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters) {
+        return lintRun(plan, parser, List.of(), StructureRules.ALL, formatters);
     }
 
     /// Perform every per-file action the invocation asks for, once per distinct file of the plan, each in its root's
@@ -107,7 +157,8 @@ public final class LintRun {
     private RunResult performed(Invocation invocation) {
         var activities = invocation.activities();
         var files = fileResults(activities);
-        var roots = groups.stream().map(group -> group.rootResult(activities, files)).toList();
+        var runs = groups.stream().map(group -> group.rootRun(activities, files)).toList();
+        var roots = runs.stream().map(RootRun::root).toList();
         var score = RunScore.scoreOf(invocation, files);
         var refusals = refusals(activities);
         var verdict = verdict(invocation, activities, files, roots, score, refusals);
@@ -121,7 +172,7 @@ public final class LintRun {
 
         return RunResult.runResult(files,
                                    roots,
-                                   findings(invocation, activities, files),
+                                   findings(invocation, files, runs),
                                    verdict,
                                    lines.before(),
                                    lines.after(),
@@ -144,15 +195,17 @@ public final class LintRun {
 
     /// The structure lines of the run, printed before the per-file lines: the layer-coverage line of each root that
     /// linted a file, from the packages `perform` read; then, when the run linted, one ERROR line per refused root and
-    /// the per-run coverage line of each TREE rule (#2526), printed even when it judged no file.
+    /// the per-run coverage line of each structure rule of [StructureRules] (#2526, #2528), printed even when it judged no
+    /// file.
     private List<Line> structureLines(Activities activities, List<FileResult> files, List<Cause> refusals) {
         return Stream.of(groups.stream().flatMap(group -> group.layerLine(files)
                                                                .stream()),
                          refusals.stream().map(refusal -> RunLines.refusalLine(refusal.message())),
                          activities.lint()
-                         ? TreeRoot.RULES.stream().map(ruleId -> RunLines.treeCoverageLine(ruleId,
-                                                                                           judgedBy(ruleId, files),
-                                                                                           files.size()))
+                         ? structure.stream()
+                                    .map(rule -> RunLines.coverageLine(rule.ruleId(),
+                                                                       judgedBy(rule, files),
+                                                                       files.size()))
                          : Stream.<Line> empty())
                      .flatMap(lines -> lines)
                      .toList();
@@ -171,11 +224,11 @@ public final class LintRun {
                : List.of();
     }
 
-    /// The files of the run a TREE rule judged: linted, in a root whose mode runs the rule, which `[lint.rules]` leaves
-    /// on and which has a tree, and in a package `[lint] excludePackages` leaves in.
-    private int judgedBy(String ruleId, List<FileResult> files) {
+    /// The files of the run a structure rule judged: linted, in a root whose mode runs the rule, which `[lint.rules]`
+    /// leaves on and which has a tree when the rule reads one, and in a package `[lint] excludePackages` leaves in.
+    private int judgedBy(StructureRules.Entry rule, List<FileResult> files) {
         return (int) groups.stream()
-                           .filter(group -> group.judges(ruleId))
+                           .filter(group -> group.judges(rule, files))
                            .flatMap(group -> group.mine(files)
                                                   .stream()
                                                   .filter(file -> file.lint() instanceof Linted)
@@ -190,7 +243,8 @@ public final class LintRun {
         var actions = groups.stream()
                             .map(group -> FileAction.fileAction(group.detail().root(),
                                                                 activities,
-                                                                parser))
+                                                                parser,
+                                                                formatters))
                             .toList();
         var owners = actions.stream()
                             .flatMap(action -> action.root()
@@ -211,15 +265,12 @@ public final class LintRun {
 
     /// The release's `score` printed no finding: the diagnostics feed the score, not the output. The run knows the command, so
     /// a score run returns none and no front end needs a per-command condition.
-    private List<Diagnostic> findings(Invocation invocation, Activities activities, List<FileResult> files) {
+    private static List<Diagnostic> findings(Invocation invocation, List<FileResult> files, List<RootRun> runs) {
         return invocation.command() == Command.SCORE
                ? List.of()
                : Stream.concat(files.stream().flatMap(LintRun::diagnosticsOf),
-                               activities.lint()
-                               ? groups.stream()
-                                       .flatMap(group -> group.runFindings()
-                                                              .stream())
-                               : Stream.empty())
+                               runs.stream().flatMap(run -> run.runFindings()
+                                                               .stream()))
                        .toList();
     }
 
@@ -311,25 +362,37 @@ public final class LintRun {
         }
     }
 
+    /// What one root of the run came to and the run rules' findings it produced: evaluated once, read by the root's
+    /// result and by the run's findings.
+    private record RootRun(RootResult root, List<Diagnostic> runFindings) {
+        static RootRun rootRun(RootResult root, List<Diagnostic> runFindings) {
+            return new RootRun(root, runFindings);
+        }
+    }
+
     private record Group(Path path, LintContext context, boolean testRoot, List<RunRule> runRules, Detail detail) {
-        static Group group(ResolvedRoot root, Detail detail) {
+        static Group group(ResolvedRoot root, Detail detail, List<RunRule> extraRules) {
             return new Group(root.path(),
                              root.context(),
                              root.testRoot(),
-                             runRulesIn(CstLinter.rulesFor(root.context().mode())),
+                             Stream.concat(runRulesIn(CstLinter.rulesFor(root.context().mode())).stream(),
+                                           extraRules.stream())
+                                   .toList(),
                              detail);
         }
 
-        /// Whether this root's files are judged by the TREE rule `ruleId`: its mode runs the rule, `[lint.rules]` leaves it
-        /// on, and the run gave the root a tree.
-        boolean judges(String ruleId) {
-            return context.tree()
-                          .isPresent()
-                   && context.isRuleEnabled(ruleId)
+        /// Whether this root's files are judged by the structure rule `rule`: its mode runs the rule, `[lint.rules]` leaves
+        /// it on, when the rule reads the base package the run gave the root a tree, and when it judges the whole root the
+        /// run linted every main file of it.
+        boolean judges(StructureRules.Entry rule, List<FileResult> all) {
+            return (! rule.readsBasePackage() || context.tree()
+                                                        .isPresent())
+                   && context.isRuleEnabled(rule.ruleId())
+                   && (!rule.wholeRoot() || rootFacts(mine(all)).complete())
                    && CstLinter.rulesFor(context.mode())
                                .stream()
-                               .anyMatch(rule -> rule.ruleId()
-                                                     .equals(ruleId));
+                               .anyMatch(candidate -> candidate.ruleId()
+                                                               .equals(rule.ruleId()));
         }
 
         private static List<RunRule> runRulesIn(List<LintRule> rules) {
@@ -339,11 +402,31 @@ public final class LintRun {
                         .toList();
         }
 
-        /// The run rules' findings.
-        List<Diagnostic> runFindings() {
+        /// The run rules' findings over this root: each rule reads the [RootFacts] of the files this root linted, never
+        /// another root's.
+        List<Diagnostic> runFindings(List<FileResult> mine) {
+            return runRules.isEmpty()
+                   ? List.of()
+                   : evaluated(rootFacts(mine));
+        }
+
+        private List<Diagnostic> evaluated(RootFacts facts) {
             return runRules.stream()
-                           .flatMap(Group::evaluate)
+                           .filter(rule -> context.isRuleEnabled(rule.ruleId()))
+                           .flatMap(rule -> rule.evaluate(facts))
                            .toList();
+        }
+
+        /// The facts of this root: its main files on disk (read only here, when a run rule or a whole-root structure line
+        /// asks) and the facts of the files the run linted in it.
+        private RootFacts rootFacts(List<FileResult> mine) {
+            return RootFacts.rootFacts(path,
+                                       context,
+                                       testRoot
+                                       ? List.of()
+                                       : TreeRoot.mainFiles(detail.root()),
+                                       mine.stream().flatMap(file -> file.facts()
+                                                                         .stream()).toList());
         }
 
         /// The layer-coverage line of this root, from the packages its linted files declare; none when the root linted
@@ -364,8 +447,13 @@ public final class LintRun {
         }
 
         /// What this root of a performed run came to, from the recorded outcomes of its files.
-        RootResult rootResult(Activities activities, List<FileResult> all) {
-            return rootResultOf(detail, activities, mine(all));
+        RootRun rootRun(Activities activities, List<FileResult> all) {
+            var files = mine(all);
+            var runFound = activities.lint()
+                           ? runFindings(files)
+                           : List.<Diagnostic> of();
+
+            return RootRun.rootRun(rootResultOf(detail, activities, files, runFound), runFound);
         }
 
         List<FileResult> mine(List<FileResult> all) {
@@ -375,12 +463,12 @@ public final class LintRun {
                       .toList();
         }
 
-        private RootResult rootResultOf(Detail known, Activities activities, List<FileResult> files) {
+        private RootResult rootResultOf(Detail known,
+                                        Activities activities,
+                                        List<FileResult> files,
+                                        List<Diagnostic> runFound) {
             var found = Stream.concat(files.stream().flatMap(LintRun::diagnosticsOf),
-                                      activities.lint()
-                                      ? runFindings().stream()
-                                      : Stream.<Diagnostic> empty())
-                              .toList();
+                                      runFound.stream()).toList();
             var errorCount = severityCount(found, DiagnosticSeverity.ERROR);
             var warningCount = severityCount(found, DiagnosticSeverity.WARNING);
 
@@ -409,10 +497,6 @@ public final class LintRun {
             return (int) found.stream()
                               .filter(diagnostic -> diagnostic.severity() == severity)
                               .count();
-        }
-
-        private static Stream<Diagnostic> evaluate(RunRule rule) {
-            return Stream.empty();
         }
     }
 }

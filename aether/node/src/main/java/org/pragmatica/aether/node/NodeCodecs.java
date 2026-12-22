@@ -58,6 +58,7 @@ public sealed interface NodeCodecs {
         all.addAll(org.pragmatica.aether.worker.health.HealthCodecsNode.CODECS);
         all.addAll(org.pragmatica.aether.worker.metadata.MetadataCodecsNode.CODECS);
         all.addAll(org.pragmatica.dht.DhtCodecs.CODECS);
+        all.addAll(org.pragmatica.dht.api.ApiCodecs.CODECS);
         all.addAll(org.pragmatica.aether.artifact.ArtifactCodecsSlice.CODECS);
         // SliceCodecs registry in org.pragmatica.aether.slice is contributed by four modules; reference each suffixed sub-registry to avoid shade collision.
         all.addAll(org.pragmatica.aether.slice.SliceCodecsSlice.CODECS);
@@ -89,6 +90,9 @@ public sealed interface NodeCodecs {
         all.addAll(org.pragmatica.aether.node.entityforward.EntityforwardCodecsNode.CODECS);
         // Storage prefetch hints: the payload SWIM's application gossip carries between nodes (StoragePrefetchChannel).
         all.addAll(org.pragmatica.aether.node.prefetch.PrefetchCodecsNode.CODECS);
+        // Membership Wave 1 lane L6b (C-L6B-1): the leader's DrainCommand direct message (tag 3150). Registered so both ends
+        // decode it; nothing sends or routes it until lane L7 arms the transport.
+        all.addAll(org.pragmatica.aether.deployment.membership.committed.CommittedCodecsDeployment.CODECS);
         // aether-stream wire types (replication, read-forward, stream-consensus) — without these the
         // active replication / catch-up / forward sends throw "No codec registered" over the cluster network.
         all.addAll(org.pragmatica.aether.stream.consensus.ConsensusCodecsStream.CODECS);

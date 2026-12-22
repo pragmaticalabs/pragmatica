@@ -1,0 +1,2 @@
+### Changed (2026-12-16 — #3907: internal hardening, AdminGrant liveness is enforced by the consuming API)
+- **A grant used after its request scope ended is refused** (#3907). `ManagementRouter` refuses a dead grant with a typed `SecurityError.DEAD_GRANT` before a granted route body runs, and `Authenticated` hands the grant out only through `liveGrant()`, which refuses the same way; the raw accessor is no longer reachable by routes.

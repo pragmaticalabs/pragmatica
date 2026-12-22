@@ -306,16 +306,15 @@ Alert: cpu.usage CRITICAL (0.92 > 0.9)
   → If CPU high for sustained period, scale up
 ```
 
-Configure controller thresholds separately from alert thresholds:
+Controller thresholds are separate from alert thresholds. Alert thresholds are set through the API (for notification):
 
 ```bash
-# Alert thresholds (for notification)
 aether thresholds set cpu.usage 0.7 0.9
-
-# Controller config (for scaling)
-curl -X POST http://localhost:8080/api/v1/controller/config \
-  -d '{"cpuScaleUpThreshold": 0.8, "cpuScaleDownThreshold": 0.2}'
 ```
+
+The controller's scaling thresholds are not set through the management API: `POST /api/v1/controller/config` refuses
+`cpuScaleUpThreshold`, `cpuScaleDownThreshold`, `callRateScaleUpThreshold` and `evaluationIntervalMs` with a 400, because the
+control loop reads none of them. See `ScalingConfig` (`scaleUpThreshold`, `scaleDownThreshold`, `weights`, `evaluationInterval`).
 
 ## Best Practices
 

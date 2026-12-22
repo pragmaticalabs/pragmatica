@@ -57,7 +57,6 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ParticipationMarker;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.topology.TopologyConfig;
-import org.pragmatica.consensus.topology.TopologyManagementMessage;
 import org.pragmatica.aether.config.ApiVersioningDetection;
 import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.config.AppHttpConfig;
@@ -86,11 +85,11 @@ import org.pragmatica.lang.concurrent.CancellableTask;
 import org.pragmatica.aether.http.HttpRoutePublisher;
 import org.pragmatica.aether.http.RouteTable;
 import org.pragmatica.aether.slice.SliceActionConfig;
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.topology.BackoffConfig;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.net.tcp.security.CertificateProvider;
 import org.pragmatica.net.tcp.security.SelfSignedCertificateProvider;
+import org.pragmatica.storage.EncryptionError;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -107,7 +106,16 @@ public final class EmberCluster {
     public static final int DEFAULT_BASE_PORT = 6000;
     public static final int DEFAULT_BASE_MGMT_PORT = 6100;
     public static final int DEFAULT_BASE_APP_HTTP_PORT = 8070;
-    private static final TimeSpan NODE_TIMEOUT = TimeSpan.timeSpan(10).seconds();
+    /// #4216, C-D6-1.am4: the exit code [#exitCodeOf] reports for a node fail-stopped on a terminal DHT marker refusal,
+    /// the code `Main#exitWithError` exits a process with (`System.exit(1)`).
+    static final int MAIN_EXIT_WITH_ERROR = 1;
+    /// #4232: slack on top of the node's own stop budget, for the hop onto the stop thread and the stop's synchronous prologue.
+    static final TimeSpan NODE_STOP_MARGIN = TimeSpan.timeSpan(5).seconds();
+
+    /// The per-node stop bound, DERIVED from the node's declared worst-case stop ([AetherNode#STOP_BUDGET]) plus a fixed margin, so a stop that
+    /// stays inside its own bounds never outlives Ember's (#4232: a literal 10 s sat below the stop's own 10 s backup flush bound alone).
+    static final TimeSpan NODE_TIMEOUT = TimeSpan.timeSpan(AetherNode.STOP_BUDGET.millis() + NODE_STOP_MARGIN.millis()).millis();
+
     private static final long ROLLING_RESTART_DELAY_MS = 5_000;
     /// #727 review B1 — the two values [#observedState] can produce, both read from the node.
     /// "active" is short for consensus-active ([AetherNode#isReady]), not a general health verdict.
@@ -119,7 +127,7 @@ public final class EmberCluster {
     /// `start()` was DEFERRED, keyed by their stable node id. Held instances keep their identity, port
     /// and slot, so [#startHeldBackNodes] brings the SAME node up later. They are deliberately absent
     /// from [#nodes] while held: `nodes` is the RUNNING-node registry every accessor reads
-    /// ([#currentLeader], [#allNodes], [#setClusterSize], [#stop]), and an unstarted entry there would
+    /// ([#currentLeader], [#allNodes], [#stop]), and an unstarted entry there would
     /// let a leader lookup answer from a node that has no consensus state. Empty in every production
     /// and existing-test path (plain [#start] holds nothing back).
     private final Map<String, AetherNode> heldBackNodes = new ConcurrentHashMap<>();
@@ -147,12 +155,29 @@ public final class EmberCluster {
     private final Map<String, Integer> lastSlotByNodeId = new ConcurrentHashMap<>();
     /// Exit code each node exited with (see [#exitCodeOf]); the latest exit wins for a reused NodeId.
     private final Map<String, Integer> exitCodes = new ConcurrentHashMap<>();
+    /// TimeoutsConfig each node was created with (see [#timeoutsOf]); the latest creation wins for a reused NodeId.
+    private final Map<String, TimeoutsConfig> timeoutsByNodeId = new ConcurrentHashMap<>();
     /// #3173/#3174: every node stop that has been started and has not RESOLVED yet, however long ago it hit its bound. A stop
     /// that expired its bound is still running (QUIC port bound), so it stays here until it resolves; [#stop] awaits these
-    /// alongside the registry, which a node removed by [#stopRemoved] has already left. The key is a per-stop token.
+    /// alongside the registry, which a node removed by [#removeAndStop] has already left. The key is a per-stop token.
     private final Map<Object, InFlightStop> inFlightStops = new ConcurrentHashMap<>();
+    /// The per-node stop bound of this cluster: [#NODE_TIMEOUT], unless a test shortens it ([#nodeTimeoutForTest]).
+    private volatile TimeSpan nodeTimeout = NODE_TIMEOUT;
 
     private record InFlightStop(String nodeId, Promise<Unit> stop) {}
+
+    /// #3791: the failure of [#killNode] for a stop that did not complete: it outlasted `bound` (the node may still be running,
+    /// its ports bound) or it failed. `origin` is the stop's own failure, the timeout's for an expiry.
+    private record NodeNotStopped(String nodeId, TimeSpan bound, Cause origin) implements Cause.Wrapped {
+        static NodeNotStopped nodeNotStopped(String nodeId, TimeSpan bound, Cause origin) {
+            return new NodeNotStopped(nodeId, bound, origin);
+        }
+
+        @Override
+        public String message() {
+            return "Node " + nodeId + " not stopped within " + bound + " (it may still be running): " + origin.message();
+        }
+    }
 
     private final int initialClusterSize;
     private final Set<String> localWorkerAdmissions = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -177,7 +202,6 @@ public final class EmberCluster {
     private int additionalNodeSlots;
     /// Port distance between consecutive slots; 1 unless a measurement run needs more than 100 slots (see [#withPortStride]).
     private int portStride = 1;
-    private final AtomicInteger effectiveSize;
     private final Option<ConfigurationProvider> configProvider;
     private final ObservabilityConfig observability;
 
@@ -290,6 +314,9 @@ public final class EmberCluster {
     /// The `coreAbsence` window (the worker-side fence) every node created FROM NOW ON is configured with, in place of the
     /// default. [Option#none] keeps the default. Nodes already started keep theirs.
     private final AtomicReference<Option<TimeSpan>> coreAbsence = new AtomicReference<>(Option.none());
+    /// The `timeouts.cluster.pingInterval` (the leader's ClusterSync ping period) every node created FROM NOW ON is configured
+    /// with, in place of the default (#4251). [Option#none] keeps the default. Nodes already started keep theirs.
+    private final AtomicReference<Option<TimeSpan>> pingInterval = new AtomicReference<>(Option.none());
 
     /// The `[streaming]` section every node is created with. Defaults to [StreamingConfig#streamingConfig()];
     /// [#withStreamingConfig] overrides it (e.g. `reshuffle_concurrency = 1` to make a partition's
@@ -453,7 +480,6 @@ public final class EmberCluster {
         this.baseAppHttpPort = baseAppHttpPort;
         this.nodeIdPrefix = nodeIdPrefix;
         this.targetClusterSize = initialClusterSize;
-        this.effectiveSize = new AtomicInteger(initialClusterSize);
         this.configProvider = configProvider;
         this.observability = observability;
         this.coreMax = coreMax;
@@ -610,6 +636,14 @@ public final class EmberCluster {
     @Contract
     public void withCoreAbsenceForNewNodes(TimeSpan window) {
         coreAbsence.set(Option.some(window));
+    }
+
+    /// TEST SEAM (#4251) — the ClusterSync ping period (`timeouts.cluster.pingInterval`) of every node created after this call,
+    /// so a test can move the leader's missed-pong `PEER_UNRESPONSIVE` hint (three missed pings) past its own fault window. Nodes
+    /// already started keep their interval. Harness-scoped; production paths never call this.
+    @Contract
+    public void withPingIntervalForNewNodes(TimeSpan interval) {
+        pingInterval.set(Option.some(interval));
     }
 
     /// TEST SEAM (#1777) — the DHT replication EVERY node is created with, in place of FULL. MUST be called before
@@ -1045,6 +1079,7 @@ public final class EmberCluster {
             nodes.put(nodeIdStr, node);
             var recorded = recordFailureThenSignal(node.start(), nodeIdStr, startFailures, firstFailure);
 
+            signalOnMarkerRefusal(node.dhtMarkerCheck(), nodeIdStr, startFailures, firstFailure);
             startPromises.add(recorded.map(_ -> NodeStartResult.nodeStartResult(nodeIdStr,
                                                                                 port,
                                                                                 mgmtPort,
@@ -1077,6 +1112,55 @@ public final class EmberCluster {
         return start.onFailure(cause -> recordThenSignal(cause, nodeIdStr, startFailures, firstFailure));
     }
 
+    /// #4216, C-D6-1.am4: `AetherNode.start()` launches the DHT encryption-marker check and does not await it
+    /// (C-D6-1.am2), so a terminal refusal no longer fails `start()`. It reaches [#abortStart] through this observer, on
+    /// the same record-then-signal path a failed start takes, so the refusal text lands in [#lastStartFailure] and the
+    /// cluster is stopped, never left with a node `JOINING` forever. It can arrive after the cluster start has resolved;
+    /// [#abortStart] still stops the nodes and records it. The check resolves only on a terminal cause, so a retryable
+    /// one never signals. `DhtMarkerCheckAbandoned` is a stop's own cause (every node's check ends with it when the
+    /// cluster stops), not a refusal, and never signals. Package-visible so a test can drive it with a scripted check.
+    @Contract
+    static void signalOnMarkerRefusal(Promise<Unit> dhtMarkerCheck,
+                                      String nodeIdStr,
+                                      Map<String, String> startFailures,
+                                      Promise<Unit> firstFailure) {
+        // The promise recordThenSignal returns is `firstFailure` itself, which [#startNodes] already observes.
+        onMarkerRefusal(dhtMarkerCheck, cause -> recordThenSignal(cause, nodeIdStr, startFailures, firstFailure));
+    }
+
+    /// #4216, C-D6-1.am4: the one filter both fail-stop observers ([#signalOnMarkerRefusal], [#failStopOnMarkerRefusal])
+    /// share. Runs `failStop` on a terminal marker refusal. The check resolves only on a terminal cause, so a retryable
+    /// one never runs it; `DhtMarkerCheckAbandoned` is a stop's own cause, not a refusal, and never runs it either.
+    /// Package-visible so a test drives it with a scripted check.
+    @Contract
+    static void onMarkerRefusal(Promise<Unit> dhtMarkerCheck, Consumer<Cause> failStop) {
+        dhtMarkerCheck.onFailure(cause -> failStopUnlessStopped(cause, failStop));
+    }
+
+    @Contract
+    private static void failStopUnlessStopped(Cause cause, Consumer<Cause> failStop) {
+        if (! (cause instanceof EncryptionError.DhtMarkerCheckAbandoned)) {
+            failStop.accept(cause);
+        }
+    }
+
+    /// #4216, C-D6-1.am4: the per-node fail-stop for a node started outside the cluster start ([#registerStartedHeldBackNode],
+    /// [#addProvisionedNode], so also `addCoreNode` and `relaunchNode`). Before C-D6-1.am2 a terminal marker refusal failed
+    /// that node's `start()` and so the caller's promise; `start()` now resolves without it, so the refusal is handled as
+    /// `Main#exitWithError` handles it in a process: an ERROR with the refusal text, then the node's own exit path
+    /// ([#handleSelfDrain]: unregistered, stopped, [#exitCodeOf] reports [#MAIN_EXIT_WITH_ERROR]), never left `JOINING`
+    /// forever. The rest of the cluster keeps running, as a held-back start failure leaves it (#1308).
+    @Contract
+    private void failStopOnMarkerRefusal(String nodeIdStr, AetherNode node) {
+        onMarkerRefusal(node.dhtMarkerCheck(), cause -> exitRefusedNode(nodeIdStr, cause));
+    }
+
+    @Contract
+    private void exitRefusedNode(String nodeIdStr, Cause cause) {
+        log.error("Node {} refused by its DHT marker check, exiting it: {}", nodeIdStr, cause.message());
+        handleSelfDrain(nodeIdStr, MAIN_EXIT_WITH_ERROR);
+    }
+
     private static Promise<Unit> recordThenSignal(Cause cause,
                                                   String nodeIdStr,
                                                   Map<String, String> startFailures,
@@ -1105,7 +1189,7 @@ public final class EmberCluster {
         var registered = registeredNow();
         var stopPromises = nodes.values()
                                 .stream()
-                                .map(node -> stopped(node).timeout(NODE_TIMEOUT)
+                                .map(node -> stopped(node).timeout(nodeTimeout)
                                                     .recover(_ -> Unit.unit()))
                                 .toList();
 
@@ -1212,6 +1296,8 @@ public final class EmberCluster {
     /// AFTER its dependent steps, so the outcome reached the caller first and `getNode` answered empty (the #1112 shape).
     private Promise<Unit> registerStartedHeldBackNode(String nodeIdStr, AetherNode node) {
         nodes.put(nodeIdStr, node);
+        // After the put, so a refusal that lands at once finds the node to exit (#4216, C-D6-1.am4).
+        failStopOnMarkerRefusal(nodeIdStr, node);
         log.info("Held-back node {} started and rejoined the cluster", nodeIdStr);
 
         return Promise.unitPromise();
@@ -1225,7 +1311,7 @@ public final class EmberCluster {
     private Promise<Unit> stopFailedHeldBackNode(String nodeIdStr, AetherNode node, Cause cause) {
         log.error("Held-back node {} failed to start: {}", nodeIdStr, cause.message());
 
-        return stopped(node).timeout(NODE_TIMEOUT)
+        return stopped(node).timeout(nodeTimeout)
                       .recover(_ -> Unit.unit())
                       .flatMap(_ -> cause.promise());
     }
@@ -1280,7 +1366,7 @@ public final class EmberCluster {
         var registered = registeredNow();
         var stopPromises = succeeded.stream()
                                     .map(r -> Option.option(nodes.get(r.nodeId()))
-                                                    .map(node -> stopped(node).timeout(NODE_TIMEOUT)
+                                                    .map(node -> stopped(node).timeout(nodeTimeout)
                                                                         .recover(_ -> Unit.unit()))
                                                     .or(Promise.success(Unit.unit())))
                                     .toList();
@@ -1323,9 +1409,9 @@ public final class EmberCluster {
         var pending = inFlightStops.values()
                                    .stream()
                                    .map(flight -> bounded(flight.stop(),
-                                                          NODE_TIMEOUT).recover(cause -> noteUnstopped(unstopped,
-                                                                                                       flight.nodeId(),
-                                                                                                       cause)))
+                                                          nodeTimeout).recover(cause -> noteUnstopped(unstopped,
+                                                                                                      flight.nodeId(),
+                                                                                                      cause)))
                                    .toList();
         var stopPromises = nodes.entrySet()
                                 .stream()
@@ -1350,10 +1436,10 @@ public final class EmberCluster {
         return Unit.unit();
     }
 
-    private static Promise<Unit> unstoppedOutcome(ConcurrentLinkedQueue<String> unstopped) {
+    private Promise<Unit> unstoppedOutcome(ConcurrentLinkedQueue<String> unstopped) {
         return unstopped.isEmpty()
                ? Promise.success(Unit.unit())
-               : Causes.cause("Ember cluster stop: node(s) not stopped within " + NODE_TIMEOUT
+               : Causes.cause("Ember cluster stop: node(s) not stopped within " + nodeTimeout
                              + ", still running: " + unstopped).promise();
     }
 
@@ -1405,7 +1491,7 @@ public final class EmberCluster {
     /// guard; on its own it would make that deadlock more frequent, not less.
     private Promise<Unit> submitStop(AetherNode node) {
         return Promise.<Unit> promise(promise -> trackedStop(node.self().id(),
-                                                             node).onResult(promise::resolve)).timeout(NODE_TIMEOUT);
+                                                             node).onResult(promise::resolve)).timeout(nodeTimeout);
     }
 
     /// `node.stop()` as a plain "the node is stopped" outcome (#3565): the stop succeeds with a report once every step has
@@ -1427,17 +1513,27 @@ public final class EmberCluster {
 
     /// Start `node.stop()` and keep it in [#inFlightStops] until it resolves. The returned promise is the node's own, never
     /// failed by a bound: bound a COPY with [#bounded], so a stop that resolves after its bound is still seen.
+    ///
+    /// The stop is registered BEFORE `node.stop()` runs: its synchronous prologue can be long (#929), and a second path that
+    /// finds the node already out of the registry ([#killNode]) must find this stop in flight, not nothing.
     private Promise<Unit> trackedStop(String nodeId, AetherNode node) {
         var token = new Object();
-        var raw = stopped(node);
+        var tracked = Promise.<Unit> promise();
 
-        inFlightStops.put(token, new InFlightStop(nodeId, raw));
+        inFlightStops.put(token, new InFlightStop(nodeId, tracked));
 
-        return raw.onResult(_ -> inFlightStops.remove(token));
+        return stopped(node).onResult(tracked::resolve)
+                      .onResult(_ -> inFlightStops.remove(token));
     }
 
     private static Promise<Unit> bounded(Promise<Unit> stop, TimeSpan bound) {
         return Promise.<Unit> promise(copy -> stop.onResult(copy::resolve)).timeout(bound);
+    }
+
+    /// #4232 test seam: a cluster whose fake node stops never resolve would otherwise wait out the derived [#NODE_TIMEOUT] to observe the expiry path.
+    @Contract
+    void nodeTimeoutForTest(TimeSpan bound) {
+        nodeTimeout = bound;
     }
 
     private Option<Promise<Unit>> inFlightStopOf(String nodeId) {
@@ -1638,6 +1734,7 @@ public final class EmberCluster {
         var node = createNode(nodeId, port, mgmtPort, appHttpPort, allNodes, false);
 
         nodes.put(nodeId.id(), node);
+        failStopOnMarkerRefusal(nodeId.id(), node);
 
         return node.start()
                    .map(_ -> nodeId)
@@ -1688,6 +1785,7 @@ public final class EmberCluster {
                         .collect(Collectors.toCollection(ArrayList::new));
     }
 
+    /// [#killNode(String, boolean)] with `graceful` set.
     public Promise<Unit> killNode(String nodeIdStr) {
         return killNode(nodeIdStr, true);
     }
@@ -1709,38 +1807,44 @@ public final class EmberCluster {
 
     private static final Cause NULL_NODE_ID = org.pragmatica.lang.utils.Causes.cause("killNode needs a node id, got null");
 
+    /// Stop and remove the node. Resolves successfully only when the node HAS stopped (#3791): a stop that outlasts its bound
+    /// (the node timeout, graceful or forced alike: `graceful` only names the stop in the log) or fails resolves as a failure naming the node and the bound, and the node
+    /// may still be running with its ports bound. A node another path is already stopping is awaited under the same bound. An id
+    /// not in the registry, or one the node was already gone for, has nothing to stop and resolves successfully; a null id fails.
     public Promise<Unit> killNode(String nodeIdStr, boolean graceful) {
         return Option.option(nodeIdStr)
-                     .map(id -> killKnownOrMissing(id, graceful))
+                     .map(id -> killRegisteredOrInFlight(id, graceful))
                      .or(NULL_NODE_ID::promise);
     }
 
-    private Promise<Unit> killKnownOrMissing(String nodeIdStr, boolean graceful) {
+    /// The stop this call answers for: the one it starts by removing the node from the registry, or else the one another path (a
+    /// concurrent kill, a self-drain) already has in flight for that id. With neither there is nothing to stop ([#nodeNotFound]).
+    private Promise<Unit> killRegisteredOrInFlight(String nodeIdStr, boolean graceful) {
         return Option.option(nodes.get(nodeIdStr))
-                     .map(node -> killNodeInternal(nodeIdStr, node, graceful))
+                     .flatMap(node -> removeAndStop(nodeIdStr, node, graceful))
+                     .orElse(() -> inFlightStopOf(nodeIdStr))
+                     .map(stop -> stoppedWithinBound(nodeIdStr, stop))
                      .or(() -> nodeNotFound(nodeIdStr));
     }
 
+    /// An id that is not in the registry and has no stop in flight has nothing to stop: success, so a repeated kill and a provisioner
+    /// terminate are idempotent (#3791 S3; pinned by `EmberClusterStopBoundTest#killNode_ofAnIdNotInTheRegistry_succeeds_nothingToStop`).
     private Promise<Unit> nodeNotFound(String nodeIdStr) {
         log.warn("Node {} not found", nodeIdStr);
 
         return Promise.success(Unit.unit());
     }
 
-    private Promise<Unit> killNodeInternal(String nodeIdStr, AetherNode node, boolean graceful) {
-        return stopRemoved(nodeIdStr, node, graceful).recover(_ -> Unit.unit());
-    }
-
-    /// Remove the node from the registry and stop it, bounded; the result FAILS when the bound expires (the node may still be
-    /// running), so the caller decides whether that matters. [#killNodeInternal] swallows it, the self-exit path does not.
-    /// The bound is on a copy: the stop itself stays tracked in [#inFlightStops] until it resolves.
-    private Promise<Unit> stopRemoved(String nodeIdStr, AetherNode node, boolean graceful) {
-        var bound = graceful
-                    ? NODE_TIMEOUT
-                    : TimeSpan.timeSpan(1).seconds();
-
-        return removeAndStop(nodeIdStr, node, graceful).map(stop -> bounded(stop, bound))
-                            .or(() -> Promise.unitPromise());
+    /// The stop's outcome under [#NODE_TIMEOUT], the bound every node stop gets (cluster stop, rollback, self-drain). The result FAILS when
+    /// the bound expires (the node may still be running) or the stop fails, naming the node and the bound (#3791); the caller decides
+    /// whether that matters, as the self-exit path does. The bound is on a copy: the stop itself stays tracked in [#inFlightStops]
+    /// until it resolves. A forced kill used to get one second, which a real node's stop (its HTTP listener close alone may take two) never
+    /// met; with the expiry swallowed that was invisible, and a bound a stop cannot meet only turns every kill into a failure.
+    private Promise<Unit> stoppedWithinBound(String nodeIdStr, Promise<Unit> stop) {
+        return bounded(stop, nodeTimeout).mapError(cause -> NodeNotStopped.nodeNotStopped(nodeIdStr, nodeTimeout, cause))
+                      .onFailure(cause -> log.warn("Kill of node {} failed: {}",
+                                                   nodeIdStr,
+                                                   cause.message()));
     }
 
     /// The node's own stop promise (unbounded), or none when another path already removed the node.
@@ -1766,17 +1870,8 @@ public final class EmberCluster {
         return targetClusterSize;
     }
 
-    @Contract
-    public void setClusterSize(int newSize) {
-        effectiveSize.set(newSize);
-        var message = new TopologyManagementMessage.SetClusterSize(newSize);
-
-        nodes.values().forEach(node -> node.route(message));
-        log.info("SetClusterSize({}) routed to {} nodes", newSize, nodes.size());
-    }
-
     public int effectiveClusterSize() {
-        return effectiveSize.get();
+        return targetClusterSize;
     }
 
     /// The running node whose own [AetherNode#isLeader] holds — the same self-claim
@@ -1841,6 +1936,14 @@ public final class EmberCluster {
     /// work) without reaching into this class's private state.
     public Option<AetherNode> heldBackNode(String nodeIdStr) {
         return Option.option(heldBackNodes.get(nodeIdStr));
+    }
+
+    /// TEST SEAM (#4251) — the TimeoutsConfig this harness built for a node when it created it: the defaults plus every
+    /// `with*ForNewNodes` override in force at that moment, or none for an id it never created. Lets a test pin that a
+    /// seam such as [#withPingIntervalForNewNodes] reached the node it configures. Kept after the node is removed; the
+    /// latest creation wins for a reused NodeId. Harness-scoped; production paths never call this.
+    public Option<TimeoutsConfig> timeoutsOf(String nodeIdStr) {
+        return Option.option(timeoutsByNodeId.get(nodeIdStr));
     }
 
     public List<AetherNode> allNodes() {
@@ -1912,7 +2015,10 @@ public final class EmberCluster {
                                   defaults.storageMaintenance());
     }
 
-    private static TimeoutsConfig withAbsence(TimeoutsConfig base, Option<TimeSpan> core, Option<TimeSpan> community) {
+    private static TimeoutsConfig withAbsence(TimeoutsConfig base,
+                                              Option<TimeSpan> core,
+                                              Option<TimeSpan> community,
+                                              Option<TimeSpan> ping) {
         var cluster = base.cluster();
         var coreWindow = core.or(cluster.coreAbsence());
         var communityWindow = community.or(cluster.communityAbsence());
@@ -1922,7 +2028,7 @@ public final class EmberCluster {
                                   base.deployment(),
                                   new TimeoutsConfig.ClusterTimeouts(cluster.hello(),
                                                                      cluster.reconciliationInterval(),
-                                                                     cluster.pingInterval(),
+                                                                     ping.or(cluster.pingInterval()),
                                                                      cluster.channelProtection(),
                                                                      coreWindow,
                                                                      communityWindow,
@@ -1973,7 +2079,10 @@ public final class EmberCluster {
         var baseTimeouts = raised
                            ? RAISED_TIMEOUTS
                            : TimeoutsConfig.timeoutsConfig();
-        var nodeTimeouts = withReconciliation(withAbsence(baseTimeouts, coreAbsence.get(), communityAbsence.get()),
+        var nodeTimeouts = withReconciliation(withAbsence(baseTimeouts,
+                                                          coreAbsence.get(),
+                                                          communityAbsence.get(),
+                                                          pingInterval.get()),
                                               reconciliationInterval.get());
         Option<MembershipConfig> membership = raised
                                               ? RAISED_MEMBERSHIP
@@ -2019,7 +2128,6 @@ public final class EmberCluster {
         // membership-config override: raised split-timeout ONLY for the #491 pinned convergence variant
         // (via withRaisedSwimTimeouts); otherwise none — forge nodes use MembershipConfig defaults
                                           streamingConfigOf(nodeId),
-                                          ClusterFormationConfig.defaults(),
         // #298 — in-process nodes never pass through Main, so no cluster
         // name is stamped and the fleet cap stays inert here. Forge has no
         // cloud provider to cap in the first place.
@@ -2036,6 +2144,7 @@ public final class EmberCluster {
                                           Option.some(new String(clusterSecret.get(), StandardCharsets.UTF_8))).withDeploymentEngine(engineOf(nodeId));
 
         lastNodeConfig.set(Option.some(config));
+        timeoutsByNodeId.put(nodeId.id(), nodeTimeouts);
         // Single-JVM hosting: when this node would exit (drain complete, or its identity refused by the
         // cluster), do NOT halt the JVM (would kill all other in-process nodes). Record the exit code
         // the process would have exited with, then stop the node gracefully and remove it from the
@@ -2228,10 +2337,10 @@ public final class EmberCluster {
         Option.option(nodes.get(nodeIdStr))
               .flatMap(node -> removeAndStop(nodeIdStr, node, true))
               .onPresent(stop -> reportWhenResolved(nodeIdStr, exitCode, stop))
-              .onPresent(stop -> bounded(stop, NODE_TIMEOUT).onFailure(cause -> log.warn("Self-drain stop of {} did not resolve, exit {} not reported until it does: {}",
-                                                                                         nodeIdStr,
-                                                                                         exitCode,
-                                                                                         cause.message())))
+              .onPresent(stop -> bounded(stop, nodeTimeout).onFailure(cause -> log.warn("Self-drain stop of {} did not resolve, exit {} not reported until it does: {}",
+                                                                                        nodeIdStr,
+                                                                                        exitCode,
+                                                                                        cause.message())))
               .onEmpty(() -> reportAfterInFlightStop(nodeIdStr, exitCode));
     }
 

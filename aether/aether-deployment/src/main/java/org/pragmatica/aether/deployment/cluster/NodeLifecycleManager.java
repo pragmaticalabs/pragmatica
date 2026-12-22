@@ -28,7 +28,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 
-public interface NodeLifecycleManager {
+/// Transitional (#4284 P1b): extends [ProviderLifecycle] with refusing defaults of its two verbs, so every test double compiles unchanged;
+/// P1c moves the provider verbs off this type and ends the extension.
+public interface NodeLifecycleManager extends ProviderLifecycle {
     Promise<ActionResult> executeAction(NodeAction action);
     Promise<InstanceInfo> provisionNode(ProvisionSpec spec);
     Promise<Unit> terminateNode(NodeId nodeId);
@@ -89,6 +91,18 @@ public interface NodeLifecycleManager {
         return EnvironmentError.operationNotSupported("Bound source inventory unavailable").promise();
     }
 
+    /// Transitional refusal (#4284 P1b, removed by P1c): only the provider-side records serve it.
+    @Override
+    default Promise<List<InstanceInfo>> ownInstancesOf(NodeId node, SourceName source, String expectedBinding) {
+        return EnvironmentError.operationNotSupported("Bound source instance lookup unavailable").promise();
+    }
+
+    /// Transitional refusal (#4284 P1b, removed by P1c): only the provider-side records serve it.
+    @Override
+    default Promise<Unit> terminateInstance(InstanceId instance, SourceName source, String expectedBinding) {
+        return EnvironmentError.operationNotSupported("Bound source instance termination unavailable").promise();
+    }
+
     /// The compute source that owns `nodeId`'s instance, when it is known without a committed reservation (a bootstrap node is placed
     /// by its membership descriptor). Used by retirement reaps that start from a node id alone (#2062).
     default Option<SourceName> sourceOf(NodeId nodeId) {
@@ -113,6 +127,13 @@ public interface NodeLifecycleManager {
     /// to list or terminate and its capacity reservation carries no provider binding.
     default boolean externalNode(NodeId nodeId) {
         return false;
+    }
+
+    /// True when a COMMITTED capacity reservation is held for `nodeId`, whatever its origin. The operator's clear of an unconfirmed termination asks it before any
+    /// provider call: with no reservation there is nothing to return and no release is asked. A lifecycle that keeps no reservation records answers true, so the
+    /// release (its own idempotent no-op) is asked as before.
+    default boolean holdsReservation(NodeId nodeId) {
+        return true;
     }
 
     /// Returns the capacity an EXTERNAL node held (slot and reservation) once it has left the cluster. Idempotent; a node with no
@@ -183,6 +204,12 @@ public interface NodeLifecycleManager {
         return terminateNode(nodeId);
     }
 
+    /// The gated terminate (#4284, C-4226-R2): the provider is asked only inside the ticket's gate monitor, and only while the ticket's tenure
+    /// and incarnation are still the gate's. Only the capacity boundary serves it; transitional default until P1c moves every caller onto it.
+    default Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+        return EnvironmentError.operationNotSupported("Gated termination unavailable").promise();
+    }
+
     default Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId, SourceName source) {
         return instancesForNode(nodeId);
     }
@@ -247,7 +274,6 @@ record NodeLifecycleManagerRecord(Option<ComputeProvider> computeProvider,
     public Promise<ActionResult> executeAction(NodeAction action) {
         return switch (action) {
             case NodeAction.StartNode startNode -> provisionNode(startNode.spec()).map(ActionResult.NodeStarted::new);
-            case NodeAction.StopNode stopNode -> terminateNode(stopNode.nodeId()).map(_ -> new ActionResult.NodeStopped(stopNode.nodeId()));
             case NodeAction.MigrateSlices _ -> EnvironmentError.operationNotSupported("migrateSlices").promise();
         };
     }
@@ -352,6 +378,21 @@ record NodeLifecycleManagerRecord(Option<ComputeProvider> computeProvider,
                                     provider -> lookupAndTerminate(provider, nodeId));
     }
 
+    /// The lookup half of [#lookupAndTerminate]. Single provider: `source` and `expectedBinding` were already routed by the source-aware
+    /// manager that built this one, so they select nothing here.
+    @Override
+    public Promise<List<InstanceInfo>> ownInstancesOf(NodeId node, SourceName source, String expectedBinding) {
+        return instancesForNode(node);
+    }
+
+    /// The terminate half of [#lookupAndTerminate]: no lookup, the instance was resolved before the caller's gate. Single provider, as in
+    /// [#ownInstancesOf].
+    @Override
+    public Promise<Unit> terminateInstance(InstanceId instance, SourceName source, String expectedBinding) {
+        return computeProvider.fold(() -> EnvironmentError.operationNotSupported("terminateInstance: no ComputeProvider").promise(),
+                                    provider -> terminateInstance(provider, instance));
+    }
+
     @Override
     public boolean isCloudManaged() {
         return computeProvider.isPresent();
@@ -394,13 +435,12 @@ record NodeLifecycleManagerRecord(Option<ComputeProvider> computeProvider,
                                                    NodeId nodeId,
                                                    List<InstanceInfo> instances) {
         if (instances.size() == 1) {
-            var instanceId = instances.getFirst().id();
+            log.info("Terminating cloud instance {} for node {}",
+                     instances.getFirst().id().value(),
+                     nodeId);
 
-            log.info("Terminating cloud instance {} for node {}", instanceId.value(), nodeId);
-
-            return provider.terminate(instanceId)
-                           .onSuccess(_ -> log.info("Cloud instance {} terminated successfully",
-                                                    instanceId.value()));
+            return terminateInstance(provider,
+                                     instances.getFirst().id());
         }
 
         if (instances.isEmpty()) {
@@ -415,6 +455,12 @@ record NodeLifecycleManagerRecord(Option<ComputeProvider> computeProvider,
         }
 
         return logMismatch("terminate", nodeId, instances.size());
+    }
+
+    private static Promise<Unit> terminateInstance(ComputeProvider provider, InstanceId instanceId) {
+        return provider.terminate(instanceId)
+                       .onSuccess(_ -> log.info("Cloud instance {} terminated successfully",
+                                                instanceId.value()));
     }
 
     private static Promise<Unit> logMismatch(String operation, NodeId nodeId, int count) {
@@ -477,6 +523,20 @@ record SourceNodeLifecycleManager(SourceComputeRegistry registry,
                         .flatMap(manager -> manager.instancesForNode(node));
     }
 
+    @Override
+    public Promise<List<InstanceInfo>> ownInstancesOf(NodeId node, SourceName source, String expectedBinding) {
+        return forSource(source, expectedBinding).async()
+                        .flatMap(manager -> manager.ownInstancesOf(node, source, expectedBinding));
+    }
+
+    /// The per-source routing then the provider terminate, both synchronous up to the provider's returned promise (`forSource(...).async()`
+    /// does not hop), so the whole call runs inside the gate's monitor when the capacity boundary issues it.
+    @Override
+    public Promise<Unit> terminateInstance(InstanceId instance, SourceName source, String expectedBinding) {
+        return forSource(source, expectedBinding).async()
+                        .flatMap(manager -> manager.terminateInstance(instance, source, expectedBinding));
+    }
+
     private Result<NodeLifecycleManager> forSource(SourceName source, String expectedBinding) {
         return registry.resolve(source, expectedBinding)
                        .map(provider -> NodeLifecycleManager.nodeLifecycleManager(Option.some(provider),
@@ -500,7 +560,6 @@ record SourceNodeLifecycleManager(SourceComputeRegistry registry,
     public Promise<ActionResult> executeAction(NodeAction action) {
         return switch (action) {
             case NodeAction.StartNode start -> provisionNode(start.spec()).map(ActionResult.NodeStarted::new);
-            case NodeAction.StopNode stop -> terminateNode(stop.nodeId()).map(_ -> new ActionResult.NodeStopped(stop.nodeId()));
             case NodeAction.MigrateSlices _ -> EnvironmentError.operationNotSupported("migrateSlices").promise();
         };
     }

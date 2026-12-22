@@ -11,12 +11,22 @@ public sealed interface EncryptionError extends Cause {
         public String message() {
             return "Encryption failed: " + Causes.fromThrowable(cause).message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Encryption failed: " + Causes.fromThrowable(cause).clientMessage();
+        }
     }
 
     record DecryptionFailed(Throwable cause) implements EncryptionError {
         @Override
         public String message() {
             return "Decryption failed: " + Causes.fromThrowable(cause).message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Decryption failed: " + Causes.fromThrowable(cause).clientMessage();
         }
     }
 
@@ -60,12 +70,29 @@ public sealed interface EncryptionError extends Cause {
     /// It is the one DHT encryption-marker outcome that ends the post-formation check (and `start()`);
     /// every other outcome of that check is retried.
     record EncryptedTierRequiresKeyring(String instanceName, String keyId) implements EncryptionError, Cause.Terminal {
+        /// D6 (C-D6-2): the `keyId` of a refusal read from the Core KV marker, which records that a namespace is encrypted and
+        /// not under which key. It names no key the operator could keep, so [#message] never tells them to keep it.
+        public static final String KEY_ID_NOT_RECORDED = "<not recorded by the Core KV marker>";
+
         @Override
         public String message() {
+            return KEY_ID_NOT_RECORDED.equals(keyId)
+                   ? unrecordedKeyIdMessage()
+                   : recordedKeyIdMessage();
+        }
+
+        private String recordedKeyIdMessage() {
             return "Storage instance '" + instanceName
                  + "' was encrypted under key id '" + keyId
                  + "' but no encryption keyring is configured for it now: set encrypted = true and keep key id '" + keyId
                  + "' in [storage.encryption.keys], or migrate to a fresh directory or DHT namespace (#831)";
+        }
+
+        private String unrecordedKeyIdMessage() {
+            return "Storage instance '" + instanceName
+                 + "' was encrypted but its key id is not recorded (the cluster marker holds none) and no encryption keyring is"
+                 + " configured for it now: the namespace is encrypted; migrate to a fresh namespace, or set encrypted = true and"
+                 + " supply the original keyring in [storage.encryption.keys] (#831, O-1219-ENC-A)";
         }
     }
 

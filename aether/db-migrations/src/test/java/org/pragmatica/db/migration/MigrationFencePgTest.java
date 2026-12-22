@@ -20,7 +20,6 @@ import org.pragmatica.aether.resource.db.PoolConfig;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.aether.resource.db.async.AsyncSqlConnectorFactory;
 import org.pragmatica.aether.resource.db.jdbc.JdbcSqlConnectorFactory;
-import org.pragmatica.aether.resource.db.r2dbc.R2dbcSqlConnectorFactory;
 import org.pragmatica.db.migration.ParsedMigration.MigrationType;
 import org.pragmatica.db.migration.SchemaMigrations.SchemaResult;
 import org.pragmatica.lang.Cause;
@@ -31,7 +30,6 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -45,7 +43,7 @@ import static org.pragmatica.db.migration.SchemaHistoryRepository.AppliedMigrati
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// FDB-2a (#2591): the tier-1 PostgreSQL migration fence, against a LIVE PostgreSQL 16, through each PRODUCTION
-/// transport (Hikari JDBC, R2DBC, pg-async), never a hand-rolled connector double. Every test gets a fresh database
+/// transport (Hikari JDBC, pg-async), never a hand-rolled connector double. Every test gets a fresh database
 /// owned by a NON-superuser role `migrator` (the runner's identity), so the fence is scoped exactly as in production
 /// (per database) and a privilege can be revoked from the runner. Ordering is forced by database locks the test holds
 /// (a `gate` table held ACCESS EXCLUSIVE, a history row held FOR UPDATE), and the test waits for the runner's own
@@ -70,7 +68,7 @@ class MigrationFencePgTest {
     private final ExecutorService runners = Executors.newCachedThreadPool();
     private String database;
 
-    enum Transport { JDBC, R2DBC, ASYNC }
+    enum Transport { JDBC, ASYNC }
 
     @BeforeAll
     static void startPostgres() throws SQLException {
@@ -297,7 +295,7 @@ class MigrationFencePgTest {
     /// T11 (F8): a `CREATE INDEX CONCURRENTLY` cancelled by the statement timeout leaves an INVALID index, and the
     /// resumed `IF NOT EXISTS` passes over it silently; the runner checks `pg_index.indisvalid` after the statement and
     /// fails with `InvalidIndexLeftBehind` naming the index. The cancel comes from the pinned session's own statement
-    /// bound: client-side on JDBC, server-side `statement_timeout` on R2DBC and pg-async.
+    /// bound: client-side on JDBC, server-side `statement_timeout` on pg-async.
     @ParameterizedTest
     @EnumSource(names = {"JDBC", "ASYNC"})
     void migrate_cicCancelledByTheStatementTimeout_resumeFailsWithInvalidIndexLeftBehind(Transport transport) throws Exception {
@@ -412,23 +410,6 @@ class MigrationFencePgTest {
         assertThat(run.isSuccess()).as("a zero-bound migration outlives the 1 s role default: %s", run).isTrue();
     }
 
-    // ---------------------------------------------------------------- R2DBC tripwire
-
-    /// TRIPWIRE, asserting CURRENT behaviour: no migration runs through the R2DBC transport at all, fence or not. The
-    /// history repository's statements bind `?` placeholders and r2dbc-postgresql accepts only `$n`, so the first
-    /// parameterised statement fails ("Binding index 0 when only 0 parameters are expected"). The fence tests above
-    /// therefore run on JDBC and pg-async only. When this goes red, R2DBC can run migrations: add `R2DBC` to every
-    /// `@EnumSource` in this class and delete this test.
-    @Test
-    void tripwire_r2dbcCannotRunAMigration_enableTheR2dbcRowsWhenThisGoesRed() throws Exception {
-        freshDatabase("CREATE TABLE ok (id INT)");
-
-        var result = migrate(connector(Transport.R2DBC, 2), GENEROUS, "node-a", script(1, "ok", "INSERT INTO ok VALUES (1);\n"));
-
-        assertThat(result.isFailure()).as("R2DBC now runs migrations: enable the R2DBC rows of MigrationFencePgTest").isTrue();
-        assertThat(causeOf(result).message()).contains("Binding index");
-    }
-
     // ---------------------------------------------------------------- fixtures
 
     private static final String ENTRY = "INSERT INTO entry_log VALUES (nextval('entries'));\n";
@@ -480,9 +461,6 @@ class MigrationFencePgTest {
         var hostPort = postgres.getHost() + ":" + postgres.getMappedPort(5432) + "/" + database;
         var connector = switch (transport) {
             case JDBC -> new JdbcSqlConnectorFactory().provision(builder.withJdbcUrl(jdbcUrl(database)).build().unwrap()).await().unwrap();
-            case R2DBC -> new R2dbcSqlConnectorFactory().provision(builder.withR2dbcUrl("r2dbc:postgresql://" + hostPort).build().unwrap())
-                                                        .await()
-                                                        .unwrap();
             case ASYNC -> new AsyncSqlConnectorFactory().provision(builder.withAsyncUrl("postgresql://" + hostPort).build().unwrap())
                                                         .await()
                                                         .unwrap();

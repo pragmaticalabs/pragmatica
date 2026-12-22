@@ -18,9 +18,9 @@ A publish is not idempotent. On the stream publish route a raw stream engine ref
 
 ## Statuses that changed
 
-96 causes are listed: 85 answered 500 and now answer the status shown, and 11 are new, with Before = n/a (new): they did not exist when this table was written (2026-10-26), so they never answered 500 on a management route. Everything not listed answers 500, as before: a cause the code maps to any other status has a row, which `ManagementErrorStatusesDocTest` checks against `StreamErrorStatus`.
+92 causes are listed: 80 answered 500 and now answer the status shown, and 12 are new, with Before = n/a (new): they did not exist when this table was written (2026-10-26), so they never answered 500 on a management route. Everything not listed answers 500, as before: a cause the code maps to any other status has a row, which `ManagementErrorStatusesDocTest` checks against `StreamErrorStatus`.
 
-### Plain causes (42)
+### Plain causes (37)
 
 | Cause | Before | After |
 |---|---|---|
@@ -38,12 +38,7 @@ A publish is not idempotent. On the stream publish route a raw stream engine ref
 | `CertificateRoutes$CertConfigureError#VALIDITY_TOO_LOW` | Internal Server Error | Bad Request |
 | `ClusterConfigRoutes$UpgradeError$AlreadyAtVersion` | Internal Server Error | Conflict |
 | `ClusterTopologyRoutes$OwnershipError$UnknownDomain` | Internal Server Error | Bad Request |
-| `DhtRoutes$DhtError#DEV_MODE_DISABLED` | Internal Server Error | Forbidden |
 | `DhtRoutes$DhtError#DHT_UNAVAILABLE` | Internal Server Error | Service Unavailable |
-| `DhtRoutes$DhtError#MISSING_BODY` | Internal Server Error | Bad Request |
-| `DhtRoutes$DhtError#MISSING_HLC` | Internal Server Error | Bad Request |
-| `DhtRoutes$DhtError#MISSING_KEY` | Internal Server Error | Bad Request |
-| `DhtRoutes$DhtError#MISSING_VALUE` | Internal Server Error | Bad Request |
 | `GossipKeyRoutes$GossipKeyRotationError$Superseded` | Internal Server Error | Conflict |
 | `MetricsRoutes$BackfillError#DEV_MODE_DISABLED` | Internal Server Error | Forbidden |
 | `MetricsRoutes$BackfillError#INVALID_INTERVAL` | Internal Server Error | Bad Request |
@@ -73,7 +68,7 @@ A publish is not idempotent. On the stream publish route a raw stream engine ref
 |---|---|---|
 | `ConsumerGroupCoordinator$CoordinatorError#NOT_LEADER` | Internal Server Error | Conflict |
 
-### Raw stream engine errors (53), every route except publish
+### Raw stream engine errors (54), every route except publish
 
 | Cause | Before | After |
 |---|---|---|
@@ -114,6 +109,7 @@ A publish is not idempotent. On the stream publish route a raw stream engine ref
 | `org.pragmatica.aether.stream.StreamError$PartitionFailStopped` | n/a (new) | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$PartitionHeldNotMaterialized` | Internal Server Error | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$PartitionOutOfRange` | Internal Server Error | Bad Request |
+| `org.pragmatica.aether.stream.StreamError$PresentedEpochNotAdmitted` | n/a (new) | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$RepairNotAuthorized` | Internal Server Error | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$RepairPreserveFailed` | Internal Server Error | Service Unavailable |
 | `org.pragmatica.aether.stream.StreamError$RepairWitnessFailed` | Internal Server Error | Service Unavailable |

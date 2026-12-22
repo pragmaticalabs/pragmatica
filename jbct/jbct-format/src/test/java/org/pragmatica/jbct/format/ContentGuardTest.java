@@ -10,7 +10,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.pragmatica.jbct.format.JbctFormatter.jbctFormatter;
+import static org.pragmatica.jbct.format.flow.FlowFormatter.flowFormatter;
 
 /// The content-preservation invariant (#3691): a formatted text is returned only when its comment sequence, its
 /// non-whitespace, non-comment, non-import token sequence and its import list (sorted, without duplicates: a reordered
@@ -219,7 +219,7 @@ class ContentGuardTest {
     @Test
     void keptPosition_commentsInsideCallArgumentList_stillFormat() {
         var source = "class A {\n    void f() {\n        g(1, // KEPT1\n          2 /* KEPT2 */);\n    }\n\n    void g(int a, int b) {}\n}\n";
-        var result = jbctFormatter().format(file(source));
+        var result = flowFormatter().format(file(source));
 
         assertThat(result.isSuccess()).as(message(result)).isTrue();
         assertThat(result.unwrap().content()).contains("// KEPT1").contains("/* KEPT2 */");
@@ -235,28 +235,29 @@ class ContentGuardTest {
     }
 
     /// TRIPWIRE (#3698): no input drives a refusal through the formatter while the printer keeps every comment, so
-    /// the end-to-end refusal rows are disabled. This row asserts the current behaviour. When it goes red the printer
-    /// loses a comment again: enable `isFormatted_ofARefusedFile_isAFailureNotFalse` here and `row_G1`, `row_G2`,
-    /// `row_G3` in jbct-lint's `RunActionTableTest` (their `LOSES_A_COMMENT` source is this one), and re-pin.
+    /// `isFormatted_ofARefusedFile_isAFailureNotFalse` is disabled (the formatter's `isFormatted` is not reachable
+    /// through the run's formatter seam; the run's refusal rows G1-G3 in jbct-lint's `RunActionTableTest` are enabled
+    /// through it). This row asserts the current behaviour. When it goes red the printer loses a comment again:
+    /// enable `isFormatted_ofARefusedFile_isAFailureNotFalse` here and re-pin.
     @Test
-    void tripwire_theFormatterKeepsPos4_soTheEndToEndRefusalRowsStayDisabled() {
-        var result = jbctFormatter().format(file(POS4_SOURCE));
+    void tripwire_theFormatterKeepsPos4_soTheIsFormattedRefusalRowStaysDisabled() {
+        var result = flowFormatter().format(file(POS4_SOURCE));
 
-        assertThat(result.isSuccess()).as("the printer lost the comment again: enable the refusal rows named in this javadoc: " + message(result)).isTrue();
-        assertThat(result.unwrap().content()).as("the printer changed where it prints the POS4 comment: if the comment is lost, enable the refusal rows named in this javadoc; otherwise re-pin")
+        assertThat(result.isSuccess()).as("the printer lost the comment again: enable the refusal row named in this javadoc: " + message(result)).isTrue();
+        assertThat(result.unwrap().content()).as("the printer changed where it prints the POS4 comment: if the comment is lost, enable the refusal row named in this javadoc; otherwise re-pin")
                                              .isEqualTo(POS4_FORMATTED);
     }
 
-    @Disabled("Needs a printer gap: the formatter keeps POS4 since #3698. Enable when the tripwire row goes red.")
+    @Disabled("Needs a printer gap: the formatter keeps POS4 since #3698 and `isFormatted` is not reachable through the run's formatter seam. Enable when the tripwire row goes red.")
     @Test
     void isFormatted_ofARefusedFile_isAFailureNotFalse() {
-        var result = jbctFormatter().isFormatted(file(POS4_SOURCE));
+        var result = flowFormatter().isFormatted(file(POS4_SOURCE));
 
         assertThat(result.isFailure()).isTrue();
     }
 
     private static void assertKept(String source, String comment) {
-        var result = jbctFormatter().format(file(source));
+        var result = flowFormatter().format(file(source));
 
         assertThat(result.isSuccess()).as(message(result)).isTrue();
         assertThat(result.unwrap().content().split(Pattern.quote(comment), -1)).as("`%s` appears exactly once", comment).hasSize(2);

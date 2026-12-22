@@ -16,6 +16,21 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 /// - `applyDeadline` / `applySchemaPauseMax` (ms, R-4.1.7, #970): the unpaused time an open apply may stay unresolved, and the most time
 ///   its open schema gate may pause that clock. A non-positive `applyDeadline` is an unreadable bound: the apply is then never
 ///   terminated, only re-driven (the failure direction is re-drive, never condemn).
+/// - `drainTimeout` (ms, membership `drain_timeout`): how long a ring's drain head may push; a committed `DRAINING` record's
+///   `deadlineMs` is the time it became head plus this. `pushLeaseWindow` (ms, membership A-6): the deposed head's push-lease
+///   window, which a leader activating over a committed fence waits in full. The spec gives neither a value; both defaults are
+///   marked guesses, and lane L7, which schedules the drain timers, owns their final values.
+/// - `joinTimeout` (ms, membership `join_timeout`, spec 7.2.1 rows `ADMITTED -> DEPARTED` and `-> ADMITTED`): how long an
+///   `ADMITTED` record waits for a valid `NodeReady` before the leader departs it `NONE_NEVER_JOINED`; the deadline is the
+///   record's `phaseEnteredAtMs` plus this (lane L7c). The spec gives no value: 2 min is a marked guess, one awaited-target
+///   bound. An admitted node is already running (it offered its boot token), so the window covers only storage and QUIC
+///   readiness and the NodeReady resends. It stays below `MembershipStepUnarmedTripwireTest`'s 5 min join span, which
+///   would otherwise pass without the timeout firing.
+/// - `nodeReadyResend` (ms, lane L7c): how often an `ADMITTED` node re-sends its `NodeReady` (`NodeReadySender`). The model sends
+///   once and keeps the message until the leader consumes it; the code's transport drops it while no leader FSM is active, and
+///   the resend stands in for that retention. The spec gives no value: 5 s is a marked guess, about 24 sends inside the 2 min
+///   `joinTimeout`.
+/// - `heartbeatInterval` (ms, membership N-3): the leader's idle quorum heartbeat, one `HeartbeatTick` per interval (lane L7h).
 public record Timing(long postActivation,
                      long tick,
                      long retryBase,
@@ -26,7 +41,12 @@ public record Timing(long postActivation,
                      int rebalanceHysteresisTicks,
                      long drainStep,
                      long applyDeadline,
-                     long applySchemaPauseMax) {
+                     long applySchemaPauseMax,
+                     long drainTimeout,
+                     long pushLeaseWindow,
+                     long joinTimeout,
+                     long nodeReadyResend,
+                     long heartbeatInterval) {
     public static final Timing DEFAULT = new Timing(2_000L,
                                                     30_000L,
                                                     1_000L,
@@ -37,7 +57,12 @@ public record Timing(long postActivation,
                                                     2,
                                                     2_000L,
                                                     900_000L,
-                                                    7_200_000L);
+                                                    7_200_000L,
+                                                    300_000L,
+                                                    30_000L,
+                                                    120_000L,
+                                                    5_000L,
+                                                    1_000L);
 
     public static Timing timing() {
         return DEFAULT;
@@ -54,7 +79,12 @@ public record Timing(long postActivation,
                           rebalanceHysteresisTicks,
                           drainStep,
                           applyDeadline,
-                          applySchemaPauseMax);
+                          applySchemaPauseMax,
+                          drainTimeout,
+                          pushLeaseWindow,
+                          joinTimeout,
+                          nodeReadyResend,
+                          heartbeatInterval);
     }
 
     public Timing withAwaitedTarget(long value) {
@@ -68,7 +98,12 @@ public record Timing(long postActivation,
                           rebalanceHysteresisTicks,
                           drainStep,
                           applyDeadline,
-                          applySchemaPauseMax);
+                          applySchemaPauseMax,
+                          drainTimeout,
+                          pushLeaseWindow,
+                          joinTimeout,
+                          nodeReadyResend,
+                          heartbeatInterval);
     }
 
     public Timing withApplyDeadline(long value) {
@@ -82,7 +117,12 @@ public record Timing(long postActivation,
                           rebalanceHysteresisTicks,
                           drainStep,
                           value,
-                          applySchemaPauseMax);
+                          applySchemaPauseMax,
+                          drainTimeout,
+                          pushLeaseWindow,
+                          joinTimeout,
+                          nodeReadyResend,
+                          heartbeatInterval);
     }
 
     public Timing withApplySchemaPauseMax(long value) {
@@ -96,6 +136,30 @@ public record Timing(long postActivation,
                           rebalanceHysteresisTicks,
                           drainStep,
                           applyDeadline,
+                          value,
+                          drainTimeout,
+                          pushLeaseWindow,
+                          joinTimeout,
+                          nodeReadyResend,
+                          heartbeatInterval);
+    }
+
+    public Timing withHeartbeatInterval(long value) {
+        return new Timing(postActivation,
+                          tick,
+                          retryBase,
+                          retryMax,
+                          maxRetries,
+                          awaitedTarget,
+                          departingReread,
+                          rebalanceHysteresisTicks,
+                          drainStep,
+                          applyDeadline,
+                          applySchemaPauseMax,
+                          drainTimeout,
+                          pushLeaseWindow,
+                          joinTimeout,
+                          nodeReadyResend,
                           value);
     }
 }

@@ -36,7 +36,7 @@ public interface TopologyManager {
     /// Retrieve information about the node.
     Option<NodeInfo> get(NodeId id);
     /// Returns the configured fixed cluster size used for quorum calculations.
-    /// This value is set at startup and can be dynamically updated via SetClusterSize message.
+    /// This value is set at startup.
     /// Using a fixed cluster size prevents split-brain resurrection scenarios.
     int clusterSize();
 

@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.node.fsm;
 
 import java.net.SocketAddress;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -52,6 +53,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
@@ -70,6 +72,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import io.netty.buffer.ByteBuf;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #1117: both stuck-slice remediation timers (ROUTING 30 s, ACTIVATING 90 s) used to write a bare ACTIVE on the
@@ -229,6 +232,21 @@ class NodeDeploymentStateStuckReconcileTest {
         assertThat(warnLog.messages(Level.WARN)).anySatisfy(line -> assertThat(line).contains("Node self")
                                                                 .contains("still ROUTING")
                                                                 .contains("ABSENT"));
+    }
+
+    /// #3933: the forced cleanup of a removed slice is deactivate THEN unload. A deactivation that fails (its `stop()` failed
+    /// or timed out) used to skip the unload, so the slice stayed ACTIVE, registered, its class loader open, after the
+    /// leader removed it. The unload must run whatever the deactivation did.
+    @Test
+    void forcedCleanup_withAFailingDeactivation_stillUnloadsTheSlice() {
+        store.failDeactivation = true;
+        var key = seed(SliceState.ROUTING);
+
+        activeState().remediateStuckRouting(key);
+
+        await().atMost(Duration.ofSeconds(5))
+               .untilAsserted(() -> assertThat(store.unloaded).as("the unload runs although the deactivation failed")
+                                                              .containsExactly(ARTIFACT));
     }
 
     @Test
@@ -454,6 +472,8 @@ class NodeDeploymentStateStuckReconcileTest {
 
     private static final class StreamStubStore implements SliceStore {
         private final List<LoadedSlice> loaded = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final List<Artifact> unloaded = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private volatile boolean failDeactivation;
 
         static LoadedSlice loadedSlice(Artifact artifact) {
             var slice = new StreamStub();
@@ -482,10 +502,14 @@ class NodeDeploymentStateStuckReconcileTest {
         }
 
         @Override public Promise<LoadedSlice> deactivateSlice(Artifact artifact) {
-            return Promise.success(loadedSlice(artifact));
+            return failDeactivation
+                   ? Causes.cause("stop failed").promise()
+                   : Promise.success(loadedSlice(artifact));
         }
 
         @Override public Promise<Unit> unloadSlice(Artifact artifact) {
+            unloaded.add(artifact);
+
             return Promise.unitPromise();
         }
 
