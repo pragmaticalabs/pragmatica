@@ -1864,7 +1864,9 @@ public interface AetherNode extends ManageableNode {
                           CoreAbsenceDetector coreAbsenceDetector,
                           TransitionJournal transitionJournal,
                           Consumer<Promise<Unit>> startSwimTrigger,
-                          Option<ManagementServer> managementServer,
+                          // #4241: the one record reads the management server through the reference the management assembly sets, so every stop
+                          // (shutdown callback, Main, Ember, management API) stops it; there is no second record carrying it.
+                          AtomicReference<Option<ManagementServer>> managementServerRef,
                           Option<DiscoveryProvider> discoveryProvider,
                           Option<CertificateRenewalScheduler> certRenewalScheduler,
                           InFlightRequestTracker inFlightRequestTracker,
@@ -1973,62 +1975,63 @@ public interface AetherNode extends ManageableNode {
                 SliceRuntime.setSliceInvoker(sliceInvoker);
                 certRenewalScheduler.onPresent(CertificateRenewalScheduler::start);
 
-                return managementServer.map(ManagementServer::start)
-                                       .or(Promise.unitPromise())
-                                       .flatMap(_ -> appHttpServer.start())
-                                       // v2 §5 cold-start fix: register SWIM start on the network's
-                                       // transport-ready signal BEFORE starting the cluster. SWIM must
-                                       // start when the QUIC transport binds — NOT after startClusterAsync()
-                                       // resolves, because clusterNode.start() resolves only on consensus
-                                       // quorum, which itself needs the peers SWIM discovers (the deadlock
-                                       // §5.4 exposed once the static dial-set seed was removed).
-                                       // #1308: the SWIM start's outcome is joined into this start —
-                                       // see startClusterUnlessSwimFails.
-                                       .flatMap(_ -> startClusterUnlessSwimFails())
-                                       // #644: arm the deferred periodic tasks only now, once cluster
-                                       // formation has resolved — a created-but-unstarted node performs
-                                       // no periodic work, and none of the deferred tasks participates
-                                       // in formation itself (clusterNode.start() resolves inside the
-                                       // consensus stack; the activation level-heal's own gate,
-                                       // clusterNode::isActive, is true by this point in the one
-                                       // dropped-edge scenario it exists to heal). A MAP stage, not an
-                                       // onSuccess observer, deliberately: observers race an await() on
-                                       // the same promise (CI caught the race), while a stage makes
-                                       // "start() resolved ⇒ periodic work armed" a real guarantee.
-                                       // PeriodicTasks.arm() is a no-op after stop(), closing the
-                                       // late-resolution race in the other direction.
-                                       .map(this::armPeriodicTasks)
-                                       // #858: check/write each DHT-tier instance's encryption marker
-                                       // here — AFTER startClusterAsync() resolves (cluster formation
-                                       // complete). D6: the marker is Core KV state, read only once the
-                                       // read precondition holds (EncryptionMarkerKv#readable).
-                                       //
-                                       // #1052: AFTER armPeriodicTasks, not before. The check now retries
-                                       // for as long as the marker cannot be read or written (restore
-                                       // pending, a replica not ready, a round timing out),
-                                       // and LeaderManager picks the lowest id of the sorted topology, so
-                                       // a replacement still retrying can already be leader. Holding the
-                                       // periodic work behind the check would switch off that leader's
-                                       // generation bump, readiness sweep and activation heal. What must
-                                       // not precede the check is enforced elsewhere, not by this order:
-                                       // every DHT-tier get/put/delete/exists waits on the instance's
-                                       // readGate (#874), and the node reports not-ready until every gate
-                                       // admits (markSubsystemsReadyOnceDhtAdmitted).
-                                       //
-                                       // #4216, C-D6-1.am2: LAUNCHED here, not awaited. start() resolves
-                                       // once formation has resolved and periodic work is armed; the
-                                       // check's outcome is [#dhtMarkerCheck]. Awaiting it held start()
-                                       // through the whole restore window and forever on an observer
-                                       // (it cannot submit the barrier). The guarantee is the read gate
-                                       // plus not-ready readiness above. C-D6-1.am4: a terminal refusal
-                                       // (EncryptedTierRequiresKeyring, or any other terminal cause but
-                                       // a stop) fail-stops through the owner (Main#exitWithError,
-                                       // Ember's abortStart), which reads dhtMarkerCheck(); a timeout,
-                                       // a pending restore or an unreachable quorum is retried, never
-                                       // exits, and keeps the node not ready.
-                                       .map(this::launchDhtMarkerCheck)
-                                       .onSuccess(_ -> log.info("Aether node {} started, cluster forming...",
-                                                                self()));
+                return managementServerRef.get()
+                                          .map(ManagementServer::start)
+                                          .or(Promise.unitPromise())
+                                          .flatMap(_ -> appHttpServer.start())
+                                          // v2 §5 cold-start fix: register SWIM start on the network's
+                                          // transport-ready signal BEFORE starting the cluster. SWIM must
+                                          // start when the QUIC transport binds — NOT after startClusterAsync()
+                                          // resolves, because clusterNode.start() resolves only on consensus
+                                          // quorum, which itself needs the peers SWIM discovers (the deadlock
+                                          // §5.4 exposed once the static dial-set seed was removed).
+                                          // #1308: the SWIM start's outcome is joined into this start —
+                                          // see startClusterUnlessSwimFails.
+                                          .flatMap(_ -> startClusterUnlessSwimFails())
+                                          // #644: arm the deferred periodic tasks only now, once cluster
+                                          // formation has resolved — a created-but-unstarted node performs
+                                          // no periodic work, and none of the deferred tasks participates
+                                          // in formation itself (clusterNode.start() resolves inside the
+                                          // consensus stack; the activation level-heal's own gate,
+                                          // clusterNode::isActive, is true by this point in the one
+                                          // dropped-edge scenario it exists to heal). A MAP stage, not an
+                                          // onSuccess observer, deliberately: observers race an await() on
+                                          // the same promise (CI caught the race), while a stage makes
+                                          // "start() resolved ⇒ periodic work armed" a real guarantee.
+                                          // PeriodicTasks.arm() is a no-op after stop(), closing the
+                                          // late-resolution race in the other direction.
+                                          .map(this::armPeriodicTasks)
+                                          // #858: check/write each DHT-tier instance's encryption marker
+                                          // here — AFTER startClusterAsync() resolves (cluster formation
+                                          // complete). D6: the marker is Core KV state, read only once the
+                                          // read precondition holds (EncryptionMarkerKv#readable).
+                                          //
+                                          // #1052: AFTER armPeriodicTasks, not before. The check now retries
+                                          // for as long as the marker cannot be read or written (restore
+                                          // pending, a replica not ready, a round timing out),
+                                          // and LeaderManager picks the lowest id of the sorted topology, so
+                                          // a replacement still retrying can already be leader. Holding the
+                                          // periodic work behind the check would switch off that leader's
+                                          // generation bump, readiness sweep and activation heal. What must
+                                          // not precede the check is enforced elsewhere, not by this order:
+                                          // every DHT-tier get/put/delete/exists waits on the instance's
+                                          // readGate (#874), and the node reports not-ready until every gate
+                                          // admits (markSubsystemsReadyOnceDhtAdmitted).
+                                          //
+                                          // #4216, C-D6-1.am2: LAUNCHED here, not awaited. start() resolves
+                                          // once formation has resolved and periodic work is armed; the
+                                          // check's outcome is [#dhtMarkerCheck]. Awaiting it held start()
+                                          // through the whole restore window and forever on an observer
+                                          // (it cannot submit the barrier). The guarantee is the read gate
+                                          // plus not-ready readiness above. C-D6-1.am4: a terminal refusal
+                                          // (EncryptedTierRequiresKeyring, or any other terminal cause but
+                                          // a stop) fail-stops through the owner (Main#exitWithError,
+                                          // Ember's abortStart), which reads dhtMarkerCheck(); a timeout,
+                                          // a pending restore or an unreachable quorum is retried, never
+                                          // exits, and keeps the node not ready.
+                                          .map(this::launchDhtMarkerCheck)
+                                          .onSuccess(_ -> log.info("Aether node {} started, cluster forming...",
+                                                                   self()));
             }
 
             /// #4216, C-D6-1.am2: the stage of [#start]'s chain that launches [#verifyDhtMarkers] and settles
@@ -2141,8 +2144,9 @@ public interface AetherNode extends ManageableNode {
                                                                          this::stopDeploymentWiring,
                                                                          () -> stopNodeComponents(backupFlushed),
                                                                          this::releaseWatchesThenDeactivate,
-                                                                         () -> listenerStopped(managementServer.map(ManagementServer::stop)
-                                                                                                               .or(Promise.unitPromise())),
+                                                                         () -> listenerStopped(managementServerRef.get()
+                                                                                                                  .map(ManagementServer::stop)
+                                                                                                                  .or(Promise.unitPromise())),
                                                                          () -> listenerStopped(appHttpServer.stop()),
                                                                          sliceInvoker::stop,
                                                                          this::closeSharedResources,
@@ -3994,7 +3998,7 @@ public interface AetherNode extends ManageableNode {
                                   coreAbsenceDetector,
                                   transitionJournal,
                                   startSwimTrigger,
-                                  Option.empty(),
+                                  managementServerRef,
                                   discoveryProvider,
                                   certRenewalScheduler,
                                   inFlightTrackerForDrain,
@@ -4154,106 +4158,6 @@ public interface AetherNode extends ManageableNode {
                                                                                                                                                                deploymentMeters));
 
                                                       AssemblyObserver.management(managementServer);
-
-                                                      return new aetherNode(workerMetadataChannel,
-                                                                            replicaClient,
-                                                                            config,
-                                                                            delegateRouter,
-                                                                            kvStore,
-                                                                            ownershipEpochHighWater,
-                                                                            sliceRegistry,
-                                                                            sliceStore,
-                                                                            configChangeFeed,
-                                                                            clusterNode,
-                                                                            taskGroupOwnerResolver,
-                                                                            switchableCluster,
-                                                                            nodeDeploymentManager,
-                                                                            clusterDeploymentManager,
-                                                                            endpointRegistry,
-                                                                            httpRouteRegistry,
-                                                                            metricsCollector,
-                                                                            metricsScheduler,
-                                                                            deploymentMetricsCollector,
-                                                                            deploymentMetricsScheduler,
-                                                                            controlLoop,
-                                                                            workerMetricsAggregator,
-                                                                            sliceInvoker,
-                                                                            invocationHandler,
-                                                                            blueprintService,
-                                                                            mavenProtocolHandler,
-                                                                            artifactStore,
-                                                                            invocationMetrics,
-                                                                            controller,
-                                                                            deploymentManager,
-                                                                            abTestManager,
-                                                                            alertManager,
-                                                                            traceStore,
-                                                                            logLevelRegistry,
-                                                                            dynamicConfigManager,
-                                                                            appHttpServer,
-                                                                            rollbackManager,
-                                                                            scheduledTaskManager,
-                                                                            snapshotCollector,
-                                                                            artifactMetricsCollector,
-                                                                            deploymentMap,
-                                                                            eventAggregator,
-                                                                            streamPartitionManager,
-                                                                            consensusBatchCounters,
-                                                                            streamSegmentIndex,
-                                                                            streamReadRouter,
-                                                                            streamWriteRouter,
-                                                                            consumerGroupCoordinator,
-                                                                            consumerGroupRegistry,
-                                                                            streamConsumerManager,
-                                                                            Option.some(projectionNodeSupport),
-                                                                            streamNamespacesService,
-                                                                            storageSetups,
-                                                                            storageMaintenanceDriver,
-                                                                            clusterTopologyManager,
-                                                                            eventLoopMetricsCollector,
-                                                                            swimHealthDetector,
-                                                                            presenceSampler,
-                                                                            leaderReconciler,
-                                                                            membershipFsm,
-                                                                            quorumLossDetector,
-                                                                            coreAbsenceDetector,
-                                                                            transitionJournal,
-                                                                            startSwimTrigger,
-                                                                            Option.some(managementServer),
-                                                                            discoveryProvider,
-                                                                            certRenewalScheduler,
-                                                                            inFlightTrackerForDrain,
-                                                                            nodeLifecycle,
-                                                                            hlcClock,
-                                                                            dhtClientOption,
-                                                                            Option.some(dhtNode),
-                                                                            effectivePhaseSupplier,
-                                                                            currentGenerationEpochSupplier,
-                                                                            observabilityBaseline,
-                                                                            spokesmanPingLoop,
-                                                                            governorAnnouncerHolder,
-                                                                            communityLiveness,
-                                                                            streamRetentionEnforcer,
-                                                                            streamSegmentSealer,
-                                                                            streamConsumerRuntime,
-                                                                            startTimeMs,
-                                                                            swimBootAtMs,
-                                                                            periodicTasks,
-                                                                            kvBackupService,
-                                                                            leaderTerm,
-                                                                            streamReplicationShutdown,
-                                                                            backupRestoreCoordinator::onNodeStopping,
-                                                                            resourceProviderSetup.spiProvider(),
-                                                                            replacementWiring.service(),
-                                                                            upgradeWiring.service(),
-                                                                            prefetchChannel,
-                                                                            deploymentWiring,
-                                                                            reactors,
-                                                                            leaderDeactivation,
-                                                                            new AtomicBoolean(),
-                                                                            Promise.promise(),
-                                                                            new ConcurrentHashMap<>(),
-                                                                            dhtMarkerCheck);
                                                   }
 
                                                   return node;
