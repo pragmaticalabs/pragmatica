@@ -1654,6 +1654,14 @@ class BackupRestoreCoordinatorTest {
                                                                                                          0)
                                                                                                .unwrap();
 
+        /// A second group of the same stream, at another generation (v4291b F1).
+        private static final long SECOND_GENERATION = 9L;
+        private static final ConsumerGroupId SECOND_GROUP = ConsumerGroupId.consumerGroupId("orders", "ledger", Option.none());
+        private static final AetherKey.Streams.ConsumerGroupKey SECOND_GROUP_KEY = AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(UID,
+                                                                                                                                         SECOND_GROUP);
+        private static final AetherKey.Streams.CursorKey SECOND_CURSOR_KEY = AetherKey.Streams.CursorKey.cursorKey(UID, SECOND_GROUP, 0)
+                                                                                                      .unwrap();
+
         /// RED at the base: nothing reads a restored group, so the restored generation is committed as it was backed up and the
         /// stale client's commit at it is admitted. Turns green when the restore installs the group above G.
         @Test
@@ -1749,6 +1757,32 @@ class BackupRestoreCoordinatorTest {
             assertThat(BackupRestoreCoordinator.normalised(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION)),
                                                            Map.of(CURSOR_KEY, cursor(RESTORED_GENERATION)))
                                                .map(Map.Entry::getValue)).as("an orphan cursor is withheld").isEqualTo(Option.none());
+        }
+
+        /// Two groups of one stream at different generations, one cursor each: each cursor is rewritten under its OWN group's installed
+        /// generation (v4291b F1, a lookup by any other group survived), both directly and through a restore that completes.
+        @Test
+        void twoGroupsAtDifferentGenerations_eachCursorIsInstalledUnderItsOwnGroup() {
+            var document = Map.<AetherKey, AetherValue> of(GROUP_KEY,
+                                                           group(RESTORED_GENERATION, STALE),
+                                                           CURSOR_KEY,
+                                                           cursor(RESTORED_GENERATION),
+                                                           SECOND_GROUP_KEY,
+                                                           group(SECOND_GENERATION, STALE),
+                                                           SECOND_CURSOR_KEY,
+                                                           cursor(SECOND_GENERATION));
+
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION)), document)
+                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(SECOND_CURSOR_KEY, cursor(SECOND_GENERATION)), document)
+                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(cursor(SECOND_GENERATION + 1)));
+
+            restoreDocument(document);
+
+            assertThat(warnings).as("the restore does not stop").isEmpty();
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(CURSOR_KEY)).isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+            assertThat(kvStore.get(SECOND_CURSOR_KEY)).isEqualTo(Option.some(cursor(SECOND_GENERATION + 1)));
         }
 
         /// The guard arm reads committed storage only, so a cursor is admitted only after its group committed in an EARLIER chunk: in either
