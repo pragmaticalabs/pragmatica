@@ -8,17 +8,21 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntSupplier;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRestoreKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -61,6 +65,12 @@ class StorageFactoryKvMarkerGateTest {
     private static final String SIBLING_INSTANCE = "archive";
     private static final EncryptionMarkerKey SIBLING_KEY = EncryptionMarkerKey.forNamespace("archive-blocks")
                                                                               .unwrap();
+    private static final EncryptionMarkerCoveredKey COVERED_KEY = EncryptionMarkerCoveredKey.forNamespace(PREFIX)
+                                                                                            .unwrap();
+    private static final EncryptionMarkerCoveredKey SIBLING_COVERED_KEY = EncryptionMarkerCoveredKey.forNamespace("archive-blocks")
+                                                                                                    .unwrap();
+    /// Attempts a gated check must have retried before its gate is asserted still unresolved.
+    private static final int GATED_ATTEMPTS = 3;
     private static final TimeSpan ATTEMPT_TIMEOUT = timeSpan(150).millis();
     private static final BackoffStrategy FAST_BACKOFF = BackoffStrategy.fixed()
                                                                        .interval(timeSpan(20).millis());
@@ -71,6 +81,7 @@ class StorageFactoryKvMarkerGateTest {
     private final AtomicBoolean observing = new AtomicBoolean();
     private final AtomicBoolean pendingCatchUp = new AtomicBoolean();
     private final AtomicLong slot = new AtomicLong();
+    private final AtomicInteger attempts = new AtomicInteger();
     private volatile Map<AetherKey, AetherValue> appliedByBarrier = Map.of();
     private final AtomicReference<List<KVCommand<AetherKey>>> racer = new AtomicReference<>(List.of());
     private KVStore<AetherKey, AetherValue> kvStore;
@@ -181,6 +192,7 @@ class StorageFactoryKvMarkerGateTest {
                                                       Option.some(keyring()),
                                                       Promise.promise(),
                                                       DegradeReporter.degradeReporter("test"));
+        commitCovered(); // restated (O-1219-ENC-B): a remote backup attests; G1/G2 drive the order where it arrives later
 
         verify(core(false), check).await(SETTLE_BOUND)
                                   .onFailure(cause -> fail("a keyring node must write its marker: " + cause.message()));
@@ -285,6 +297,7 @@ class StorageFactoryKvMarkerGateTest {
     @Timeout(value = 60, unit = SECONDS)
     void worker_withKeyring_onAbsentMarker_commitsEncrypted_andOpens() {
         var check = keyringCheck();
+        commitCovered(); // restated (O-1219-ENC-B): a remote backup attests; G4 drives the uncovered worker
 
         verify(EncryptionMarkerKv.workerMarkerKv(kvStore, this::apply, () -> true, false), check).await(SETTLE_BOUND)
                                                                                          .onFailure(cause -> fail("I2: a keyring worker first opener opens: "
@@ -339,6 +352,7 @@ class StorageFactoryKvMarkerGateTest {
     @Test
     @Timeout(value = 60, unit = SECONDS)
     void twoFirstOpeners_ofDifferentModes_commitExactlyOne_andTheLoserRefusesTerminally() {
+        commitCovered(); // restated (O-1219-ENC-B): an encrypted winner opens on coverage; a plaintext one never reads it
         var keyless = keylessCheck();
         var keyring = keyringCheck();
         var keylessOutcome = verify(core(false), keyless);
@@ -376,6 +390,7 @@ class StorageFactoryKvMarkerGateTest {
     @Timeout(value = 60, unit = SECONDS)
     void observer_withKeyring_opensOnEncryptedMarker_andSubmitsNothing() {
         install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        commitCovered(); // restated (O-1219-ENC-B): a remote backup attests; G4 drives the uncovered observer
         var check = keyringCheck();
 
         verify(observer(), check).await(SETTLE_BOUND)
@@ -528,6 +543,184 @@ class StorageFactoryKvMarkerGateTest {
              .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionMarkerKv.ModeMismatch.class));
         assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).as("the racer's mode is the committed one")
                                                                              .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
+    }
+
+    /// O-1219-ENC-B G1 + G2, red first: a keyring first opener commits its encrypted marker, but no remote backup has yet
+    /// attested the marker (`EncryptionMarkerCoveredKey` absent), so the gate stays unresolved across retries, with the
+    /// retryable not-backed-up cause and, inside the INFO window (C-ENC-B-CENSUS Q3), no degrade. G2: once the attestation
+    /// commits, the next attempt opens.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void encryptedOwnMode_withoutCoverage_staysGated_thenOpensOnceCovered() {
+        var check = keyringCheck();
+        var kv = countedCore(false);
+        var outcome = verify(kv, check);
+
+        awaitAttemptsOrOpen(attempts::get, check);
+        assertThat(check.readGate()
+                        .isResolved()).as("G1: an encrypted namespace whose marker no remote backup holds yet must stay gated")
+                                      .isFalse();
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).as("G1: the gate holds on coverage, not on the marker")
+                                                                             .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(true)));
+        assertNotBackedUp(kv, check);
+        PollUntil.pollUntil(() -> StorageFactory.pendingReason(check)
+                                                .or(""),
+                            reason -> reason.contains("not yet in a remote backup"),
+                            Duration.ofSeconds(10))
+                 .assertMet("Q3: from the first failed attempt the dht-admission detail says the namespace waits for a remote backup");
+        assertThat(check.degrade()
+                        .isDegraded(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED)).as("Q3: inside the INFO window a not-yet-backed-up namespace raises no degrade")
+                                                                                     .isFalse();
+
+        commitCovered();
+
+        outcome.await(SETTLE_BOUND)
+               .onFailure(cause -> fail("G2: the attempt after the attestation commits must open: " + cause.message()));
+        assertAdmitted(check);
+    }
+
+    /// O-1219-ENC-B: coverage is read for the namespace of the instance's own marker. An attestation of a sibling namespace
+    /// alone leaves this one gated, and it opens once its own attestation commits.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void encryptedOwnMode_withOnlyASiblingNamespaceCovered_staysGated_thenOpensOnItsOwnAttestation() {
+        var check = keyringCheck();
+        var kv = countedCore(false);
+
+        commitCovered(SIBLING_COVERED_KEY);
+
+        var outcome = verify(kv, check);
+
+        awaitAttemptsOrOpen(attempts::get, check);
+        assertThat(check.readGate()
+                        .isResolved()).as("a sibling namespace's attestation must not open this one")
+                                      .isFalse();
+        assertNotBackedUp(kv, check);
+
+        commitCovered();
+
+        outcome.await(SETTLE_BOUND)
+               .onFailure(cause -> fail("the attempt after its own attestation commits must open: " + cause.message()));
+        assertAdmitted(check);
+    }
+
+    /// C-ENC-B-CENSUS Q3: past the INFO window (zero here) a not-yet-backed-up namespace warns and raises the
+    /// `STORAGE_DHT_MARKER_UNVERIFIED` degrade while it stays gated; the attestation then opens it and closes the degrade.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void encryptedOwnMode_withoutCoverage_pastTheInfoWindow_degrades_thenRecoversOnceCovered() {
+        var check = keyringCheck();
+        var outcome = StorageFactory.verifyKvMarker(core(false),
+                                                    check,
+                                                    ATTEMPT_TIMEOUT,
+                                                    FAST_BACKOFF,
+                                                    stopped::get,
+                                                    timeSpan(0).millis());
+
+        awaitFirstFailedAttempt(check);
+        assertThat(check.readGate()
+                        .isResolved()).as("Q3: past the window the namespace is still gated")
+                                      .isFalse();
+
+        commitCovered();
+
+        outcome.await(SETTLE_BOUND)
+               .onFailure(cause -> fail("Q3: the attempt after the attestation commits must open: " + cause.message()));
+        assertAdmitted(check);
+        assertThat(check.degrade()
+                        .isDegraded(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED)).as("Q3: the attempt that opens closes the degrade")
+                                                                                     .isFalse();
+    }
+
+    /// O-1219-ENC-B G3: a plaintext own mode (keyless, marker committed false) never waits for coverage.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void plaintextOwnMode_withoutCoverage_opens() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(false)));
+        var check = keylessCheck();
+
+        verify(core(false), check).await(SETTLE_BOUND)
+                                  .onFailure(cause -> fail("G3: a plaintext namespace must not wait for coverage: "
+                                                           + cause.message()));
+        assertAdmitted(check);
+        assertThat(kvStore.getTyped(COVERED_KEY, EncryptionMarkerCoveredValue.class)
+                          .isEmpty()).as("G3: it opened with no attestation present")
+                                     .isTrue();
+    }
+
+    /// O-1219-ENC-B G4, worker: a keyring worker over a committed encrypted marker whose replica holds no attestation stays
+    /// gated, then opens once the attestation reaches its replica.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_withKeyring_overEncryptedMarker_withoutCoverage_staysGated_thenOpensOnceCovered() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var check = keyringCheck();
+        var kv = EncryptionMarkerKv.workerMarkerKv(kvStore, this::apply, () -> true, false);
+        var outcome = verify(kv, check);
+
+        awaitAttemptsOrOpen(this::fencedWrites, check);
+        assertThat(check.readGate()
+                        .isResolved()).as("G4: a worker must wait for the attestation on its replica, as a voter does")
+                                      .isFalse();
+        assertNotBackedUp(kv, check);
+
+        commitCovered();
+
+        outcome.await(SETTLE_BOUND)
+               .onFailure(cause -> fail("G4: the worker opens once covered: " + cause.message()));
+        assertAdmitted(check);
+    }
+
+    /// O-1219-ENC-B G4, observer: a keyring observer over a committed encrypted marker with no attestation stays gated and
+    /// submits nothing, then opens once the attestation is applied.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void observer_withKeyring_overEncryptedMarker_withoutCoverage_staysGated_thenOpensOnceCovered() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        observing.set(true);
+        var check = keyringCheck();
+        var kv = countedCore(false);
+        var outcome = verify(kv, check);
+
+        awaitAttemptsOrOpen(attempts::get, check);
+        assertThat(check.readGate()
+                        .isResolved()).as("G4: an observer must wait for the attestation, as a voter does")
+                                      .isFalse();
+        assertNotBackedUp(kv, check);
+
+        commitCovered();
+
+        outcome.await(SETTLE_BOUND)
+               .onFailure(cause -> fail("G4: the observer opens once covered: " + cause.message()));
+        assertAdmitted(check);
+        assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
+                             .isEmpty();
+    }
+
+    /// O-1219-ENC-B G5: a restored head carries the marker but not the attestation (the restore gate is open). The gate
+    /// stays unresolved until a remote push after the restore attests the marker again.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void restoredHead_withMarkerWithoutCoverage_staysGated_thenOpensOnceCovered() {
+        install(Map.of(BackupRestoreKey.backupRestoreKey(),
+                       BackupRestoreValue.decided(BackupRestoreOutcome.RESTORED),
+                       MARKER_KEY,
+                       EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var check = keyringCheck();
+        var kv = countedCore(true);
+        var outcome = verify(kv, check);
+
+        awaitAttemptsOrOpen(attempts::get, check);
+        assertThat(check.readGate()
+                        .isResolved()).as("G5: a restored marker without its attestation must stay gated")
+                                      .isFalse();
+        assertNotBackedUp(kv, check);
+
+        commitCovered();
+
+        outcome.await(SETTLE_BOUND)
+               .onFailure(cause -> fail("G5: the restored namespace opens once covered: " + cause.message()));
+        assertAdmitted(check);
     }
 
     private static void assertMismatchRefusal(Cause cause, StorageFactory.EncryptionMarkerCheck check) {
@@ -698,5 +891,63 @@ class StorageFactoryKvMarkerGateTest {
 
         return EncryptionKeyring.encryptionKeyring(Map.of("key-1", BlockEncryptor.aesGcm(key, "key-1").unwrap()), "key-1")
                                 .unwrap();
+    }
+
+    /// One OPEN attempt over `kv` (the single-attempt seam) fails with the retryable not-backed-up cause (O-1219-ENC-B).
+    private static void assertNotBackedUp(EncryptionMarkerKv kv, StorageFactory.EncryptionMarkerCheck check) {
+        var attempt = StorageFactory.attemptKvMarker(kv, check, ATTEMPT_TIMEOUT)
+                                    .await(SETTLE_BOUND);
+
+        assertThat(attempt.isFailure()).as("an attempt with the marker uncovered must fail")
+                                       .isTrue();
+        attempt.onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp.class))
+               .onFailure(cause -> assertThat(cause.message()).as("the operator-readable cause names the missing backup")
+                                                              .contains("not yet in a remote backup"))
+               .onFailure(cause -> assertThat(cause.isTerminal()).as("not backed up yet is retryable, never a refusal")
+                                                                 .isFalse());
+    }
+
+    /// Waits until the retry loop has run [#GATED_ATTEMPTS] attempts, or the gate resolved (so a gate that opens fails the
+    /// caller's assertion, not this wait).
+    private static void awaitAttemptsOrOpen(IntSupplier attemptCount, StorageFactory.EncryptionMarkerCheck check) {
+        PollUntil.pollUntil(() -> attemptCount.getAsInt() >= GATED_ATTEMPTS || check.readGate()
+                                                                                    .isResolved(),
+                            reached -> reached,
+                            Duration.ofSeconds(10))
+                 .assertMet("the marker check retried or settled");
+    }
+
+    /// A core node whose per-attempt branch poll ([EncryptionMarkerKv#isObserving]) counts the attempts.
+    private EncryptionMarkerKv countedCore(boolean backupEnabled) {
+        return EncryptionMarkerKv.coreMarkerKv(kvStore, this::apply, backupEnabled, this::countAttempt, pendingCatchUp::get);
+    }
+
+    private boolean countAttempt() {
+        attempts.incrementAndGet();
+
+        return observing.get();
+    }
+
+    /// A worker's attempts: each OPEN attempt submits one fenced marker write.
+    private int fencedWrites() {
+        return (int) submitted.stream()
+                              .filter(KVCommand.FencedWrite.class::isInstance)
+                              .count();
+    }
+
+    /// O-1219-ENC-B: the backup worker's attestation as production submits it, a plain `Put` of the unit value
+    /// (ClusterBootstrapAssembly `submitCoverage`; the key is not `FencedWriteOnly`), committed through the store's real
+    /// applier, then read back so a dropped seed fails here and not as a hang.
+    private void commitCovered() {
+        commitCovered(COVERED_KEY);
+    }
+
+    private synchronized void commitCovered(EncryptionMarkerCoveredKey key) {
+        kvStore.processCommitted(kvStore.createBatch(List.of(new KVCommand.Put<AetherKey, AetherValue>(key,
+                                                                                                         EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue()))),
+                                 slot.incrementAndGet());
+        assertThat(kvStore.getTyped(key, EncryptionMarkerCoveredValue.class)
+                          .isPresent()).as("the attestation Put must be applied, not dropped")
+                                       .isTrue();
     }
 }
