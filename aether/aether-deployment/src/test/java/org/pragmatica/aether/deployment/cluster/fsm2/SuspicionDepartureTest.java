@@ -18,7 +18,9 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.KvPut;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.SuspicionReported;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
 import org.pragmatica.aether.slice.kvstore.DrainCause;
@@ -26,14 +28,23 @@ import org.pragmatica.aether.slice.kvstore.DrainOutcome.NoneUnplannedFailure;
 import org.pragmatica.aether.slice.kvstore.DrainSpec;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.RingId.Global;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.Deserializer;
+import org.pragmatica.serialization.Serializer;
 import org.pragmatica.swim.SwimConfig;
 
+import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
@@ -140,15 +151,17 @@ class SuspicionDepartureTest {
         assertThat(rig.departed()).containsExactly(D, E);
     }
 
-    /// Failing input: a refusal under this node's own stale witness gives the slot back while the same departure is submitted again.
+    /// Failing input: this node is elected again under a new view, and the refused departure is submitted again although its reports
+    /// are withdrawn.
     @Test
-    void staleWitnessRefusal_keepsTheSlot() {
+    void staleWitnessRefusal_isNotSubmittedAgain() {
         var rig = departingD();
 
+        rig.reports(Set.of(), B, C, SELF);
         rig.settle(new Settlement.Refused(some(RENEWED), Map.of()));
-        assertThat(rig.departed()).as("the same departure is submitted again").containsExactly(D, D);
-        rig.reports(Set.of(E), B, C, SELF);
-        assertThat(rig.departed()).containsExactly(D, D);
+        assertThat(rig.departed()).as("no report names D any more").containsExactly(D);
+        rig.reports(Set.of(D), B, C, SELF);
+        assertThat(rig.departed()).as("control: a majority's new reports depart it").containsExactly(D, D);
     }
 
     /// Failing input: a departure dropped unsent by a suspension keeps the slot, so this node departs nobody once it leads again.
@@ -164,23 +177,124 @@ class SuspicionDepartureTest {
         assertThat(rig.departed()).containsExactly(E);
     }
 
-    /// A submission that expires with no outcome may still commit, so it keeps the slot; a `Rebuild` gives it back.
+    /// Failing input: a submission that expires with no outcome keeps the slot, so E never departs.
     @Test
-    void departureWithNoOutcome_keepsTheSlotUntilARebuild() {
+    void departureWithNoOutcome_releasesTheSlot() {
         var rig = departingD();
 
-        rig.advance(Settings.DEFAULT_SUBMISSION_EXPIRY);
-        rig.step(new ClusterInput.Reconcile());
-        rig.reports(Set.of(E), B, C, SELF);
-        assertThat(rig.departed()).containsExactly(D);
-        rig.rebuild(DeadSet.NONE, actives(SELF, B, C, D, E));
-        rig.report(SELF, E);
-        assertThat(rig.departed()).as("the Rebuild emptied the tally").containsExactly(D);
+        End.EXPIRED.reach(rig);
         rig.reports(Set.of(E), B, C, SELF);
         assertThat(rig.departed()).containsExactly(D, E);
     }
 
+    /// Failing input: D's record reaches the model past DEPARTED (a leader that caught up by snapshot), so the slot is never given back.
+    @Test
+    void recordPastDeparted_releasesTheSlot() {
+        var rig = departingD();
+
+        rig.settle(new Settlement.Accepted());
+        rig.step(put(D, NodePhase.TERMINATED, none()));
+        rig.reports(Set.of(E), B, C, SELF);
+        assertThat(rig.departed()).containsExactly(D, E);
+    }
+
+    /// Failing input: any committed record of D gives the slot back, one that leaves D in the voter set included.
+    @Test
+    void recordStillInTheVoterSet_keepsTheSlot() {
+        var rig = departingD();
+
+        rig.step(active(D));
+        rig.reports(Set.of(E), B, C, SELF);
+        assertThat(rig.departed()).as("D is ACTIVE").containsExactly(D);
+        rig.step(draining(D, 1L));
+        rig.report(SELF, E);
+        assertThat(rig.departed()).as("D is DRAINING").containsExactly(D);
+    }
+
+    // -- at most one commits ---------------------------------------------------------------------------------------------
+    /// Failing input: D's departure ends with an unknown outcome and commits late, after or before E's, which was counted against
+    /// the same five voters.
+    @ParameterizedTest
+    @EnumSource(End.class)
+    void twoDeparturesFromOneVoterSet_onlyTheFirstCommits(End end) {
+        var rig = departingD();
+
+        end.reach(rig);
+        rig.reports(Set.of(E), B, C, SELF);
+        assertThat(rig.departed()).as("precondition: both are submitted").containsExactly(D, E);
+
+        var first = rig.departures.getFirst().submit().transaction();
+        var second = rig.departures.getLast().submit().transaction();
+
+        assertThat(CommittedStore.fiveCores().accepts(first, second)).as("D's, then E's").containsExactly(true, false);
+        assertThat(CommittedStore.fiveCores().accepts(second, first)).as("E's, then D's").containsExactly(true, false);
+    }
+
+    // -- a departure that does not commit ----------------------------------------------------------------------------------
+    /// Failing input: the leader holds D's life dead after a departure that failed, so D's later planned drain is never commanded.
+    @Test
+    void failedDeparture_leavesALaterDrainCommanded() {
+        var rig = departingD();
+
+        rig.settle(new Settlement.Failed("test"));
+        rig.step(draining(D, 1L));
+        assertThat(rig.commandedDrains()).contains(D);
+    }
+
     // -- fixtures --------------------------------------------------------------------------------------------------------
+    /// How the leader stops waiting for a departure that may still commit.
+    private enum End {
+        FAILED {
+            @Override void reach(Rig rig) {
+                rig.settle(new Settlement.Failed("test"));
+            }
+        },
+        EXPIRED {
+            @Override void reach(Rig rig) {
+                rig.advance(Settings.DEFAULT_SUBMISSION_EXPIRY);
+                rig.step(new ClusterInput.Reconcile());
+            }
+        },
+        REBUILT {
+            @Override void reach(Rig rig) {
+                rig.rebuild(DeadSet.NONE, actives(SELF, B, C, D, E));
+            }
+        };
+
+        abstract void reach(Rig rig);
+    }
+
+    /// The replicated store the submitted transactions are applied to, holding the leader and the records the rig was built from.
+    private static final class CommittedStore {
+        private final KVStore<AetherKey, AetherValue> store = new KVStore<>(MessageRouter.mutable(), new Serializer() {
+            @Override public <T> void write(ByteBuf buffer, T value) {}
+        }, new Deserializer() {
+            @Override public <T> T read(ByteBuf buffer) { return null; }
+        });
+
+        static CommittedStore fiveCores() {
+            var committed = new CommittedStore();
+
+            committed.apply(List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, LEADER)));
+            actives(SELF, B, C, D, E).forEach(put -> committed.apply(List.of(new KVCommand.Put<>(put.key(), put.value()))));
+
+            return committed;
+        }
+
+        /// Whether each of `transactions` was accepted, applied in this order.
+        List<Boolean> accepts(KVCommand<?>... transactions) {
+            return apply(List.of(transactions)).stream()
+                                               .map(KVCommand.TransactionResult.class::cast)
+                                               .map(KVCommand.TransactionResult::accepted)
+                                               .toList();
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private List<Object> apply(List<? extends KVCommand<?>> commands) {
+            return ((KVStore) store).process(((KVStore) store).createBatch((List) commands));
+        }
+    }
+
     private static Rig fiveCores() {
         return Rig.activated(DeadSet.NONE, actives(SELF, B, C, D, E));
     }
@@ -274,6 +388,7 @@ class SuspicionDepartureTest {
     /// The leader `SELF`'s state machine, driven one input at a time; every input is its own mailbox drain, so a `Flush` follows it.
     private static final class Rig {
         private final List<SubmittedDeparture> departures = new ArrayList<>();
+        private final List<NodeId> commandedDrains = new ArrayList<>();
         private long monoNs = 1L;
 
         private final ClusterFsm fsm = ClusterFsm.clusterFsm(Settings.settings(SELF,
@@ -337,6 +452,12 @@ class SuspicionDepartureTest {
                    .map(ClusterEffect.Submit.class::cast)
                    .flatMap(SubmittedDeparture::submittedDeparture)
                    .forEach(departures::add);
+            stepped.effects()
+                   .stream()
+                   .filter(ClusterEffect.SendDrainCommand.class::isInstance)
+                   .map(ClusterEffect.SendDrainCommand.class::cast)
+                   .map(ClusterEffect.SendDrainCommand::node)
+                   .forEach(commandedDrains::add);
         }
 
         void advance(long ms) {
@@ -353,6 +474,11 @@ class SuspicionDepartureTest {
         /// The record the last departure wrote arrives as a committed put.
         void commitLastDeparture() {
             step(new KvPut(lastDeparture().key(), lastDeparture().value()));
+        }
+
+        /// The nodes sent a drain command, in order.
+        List<NodeId> commandedDrains() {
+            return commandedDrains;
         }
 
         SubmittedDeparture lastDeparture() {

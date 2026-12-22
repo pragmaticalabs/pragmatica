@@ -15,15 +15,16 @@ import org.pragmatica.lang.Option;
 
 
 /// Failure departures: the suspicion reports the leader receives, and the one unplanned departure it may have in flight
-/// (`ClusterModel.unplannedInFlight`). Two departures counted against the same committed voters could together take a
-/// majority of them, so the second waits until the first has left the voter set this leader counts.
+/// (`ClusterModel.unplannedInFlight`).
 ///
-/// The slot is taken when the departure is queued. It is given back when the transaction is refused, fails, or is dropped
-/// unsent by a suspension, when a `Rebuild` builds a new model, and, once accepted, only when the node's committed DEPARTED
-/// record reaches the model: acceptance alone changes nothing in the mirror the next tally counts. It is kept
-/// - across a refusal under this node's own stale leader witness, which queues the same transaction again, and
-/// - when a submission expires with no outcome: the departure may still commit, so nothing else departs until its record or a
-///   `Rebuild` arrives.
+/// Of the departures counted against one committed voter set, at most one commits: two could together take a majority of it.
+/// The read witnesses of the transaction earn that (`MembershipSlice.onUnplannedDeparture`), not the slot: a submission whose
+/// outcome is unknown may still commit after the slot is free. The slot only keeps the leader from submitting a departure
+/// that would be refused.
+///
+/// The slot is taken when the departure is queued. It is given back when the transaction is refused, fails, expires with no
+/// outcome, or is dropped unsent by a suspension, and when a `Rebuild` builds a new model. Once accepted it is given back when
+/// the node's committed record leaves ACTIVE and DRAINING: acceptance alone changes nothing in the mirror the next tally counts.
 public sealed interface Suspicions {
     /// One report arrived. It is always held; a departure it leads to is submitted only when none is in flight, and otherwise the
     /// next evaluation derives it again.
@@ -53,9 +54,15 @@ public sealed interface Suspicions {
         return Outbox.direct(m, draft);
     }
 
-    /// `draft` ended without committing. Only a departure's transaction names a node among the membership ones.
+    /// Only a failure departure's transaction names a node among the membership ones.
+    static boolean isDeparture(TxDraft draft) {
+        return draft.kind() == SubmitKind.MEMBERSHIP && draft.node()
+                                                             .isPresent();
+    }
+
+    /// `draft`'s submission ended, or it was dropped unsent, with no acceptance seen.
     static ClusterModel release(ClusterModel m, TxDraft draft) {
-        if (draft.kind() == SubmitKind.MEMBERSHIP && draft.node().isPresent()) {
+        if (isDeparture(draft)) {
             m.unplannedInFlight = m.unplannedInFlight.filter(node -> !draft.node()
                                                                            .equals(Option.some(node)));
         }
@@ -63,9 +70,9 @@ public sealed interface Suspicions {
         return m;
     }
 
-    /// The committed record of `node` reached the model.
+    /// The committed record of `node` reached the model. A leader that catches up by snapshot may see a phase after DEPARTED first.
     static ClusterModel recordCommitted(ClusterModel m, NodeId node, NodeRecordValue value) {
-        if (value.phase() == NodePhase.DEPARTED) {
+        if (value.phase() != NodePhase.ACTIVE && value.phase() != NodePhase.DRAINING) {
             m.unplannedInFlight = m.unplannedInFlight.filter(inFlight -> !inFlight.equals(node));
         }
 

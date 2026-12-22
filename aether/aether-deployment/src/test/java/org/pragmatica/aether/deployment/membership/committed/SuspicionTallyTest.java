@@ -80,6 +80,12 @@ class SuspicionTallyTest {
         assertThat(lastDeparture(voters(A, B), names(A, 2), names(A, 1, B), names(L1, 1, B))).isEqualTo(none());
     }
 
+    /// Failing input: a second frame of A under the `seq` of its withdrawal names B.
+    @Test
+    void repeatedSeq_keepsTheHeldReport() {
+        assertThat(lastDeparture(voters(A, B), names(A, 1), names(A, 1, B), names(L1, 1, B))).isEqualTo(none());
+    }
+
     /// Failing input: A reports B, then reports nothing.
     @Test
     void latestReplaces_notAccumulates() {
