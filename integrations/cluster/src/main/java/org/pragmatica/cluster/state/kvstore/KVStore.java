@@ -733,16 +733,24 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     /// The committed-state fences a mutation must pass once its expected value matches: no write to the [LeaderKey]; a
     /// removal never of a [RestoreAuthorityKey] cell, an [OwnerFenced] value, or a fenced value [#staleRemove] refuses
-    /// (a [LeaderAuthorized] value or a [LeaderAuthorizedKey] key excepted: a leader transaction may delete them); a replacement never one [#staleWrite] refuses.
+    /// (a [LeaderAuthorized] value or a [LeaderAuthorizedKey] key excepted: a leader transaction may delete them), nor of a committed
+    /// [WriteOnceKey] value ([#removesWriteOnce]); a replacement never one [#staleWrite] refuses.
     private boolean armAdmits(KVCommand.Mutation<K, V> mutation) {
         return ! (mutation.key() instanceof LeaderKey)
                && mutation.replacement()
                           .fold(() -> !(mutation.key() instanceof RestoreAuthorityKey)
                                       && !(storage.get(mutation.key()) instanceof OwnerFenced<?, ?>)
                                       && !removalBarred(mutation.key())
+                                      && !removesWriteOnce(mutation.key())
                                       && leaderMayRemove(mutation),
                                 value -> !staleWrite(mutation.key(),
                                                      value));
+    }
+
+    /// #4228 O-1219-ENC-A (C-D6MODE-1 Q2): the removal of a committed [WriteOnceKey] value, bare or in a leader transaction; see that type.
+    /// Snapshot install and the storage reset are not removals and stay outside it.
+    private boolean removesWriteOnce(K key) {
+        return key instanceof WriteOnceKey && storage.get(key) != null;
     }
 
     /// #3413 P5c (G32): the removal of a [TransitionFenced] value its own [TransitionFenced#admitsRemoval] bars; see that type.
@@ -839,7 +847,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// to any [EpochBearing] value (ownership fence, and the H4 leader fence through [LeaderValue]), a non-successor write to a [VersionFenced] value (lost-update fence,
     /// RFC-0018 #570), a regressive write to a [MonotonicFenced] value (running-max fence,
     /// #700), a same-scope regressive or older-scope write to a [ScopedMonotonic] value (scoped advance-only fence, #1961), a write to an [AssignmentGuarded] key by anything but its committed assignee (#1271), or a write that would erase a committed
-    /// [LeaderAuthorized] or [OwnerFenced] marker (fence-drop arms), or a write that would change the committed non-empty community of a [CommunityFenced] value (#1840), or a write that would replace the committed life of an [IncarnationFenced] value (#1278), or a release of a [HolderFenced] hold by anyone but its committed holder, or a holder-bound write to a [HolderGuarded] key made after that holder was superseded (#1155), or a write to a [RestoreAuthorityKey] key that is not a [RestoreAuthority] admitting the committed value, or a `RestoreAuthority` value written anywhere else (#3303). All arms are pure functions of the committed storage content and the
+    /// [LeaderAuthorized] or [OwnerFenced] marker (fence-drop arms), or a write that would change the committed non-empty community of a [CommunityFenced] value (#1840), or a write that would replace the committed life of an [IncarnationFenced] value (#1278), or a release of a [HolderFenced] hold by anyone but its committed holder, or a holder-bound write to a [HolderGuarded] key made after that holder was superseded (#1155), or a write to a [RestoreAuthorityKey] key that is not a [RestoreAuthority] admitting the committed value, or a `RestoreAuthority` value written anywhere else (#3303), or a different value over a committed [WriteOnceKey] value (#4228). All arms are pure functions of the committed storage content and the
     /// incoming value alone, so every replica decides identically inside the consensus applier.
     /// Snapshot restore ([#restoreSnapshot]) intentionally bypasses all fences: a restored snapshot
     /// is the authoritative committed state, not a competing write.
@@ -873,7 +881,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                : Option.none();
     }
 
-    /// The eleven arms of [#staleWrite] that have no kind of their own.
+    /// The twelve arms of [#staleWrite] that have no kind of their own.
     private boolean otherArmRefuses(K key, Object incoming) {
         return dropsOwnerFence(key, incoming) || dropsLeaderAuthorization(key, incoming) || staleSuccessorWrite(key,
                                                                                                                 incoming) || regressiveWatermarkWrite(key,
@@ -884,13 +892,24 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                                                                                                                                                                                                                                       incoming) || homelessRestoreAuthority(key,
                                                                                                                                                                                                                                                                                                             incoming) || unadmittedRestoreAuthority(key,
                                                                                                                                                                                                                                                                                                                                                     incoming) || skipsAnIllegalStep(key,
-                                                                                                                                                                                                                                                                                                                                                                                    incoming);
+                                                                                                                                                                                                                                                                                                                                                                                    incoming) || rewritesWriteOnce(key,
+                                                                                                                                                                                                                                                                                                                                                                                                                   incoming);
     }
 
     /// Row 1 of [#putRefusal]: a [LeaderAuthorized] incoming or committed value, a [RestoreAuthorityKey], [LeaderAuthorizedKey] or [RetiredWithUnit] key. A plain
     /// `Put` of such a key is dropped, a fenced write of it is refused SPECIAL.
     private boolean specialKey(K key, Object incoming) {
         return incoming instanceof LeaderAuthorized || storage.get(key) instanceof LeaderAuthorized || key instanceof RestoreAuthorityKey || key instanceof LeaderAuthorizedKey || key instanceof RetiredWithUnit;
+    }
+
+    /// #4228 O-1219-ENC-A (I1): a value written over a DIFFERENT committed value of a [WriteOnceKey]; an identical re-put is admitted. See that
+    /// type. Reached by the bare `Put`, the fenced write and a leader transaction's mutation alike, kind ARM (C-D6MODE-1 Q1).
+    private boolean rewritesWriteOnce(K key, Object incoming) {
+        var committed = storage.get(key);
+
+        return key instanceof WriteOnceKey
+               && committed != null
+               && !committed.equals(incoming);
     }
 
     /// #3303 F-HOME: a [RestoreAuthority] value written to any key but a [RestoreAuthorityKey] one; see that type.
@@ -1141,7 +1160,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     }
 
     private Option<V> handleRemove(Remove<K> remove) {
-        if (staleRemove(remove)) {
+        if (staleRemove(remove) || removesWriteOnce(remove.key())) {
             return Option.option(storage.get(remove.key()));
         }
 

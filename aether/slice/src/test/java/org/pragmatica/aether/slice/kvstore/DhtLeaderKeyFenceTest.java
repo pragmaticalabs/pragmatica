@@ -83,6 +83,10 @@ class DhtLeaderKeyFenceTest {
         store.process(store.createBatch(List.of(command)));
     }
 
+    private static KVCommand<StructuredKey> fencedPut(StructuredKey key, Object value) {
+        return KVCommand.FencedWrite.fencedWrite(List.of(new KVCommand.Put<StructuredKey, Object>(key, value)));
+    }
+
     private KVCommand.TransactionResult leaderTransactionPut(LeaderValue leader, StructuredKey key, Object value) {
         var mutation = new KVCommand.Mutation<StructuredKey, Object>(key, Option.none(), Option.option(value));
         var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(key, "tx", leader, List.of(), List.of(mutation));
@@ -97,8 +101,9 @@ class DhtLeaderKeyFenceTest {
     private void assertControlPublishes() {
         var plain = EncryptionMarkerKey.forNamespace("control").unwrap();
 
-        apply(new KVCommand.Put<>(plain, EncryptionMarkerValue.encryptionMarkerValue(false)));
-        assertThat(published).as("control: a put under a plain key is published").hasSize(1);
+        // C-D6MODE-1 Q3: the marker key is FencedWriteOnly, so the control writes it through its one write path.
+        apply(fencedPut(plain, EncryptionMarkerValue.encryptionMarkerValue(false)));
+        assertThat(published).as("control: a fenced write under a plain key is published").hasSize(1);
         published.clear();
     }
 
@@ -148,15 +153,17 @@ class DhtLeaderKeyFenceTest {
         assertThat(stored(log)).isFalse();
     }
 
+    /// Restated from `bareEncryptionMarkerAndArtifactPointerPuts_areApplied_theyKeepTodaysWriters` (#4228, C-D6MODE-1 Q3): the marker's
+    /// writer is now a fenced write (EncryptionMarkerKey is FencedWriteOnly), which a leader-free key still admits; the pointer keeps its bare put.
     @Test
-    void bareEncryptionMarkerAndArtifactPointerPuts_areApplied_theyKeepTodaysWriters() {
+    void encryptionMarkerFencedWriteAndBareArtifactPointerPut_areApplied_theyKeepTodaysWriters() {
         var marker = EncryptionMarkerKey.forNamespace("orders-ns").unwrap();
         var pointer = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap();
 
-        apply(new KVCommand.Put<>(marker, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        apply(fencedPut(marker, EncryptionMarkerValue.encryptionMarkerValue(true)));
         apply(new KVCommand.Put<>(pointer, ArtifactPointerValue.artifactPointerValue(new byte[32], Option.none())));
 
-        assertThat(stored(marker)).as("no marker: a bare put of the encryption marker is applied").isTrue();
+        assertThat(stored(marker)).as("no leader authorization: a fenced write of the encryption marker is applied").isTrue();
         assertThat(stored(pointer)).as("no marker: a bare put of the pointer is applied").isTrue();
     }
 }

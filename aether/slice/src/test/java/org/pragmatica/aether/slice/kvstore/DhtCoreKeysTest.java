@@ -12,7 +12,9 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GlobalDeleteLogKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GlobalGcSweepKey;
+import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
+import org.pragmatica.cluster.state.kvstore.WriteOnceKey;
 import org.pragmatica.dht.api.GcStamp;
 import org.pragmatica.lang.Option;
 
@@ -141,5 +143,13 @@ class DhtCoreKeysTest {
         assertThat(GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap()).isInstanceOf(LeaderAuthorizedKey.class);
         assertThat(EncryptionMarkerKey.forNamespace("orders-ns").unwrap()).as("today's writers").isNotInstanceOf(LeaderAuthorizedKey.class);
         assertThat(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap()).as("today's writers").isNotInstanceOf(LeaderAuthorizedKey.class);
+    }
+
+    /// #4228 O-1219-ENC-A: the namespace marker is write-once (I1, the KVStore arm keyed by [WriteOnceKey]) and its one
+    /// write path is a fenced write (C-D6MODE-1 Q3, [FencedWriteOnly]).
+    @Test
+    void encryptionMarkerKey_isWriteOnce_andFencedWriteOnly() {
+        assertThat(EncryptionMarkerKey.forNamespace("orders-ns").unwrap()).isInstanceOf(WriteOnceKey.class)
+                                                                         .isInstanceOf(FencedWriteOnly.class);
     }
 }

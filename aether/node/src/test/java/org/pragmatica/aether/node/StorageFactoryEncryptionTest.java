@@ -664,7 +664,7 @@ class StorageFactoryEncryptionTest {
                                          .isTrue();
         firstBoot.onFailure(cause -> assertThat(cause.source().unwrap()).isInstanceOf(EncryptionError.EnablingOverExistingPlaintext.class));
 
-        assertThat(markers.marked(INSTANCE + "-blocks")).as("a boot refused by the disk-side guard must "
+        assertThat(markers.markedEncrypted(INSTANCE + "-blocks")).as("a boot refused by the disk-side guard must "
                                                                         + "not have written the Core KV marker first -- "
                                                                         + "the ordering bug this test pins would have "
                                                                         + "stamped the namespace as encrypted with no "
@@ -1047,10 +1047,12 @@ class StorageFactoryEncryptionTest {
     /// that is pinned on a real `start()` by `AetherNodeDhtMarkerPostFormationBootTest`'s streams
     /// cases (claim 6). What this one uniquely pins is the refusal's exact identity (`containsExactly`
     /// on the record: instance name AND key id) and the composite-cause shape readiness is withheld
-    /// with, while `artifacts`/`content` admit alongside. Over a marked
-    /// `stream-segments` namespace with `streams_encrypted = false`, readiness must be WITHHELD with
-    /// `EncryptedTierRequiresKeyring("streams", KEY_ID_NOT_RECORDED)` while the unmarked `artifacts`/`content`
-    /// namespaces in the same boot are admitted -- so the withheld readiness is streams' alone. Before
+    /// with. Over a marked `stream-segments` namespace with `streams_encrypted = false`, readiness must be
+    /// WITHHELD with `EncryptedTierRequiresKeyring("streams", KEY_ID_NOT_RECORDED)` and no other cause.
+    /// C-ENC-A-PHASES restate: the refusal is found in the read-only phase 1, so the unmarked
+    /// `artifacts`/`content` namespaces of the same boot are not admitted either -- their gates settle with
+    /// that same refusal (the sibling case in `StorageFactoryKvMarkerGateTest`), and the composite carries
+    /// the streams refusal once per gate, never a timeout or an unrelated cause. Before
     /// #849 `streams` contributed no check and no gate, so both loops ran over `artifacts`/`content`
     /// only and the node reported ready; mutating the streams check back out of the setup reproduces
     /// exactly that (`dhtAdmission` resolves) and this test goes red.
@@ -1070,19 +1072,20 @@ class StorageFactoryEncryptionTest {
         var admission = StorageFactory.dhtAdmission(plain)
                                       .await();
 
-        assertThat(plain.get(ARTIFACTS).dhtAdmissionPending()).as("artifacts' unmarked namespace is admitted in the same "
-                                                                   + "boot -- the withheld readiness below is streams' alone")
+        assertThat(plain.get(ARTIFACTS).dhtAdmissionPending()).as("C-ENC-A-PHASES: artifacts' gate is settled with the "
+                                                                   + "streams refusal, not left pending")
                                                                .isFalse();
         assertThat(plain.get(CONTENT).dhtAdmissionPending()).isFalse();
         admission.onSuccess(_ -> fail("the node reported ready (dhtAdmission resolved) over a marked stream-segments "
                                       + "namespace with streams_encrypted=false"))
-                 // `dhtAdmission` folds every gate's result (`Result.allOf`), so the withheld readiness arrives
-                 // as a composite; its constituents must be the streams refusal and NOTHING else.
+                 // C-ENC-A-PHASES settles every sibling gate (artifacts, content, streams) with the streams refusal;
+                 // R1 (O-1221-FOLD): `dhtAdmission` reports each distinct refusal once, so the composite holds the
+                 // streams refusal exactly once and NOTHING else.
                  .onFailure(cause -> assertThat(cause.stream().toList()).as("readiness must be withheld by the streams "
-                                                                            + "refusal itself, not by a timeout or an "
-                                                                            + "unrelated gate")
+                                                                            + "refusal itself, reported once, not by a "
+                                                                            + "timeout or an unrelated cause")
                                                                         .containsExactly(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS,
-                                                                                                                                          StorageFactory.KEY_ID_NOT_RECORDED)));
+                                                                                                                                             StorageFactory.KEY_ID_NOT_RECORDED)));
         verification.onSuccess(_ -> fail("the post-formation marker loop admitted a plain boot over a marked "
                                          + "stream-segments namespace"))
                     .onFailure(cause -> assertThat(cause).isEqualTo(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS, StorageFactory.KEY_ID_NOT_RECORDED)));
@@ -1090,6 +1093,24 @@ class StorageFactoryEncryptionTest {
                                                                   + "pending -- the readiness detail must not report streams "
                                                                   + "as still checking")
                                                               .isEmpty();
+    }
+
+    /// R1 (O-1221-FOLD): the dedupe in `dhtAdmission` collapses only EQUAL refusals; two different refusals both
+    /// reach the withheld readiness, once each, in gate order, and a gate that admitted contributes nothing.
+    @Test
+    void distinctRefusals_keepsEachDifferentRefusalOnce_whenGatesSettleWithEqualAndDifferentRefusals() {
+        var streamsRefusal = new EncryptionError.EncryptedTierRequiresKeyring(STREAMS, StorageFactory.KEY_ID_NOT_RECORDED);
+        var artifactsRefusal = new EncryptionError.EncryptedTierRequiresKeyring(ARTIFACTS, "key-1");
+        List<Result<Unit>> results = List.of(streamsRefusal.result(),
+                                             Result.success(unit()),
+                                             artifactsRefusal.result(),
+                                             streamsRefusal.result());
+
+        StorageFactory.distinctRefusals(results)
+                      .await()
+                      .onSuccess(_ -> fail("readiness was granted although two gates refused"))
+                      .onFailure(cause -> assertThat(cause.stream().toList()).containsExactly(streamsRefusal,
+                                                                                              artifactsRefusal));
     }
 
     /// C-D6-2 (3): the Core KV marker records that a namespace is encrypted, never under which key id, so the refusal's
@@ -1262,7 +1283,7 @@ class StorageFactoryEncryptionTest {
 
         StorageFactory.admitKvMarkers(markers.core(), boot, () -> false).await();
 
-        assertThat(markers.marked("vault-blocks"))
+        assertThat(markers.markedEncrypted("vault-blocks"))
                 .as("a refused boot must not stamp the DHT namespace of a sibling")
                 .isFalse();
         boot.get("vault").dhtMarkerCheck().onPresent(check -> assertThat(check.readGate().isResolved())
@@ -1370,7 +1391,7 @@ class StorageFactoryEncryptionTest {
                           .onFailure(cause -> fail("writing the streams DHT marker on first enable failed: " + cause.message()));
         });
 
-        assertThat(markers.marked(STREAM_SEGMENTS_PREFIX)).as("admitting an encrypted streams boot must stamp the stream-segments namespace")
+        assertThat(markers.markedEncrypted(STREAM_SEGMENTS_PREFIX)).as("admitting an encrypted streams boot must stamp the stream-segments namespace")
                                                          .isTrue();
 
         // rev1413 MEDIUM-1: the production configuration -- encrypted, segments dir writable -- must
@@ -1409,8 +1430,8 @@ class StorageFactoryEncryptionTest {
 
         assertThat(stored.isPresent()).isTrue();
         stored.onPresent(raw -> assertPlaintextAtRest(raw, "the stream-segments DHT namespace"));
-        assertThat(markers.marked(STREAM_SEGMENTS_PREFIX))
-                .as("a plain boot must not stamp the namespace")
+        assertThat(markers.markedEncrypted(STREAM_SEGMENTS_PREFIX))
+                .as("a plain boot must not stamp the namespace encrypted (O-1219-ENC-A: it commits plaintext)")
                 .isFalse();
     }
 
