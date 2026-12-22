@@ -1,26 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
-
 package org.pragmatica.aether.cli.cluster;
-
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.pragmatica.aether.environment.ClusterName;
-import org.pragmatica.aether.cli.ExitCode;
-import org.pragmatica.aether.cli.cluster.BootstrapState.PhaseStatus;
-import org.pragmatica.aether.cli.cluster.CreatedResource.ProvisionedVm;
-import org.pragmatica.http.HttpOperations;
-import org.pragmatica.http.HttpResult;
-import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Result;
-import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.utils.Causes;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -41,24 +22,41 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
+import org.pragmatica.aether.environment.ClusterName;
+import org.pragmatica.aether.cli.ExitCode;
+import org.pragmatica.aether.cli.cluster.BootstrapState.PhaseStatus;
+import org.pragmatica.aether.cli.cluster.CreatedResource.ProvisionedVm;
+import org.pragmatica.http.HttpOperations;
+import org.pragmatica.http.HttpResult;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 
 import static org.pragmatica.aether.environment.ClusterName.clusterName;
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.pragmatica.lang.Option.none;
-import static org.pragmatica.lang.Option.some;
 
 
 class ClusterDestroyCommandTest {
-
     private static final ClusterName CLUSTER_NAME = clusterName("test-cluster").unwrap();
-
     /// #998 — `fetchNodeIds` now takes the destroy TARGET's endpoint rather than re-reading
     /// [ClusterHttpClient#resolveEndpoint], so a target with no recorded endpoint cannot silently query the
     /// ACTIVE cluster. This is the value the stubbed override also carries, so the announced endpoint and
@@ -66,11 +64,8 @@ class ClusterDestroyCommandTest {
     private static final Result<String> TARGET_ENDPOINT = Result.success("https://10.255.255.1:8080");
 
     private Function<ClusterName, Result<Option<BootstrapState>>> originalLoader;
-
     private Function<BootstrapState, Result<Unit>> originalCleaner;
-
     private BiFunction<BootstrapState, ClusterName, Result<Unit>> originalSweeper;
-
     /// #997 — `vmSweeper` had NO save/restore and NO test assignment anywhere, which is precisely why the
     /// sweep's position in the teardown order was unpinned and the defect was reachable only by inspection.
     private BiFunction<BootstrapState, ClusterName, Result<Unit>> originalVmSweeper;
@@ -94,13 +89,17 @@ class ClusterDestroyCommandTest {
 
     private static BootstrapState stateWithVms(int vmCount) {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
+
         for (var phase : BootstrapPhase.values()) {
             phases.put(phase, PhaseStatus.COMPLETED);
         }
+
         var resources = new ArrayList<CreatedResource>();
-        for (var i = 0; i <vmCount; i++) {
+
+        for (var i = 0; i < vmCount; i++) {
             resources.add(new ProvisionedVm("hetzner", "vm-" + i, "core-source", "core"));
         }
+
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
                                              "2026-05-01T00:00:00Z",
@@ -118,44 +117,44 @@ class ClusterDestroyCommandTest {
     /// which is the data the endpoint SPOF is repaired from. It is not a new field; `stateWithVms` simply
     /// never populated it, which is why no test could have caught the single-address endpoint.
     private static BootstrapState stateWithAddresses(String... addresses) {
-        return BootstrapState.initialState(CLUSTER_NAME, "hash-1", "2026-05-01T00:00:00Z")
-                             .withCollectedAddresses(List.of(addresses));
+        return BootstrapState.initialState(CLUSTER_NAME, "hash-1", "2026-05-01T00:00:00Z").withCollectedAddresses(List.of(addresses));
     }
 
     private static BootstrapState stateWithSecret(String secret) {
-        return BootstrapState.initialState(CLUSTER_NAME, "hash-1", "2026-05-01T00:00:00Z")
-                             .withClusterSecret(secret);
+        return BootstrapState.initialState(CLUSTER_NAME, "hash-1", "2026-05-01T00:00:00Z").withClusterSecret(secret);
     }
 
     @Nested
     class CleanupInvocation {
-
         @Test
         void destroy_invokesBootstrapCleanup_whenStateFileExists() {
             var captured = new AtomicReference<BootstrapState>();
+
             ClusterDestroyCommand.stateLoader = name -> Result.success(some(stateWithVms(2)));
             ClusterDestroyCommand.resourceCleaner = state -> {
                 captured.set(state);
+
                 return Result.unitResult();
             };
             var command = new ClusterDestroyCommand();
-
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(ok);
-            assertEquals(2, captured.get().createdResources().size());
+            assertEquals(2,
+                         captured.get().createdResources().size());
         }
 
         @Test
         void destroy_skipsCleanup_whenStateFileMissing() {
             var calls = new AtomicInteger(0);
+
             ClusterDestroyCommand.stateLoader = name -> Result.success(none());
             ClusterDestroyCommand.resourceCleaner = state -> {
                 calls.incrementAndGet();
+
                 return Result.unitResult();
             };
             var command = new ClusterDestroyCommand();
-
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(ok);
@@ -165,13 +164,14 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_skipsCleanup_whenBootstrapStateHasNoResources() {
             var calls = new AtomicInteger(0);
+
             ClusterDestroyCommand.stateLoader = name -> Result.success(some(emptyState()));
             ClusterDestroyCommand.resourceCleaner = state -> {
                 calls.incrementAndGet();
+
                 return Result.unitResult();
             };
             var command = new ClusterDestroyCommand();
-
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(ok);
@@ -186,10 +186,10 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_stillSweepsLabelledVms_whenBootstrapStateHasNoResources() {
             var sweeps = new AtomicInteger(0);
+
             ClusterDestroyCommand.stateLoader = name -> Result.success(some(emptyState()));
             ClusterDestroyCommand.vmSweeper = (state, name) -> sweepCounted(sweeps);
             var command = new ClusterDestroyCommand();
-
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(ok, "a clean sweep over an empty ledger is a successful cleanup");
@@ -218,17 +218,20 @@ class ClusterDestroyCommandTest {
         void destroy_keepResourcesFlag_skipsCleanup() {
             var loaderCalls = new AtomicInteger(0);
             var cleanerCalls = new AtomicInteger(0);
+
             ClusterDestroyCommand.stateLoader = name -> {
                 loaderCalls.incrementAndGet();
+
                 return Result.success(some(stateWithVms(3)));
             };
             ClusterDestroyCommand.resourceCleaner = state -> {
                 cleanerCalls.incrementAndGet();
+
                 return Result.unitResult();
             };
             var command = new ClusterDestroyCommand();
-            command.setKeepResources(true);
 
+            command.setKeepResources(true);
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(ok);
@@ -241,7 +244,6 @@ class ClusterDestroyCommandTest {
             ClusterDestroyCommand.stateLoader = name -> Result.success(some(stateWithVms(1)));
             ClusterDestroyCommand.resourceCleaner = state -> new TestCause("api error").result();
             var command = new ClusterDestroyCommand();
-
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertFalse(ok);
@@ -250,13 +252,14 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_passesCorrectClusterNameToLoader() {
             var capturedName = new AtomicReference<ClusterName>();
+
             ClusterDestroyCommand.stateLoader = name -> {
                 capturedName.set(name);
+
                 return Result.success(none());
             };
             ClusterDestroyCommand.resourceCleaner = state -> Result.unitResult();
             var command = new ClusterDestroyCommand();
-
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(ok);
@@ -266,18 +269,20 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_invokesSshKeySweeper_afterStateCleanup() {
             var sweepClusterName = new AtomicReference<ClusterName>();
+
             ClusterDestroyCommand.stateLoader = name -> Result.success(some(stateWithVms(2)));
             ClusterDestroyCommand.resourceCleaner = state -> Result.unitResult();
             ClusterDestroyCommand.sshKeySweeper = (state, clusterName) -> {
                 sweepClusterName.set(clusterName);
+
                 return Result.unitResult();
             };
             var command = new ClusterDestroyCommand();
-
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(ok);
-            assertEquals(CLUSTER_NAME, sweepClusterName.get(),
+            assertEquals(CLUSTER_NAME,
+                         sweepClusterName.get(),
                          "sweeper must be invoked with the cluster name from the loaded bootstrap state");
         }
 
@@ -287,7 +292,6 @@ class ClusterDestroyCommandTest {
             ClusterDestroyCommand.resourceCleaner = state -> Result.unitResult();
             ClusterDestroyCommand.sshKeySweeper = (state, clusterName) -> new TestCause("sweep api error").result();
             var command = new ClusterDestroyCommand();
-
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertFalse(ok, "a failed ssh-key sweep must surface as cleanup failure");
@@ -296,15 +300,17 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_keepResourcesFlag_skipsSweep() {
             var sweepCalls = new AtomicInteger(0);
+
             ClusterDestroyCommand.stateLoader = name -> Result.success(some(stateWithVms(3)));
             ClusterDestroyCommand.resourceCleaner = state -> Result.unitResult();
             ClusterDestroyCommand.sshKeySweeper = (state, clusterName) -> {
                 sweepCalls.incrementAndGet();
+
                 return Result.unitResult();
             };
             var command = new ClusterDestroyCommand();
-            command.setKeepResources(true);
 
+            command.setKeepResources(true);
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(ok);
@@ -314,9 +320,7 @@ class ClusterDestroyCommandTest {
 
     @Nested
     class ClusterOverrideValidation {
-
         private PrintStream originalErr;
-
         private ByteArrayOutputStream errCapture;
 
         @BeforeEach
@@ -334,8 +338,8 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_invalidClusterOverrideWithSpecialChars_returnsUsageExitCode() {
             var command = new ClusterDestroyCommand();
-            command.setClusterNameOverride("INVALID@NAME");
 
+            command.setClusterNameOverride("INVALID@NAME");
             var exitCode = command.call();
 
             assertEquals(ExitCode.USAGE, exitCode);
@@ -346,8 +350,8 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_invalidClusterOverrideStartingWithDigit_returnsUsageExitCode() {
             var command = new ClusterDestroyCommand();
-            command.setClusterNameOverride("9bad-name");
 
+            command.setClusterNameOverride("9bad-name");
             var exitCode = command.call();
 
             assertEquals(ExitCode.USAGE, exitCode);
@@ -356,8 +360,8 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_invalidClusterOverrideUppercase_returnsUsageExitCode() {
             var command = new ClusterDestroyCommand();
-            command.setClusterNameOverride("UpperCase");
 
+            command.setClusterNameOverride("UpperCase");
             var exitCode = command.call();
 
             assertEquals(ExitCode.USAGE, exitCode);
@@ -366,8 +370,8 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_clusterOverrideParsedFromCli() {
             var command = new ClusterDestroyCommand();
-            new CommandLine(command).parseArgs("--cluster", "my-cluster", "--yes", "--keep-resources");
 
+            new CommandLine(command).parseArgs("--cluster", "my-cluster", "--yes", "--keep-resources");
             assertTrue(command.cleanupCloudResources(clusterName("my-cluster").unwrap()),
                        "Override + --keep-resources should compose: cleanup short-circuits to ok");
         }
@@ -375,15 +379,16 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_clusterOverrideAndKeepResourcesCompose() {
             var loaderCalls = new AtomicInteger(0);
+
             ClusterDestroyCommand.stateLoader = name -> {
                 loaderCalls.incrementAndGet();
+
                 return Result.success(some(stateWithVms(2)));
             };
             ClusterDestroyCommand.resourceCleaner = state -> Result.unitResult();
-
             var command = new ClusterDestroyCommand();
-            new CommandLine(command).parseArgs("--cluster", "other-cluster", "--keep-resources", "--yes");
 
+            new CommandLine(command).parseArgs("--cluster", "other-cluster", "--keep-resources", "--yes");
             var ok = command.cleanupCloudResources(clusterName("other-cluster").unwrap());
 
             assertTrue(ok);
@@ -393,18 +398,19 @@ class ClusterDestroyCommandTest {
         @Test
         void destroy_clusterOverrideRoutesNameToStateLoader() {
             var capturedName = new AtomicReference<ClusterName>();
+
             ClusterDestroyCommand.stateLoader = name -> {
                 capturedName.set(name);
+
                 return Result.success(none());
             };
             ClusterDestroyCommand.resourceCleaner = state -> Result.unitResult();
-
             var command = new ClusterDestroyCommand();
+
             new CommandLine(command).parseArgs("--cluster", "named-cluster", "--yes");
-
             command.cleanupCloudResources(clusterName("named-cluster").unwrap());
-
-            assertEquals(clusterName("named-cluster").unwrap(), capturedName.get(),
+            assertEquals(clusterName("named-cluster").unwrap(),
+                         capturedName.get(),
                          "Override name must be routed to BootstrapStatePersistence loader");
         }
     }
@@ -416,11 +422,8 @@ class ClusterDestroyCommandTest {
         Path tempHome;
 
         private Function<String, Path> originalResolver;
-
         private String originalApiKey;
-
         private String originalEndpoint;
-
         private boolean originalEndpointFromContext;
 
         @BeforeEach
@@ -429,7 +432,8 @@ class ClusterDestroyCommandTest {
             originalApiKey = ClusterHttpClient.API_KEY_OVERRIDE.get();
             originalEndpoint = ClusterHttpClient.ENDPOINT_OVERRIDE.get();
             originalEndpointFromContext = ClusterHttpClient.ENDPOINT_FROM_CONTEXT.get();
-            ClusterTargetMixin.apiKeyPathResolver = name -> tempHome.resolve(name).resolve("api-key");
+            ClusterTargetMixin.apiKeyPathResolver = name -> tempHome.resolve(name)
+                                                                    .resolve("api-key");
             ClusterHttpClient.API_KEY_OVERRIDE.set(null);
         }
 
@@ -437,22 +441,23 @@ class ClusterDestroyCommandTest {
         void restoreKeyFiles() {
             ClusterTargetMixin.apiKeyPathResolver = originalResolver;
             ClusterHttpClient.API_KEY_OVERRIDE.set(originalApiKey);
-            // #2777: installTargetOverrides also installs the target's endpoint; left behind it made later classes resolve https.
+            // #2777: an endpoint override left behind made later classes resolve https.
             ClusterHttpClient.ENDPOINT_OVERRIDE.set(originalEndpoint);
             ClusterHttpClient.ENDPOINT_FROM_CONTEXT.set(originalEndpointFromContext);
         }
 
         @Test
-        void installTargetOverrides_installsTheTargetsSavedKey() throws Exception {
+        void installTargetApiKey_installsTheTargetsSavedKey() throws Exception {
             var keyFile = tempHome.resolve("test-cluster").resolve("api-key");
+
             Files.createDirectories(keyFile.getParent());
             Files.writeString(keyFile, "target-key\n");
             var entry = new ClusterRegistry.ClusterEntry("test-cluster", "https://10.255.255.1:8080", none());
-            var install = ClusterDestroyCommand.class.getDeclaredMethod("installTargetOverrides", ClusterRegistry.ClusterEntry.class);
+            var install = ClusterDestroyCommand.class.getDeclaredMethod("installTargetApiKey",
+                                                                        ClusterRegistry.ClusterEntry.class);
+
             install.setAccessible(true);
-
-            install.invoke(new ClusterDestroyCommand(), entry);
-
+            install.invoke(null, entry);
             assertEquals("target-key", ClusterHttpClient.API_KEY_OVERRIDE.get());
         }
     }
@@ -463,11 +468,9 @@ class ClusterDestroyCommandTest {
     /// cleanup had failed, so the operator lost the cluster handle while its VMs kept billing.
     @Nested
     class RegistryHonestyAndExitCode {
-
         private static final String ENDPOINT = "https://cluster.example:8080";
 
         private BiFunction<ClusterRegistry, ClusterName, Result<ClusterRegistry>> originalRemover;
-
         private List<String> removalCalls;
 
         @BeforeEach
@@ -484,6 +487,7 @@ class ClusterDestroyCommandTest {
 
         private Result<ClusterRegistry> recordRemoval(ClusterRegistry registry, ClusterName name) {
             removalCalls.add(name.value());
+
             return registry.remove(name.value());
         }
 
@@ -507,7 +511,6 @@ class ClusterDestroyCommandTest {
         @Test
         void finalizeDestruction_failedCleanup_keepsRegistryEntry() {
             finalizeWith(false).onFailure(cause -> fail("summary must still be produced: " + cause.message()));
-
             assertTrue(removalCalls.isEmpty(),
                        "a cluster whose VMs may still be billing must keep its registry entry so destroy can be retried");
         }
@@ -515,16 +518,18 @@ class ClusterDestroyCommandTest {
         @Test
         void finalizeDestruction_failedCleanup_returnsNonZeroExitCode() {
             finalizeWith(false).onFailure(cause -> fail(cause.message()))
-                               .onSuccess(code -> assertEquals(ExitCode.CLEANUP_FAILED, (int) code,
-                                                               "failed cloud cleanup must exit non-zero"));
+                        .onSuccess(code -> assertEquals(ExitCode.CLEANUP_FAILED,
+                                                        (int) code,
+                                                        "failed cloud cleanup must exit non-zero"));
         }
 
         @Test
         void finalizeDestruction_successfulCleanup_removesRegistryEntryAndSucceeds() {
             finalizeWith(true).onFailure(cause -> fail(cause.message()))
-                              .onSuccess(code -> assertEquals(ExitCode.SUCCESS, (int) code));
-
-            assertEquals(List.of(CLUSTER_NAME.value()), removalCalls,
+                        .onSuccess(code -> assertEquals(ExitCode.SUCCESS,
+                                                        (int) code));
+            assertEquals(List.of(CLUSTER_NAME.value()),
+                         removalCalls,
                          "a successful cleanup removes the registry entry");
         }
 
@@ -533,14 +538,16 @@ class ClusterDestroyCommandTest {
             // --keep-resources routes cleanupCloudResources to `true`: skipping termination is the
             // explicitly acknowledged path, so removal + success is the correct outcome there.
             var command = new ClusterDestroyCommand();
-            command.setKeepResources(true);
 
+            command.setKeepResources(true);
             var cleanupOk = command.cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(cleanupOk);
             finalizeWith(cleanupOk).onFailure(cause -> fail(cause.message()))
-                                   .onSuccess(code -> assertEquals(ExitCode.SUCCESS, (int) code));
-            assertEquals(List.of(CLUSTER_NAME.value()), removalCalls,
+                        .onSuccess(code -> assertEquals(ExitCode.SUCCESS,
+                                                        (int) code));
+            assertEquals(List.of(CLUSTER_NAME.value()),
+                         removalCalls,
                          "--keep-resources is the acknowledged path: the registry entry is still removed");
         }
 
@@ -554,13 +561,14 @@ class ClusterDestroyCommandTest {
             System.setOut(new PrintStream(outCapture));
             try {
                 var command = new ClusterDestroyCommand();
-                command.setClusterNameOverride("aborted-cluster");
 
+                command.setClusterNameOverride("aborted-cluster");
                 var exitCode = command.call();
 
                 assertTrue(outCapture.toString().contains("Aborted."),
                            "expected the abort path, got: " + outCapture);
-                assertEquals(ExitCode.ERROR, exitCode,
+                assertEquals(ExitCode.ERROR,
+                             exitCode,
                              "an aborted destroy must exit non-zero — exiting 0 is indistinguishable from success");
             } finally {
                 System.setIn(originalIn);
@@ -573,12 +581,12 @@ class ClusterDestroyCommandTest {
     /// return value as the process exit code (`AetherCli.main` passes it straight to `System.exit`).
     @Nested
     class ExitCodePropagation {
-
         @Test
         void execute_propagatesCallableReturnValue_asProcessExitCode() {
             var exitCode = new CommandLine(new FixedCodeCommand()).execute();
 
-            assertEquals(ExitCode.CLEANUP_FAILED, exitCode,
+            assertEquals(ExitCode.CLEANUP_FAILED,
+                         exitCode,
                          "a non-zero value returned by call() must reach the process exit code");
         }
 
@@ -595,7 +603,6 @@ class ClusterDestroyCommandTest {
     // #995 — progress output. A teardown command that emits nothing is the one case where an operator
     // cannot tell "working" from "wedged", and the cost of guessing wrong is a half-destroyed cluster.
     // ---------------------------------------------------------------------------------------------
-
     /// Fails every request immediately, so the node-enumeration path is exercised without waiting out the
     /// real 130s ceiling. This pins the OBSERVABILITY properties that made #995 invisible — that the
     /// request is announced before it blocks and that its failure is reported — not the latency itself.
@@ -608,17 +615,11 @@ class ClusterDestroyCommandTest {
 
     @Nested
     class DestroyProgressOutput {
-
         private final ByteArrayOutputStream out = new ByteArrayOutputStream();
-
         private final ByteArrayOutputStream err = new ByteArrayOutputStream();
-
         private PrintStream originalOut;
-
         private PrintStream originalErr;
-
         private HttpOperations originalHttpOps;
-
         private String originalEndpoint;
 
         @BeforeEach
@@ -658,14 +659,14 @@ class ClusterDestroyCommandTest {
 
             assertTrue(nodeIds.isFailure(),
                        () -> "precondition: the stubbed request fails, and #998 requires that failure to be "
-                             + "RETURNED rather than flattened into an empty list; got: " + nodeIds);
+                            + "RETURNED rather than flattened into an empty list; got: " + nodeIds);
             assertTrue(stdout().contains("[Phase 1/5: ENUMERATE_NODES]"),
                        () -> "the phase must be announced in bootstrap's own shape; got:\n" + stdout());
             assertTrue(stdout().contains("https://10.255.255.1:8080"),
                        () -> "and name the endpoint it is waiting on; got:\n" + stdout());
             assertTrue(stdout().contains("timeout " + ClusterHttpClient.REQUEST_TIMEOUT.get().toSeconds() + "s"),
                        () -> "the announced timeout must be read from the timeout actually in force, so it "
-                             + "cannot drift from the code; got:\n" + stdout());
+                            + "cannot drift from the code; got:\n" + stdout());
         }
 
         /// The announcement is worthless if it is printed after the wait. Asserted positionally: the phase
@@ -673,7 +674,6 @@ class ClusterDestroyCommandTest {
         @Test
         void fetchNodeIds_printsThePhaseLineFirst_notAfterTheRequestReturns() {
             new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
-
             assertEquals(0,
                          stdout().indexOf("[Phase 1/5: ENUMERATE_NODES]"),
                          () -> "the announcement must be the FIRST output, not a retrospective note; got:\n" + stdout());
@@ -684,14 +684,13 @@ class ClusterDestroyCommandTest {
         @Test
         void fetchNodeIds_reportsTheFailure_insteadOfSilentlyTreatingItAsNoNodes() {
             new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
-
             assertTrue(stderr().contains("could not list cluster nodes"),
                        () -> "the failure must be reported, not swallowed; got:\n" + stderr());
             assertTrue(stderr().contains("connection timed out"),
                        () -> "including the underlying cause; got:\n" + stderr());
             assertTrue(stderr().contains("without a graceful drain"),
                        () -> "and its CONSEQUENCE: an empty node list means drain and shutdown are skipped; "
-                             + "got:\n" + stderr());
+                            + "got:\n" + stderr());
         }
 
         /// Positive control for the two assertions above: the same seam, a SUCCEEDING request. Without it,
@@ -702,15 +701,16 @@ class ClusterDestroyCommandTest {
             ClusterHttpClient.HTTP_OPS_REF.set(new FixedBodyHttpOperations("""
                 [{"nodeId":"core-0"},{"nodeId":"core-1"}]
                 """));
-
             var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
 
-            assertEquals(Result.success(List.of("core-0", "core-1")), nodeIds, "the stubbed body must parse");
+            assertEquals(Result.success(List.of("core-0", "core-1")),
+                         nodeIds,
+                         "the stubbed body must parse");
             assertTrue(stdout().contains("2 node(s) reported by the cluster"),
                        () -> "a successful enumeration reports its own count; got:\n" + stdout());
             assertFalse(stderr().contains("could not list cluster nodes"),
                         () -> "and warns about nothing — which is what makes the failure case above a real "
-                              + "signal rather than an always-on line; got:\n" + stderr());
+                             + "signal rather than an always-on line; got:\n" + stderr());
         }
 
         /// #994 verification finding SF-3 — **renamed.** This was called
@@ -722,10 +722,9 @@ class ClusterDestroyCommandTest {
         @Test
         void drainAllNodes_announcesThePhase_whenThereIsNothingToDrain() {
             new ClusterDestroyCommand().drainAllNodes(List.of());
-
             assertTrue(stdout().contains("[Phase 2/5: DRAIN_NODES]"),
                        () -> "drain must announce itself even with nothing to do, so a silent stretch is never "
-                             + "ambiguous; got:\n" + stdout());
+                            + "ambiguous; got:\n" + stdout());
             assertTrue(stdout().contains("Nothing to drain"),
                        () -> "an empty node list is a statement, not silence; got:\n" + stdout());
         }
@@ -744,18 +743,17 @@ class ClusterDestroyCommandTest {
             assertEquals(1, results.size(), "precondition: one node was processed");
             assertFalse(results.getFirst().success(),
                         "precondition: the stubbed drain POST fails, so the 120s poll loop is never entered");
-            assertTrue(stdout().contains("Draining 1 node(s), up to " + ClusterDestroyCommand.DRAIN_TIMEOUT_SECONDS + "s each"),
+            assertTrue(stdout().contains("Draining 1 node(s), up to " + ClusterDestroyCommand.DRAIN_TIMEOUT_SECONDS
+                                        + "s each"),
                        () -> "the phase line must name the per-node budget and the worst-case total; got:\n" + stdout());
-            assertTrue(stdout().contains("Draining node core-0 (waiting up to "
-                                         + ClusterDestroyCommand.DRAIN_TIMEOUT_SECONDS
-                                         + "s for the drain to complete, polling every "
-                                         + ClusterDestroyCommand.DRAIN_POLL_INTERVAL_MS
-                                         + "ms)"),
+            assertTrue(stdout().contains("Draining node core-0 (waiting up to " + ClusterDestroyCommand.DRAIN_TIMEOUT_SECONDS
+                                        + "s for the drain to complete, polling every " + ClusterDestroyCommand.DRAIN_POLL_INTERVAL_MS
+                                        + "ms)"),
                        () -> "and each node must name its own ceiling BEFORE its wait begins — this is the line "
-                             + "that turns a two-minute silence into a stated wait; got:\n" + stdout());
+                            + "that turns a two-minute silence into a stated wait; got:\n" + stdout());
             assertFalse(stdout().contains("Nothing to drain"),
                         () -> "the empty-list wording must not appear for a non-empty list, or the two branches "
-                              + "are indistinguishable; got:\n" + stdout());
+                             + "are indistinguishable; got:\n" + stdout());
         }
 
         /// #587 review NIT-1: the per-node OUTCOME line had no pin (only the start line did). With
@@ -768,17 +766,17 @@ class ClusterDestroyCommandTest {
             assertTrue(stderr().contains("Failed to drain core-0: "),
                        () -> "the outcome must be stated per node, on stderr; got:\n" + stderr());
             assertTrue(results.getFirst().reason().startsWith("error: "),
-                       () -> "a transport failure is an error, not a refusal; got: " + results.getFirst().reason());
+                       () -> "a transport failure is an error, not a refusal; got: " + results.getFirst()
+                                                                                              .reason());
             assertTrue(results.getFirst().reason().contains("connection timed out"),
-                       () -> "the reason names the cause; got: " + results.getFirst().reason());
+                       () -> "the reason names the cause; got: " + results.getFirst()
+                                                                          .reason());
         }
 
         @Test
         void shutdownAllNodes_announcesTheShutdownPhase() {
             new ClusterDestroyCommand().shutdownAllNodes(List.of());
-
-            assertTrue(stdout().contains("[Phase 3/5: SHUTDOWN_NODES]"),
-                       () -> "got:\n" + stdout());
+            assertTrue(stdout().contains("[Phase 3/5: SHUTDOWN_NODES]"), () -> "got:\n" + stdout());
         }
 
         /// The cleanup phase is where the minutes actually go — per-resource deletes plus a firewall retry
@@ -786,9 +784,7 @@ class ClusterDestroyCommandTest {
         @Test
         void cleanupCloudResources_announcesThePhaseAndTheFirewallRetryBudget() {
             ClusterDestroyCommand.stateLoader = name -> Result.success(none());
-
             new ClusterDestroyCommand().cleanupCloudResources(CLUSTER_NAME);
-
             assertTrue(stdout().contains("[Phase 4/5: CLOUD_CLEANUP]"), () -> "got:\n" + stdout());
             assertTrue(stdout().contains("retried up to " + BootstrapCleanup.FIREWALL_DELETE_ATTEMPTS + " times"),
                        () -> "the retry budget must come from the constant that enforces it; got:\n" + stdout());
@@ -796,17 +792,18 @@ class ClusterDestroyCommandTest {
 
         @Test
         void finalizeDestruction_announcesTheRegistryPhase_andWhyTheEntryIsKept_whenCleanupFailed() {
-            ClusterDestroyCommand.finalizeDestruction(ClusterRegistry.clusterRegistry(Path.of("unused-registry.toml"), none(), List.of()),
+            ClusterDestroyCommand.finalizeDestruction(ClusterRegistry.clusterRegistry(Path.of("unused-registry.toml"),
+                                                                                      none(),
+                                                                                      List.of()),
                                                       CLUSTER_NAME,
                                                       false,
                                                       List.of(),
                                                       List.of(),
                                                       List.of());
-
             assertTrue(stdout().contains("[Phase 5/5: REGISTRY]"), () -> "got:\n" + stdout());
             assertTrue(stdout().contains("Keeping the registry entry"),
                        () -> "the reason the entry survives is the operator's handle on billing resources — "
-                             + "saying it beside the decision is the point; got:\n" + stdout());
+                            + "saying it beside the decision is the point; got:\n" + stdout());
         }
 
         /// #994 verification finding SF-3 — **no test reached `performDestruction` at all.** The three phase
@@ -834,22 +831,24 @@ class ClusterDestroyCommandTest {
             ClusterDestroyCommand.registryRemover = (registry, name) -> Result.success(registry);
             try {
                 var exitCode = new ClusterDestroyCommand().performDestruction(registryWithNoEntries(),
-                                                                             CLUSTER_NAME,
-                                                                             TARGET_ENDPOINT);
+                                                                              CLUSTER_NAME,
+                                                                              TARGET_ENDPOINT);
 
                 exitCode.onFailure(cause -> fail("destroy must produce a summary: " + cause.message()))
-                        .onSuccess(code -> assertEquals(ExitCode.SUCCESS, (int) code,
+                        .onSuccess(code -> assertEquals(ExitCode.SUCCESS,
+                                                        (int) code,
                                                         "nothing failed, so the command must exit 0"));
                 assertEquals(0,
                              stdout().indexOf("Destroying cluster '" + CLUSTER_NAME + "' in 5 phases"),
                              () -> "the plan must be the FIRST thing printed — announced after the first wait it "
-                                   + "cannot be read during it; got:\n" + stdout());
+                                  + "cannot be read during it; got:\n" + stdout());
                 assertTrue(stdout().contains("This can take minutes"),
                            () -> "#995 expectation 3: say up front that it can take minutes; got:\n" + stdout());
-                assertTrue(stdout().contains("node enumeration waits up to "
-                                             + ClusterHttpClient.REQUEST_TIMEOUT.get().toSeconds() + "s"),
+                assertTrue(stdout().contains("node enumeration waits up to " + ClusterHttpClient.REQUEST_TIMEOUT.get().toSeconds()
+                                            + "s"),
                            () -> "with the enumeration ceiling read from the timeout in force; got:\n" + stdout());
-                assertTrue(stdout().contains("each node's drain up to " + ClusterDestroyCommand.DRAIN_TIMEOUT_SECONDS + "s"),
+                assertTrue(stdout().contains("each node's drain up to " + ClusterDestroyCommand.DRAIN_TIMEOUT_SECONDS
+                                            + "s"),
                            () -> "and the drain ceiling read from the constant that enforces it; got:\n" + stdout());
                 assertPhasesInOrder();
             } finally {
@@ -871,8 +870,7 @@ class ClusterDestroyCommandTest {
             for (var phase : phases) {
                 var at = transcript.indexOf(phase);
 
-                assertTrue(at > previous,
-                           () -> "expected " + phase + " after the previous phase, in:\n" + transcript);
+                assertTrue(at > previous, () -> "expected " + phase + " after the previous phase, in:\n" + transcript);
                 previous = at;
             }
         }
@@ -889,16 +887,13 @@ class ClusterDestroyCommandTest {
         @Test
         void cleanupCloudResources_refusesToReportDone_whenTheLedgerIsPresentButUnreadable() {
             ClusterDestroyCommand.stateLoader = name -> new TestCause("state file is not valid JSON").result();
-
             var ok = new ClusterDestroyCommand().cleanupCloudResources(CLUSTER_NAME);
 
             assertFalse(ok,
                         "a ledger that cannot be read names no resources, so cleanup CANNOT have succeeded — "
-                        + "reporting true removes the registry entry, the operator's last handle on billing VMs");
-            assertTrue(stderr().contains("REFUSING"),
-                       () -> "and the refusal must be stated; got:\n" + stderr());
-            assertTrue(stderr().contains("cloud-reaper.sh"),
-                       () -> "with the recovery action; got:\n" + stderr());
+                       + "reporting true removes the registry entry, the operator's last handle on billing VMs");
+            assertTrue(stderr().contains("REFUSING"), () -> "and the refusal must be stated; got:\n" + stderr());
+            assertTrue(stderr().contains("cloud-reaper.sh"), () -> "with the recovery action; got:\n" + stderr());
         }
 
         /// Positive control, and it is the load-bearing arm: an ABSENT ledger must still be the cheerful path
@@ -907,7 +902,6 @@ class ClusterDestroyCommandTest {
         @Test
         void cleanupCloudResources_reportsDone_whenThereIsNoLedgerAtAll() {
             ClusterDestroyCommand.stateLoader = name -> Result.success(none());
-
             var ok = new ClusterDestroyCommand().cleanupCloudResources(CLUSTER_NAME);
 
             assertTrue(ok, "no state file means nothing was created — destroy has nothing to reap and must finish");
@@ -939,17 +933,11 @@ class ClusterDestroyCommandTest {
     /// `Nodes processed: 0 / Drains succeeded: 0/0` — honest, and describing a teardown that drained nothing.
     @Nested
     class EnumerationGate {
-
         private final ByteArrayOutputStream out = new ByteArrayOutputStream();
-
         private final ByteArrayOutputStream err = new ByteArrayOutputStream();
-
         private PrintStream originalOut;
-
         private PrintStream originalErr;
-
         private HttpOperations originalHttpOps;
-
         private String originalEndpoint;
 
         @BeforeEach
@@ -994,15 +982,18 @@ class ClusterDestroyCommandTest {
             ClusterDestroyCommand.registryRemover = (registry, name) -> countedRemoval(removals, registry);
             try {
                 var exitCode = new ClusterDestroyCommand().performDestruction(registryWithNoEntries(),
-                                                                             CLUSTER_NAME,
-                                                                             TARGET_ENDPOINT);
+                                                                              CLUSTER_NAME,
+                                                                              TARGET_ENDPOINT);
 
                 exitCode.onFailure(cause -> fail("the refusal is a summary, not a thrown failure: " + cause.message()))
-                        .onSuccess(code -> assertEquals(ExitCode.ERROR, (int) code,
+                        .onSuccess(code -> assertEquals(ExitCode.ERROR,
+                                                        (int) code,
                                                         "a destroy that could not drain must not exit 0"));
-                assertEquals(0, cleanups.get(),
+                assertEquals(0,
+                             cleanups.get(),
                              "NOTHING may be deleted: cloud cleanup must not run when the nodes were never drained");
-                assertEquals(0, removals.get(),
+                assertEquals(0,
+                             removals.get(),
                              "and the registry entry must survive, because it is the handle for the retry");
                 assertTrue(stderr().contains("REFUSING to destroy '" + CLUSTER_NAME + "'"),
                            () -> "the refusal must be explicit; got:\n" + stderr());
@@ -1031,7 +1022,8 @@ class ClusterDestroyCommandTest {
                 var exitCode = command.performDestruction(registryWithNoEntries(), CLUSTER_NAME, TARGET_ENDPOINT);
 
                 exitCode.onFailure(cause -> fail("the forced path must produce a summary: " + cause.message()))
-                        .onSuccess(code -> assertEquals(ExitCode.SUCCESS, (int) code,
+                        .onSuccess(code -> assertEquals(ExitCode.SUCCESS,
+                                                        (int) code,
                                                         "the operator asked for the undrained teardown, so it succeeds"));
                 assertEquals(1, cleanups.get(), "the forced path DOES reap cloud resources");
                 assertTrue(stdout().contains("--force-undrained: continuing with an EMPTY node list"),
@@ -1048,14 +1040,15 @@ class ClusterDestroyCommandTest {
         @Test
         void fetchNodeIds_issuesNoRequest_whenTheTargetHasNoRecordedEndpoint() {
             var calls = new AtomicInteger(0);
-            ClusterHttpClient.HTTP_OPS_REF.set(new CountingHttpOperations(calls));
 
+            ClusterHttpClient.HTTP_OPS_REF.set(new CountingHttpOperations(calls));
             var nodeIds = new ClusterDestroyCommand().fetchNodeIds(noRecordedEndpoint());
 
             assertTrue(nodeIds.isFailure(), () -> "an unknown endpoint is a failed enumeration: " + nodeIds);
-            assertEquals(0, calls.get(),
+            assertEquals(0,
+                         calls.get(),
                          "no HTTP request may be issued: the only endpoint available would be a DIFFERENT "
-                         + "cluster's, and draining that one is worse than not draining this one");
+                        + "cluster's, and draining that one is worse than not draining this one");
             assertTrue(stderr().contains("draining and shutting down a different cluster's nodes"),
                        () -> "the hazard must be named, not just the absence; got:\n" + stderr());
         }
@@ -1065,10 +1058,9 @@ class ClusterDestroyCommandTest {
         @Test
         void fetchNodeIds_issuesExactlyOneRequest_whenTheTargetHasAnEndpoint() {
             var calls = new AtomicInteger(0);
+
             ClusterHttpClient.HTTP_OPS_REF.set(new CountingHttpOperations(calls));
-
             new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
-
             assertEquals(1, calls.get(), "one enumeration request, as announced");
         }
 
@@ -1077,7 +1069,6 @@ class ClusterDestroyCommandTest {
         @Test
         void fetchNodeIds_namesAPortlessEndpoint_asAnObservation() {
             new ClusterDestroyCommand().fetchNodeIds(Result.success("https://138.199.236.244"));
-
             assertTrue(stderr().contains("carries NO explicit port"),
                        () -> "the observed shape of the endpoint must be reported; got:\n" + stderr());
             assertTrue(stderr().contains("8080"),
@@ -1089,7 +1080,6 @@ class ClusterDestroyCommandTest {
         @Test
         void fetchNodeIds_saysNothingAboutPorts_whenTheEndpointCarriesOne() {
             new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
-
             assertTrue(stderr().contains("could not list cluster nodes"),
                        () -> "precondition: the enumeration still failed; got:\n" + stderr());
             assertFalse(stderr().contains("carries NO explicit port"),
@@ -1126,17 +1116,11 @@ class ClusterDestroyCommandTest {
     /// anchor for the CA the cluster generated for itself.
     @Nested
     class SingleEndpointSpofAndClusterTrust {
-
         private final ByteArrayOutputStream out = new ByteArrayOutputStream();
-
         private final ByteArrayOutputStream err = new ByteArrayOutputStream();
-
         private PrintStream originalOut;
-
         private PrintStream originalErr;
-
         private HttpOperations originalHttpOps;
-
         private String originalEndpoint;
 
         @BeforeEach
@@ -1178,16 +1162,17 @@ class ClusterDestroyCommandTest {
                                                                                [{"nodeId":"core-2"}]
                                                                                """,
                                                                                attempted));
-
             var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT,
                                                                    List.of("https://10.0.0.2:8080",
                                                                            "https://10.0.0.3:8080"));
 
-            assertEquals(Result.success(List.of("core-2")), nodeIds,
+            assertEquals(Result.success(List.of("core-2")),
+                         nodeIds,
                          "a live sibling answers the enumeration the dead recorded endpoint could not");
-            assertEquals(List.of("10.255.255.1", "10.0.0.2", "10.0.0.3"), attempted,
+            assertEquals(List.of("10.255.255.1", "10.0.0.2", "10.0.0.3"),
+                         attempted,
                          "the recorded endpoint must be tried FIRST and each sibling in turn — the operator's "
-                         + "recorded target is not silently replaced");
+                        + "recorded target is not silently replaced");
         }
 
         /// The half that makes the fallthrough worth having. Enumerating from a live node and then draining
@@ -1198,12 +1183,11 @@ class ClusterDestroyCommandTest {
             var attempted = new ArrayList<String>();
 
             ClusterHttpClient.HTTP_OPS_REF.set(new HostSelectiveHttpOperations("10.0.0.3", "[]", attempted));
-
             new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, List.of("https://10.0.0.3:8080"));
-
-            assertEquals("https://10.0.0.3:8080", ClusterHttpClient.ENDPOINT_OVERRIDE.get(),
+            assertEquals("https://10.0.0.3:8080",
+                         ClusterHttpClient.ENDPOINT_OVERRIDE.get(),
                          "DRAIN and SHUTDOWN resolve this override, so it must name the node that proved "
-                         + "reachable rather than the one the registry happens to record");
+                        + "reachable rather than the one the registry happens to record");
             assertTrue(stdout().contains("will use it"),
                        () -> "and the transcript must record the retarget; got:\n" + stdout());
         }
@@ -1217,13 +1201,12 @@ class ClusterDestroyCommandTest {
             var attempted = new ArrayList<String>();
 
             ClusterHttpClient.HTTP_OPS_REF.set(new HostSelectiveHttpOperations("no-host-answers", "[]", attempted));
-
             var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, List.of("https://10.0.0.2:8080"));
 
-            assertTrue(nodeIds.isFailure(),
-                       () -> "an unreachable cluster is still an unreachable cluster: " + nodeIds);
+            assertTrue(nodeIds.isFailure(), () -> "an unreachable cluster is still an unreachable cluster: " + nodeIds);
             assertEquals(List.of("10.255.255.1", "10.0.0.2"), attempted, "both candidates were tried");
-            assertEquals("https://10.255.255.1:8080", ClusterHttpClient.ENDPOINT_OVERRIDE.get(),
+            assertEquals("https://10.255.255.1:8080",
+                         ClusterHttpClient.ENDPOINT_OVERRIDE.get(),
                          "the target returns to the recorded endpoint once the recovery path is exhausted");
             assertTrue(stderr().contains("could not list cluster nodes"),
                        () -> "#998's refusal must survive the fallback; got:\n" + stderr());
@@ -1237,9 +1220,7 @@ class ClusterDestroyCommandTest {
             var attempted = new ArrayList<String>();
 
             ClusterHttpClient.HTTP_OPS_REF.set(new HostSelectiveHttpOperations("no-host-answers", "[]", attempted));
-
             new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, List.of());
-
             assertEquals(List.of("10.255.255.1"), attempted, "exactly one request, to the recorded endpoint");
             assertFalse(stdout().contains("Trying recorded node address"),
                         () -> "there is nothing to fall back to, so nothing may be announced; got:\n" + stdout());
@@ -1253,13 +1234,13 @@ class ClusterDestroyCommandTest {
         @Test
         void siblingEndpoints_borrowTheRecordedSchemeAndPort_andExcludeThePrimary() {
             var state = stateWithAddresses("138.199.236.244", "10.0.0.2", "10.0.0.3");
-
             var siblings = ClusterDestroyCommand.siblingEndpoints(Result.success("https://138.199.236.244:8080"),
                                                                   some(state));
 
-            assertEquals(List.of("https://10.0.0.2:8080", "https://10.0.0.3:8080"), siblings,
+            assertEquals(List.of("https://10.0.0.2:8080", "https://10.0.0.3:8080"),
+                         siblings,
                          "https and 8080 come from the recorded entry, and the node it already names is not "
-                         + "tried twice");
+                        + "tried twice");
         }
 
         /// #998's property, preserved: a target with NO recorded endpoint must produce no candidates at all.
@@ -1268,12 +1249,12 @@ class ClusterDestroyCommandTest {
         @Test
         void siblingEndpoints_areEmpty_whenTheTargetHasNoRecordedEndpoint() {
             var noEndpoint = ClusterDestroyCommand.DestroyError.General.NO_TARGET_ENDPOINT.<String> result();
-
             var siblings = ClusterDestroyCommand.siblingEndpoints(noEndpoint, some(stateWithAddresses("10.0.0.2")));
 
-            assertEquals(List.of(), siblings,
+            assertEquals(List.of(),
+                         siblings,
                          "no recorded endpoint means no scheme and no port, so there is nothing to build a "
-                         + "candidate from — and nothing may be invented");
+                        + "candidate from — and nothing may be invented");
         }
 
         @Test
@@ -1291,10 +1272,10 @@ class ClusterDestroyCommandTest {
             var before = ClusterHttpClient.HTTP_OPS_REF.get();
 
             ClusterDestroyCommand.prepareClusterTrust(TARGET_ENDPOINT, some(stateWithSecret("cluster-secret-for-test")));
-
-            assertNotSame(before, ClusterHttpClient.HTTP_OPS_REF.get(),
+            assertNotSame(before,
+                          ClusterHttpClient.HTTP_OPS_REF.get(),
                           "an SSLContext trusting the cluster's own CA must actually be installed — without it "
-                          + "every request fails PKIX path building and nothing can be drained");
+                         + "every request fails PKIX path building and nothing can be drained");
             assertTrue(stdout().contains("Trusting this cluster's own CA"),
                        () -> "and the anchor being used must be stated; got:\n" + stdout());
         }
@@ -1307,8 +1288,8 @@ class ClusterDestroyCommandTest {
 
             ClusterDestroyCommand.prepareClusterTrust(Result.success("http://10.0.0.2:8080"),
                                                       some(stateWithSecret("cluster-secret-for-test")));
-
-            assertSame(before, ClusterHttpClient.HTTP_OPS_REF.get(),
+            assertSame(before,
+                       ClusterHttpClient.HTTP_OPS_REF.get(),
                        "an http endpoint has no certificate to verify, so no trust decision is taken");
             assertFalse(stdout().contains("Trusting this cluster's own CA"),
                         () -> "and nothing is announced; got:\n" + stdout());
@@ -1323,10 +1304,10 @@ class ClusterDestroyCommandTest {
             var before = ClusterHttpClient.HTTP_OPS_REF.get();
 
             ClusterDestroyCommand.prepareClusterTrust(TARGET_ENDPOINT, some(stateWithVms(1)));
-
-            assertSame(before, ClusterHttpClient.HTTP_OPS_REF.get(),
+            assertSame(before,
+                       ClusterHttpClient.HTTP_OPS_REF.get(),
                        "certificate verification must NOT be disabled as a workaround: a destroy that "
-                       + "trusts any certificate is worse than one that refuses");
+                      + "trusts any certificate is worse than one that refuses");
             assertTrue(stderr().contains("no cluster_secret is recorded"),
                        () -> "the reason must be named; got:\n" + stderr());
             assertTrue(stderr().contains("NOT disabled"),
@@ -1338,8 +1319,8 @@ class ClusterDestroyCommandTest {
             var before = ClusterHttpClient.HTTP_OPS_REF.get();
 
             ClusterDestroyCommand.prepareClusterTrust(TARGET_ENDPOINT, none());
-
-            assertSame(before, ClusterHttpClient.HTTP_OPS_REF.get(),
+            assertSame(before,
+                       ClusterHttpClient.HTTP_OPS_REF.get(),
                        "no ledger means no secret to derive an anchor from");
             assertTrue(stderr().contains("no cluster_secret is recorded"),
                        () -> "and it is reported rather than passed over; got:\n" + stderr());
@@ -1355,7 +1336,6 @@ class ClusterDestroyCommandTest {
                                                       List.of(),
                                                       List.of(),
                                                       List.of());
-
             assertTrue(stdout().contains("Drains succeeded: 0/0  (SKIPPED"),
                        () -> "a zero-denominator ratio must say it is a skip; got:\n" + stdout());
             assertTrue(stdout().contains("Shutdowns succeeded: 0/0  (SKIPPED"),
@@ -1372,7 +1352,6 @@ class ClusterDestroyCommandTest {
                                                       List.of("core-0"),
                                                       List.of(new ClusterDestroyCommand.NodeResult("core-0", true)),
                                                       List.of(new ClusterDestroyCommand.NodeResult("core-0", true)));
-
             assertTrue(stdout().contains("Drains succeeded: 1/1"),
                        () -> "precondition: a real drain was counted; got:\n" + stdout());
             assertFalse(stdout().contains("SKIPPED"),
@@ -1396,16 +1375,18 @@ class ClusterDestroyCommandTest {
             ClusterDestroyCommand.registryRemover = (registry, name) -> Result.success(registry);
             try {
                 var exitCode = new ClusterDestroyCommand().performDestruction(registryWithNoEntries(),
-                                                                             CLUSTER_NAME,
-                                                                             TARGET_ENDPOINT);
+                                                                              CLUSTER_NAME,
+                                                                              TARGET_ENDPOINT);
 
-                assertEquals(List.of("10.255.255.1", "10.0.0.3"), attempted,
+                assertEquals(List.of("10.255.255.1", "10.0.0.3"),
+                             attempted,
                              "the dead recorded endpoint is tried first, then the sibling the LEDGER supplied — "
-                             + "if this reads as one host, performDestruction is not passing the siblings on");
+                            + "if this reads as one host, performDestruction is not passing the siblings on");
                 exitCode.onFailure(cause -> fail("the destroy must produce a summary: " + cause.message()))
-                        .onSuccess(code -> assertEquals(ExitCode.SUCCESS, (int) code,
+                        .onSuccess(code -> assertEquals(ExitCode.SUCCESS,
+                                                        (int) code,
                                                         "a cluster reachable through a sibling is NOT an "
-                                                        + "unreachable cluster, so #998 must not refuse it"));
+                                                       + "unreachable cluster, so #998 must not refuse it"));
                 assertFalse(stderr().contains("REFUSING to destroy"),
                             () -> "the refusal is for a cluster that cannot be reached at all; got:\n" + stderr());
             } finally {
@@ -1423,15 +1404,12 @@ class ClusterDestroyCommandTest {
 
             ClusterHttpClient.HTTP_OPS_REF.set(new HostSelectiveHttpOperations("no-host-answers", "[]", attempted));
             ClusterDestroyCommand.stateLoader = name -> Result.success(some(stateWithVms(1)));
-
             new ClusterDestroyCommand().performDestruction(registryWithNoEntries(), CLUSTER_NAME, TARGET_ENDPOINT);
-
             assertTrue(stderr().contains("no cluster_secret is recorded"),
-                       () -> "performDestruction must take the trust decision for its https target; got:\n"
-                             + stderr());
+                       () -> "performDestruction must take the trust decision for its https target; got:\n" + stderr());
             assertTrue(stderr().indexOf("no cluster_secret is recorded") < stderr().indexOf("could not list cluster nodes"),
                        () -> "and it must take it BEFORE the request it governs — an anchor installed after the "
-                             + "handshake governs nothing; got:\n" + stderr());
+                            + "handshake governs nothing; got:\n" + stderr());
         }
 
         private static ClusterRegistry registryWithNoEntries() {
@@ -1442,15 +1420,16 @@ class ClusterDestroyCommandTest {
     /// Answers for exactly one host and fails for every other, recording the host of each request in order.
     /// The ORDER is the assertion that matters: a call count cannot tell "fell through to the sibling" from
     /// "retried the primary", and those are the two behaviours #1023 turns on.
-    private record HostSelectiveHttpOperations(String liveHost, String body, List<String> attempted)
-            implements HttpOperations {
+    private record HostSelectiveHttpOperations(String liveHost, String body, List<String> attempted) implements HttpOperations {
         @Override
         @SuppressWarnings("unchecked")
         public <T> Promise<HttpResult<T>> send(HttpRequest request, BodyHandler<T> handler) {
             attempted.add(request.uri().getHost());
 
             return liveHost.equals(request.uri().getHost())
-                   ? Promise.success(new HttpResult<>(200, HttpHeaders.of(Map.of(), (a, b) -> true), (T) body))
+                   ? Promise.success(new HttpResult<>(200,
+                                                      HttpHeaders.of(Map.of(), (a, b) -> true),
+                                                      (T) body))
                    : Causes.cause("connection refused").promise();
         }
     }
@@ -1459,7 +1438,9 @@ class ClusterDestroyCommandTest {
         @Override
         @SuppressWarnings("unchecked")
         public <T> Promise<HttpResult<T>> send(HttpRequest request, BodyHandler<T> handler) {
-            return Promise.success(new HttpResult<>(200, HttpHeaders.of(Map.of(), (a, b) -> true), (T) body));
+            return Promise.success(new HttpResult<>(200,
+                                                    HttpHeaders.of(Map.of(), (a, b) -> true),
+                                                    (T) body));
         }
     }
 }

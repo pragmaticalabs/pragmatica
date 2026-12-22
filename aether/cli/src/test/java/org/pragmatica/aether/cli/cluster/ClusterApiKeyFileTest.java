@@ -10,6 +10,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
 import org.junit.jupiter.api.AfterEach;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -35,6 +37,7 @@ class ClusterApiKeyFileTest {
     private Function<String, Path> originalApiKeyPathResolver;
     private String originalEndpoint;
     private String originalApiKey;
+    private Option<String> originalExplicitApiKey;
     private Path keyFile;
 
     @BeforeEach
@@ -45,6 +48,8 @@ class ClusterApiKeyFileTest {
         originalApiKeyPathResolver = ClusterTargetMixin.apiKeyPathResolver;
         originalEndpoint = ClusterHttpClient.ENDPOINT_OVERRIDE.get();
         originalApiKey = ClusterHttpClient.API_KEY_OVERRIDE.get();
+        originalExplicitApiKey = ClusterHttpClient.EXPLICIT_API_KEY.get();
+        ClusterHttpClient.EXPLICIT_API_KEY.set(none());
         ClusterTargetMixin.registryLoader = () -> ClusterRegistry.load(registryPath);
         ClusterTargetMixin.apiKeyPathResolver = name -> tempHome.resolve(name)
                                                                 .resolve("api-key");
@@ -67,6 +72,7 @@ class ClusterApiKeyFileTest {
         ClusterTargetMixin.apiKeyPathResolver = originalApiKeyPathResolver;
         ClusterHttpClient.ENDPOINT_OVERRIDE.set(originalEndpoint);
         ClusterHttpClient.API_KEY_OVERRIDE.set(originalApiKey);
+        ClusterHttpClient.EXPLICIT_API_KEY.set(originalExplicitApiKey);
     }
 
     private static Result<?> target() {

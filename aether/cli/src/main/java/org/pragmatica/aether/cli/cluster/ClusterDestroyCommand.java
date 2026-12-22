@@ -178,10 +178,18 @@ class ClusterDestroyCommand implements Callable<Integer> {
             return Result.success(ExitCode.ERROR);
         }
 
-        return unregisteredLedger(registry, clusterName).fold(() -> performDestruction(registry,
-                                                                                       clusterName,
-                                                                                       installTargetOverrides(entry)),
+        return unregisteredLedger(registry, clusterName).fold(() -> destroyRegistered(registry, entry, clusterName),
                                                               state -> Result.success(reapUnregisteredLedger(state)));
+    }
+
+    /// #2745 — a broken key file ends the destroy here, before the first request and before anything is deleted,
+    /// `--force-undrained` included.
+    private Result<Integer> destroyRegistered(ClusterRegistry registry,
+                                              ClusterRegistry.ClusterEntry entry,
+                                              ClusterName clusterName) {
+        return installTargetApiKey(entry).flatMap(_ -> performDestruction(registry,
+                                                                          clusterName,
+                                                                          installTargetEndpoint(entry)));
     }
 
     /// C-4074-2 — a cluster whose bootstrap never reached `BootstrapPhasePost.registerAndActivate` has no registry
@@ -244,8 +252,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
         return ExitCode.CLEANUP_FAILED;
     }
 
-    /// #998 — points EVERY management call this destroy makes at the cluster being destroyed, and returns
-    /// that target endpoint (or the refusal) so node enumeration can be skipped rather than misdirected.
+    /// #998 — with [#installTargetApiKey], points EVERY management call this destroy makes at the cluster being
+    /// destroyed; returns that target endpoint (or the refusal) so node enumeration can be skipped rather than
+    /// misdirected.
     ///
     /// Both halves were cross-cluster leaks through [ClusterHttpClient]'s registry fallbacks, and the
     /// endpoint half is why fixing the missing port alone would NOT have made the observed command work:
@@ -263,9 +272,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// Residual, stated rather than hidden: when the target has neither a key file nor an `api_key_env`,
     /// no override is installed and `resolveApiKey()` still falls back to the active cluster's key. That
     /// now surfaces as an enumeration failure and a refusal instead of a silently undrained destroy.
-    private Result<String> installTargetOverrides(ClusterRegistry.ClusterEntry entry) {
-        installTargetApiKey(entry);
-
+    private static Result<String> installTargetEndpoint(ClusterRegistry.ClusterEntry entry) {
         return targetEndpoint(entry).onSuccess(ClusterHttpClient::setEndpointOverride);
     }
 
@@ -274,9 +281,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
                      .toResult(DestroyError.General.NO_TARGET_ENDPOINT);
     }
 
-    @Contract
-    private static void installTargetApiKey(ClusterRegistry.ClusterEntry entry) {
-        ClusterTargetMixin.apiKeyOf(entry).onPresent(ClusterHttpClient::setApiKeyOverride);
+    /// With no recorded endpoint nothing is dialled, so the key file is not read.
+    private static Result<Unit> installTargetApiKey(ClusterRegistry.ClusterEntry entry) {
+        return targetEndpoint(entry).fold(_ -> Result.unitResult(), _ -> ClusterTargetMixin.installApiKey(entry));
     }
 
     /// #995 — against a healthy 3-node cloud cluster this emitted NOTHING for ~2.5 minutes and deleted

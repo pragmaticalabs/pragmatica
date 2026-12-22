@@ -3,7 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
+import java.nio.charset.CharacterCodingException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -17,7 +21,10 @@ import org.pragmatica.lang.Unit;
 
 import picocli.CommandLine;
 
+import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
+import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.lang.Result.success;
 
 
 public class ClusterTargetMixin {
@@ -73,25 +80,39 @@ public class ClusterTargetMixin {
                        .orElseGet(() -> new ClusterTargetError.UnknownCluster(name).result());
     }
 
+    /// Nothing is installed unless both halves resolve: a command refused for its key must not leave the
+    /// endpoint behind for the next one (the REPL keeps these overrides between lines).
     private Result<Unit> installOverrides(ClusterRegistry.ClusterEntry entry) {
-        return installEndpoint(entry).onSuccess(_ -> installApiKey(entry));
+        return endpointOf(entry).flatMap(endpoint -> installApiKey(entry).onSuccess(_ -> ClusterHttpClient.setEndpointOverride(endpoint)));
     }
 
     /// A blank `endpoint` used to return early and leave whatever `main` installed — the active
     /// context — in force, so `--cluster legacy` silently dialled another cluster (#584 review).
-    private static Result<Unit> installEndpoint(ClusterRegistry.ClusterEntry entry) {
+    private static Result<String> endpointOf(ClusterRegistry.ClusterEntry entry) {
         if (entry.endpoint() == null || entry.endpoint().isBlank()) {
             return new ClusterTargetError.BlankEndpoint(entry.name()).result();
         }
 
-        ClusterHttpClient.setEndpointOverride(entry.endpoint());
-
-        return Result.unitResult();
+        return success(entry.endpoint());
     }
 
-    @Contract
-    private static void installApiKey(ClusterRegistry.ClusterEntry entry) {
-        apiKeyOf(entry).onPresent(ClusterHttpClient::setApiKeyOverride);
+    /// Installs the entry's own key ([#apiKeyOf]) as the override. A broken key file fails, unless the operator
+    /// supplied a key explicitly (`--api-key` / `AETHER_API_KEY`), which is then used instead of the file.
+    static Result<Unit> installApiKey(ClusterRegistry.ClusterEntry entry) {
+        return apiKeyOf(entry).fold(ClusterTargetMixin::useExplicitKey, ClusterTargetMixin::useEntryKey);
+    }
+
+    private static Result<Unit> useExplicitKey(Cause brokenKeyFile) {
+        return ClusterHttpClient.explicitApiKey()
+                                .toResult(brokenKeyFile)
+                                .onSuccess(ClusterHttpClient::setApiKeyOverride)
+                                .map(_ -> Unit.unit());
+    }
+
+    private static Result<Unit> useEntryKey(Option<String> key) {
+        key.onPresent(ClusterHttpClient::setApiKeyOverride);
+
+        return Result.unitResult();
     }
 
     /// #2133 — THE key of a registered cluster, for every path that dials that cluster: `--cluster X`,
@@ -104,14 +125,19 @@ public class ClusterTargetMixin {
     /// one holds the revoked key. Before #2133 only `--cluster` read the file, so the plain commands sent
     /// no key at all and the operator got a bare 401.
     ///
+    /// #2745 — only an ABSENT file falls back to `api_key_env`. A file that is there but empty, unreadable or
+    /// not a key is a failure, so no caller can send a stale env key, or no key, in its place.
+    ///
     /// The name is parsed as a [ClusterName] before it becomes a path segment, so a hand-edited registry
     /// section name cannot point the read outside `~/.aether/clusters/`. Whether this key may travel at
     /// all is the caller's decision: it belongs only to this entry's own endpoint (#584).
-    public static Option<String> apiKeyOf(ClusterRegistry.ClusterEntry entry) {
-        return ClusterName.clusterName(entry.name())
-                          .flatMap(name -> readApiKeyFile(name.value()))
-                          .option()
-                          .orElse(() -> recordedApiKey(entry));
+    public static Result<Option<String>> apiKeyOf(ClusterRegistry.ClusterEntry entry) {
+        return ClusterName.clusterName(entry.name()).fold(_ -> success(recordedApiKey(entry)),
+                                                          name -> savedOrRecordedApiKey(name, entry));
+    }
+
+    private static Result<Option<String>> savedOrRecordedApiKey(ClusterName name, ClusterRegistry.ClusterEntry entry) {
+        return readApiKeyFile(name.value()).map(saved -> saved.orElse(() -> recordedApiKey(entry)));
     }
 
     private static Option<String> recordedApiKey(ClusterRegistry.ClusterEntry entry) {
@@ -119,24 +145,48 @@ public class ClusterTargetMixin {
                     .flatMap(envName -> option(System.getenv(envName)));
     }
 
-    @SuppressWarnings("JBCT-EX-01")
-    static Result<String> readApiKeyFile(String name) {
+    /// `notExists` is true only when the file system can tell there is nothing at the path: a file it may not
+    /// look at, or a link to nowhere, goes on to the read and fails there.
+    static Result<Option<String>> readApiKeyFile(String name) {
         var path = apiKeyPathResolver.apply(name);
 
-        if (!Files.exists(path)) {
-            return new ClusterTargetError.ApiKeyMissing(path.toString()).result();
+        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
+            return success(none());
         }
 
-        return Result.lift(e -> new ClusterTargetError.ApiKeyReadFailed(path.toString(),
-                                                                        e.getMessage()),
+        return Result.lift(e -> readFailed(path, e),
                            () -> Files.readString(path).trim())
-                     .flatMap(ClusterTargetMixin::ensureNonBlank);
+                     .flatMap(content -> ensureUsableKey(path, content));
     }
 
-    private static Result<String> ensureNonBlank(String content) {
-        return content.isBlank()
-               ? ClusterTargetError.ApiKeyEmpty.INSTANCE.result()
-               : Result.success(content);
+    private static Cause readFailed(Path path, Throwable failure) {
+        var reason = switch (failure) {
+            case AccessDeniedException _ -> "permission denied";
+            case NoSuchFileException _ -> "the link target does not exist";
+            case CharacterCodingException _ -> "it is not UTF-8 text";
+            default -> failure.getMessage();
+        };
+
+        return new ClusterTargetError.ApiKeyReadFailed(path.toString(), reason);
+    }
+
+    /// The JDK refuses a header value holding a control character or a character above U+00FF, and quotes the
+    /// whole value in the refusal, so such content is stopped here, unechoed.
+    private static Result<Option<String>> ensureUsableKey(Path path, String content) {
+        if (content.isBlank()) {
+            return new ClusterTargetError.ApiKeyEmpty(path.toString()).result();
+        }
+
+        return content.chars()
+                      .allMatch(ClusterTargetMixin::isHeaderChar)
+               ? success(some(content))
+               : new ClusterTargetError.ApiKeyMalformed(path.toString()).result();
+    }
+
+    private static boolean isHeaderChar(int c) {
+        return c == '\t' || (c >= ' '
+                             && c != 0x7F
+                             && c <= 0xFF);
     }
 
     private static Path defaultApiKeyPath(String name) {
@@ -144,6 +194,8 @@ public class ClusterTargetMixin {
     }
 
     public sealed interface ClusterTargetError extends Cause {
+        String REMEDY = " Repair the file, or delete it to use the cluster's api_key_env.";
+
         record InvalidClusterName(String value) implements ClusterTargetError {
             @Override
             public String message() {
@@ -179,25 +231,24 @@ public class ClusterTargetMixin {
             }
         }
 
-        record ApiKeyMissing(String path) implements ClusterTargetError {
+        record ApiKeyEmpty(String path) implements ClusterTargetError {
             @Override
             public String message() {
-                return "API key file not found: " + path;
+                return "API key file " + path + " is empty." + REMEDY;
             }
         }
 
-        enum ApiKeyEmpty implements ClusterTargetError {
-            INSTANCE;
+        record ApiKeyReadFailed(String path, String reason) implements ClusterTargetError {
             @Override
             public String message() {
-                return "API key file is empty.";
+                return "API key file " + path + " cannot be read: " + reason + "." + REMEDY;
             }
         }
 
-        record ApiKeyReadFailed(String path, String detail) implements ClusterTargetError {
+        record ApiKeyMalformed(String path) implements ClusterTargetError {
             @Override
             public String message() {
-                return "Failed to read API key file " + path + ": " + detail;
+                return "API key file " + path + " does not hold a single-line key." + REMEDY;
             }
         }
     }

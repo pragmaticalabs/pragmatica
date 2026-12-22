@@ -135,7 +135,7 @@ public class AetherCli implements Runnable {
         }
 
         extractApiKeyArg(args).orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
-                        .onPresent(org.pragmatica.aether.cli.cluster.ClusterHttpClient::setApiKeyOverride);
+                        .onPresent(org.pragmatica.aether.cli.cluster.ClusterHttpClient::setExplicitApiKey);
         org.pragmatica.aether.cli.cluster.ClusterHttpClient.setRequestTimeout(resolveRequestTimeoutDuration(args));
         if (isReplMode(args)) {
             cli.runRepl(cmd);
@@ -481,10 +481,8 @@ public class AetherCli implements Runnable {
 
         args.add("--connect");
         args.add(nodeAddress);
-        resolveApiKey().onPresent(key -> {
-            args.add("--api-key");
-            args.add(key);
-        });
+        // A broken key file is reported by the command the line runs, not while assembling it.
+        resolveApiKey().onSuccess(resolved -> addApiKeyArg(args, resolved));
         if (tlsSkipVerify) {
             args.add("--tls-skip-verify");
         }
@@ -494,6 +492,10 @@ public class AetherCli implements Runnable {
         }
 
         return args.toArray(String[]::new);
+    }
+
+    private static void addApiKeyArg(List<String> args, Option<String> key) {
+        key.onPresent(value -> args.addAll(List.of("--api-key", value)));
     }
 
     private URI resolveNodeUri(String path) {
@@ -579,19 +581,18 @@ public class AetherCli implements Runnable {
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
     private String rawGet(String path) {
         var uri = resolveNodeUri(path);
-        var request = buildGetRequest(uri);
 
-        return httpOps.sendString(request)
-                      .await()
-                      .fold(cause -> "{\"error\":\"" + cause.message() + "\"}",
-                            AetherCli::extractResponseBody);
+        return buildGetRequest(uri).fold(AetherCli::errorJson, this::sendForBody);
     }
 
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
     private Result<byte[]> rawGetBytes(String path) {
         var uri = resolveNodeUri(path);
-        var request = buildGetRequest(uri);
 
+        return buildGetRequest(uri).flatMap(this::sendForBytes);
+    }
+
+    private Result<byte[]> sendForBytes(HttpRequest request) {
         return httpOps.sendBytes(request)
                       .await()
                       .flatMap(AetherCli::extractBytesBody);
@@ -646,53 +647,68 @@ public class AetherCli implements Runnable {
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
     private String rawPost(String path, String body) {
         var uri = resolveNodeUri(path);
-        var request = buildPostRequest(uri, body);
 
-        return httpOps.sendString(request)
-                      .await()
-                      .fold(cause -> "{\"error\":\"" + cause.message() + "\"}",
-                            AetherCli::extractResponseBody);
+        return buildPostRequest(uri, body).fold(AetherCli::errorJson, this::sendForBody);
     }
 
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01", "JBCT-UTIL-02"})
     private String rawPut(String path, byte[] content, String contentType) {
         var uri = resolveNodeUri(path);
-        var request = buildPutRequest(uri, content, contentType);
 
+        return buildPutRequest(uri, content, contentType).fold(AetherCli::errorJson, this::sendForPutBody);
+    }
+
+    private String sendForBody(HttpRequest request) {
         return httpOps.sendString(request)
                       .await()
-                      .fold(cause -> "{\"error\":\"" + cause.message() + "\"}",
-                            AetherCli::extractPutResponseBody);
+                      .fold(AetherCli::errorJson, AetherCli::extractResponseBody);
+    }
+
+    private String sendForPutBody(HttpRequest request) {
+        return httpOps.sendString(request)
+                      .await()
+                      .fold(AetherCli::errorJson, AetherCli::extractPutResponseBody);
     }
 
     @SuppressWarnings("JBCT-UTIL-01")
     private String rawDelete(String path) {
         var uri = resolveNodeUri(path);
-        var request = buildDeleteRequest(uri);
 
-        return httpOps.sendString(request)
-                      .await()
-                      .fold(cause -> "{\"error\":\"" + cause.message() + "\"}",
-                            AetherCli::extractResponseBody);
+        return buildDeleteRequest(uri).fold(AetherCli::errorJson, this::sendForBody);
     }
 
     /// `--api-key` > `AETHER_API_KEY` > the active context's `api_key_env` (#584: the same fallback
     /// `ClusterHttpClient.resolveApiKey` makes, so a context-routed top-level command carries the
     /// credential the registry recorded for that cluster rather than dialling it unauthenticated).
-    private Option<String> resolveApiKey() {
+    private Result<Option<String>> resolveApiKey() {
         return option(apiKey).filter(k -> !k.isBlank())
                      .orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
-                     .orElse(this::contextApiKey);
+                     .fold(this::contextApiKey,
+                           key -> Result.success(some(key)));
     }
 
-    private Option<String> contextApiKey() {
+    private Result<Option<String>> contextApiKey() {
         return endpointFromContext
-               ? activeContext().flatMap(ClusterTargetMixin::apiKeyOf)
-               : Option.empty();
+               ? activeContext().map(ClusterTargetMixin::apiKeyOf)
+                              .or(Result.success(empty()))
+               : Result.success(empty());
     }
 
-    private void attachApiKey(HttpRequest.Builder builder) {
-        resolveApiKey().onPresent(key -> builder.header("X-API-Key", key));
+    /// Fails, so that nothing is sent, when the context's saved key file is broken (#2745).
+    private Result<HttpRequest> completeRequest(HttpRequest.Builder builder) {
+        attachTimeout(builder);
+
+        return resolveApiKey().map(key -> buildWithKey(builder, key));
+    }
+
+    private static HttpRequest buildWithKey(HttpRequest.Builder builder, Option<String> key) {
+        key.onPresent(value -> builder.header("X-API-Key", value));
+
+        return builder.build();
+    }
+
+    private static String errorJson(Cause cause) {
+        return "{\"error\":\"" + cause.message() + "\"}";
     }
 
     private void attachTimeout(HttpRequest.Builder builder) {
@@ -701,48 +717,36 @@ public class AetherCli implements Runnable {
         }
     }
 
-    private HttpRequest buildGetRequest(URI uri) {
+    private Result<HttpRequest> buildGetRequest(URI uri) {
         var builder = HttpRequest.newBuilder().uri(uri).GET();
 
-        attachApiKey(builder);
-        attachTimeout(builder);
-
-        return builder.build();
+        return completeRequest(builder);
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
-    private HttpRequest buildPostRequest(URI uri, String body) {
+    private Result<HttpRequest> buildPostRequest(URI uri, String body) {
         var builder = HttpRequest.newBuilder()
                                  .uri(uri)
                                  .header("Content-Type", "application/json")
                                  .POST(HttpRequest.BodyPublishers.ofString(body));
 
-        attachApiKey(builder);
-        attachTimeout(builder);
-
-        return builder.build();
+        return completeRequest(builder);
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
-    private HttpRequest buildPutRequest(URI uri, byte[] content, String contentType) {
+    private Result<HttpRequest> buildPutRequest(URI uri, byte[] content, String contentType) {
         var builder = HttpRequest.newBuilder()
                                  .uri(uri)
                                  .header("Content-Type", contentType)
                                  .PUT(HttpRequest.BodyPublishers.ofByteArray(content));
 
-        attachApiKey(builder);
-        attachTimeout(builder);
-
-        return builder.build();
+        return completeRequest(builder);
     }
 
-    private HttpRequest buildDeleteRequest(URI uri) {
+    private Result<HttpRequest> buildDeleteRequest(URI uri) {
         var builder = HttpRequest.newBuilder().uri(uri).DELETE();
 
-        attachApiKey(builder);
-        attachTimeout(builder);
-
-        return builder.build();
+        return completeRequest(builder);
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
