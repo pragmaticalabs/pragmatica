@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.NewBatch;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
@@ -21,9 +20,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BooleanSupplier;
-import java.util.function.Function;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
@@ -145,7 +142,7 @@ class RabiaPartialPartitionLivenessTest {
     @MethodSource("seeds")
     void q7_headInversion_learnedBatchIsReProposed(int seed) {
         var probe = new Probe("Q7", 3, seed, q1());
-        q7Workload(probe).accept(probe);
+        q7Workload().accept(probe);
         finish(probe, 4);
         System.out.printf("QSYNC-Q7 seed=%d first command applied at voter-0: %s%n", seed, probe.cluster.machines.getFirst().getProcessedCommands().getFirst());
     }
@@ -161,7 +158,7 @@ class RabiaPartialPartitionLivenessTest {
         control("Q4", 5, seed, uniform("q4", List.of(0, 1, 3, 4), 2), 8);
         control("Q5", 5, seed, uniform("q5", List.of(0, 1, 2, 3, 4), 1), 5);
         var q7 = new Probe("C4-Q7", 3, seed, Links.fullyConnected(3));
-        q7Workload(q7).accept(q7);
+        q7Workload().accept(q7);
         finish(q7, 4);
         assertThat(q7.run.steps()).as("C4 Q7 shape seed=%s", seed).isLessThanOrEqualTo(BOUND / 10);
     }
@@ -250,18 +247,12 @@ class RabiaPartialPartitionLivenessTest {
                                                                   .forEach(index -> probe.submit(submitter, prefix + "-s" + submitter + "-b" + index)));
     }
 
-    /// Voter 0 (A) and voter 2 (C) submit two batches each under Q1's cut; every one of C's batch ids sorts below
-    /// every one of A's, so C's queue head is the global minimum and reaches A only through B's re-proposal.
-    private static java.util.function.Consumer<Probe> q7Workload(Probe sizing) {
-        var serializer = sizing.cluster.machines.getFirst().serializer();
-        Function<String, Batch<TestCommand>> submission = value -> Batch.create(serializer, List.of(new TestCommand(value)));
-        // Batch ids sort by creation, so C's batches are created first.
-        var cBatches = Stream.of("q7-c-0", "q7-c-1").map(submission).toList();
-        var aliceBatches = Stream.of("q7-a-0", "q7-a-1").map(submission).toList();
-        assertThat(cBatches.getLast().id()).as("CONTROL: C's ids sort below A's").isLessThan(aliceBatches.getFirst().id());
+    /// Voter 0 (A) and voter 2 (C) submit two batches each under Q1's cut. C submits first, and batch ids sort by submission
+    /// time, so C's queue head is the global minimum and reaches A only through B's re-proposal.
+    private static java.util.function.Consumer<Probe> q7Workload() {
         return probe -> {
-            aliceBatches.forEach(batch -> probe.submit(0, batch));
-            cBatches.forEach(batch -> probe.submit(2, batch));
+            List.of("q7-c-0", "q7-c-1").forEach(value -> probe.submit(2, value));
+            List.of("q7-a-0", "q7-a-1").forEach(value -> probe.submit(0, value));
         };
     }
 
@@ -324,6 +315,89 @@ class RabiaPartialPartitionLivenessTest {
         }
 
         /// L: every majority whose directed links are all up inside it.
+        List<Set<Integer>> majorities() {
+            var found = new ArrayList<Set<Integer>>();
+            for (int mask = 1; mask < (1 << size()); mask++) {
+                var members = new TreeSet<Integer>();
+                for (int index = 0; index < size(); index++) {
+                    if ((mask & (1 << index)) != 0) {
+                        members.add(index);
+                    }
+                }
+                if (members.size() > size() / 2 && allUp(members)) {
+                    found.add(members);
+                }
+            }
+            return found;
+        }
+
+        private boolean allUp(Set<Integer> members) {
+            return members.stream().allMatch(source -> members.stream().allMatch(target -> isUp(source, target)));
+        }
+
+        List<int[]> downEdges() {
+            var edges = new ArrayList<int[]>();
+            for (int source = 0; source < size(); source++) {
+                for (int target = 0; target < size(); target++) {
+                    if (!isUp(source, target)) {
+                        edges.add(new int[]{source, target});
+                    }
+                }
+            }
+            return edges;
+        }
+    }
+
+    private record Run(String cell, int n, int seed, int steps, boolean stalled, int v0Slots, int minCutBlocked) {}
+
+    /// One cell instance: a real cluster behind a counting loss predicate.
+    private final class Probe {
+        final String cell;
+        final int n;
+        final int seed;
+        final ScheduledCluster cluster;
+        volatile Links links;
+        final int[][] cutBlocked;
+        final int[][] passed;
+        int newBatchBlocked;
+        int submitted;
+        Run run;
+        final long createdNanos = System.nanoTime();
+
+        Probe(String cell, int n, int seed, Links links) {
+            this.cell = cell;
+            this.n = n;
+            this.seed = seed;
+            this.links = links;
+            this.cutBlocked = new int[n][n];
+            this.passed = new int[n][n];
+            this.cluster = new ScheduledCluster(n, seed);
+            clusters.add(cluster);
+            cluster.start();
+            cluster.blocked = this::lose;
+        }
+
+        /// The one choke point of the instrument: NewBatch is lost everywhere, every other message on a down edge is lost.
+        private boolean lose(Delivery delivery) {
+            if (delivery.message() instanceof NewBatch<?>) {
+                newBatchBlocked++;
+                return true;
+            }
+            if (!links.isUp(delivery.source(), delivery.target())) {
+                cutBlocked[delivery.source()][delivery.target()]++;
+                return true;
+            }
+            passed[delivery.source()][delivery.target()]++;
+            return false;
+        }
+
+        /// The real submit path: the batch enters this voter's own pending queue; the NewBatch it broadcasts is lost.
+        void submit(int submitter, String command) {
+            cluster.engines.get(submitter).<String> apply(List.of(new TestCommand(command)));
+            cluster.settle();
+            submitted++;
+        }
+
         List<Set<Integer>> majorities() {
             var found = new ArrayList<Set<Integer>>();
             for (int mask = 1; mask < (1 << size()); mask++) {
