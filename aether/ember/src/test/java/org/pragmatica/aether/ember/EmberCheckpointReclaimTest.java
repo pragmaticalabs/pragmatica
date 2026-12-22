@@ -277,6 +277,7 @@ class EmberCheckpointReclaimTest {
             awaitCondition("the survivors declare the cut-off replica Dead", DEAD_BUDGET_MS, () -> stateOf(nodeA, cutOff).equals(DEAD));
             System.out.printf("NT-63 arm b: replica %s declared Dead after %d ms%n", cutOff.self().id(), System.currentTimeMillis() - cutAt);
             assertThat(holdsLive(cutOff, key)).as("control: the replica declared Dead still holds the stale B0").isTrue();
+            // Intentional hold margin after the Dead declaration; the stale-B0 control above shows the replica is live.
             pause(DEAD_MARGIN_MS);
         } finally {
             cutOff.blackhole(false);
@@ -433,6 +434,7 @@ class EmberCheckpointReclaimTest {
             }
 
             try {
+                // Poll interval of the bounded await: the loop exits on the condition, not on elapsed time.
                 Thread.sleep(250L);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

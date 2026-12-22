@@ -157,6 +157,7 @@ class EmberObserverHealTrajectoryTest {
             var dead = new AtomicReference<Set<NodeId>>(Set.of());
             var reconciler = CoreVoterReconciler.coreVoterReconciler(OBS_1,
                                                                      () -> true,
+                                                                     () -> true,
                                                                      () -> Option.some(roster.get()),
                                                                      () -> Option.some(roster.get()),
                                                                      () -> DESIRED,

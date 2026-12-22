@@ -62,6 +62,8 @@ retired core, then STOP every pending core and every worker or governor connecte
 cores; or set `cluster.genesis_voters` to the intended roster and apply the same stop-all-then-start.
 Stopping the retired core alone does not clear it `[verified: integrations/consensus/src/test/java/org/pragmatica/consensus/rabia/GenesisRecoveryActionsTest.java]`. `[verified: aether/ember/src/test/java/org/pragmatica/aether/ember/EmberGenesisRecoveryTest.java]` `[unverified: stopping the connected workers/governors — follows from #1545, not measured]`
 
+**Membership genesis alarm.** A `genesis-seat-unreachable` warning with subject `membership-genesis-epoch` or `membership-genesis-tokens` means membership genesis has not committed (it names the epoch, or the roster members with no boot token); recovery is the same stop-all-then-start genesis reset above `[design intent — unverified]`.
+
 *Test-harness note (Ember only):* Ember gives the initial nodes a fixed `cluster.genesis_voters`. A
 harness cold restart after swapping out an initial node therefore waits for that fixed roster (the
 swapped-out node is part of it). Production renders no `cluster.genesis_voters` for replacements.

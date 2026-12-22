@@ -10,11 +10,15 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.node.journal.TransitionJournal;
 import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.io.TimeSpan;
@@ -55,6 +59,8 @@ class EmberPlannedDepartureAlertsTest {
     private static final long SETTLE_MS = 20_000L;
     private static final long ADMISSION_BUDGET_MS = 90_000L;
     private static final long EVENT_REPLICATION_BUDGET_MS = 120_000L;
+    private static final long REFUTING_INCARNATION = 1_000_000L;
+    private static final long REFUTER_POLL_NANOS = 1_000_000L;
 
     private EmberCluster cluster;
 
@@ -86,15 +92,10 @@ class EmberPlannedDepartureAlertsTest {
         var nodes = List.copyOf(cluster.allNodes());
         var survivorIds = survivors(nodes, drainee).stream().map(n -> n.self().id()).collect(java.util.stream.Collectors.toSet());
 
-        assertThat(drain(drainee)).as("drain admitted").startsWith("2");
-
         if (refuteMidDrain) {
-            var leader = cluster.getNode(leaderId).unwrap();
-
-            leader.membershipFsm().onSwimHealthy(nodeId(drainee), 1_000_000L);
-            awaitCondition(() -> "the leader's FSM took the refutation (DEPARTING to MEMBER); state " + leader.membershipFsm().memberStates().get(nodeId(drainee)),
-                           ADMISSION_BUDGET_MS,
-                           () -> "Member".equals(leader.membershipFsm().memberStates().get(nodeId(drainee))));
+            refuteMidDrain(cluster.getNode(leaderId).unwrap(), drainee);
+        } else {
+            assertThat(drain(drainee)).as("drain admitted").startsWith("2");
         }
 
         awaitCondition("the drained node left the cluster", DEPARTURE_BUDGET_MS, () -> cluster.getNode(drainee).isEmpty());
@@ -309,13 +310,66 @@ class EmberPlannedDepartureAlertsTest {
     /// member: the GET route answers 503 for that condition (#1868) but the drain POST path still says 404 [see
     /// f-2014-report.md]. One POST after the signal, no retry: a refusal must fail the test, not be smoothed over.
     private String drain(String nodeId) {
+        awaitDrainable(nodeId);
+
+        return drainOnce(nodeId);
+    }
+
+    private void awaitDrainable(String nodeId) {
         var leader = cluster.getNode(cluster.currentLeader().unwrap()).unwrap();
 
         awaitCondition("the leader's readiness view reports " + nodeId + " READY",
                        ADMISSION_BUDGET_MS,
                        () -> leader.metricsCollector().reportedStates().get(nodeId(nodeId)) == org.pragmatica.aether.metrics.NodeReportedState.READY);
+    }
 
-        return drainOnce(nodeId);
+    /// #4303: the refutation must land while the leader still ADMITS it. The leader enters DEPARTING inside the drain
+    /// POST; the drainee, on receiving the DRAIN at the leader's next ping, reports quorum loss, and from then on the
+    /// leader holds a refutation out by design (#2936, `MembershipState.recoverFromDepartingIfNewer`). Refuting once
+    /// after the POST returned raced that report under load (CI run 50986650852: the leader stayed DEPARTING and died
+    /// with the refutation never taken). So a refuter polls the leader's FSM from just before the POST and refutes at
+    /// the FIRST DEPARTING sample (positive precondition), and the leader's transition journal must hold the
+    /// DEPARTING to MEMBER edge itself, not a state sampled between two polls.
+    private void refuteMidDrain(AetherNode leader, String drainee) {
+        awaitDrainable(drainee);
+
+        var refuter = CompletableFuture.supplyAsync(() -> refuteAtFirstDeparting(leader, drainee),
+                                                    task -> Thread.ofPlatform().name("refuter-" + drainee).start(task));
+
+        assertThat(drainOnce(drainee)).as("drain admitted").startsWith("2");
+        assertThat(refuter.completeOnTimeout("refuter timed out", ADMISSION_BUDGET_MS + 5_000L, TimeUnit.MILLISECONDS).join())
+            .as("the refuter saw the leader's FSM in DEPARTING before refuting")
+            .isEqualTo("Departing");
+        awaitCondition(() -> "the leader's journal holds the refutation edge Departing->Member for " + drainee + "; its FSM edges: " + fsmEdges(leader, drainee),
+                       ADMISSION_BUDGET_MS,
+                       () -> fsmEdges(leader, drainee).contains("Departing->Member(SwimHealthy)"));
+    }
+
+    /// Returns the state the refutation was injected at, or the last state seen when DEPARTING never appeared.
+    private static String refuteAtFirstDeparting(AetherNode leader, String drainee) {
+        var deadline = System.currentTimeMillis() + ADMISSION_BUDGET_MS;
+        var id = nodeId(drainee);
+        var state = leader.membershipFsm().memberStates().get(id);
+
+        while (!"Departing".equals(state) && System.currentTimeMillis() < deadline) {
+            LockSupport.parkNanos(REFUTER_POLL_NANOS);
+            state = leader.membershipFsm().memberStates().get(id);
+        }
+
+        if ("Departing".equals(state)) {
+            leader.membershipFsm().onSwimHealthy(id, REFUTING_INCARNATION);
+        }
+
+        return String.valueOf(state);
+    }
+
+    private static List<String> fsmEdges(AetherNode node, String nodeId) {
+        return node.transitionJournal()
+                   .snapshot(TransitionJournal.Layer.FSM, Integer.MAX_VALUE)
+                   .stream()
+                   .filter(entry -> nodeId.equals(entry.nodeId()))
+                   .map(entry -> entry.from() + "->" + entry.to() + "(" + entry.cause() + ")")
+                   .toList();
     }
 
     private String drainOnce(String nodeId) {

@@ -1,0 +1,2 @@
+### Fixed (2026-12-22 — #4302: timing-fragile node tests wait on observable conditions)
+- **Fenced-drain, sealed-history and backup-race tests no longer flake on short fixed bounds** (#4302). Observable-condition waits in `NodeLifecycleRoutesFencedDrainTest` and `SealedHistoryRecoveryTest` now share a 30 s bound (met conditions return at once) and name the awaited condition on failure; intentional windows in `KvBackupStopFlushRaceTest` and `SealedHistoryRecoveryTest` carry their reason. Test-only; no production change.

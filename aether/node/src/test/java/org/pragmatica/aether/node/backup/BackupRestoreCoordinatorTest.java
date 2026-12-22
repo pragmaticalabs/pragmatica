@@ -1676,8 +1676,9 @@ class BackupRestoreCoordinatorTest {
                                                .isEqualTo(Option.none());
         }
 
-        /// Control, green at the base: once the leader reassigns the partition to a live node at the next generation, a commit at that
-        /// generation is admitted and one at the restored generation is still refused.
+        /// Control, green at the base: the fixture's scenario, in which the test itself commits the reassignment the leader's consumer
+        /// group reconcile would make (that reconcile is not yet built, #4304). Once the partition is reassigned to a live node at the
+        /// next generation, a commit at that generation is admitted and one at the restored generation is still refused.
         @Test
         void afterReassignment_aCommitAtTheReassignedGeneration_isAdmitted_andOneAtTheRestoredGenerationIsRefused() {
             restoreGroupAssignedTo(STALE);
@@ -1693,6 +1694,24 @@ class BackupRestoreCoordinatorTest {
 
             assertThat(kvStore.get(CURSOR_KEY)).as("a commit at the reassigned generation")
                                                .isEqualTo(Option.some(cursor(reassigned)));
+        }
+
+        /// Tripwire, not a requirement: pins today's behaviour, residual R2 of ruling C-4304-SEAM (latent: no production cursor writer
+        /// exists yet). The restore installs the group at G+1 with no assignments, and the applier, which cannot see consumer identity,
+        /// admits a cursor commit at that installed generation. The ConsumerGroupService PR (#4304), whose leader assigns the restored
+        /// group and fences it, must flip this test to assert the commit is refused.
+        @Test
+        void aCursorCommitAtTheInstalledGenerationPlusOne_isAdmittedToday_pendingConsumerGroupService4304() {
+            restoreGroupAssignedTo(STALE);
+            var installed = RESTORED_GENERATION + 1;
+
+            assertThat(committedGeneration()).as("precondition: the restore installs the group at G+1").isEqualTo(installed);
+
+            submit(new KVCommand.Put<>(CURSOR_KEY, cursor(installed)));
+
+            assertThat(kvStore.get(CURSOR_KEY)).as("TRIPWIRE (C-4304-SEAM R2): a cursor commit at the installed generation G+1 is admitted "
+                                                   + "today; #4304's ConsumerGroupService must flip this to refused")
+                                               .isEqualTo(Option.some(cursor(installed)));
         }
 
         /// A backed-up cursor beside its group: the applier's guard arm (`KVStore.heldAssignment`) also refuses a restore chunk's cursor put
