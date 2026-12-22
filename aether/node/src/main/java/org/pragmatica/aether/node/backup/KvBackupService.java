@@ -144,7 +144,7 @@ public final class KvBackupService {
     }
 
     /// The encryption-marker coverage seam (O-1219-ENC-B): after a push to a REMOTE landed a capture holding
-    /// `EncryptionMarkerKey(ns) = true` and no `EncryptionMarkerCoveredKey(ns)`, the worker hands it `ns` once, and production
+    /// `EncryptionMarkerKey(ns) = true` and no `EncryptionMarkerCoveredKey(ns)`, the worker hands it `ns` at least once, idempotently, and production
     /// submits `Put(EncryptionMarkerCoveredKey(ns), EncryptionMarkerCoveredValue())`. "Covered" means a remote push holding the
     /// marker capture completed; it does NOT mean that backup is restorable. Unrelated to [#isCovered], which asks whether a
     /// flush outcome left a head containing this node's state.
