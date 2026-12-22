@@ -291,6 +291,15 @@ final class JsonCodecEmitter {
         return lines;
     }
 
+    // A holder without a `Map` root (every route holder) keeps the text it has always had.
+    private static String rootKinds(Map<String, JsonType> containers) {
+        return containers.values()
+                         .stream()
+                         .anyMatch(JsonType.MapOf.class::isInstance)
+               ? "List, Set and Map"
+               : "List and Set";
+    }
+
     private List<String> emitContainers(Map<String, JsonType> containers) {
         var entries = new ArrayList<String>();
 
@@ -299,7 +308,8 @@ final class JsonCodecEmitter {
                                                       + ".CODEC)"));
         var lines = new ArrayList<String>();
 
-        lines.add("    /// The codec of every container root, by its generic type as a TypeToken of it reports.");
+        lines.add("    /// The codec of every " + rootKinds(containers)
+                 + " root, by its generic type as a TypeToken of it reports.");
         lines.add("    java.util.Map<java.lang.reflect.Type, " + RT
                  + "JsonTypeCodec<?>> CONTAINERS = java.util.Map.ofEntries(");
         for (int i = 0; i < entries.size(); i++) {
