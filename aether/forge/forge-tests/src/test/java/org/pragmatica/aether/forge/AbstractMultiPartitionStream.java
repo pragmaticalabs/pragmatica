@@ -29,6 +29,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.aether.forge.BoundedHttpOperations.boundedHttpOperations;
 import static org.pragmatica.http.JdkHttpOperations.jdkHttpOperations;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -74,7 +75,12 @@ abstract class AbstractMultiPartitionStream {
     private static final Pattern NODE_COUNT_FIELD = Pattern.compile("\"nodeCount\"\\s*:\\s*(\\d+)");
 
     EmberCluster cluster;
-    private final HttpOperations http = jdkHttpOperations();
+
+    private static final int MAX_IN_FLIGHT = 16;
+
+    /// #1553: every request of this harness goes through the one bounded client, so unanswered requests
+    /// cannot accumulate however long ownership stays unsettled.
+    private final HttpOperations http = boundedHttpOperations(jdkHttpOperations(), MAX_IN_FLIGHT);
 
     /// One stream event as observed by a consumer over HTTP: physical `offset` within its partition
     /// plus the monotonic `seq` the test embedded in the payload at publish time.
@@ -252,26 +258,32 @@ abstract class AbstractMultiPartitionStream {
     }
 
     // --- sustained publisher ------------------------------------------------
-    /// Run `body` while a background [#publishSustained] publisher drives `publish`.
+    /// Run `body` while a background [#publishSustained] publisher drives `publish`. The publisher is
+    /// stopped however `body` ends, so a failed wait inside it fails the test instead of hanging the close.
     static void whilePublishing(LongPredicate publish, Set<Long> acked, Runnable body) {
         var stop = new AtomicBoolean(false);
 
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var publisher = CompletableFuture.runAsync(() -> publishSustained(publish, acked, stop), executor);
 
-            body.run();
-            stop.set(true);
+            try {
+                body.run();
+            } finally {
+                stop.set(true);
+            }
+
             publisher.join();
         }
     }
 
     /// Serial sustained publisher: publish monotonically increasing seqs, recording every ACKED seq,
-    /// until `stop` is set. One in-flight publish at a time keeps each partition's acked suffix in
-    /// publish order.
+    /// until `stop` is set or the thread is interrupted (an interrupted `await()` returns at once, so
+    /// carrying on would issue publishes without pacing or waiting, #1553). One in-flight publish at a
+    /// time keeps each partition's acked suffix in publish order.
     static void publishSustained(LongPredicate publish, Set<Long> acked, AtomicBoolean stop) {
         var seq = 0L;
 
-        while (!stop.get()) {
+        while (!stop.get() && !Thread.currentThread().isInterrupted()) {
             if (publish.test(seq)) {
                 acked.add(seq);
             }
