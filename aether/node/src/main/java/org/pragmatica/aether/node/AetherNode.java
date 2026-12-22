@@ -418,6 +418,9 @@ public interface AetherNode extends ManageableNode {
         DEPLOYMENT_WIRING,
         /// Cluster formation has resolved and no formation effect has run.
         FORMATION,
+        /// The in-process formation effects are running and the election kick has not been triggered; a test holds it (released or
+        /// not) to observe, through the "held" line, whether the kick runs at all.
+        ELECTION_KICK,
         /// The formation effects are starting: the in-process ones have run, the detached ones (discovery registration, instance tag,
         /// startup banner) have not.
         FORMED
@@ -2546,6 +2549,7 @@ public interface AetherNode extends ManageableNode {
             @Contract
             private void kickFormedCluster() {
                 clusterNode.network().server().onPresent(this::registerEventLoopGroups);
+                awaitStartHold(StartStage.ELECTION_KICK);
                 clusterNode.leaderManager().triggerElection();
             }
 

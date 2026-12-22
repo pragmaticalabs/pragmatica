@@ -81,6 +81,7 @@ class AetherNodeStartStopRaceTest {
     private static final String FORMATION_COMPLETE = "cluster formation complete";
     private static final String BANNER_DISCOVERY = "|  Discovery:";
     private static final String FORMED_HELD = "Start stage FORMED held";
+    private static final String ELECTION_KICK_HELD = "Start stage ELECTION_KICK held";
     private static final String REGISTER = "registerSelf";
     private static final String CERT_RENEWAL_STARTED = "Certificate renewal scheduler started";
     private static final String CERT_RENEWAL_STOPPED = "Certificate renewal scheduler stopped";
@@ -258,13 +259,16 @@ class AetherNodeStartStopRaceTest {
     }
 
     /// Stop claimed once formation resolved and before any formation effect ran (formation resolving late, after the stop): once the
-    /// start settles and the formation effects' step has finished, none of them ran: no discovery registration and no startup banner (the
-    /// election kick and the event-loop metrics registration sit in the same refused step; see the PR's effect table).
+    /// start settles and the formation effects' step has finished, none of them ran: no election kick (observed through the released
+    /// [StartStage#ELECTION_KICK] hold, whose line prints only when the kick runs), no discovery registration and no startup banner (the
+    /// event-loop metrics registration sits in the same refused step and never runs under QUIC; see the PR's effect table).
     @Test
     @Timeout(value = 120, unit = SECONDS)
     void stop_beforeFormationEffects_noFormationEffectRuns() {
         boot(Option.some(discoveryEnvironment()));
         var release = hold(StartStage.FORMATION);
+
+        hold(StartStage.ELECTION_KICK).countDown();
         var start = startAsync();
 
         awaitLoggedContaining(nodeLog, FORMATION_COMPLETE);
@@ -277,6 +281,8 @@ class AetherNodeStartStopRaceTest {
         awaitLogged(nodeLog, FORMATION_REFUSED);
 
         assertThat(stopped.isSuccess()).as("control: the stop succeeds").isTrue();
+        assertThat(logged(nodeLog, ELECTION_KICK_HELD)).as("no election kick runs after a stop that came before the formation effects")
+                                                       .isFalse();
         assertThat(registrationCalls).as("no discovery registration runs after a stop that came before the formation effects")
                                      .doesNotContain(REGISTER);
         await().during(NO_BANNER_WINDOW)
