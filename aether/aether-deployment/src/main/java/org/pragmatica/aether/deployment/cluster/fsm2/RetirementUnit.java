@@ -101,7 +101,7 @@ public record RetirementUnit(NodeId node,
     /// \* answers it; row 7 (any other record state) has no instance in the model's record domain. `first` is the unit first read
     /// \* (its epoch, token and directive), `now` the unit read at this attempt. #4226 (C-4226-R5a): the pair compares by
     /// \* SameInc, the same admission epoch and no positive evidence of a different process (Admission.java:34-39).
-    /// SameInc(f, rec) == f.e = rec.e /\ ~(f.p # 0 /\ rec.p # 0 /\ f.p # rec.p)
+    /// SameInc(f, rec) == f.e = rec.e
     /// Decide(first, now) ==
     ///   LET clause == ~now.dir \/ first.dir IN
     ///   IF now.rec.st = "none" /\ ~now.dir /\ now.rcpt = 0 THEN "DONE"
