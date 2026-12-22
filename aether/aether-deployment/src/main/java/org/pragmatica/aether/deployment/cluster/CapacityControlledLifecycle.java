@@ -1510,6 +1510,12 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                                 reservation.sourceBinding()));
     }
 
+    /// RED-FIRST STUB (#4284 P1b step 1): the pre-gate path; step 4 replaces it with resolve, witness, then the ticket's issue.
+    @Override
+    public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+        return terminateNode(ticket.node(), source);
+    }
+
     private Promise<Unit> terminateBound(NodeId node, SourceName source, String binding) {
         if (leader().isEmpty()) {
             return Causes.cause("Core leadership required before provider termination").promise();

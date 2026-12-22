@@ -151,6 +151,11 @@ public enum OperatorWarningCode {
     /// A node that had a pending operator drain joined the cluster again (#2062): a new incarnation, so the pending drain was cancelled and its grace will
     /// not terminate it. The subject is the node. Re-issue the drain if it is still intended.
     NODE_DRAIN_CANCELLED_REJOINED("node-drain-cancelled-rejoined", "deployment", WarningLevel.WARNING),
+    /// A node joined again while the provider terminate of its previous incarnation was in flight (#4284, design-4226 2.3): the terminate
+    /// names an instance resolved before the call, so the new incarnation may have been terminated if it runs on that instance. A one-shot
+    /// past event, so INFO with no recovery: the member's death, if it happened, is a departure the cluster reaps and restores by itself.
+    /// The subject is the node.
+    TERMINATE_IN_FLIGHT_REJOIN("terminate-in-flight-rejoin", "deployment", WarningLevel.INFO),
     /// A node that a replacement retired (#2062) joined the cluster again - a restart of a supposedly gone instance. Its identity is superseded by the node that
     /// replaced it, so it is refused and is being drained: re-admitting it would add a node beside its replacement. The subject is the retired node.
     NODE_RETIRED_IDENTITY_REJOINED("node-retired-identity-rejoined", "deployment", WarningLevel.WARNING),

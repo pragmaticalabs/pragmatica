@@ -190,6 +190,12 @@ public interface NodeLifecycleManager {
         return terminateNode(nodeId);
     }
 
+    /// The gated terminate (#4284, C-4226-R2): the provider is asked only inside the ticket's gate monitor, and only while the ticket's tenure
+    /// and incarnation are still the gate's. Only the capacity boundary serves it; transitional default until P1c moves every caller onto it.
+    default Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+        return EnvironmentError.operationNotSupported("Gated termination unavailable").promise();
+    }
+
     default Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId, SourceName source) {
         return instancesForNode(nodeId);
     }
