@@ -80,6 +80,9 @@ public sealed interface StorageAssembly {
         var streamsKeyring = streamsEncrypted
                              ? storageKeyring
                              : Option.<EncryptionKeyring> empty();
+        // O-1219-ENC-B.am1/am2: computed once here, from the node's `[backup]`; `createAll` refuses an encrypted DHT
+        // namespace (and encrypted streams over a DHT client) when it is false.
+        var backupWithRemote = StorageFactory.backupWithRemote(config.backupConfig());
         var storageSetupsResult = StorageFactory.createAll(config.storageConfig(),
                                                            config.self().id(),
                                                            dhtClientOption,
@@ -90,7 +93,8 @@ public sealed interface StorageAssembly {
                                                                                                  streamsKeyring,
                                                                                                  config.streaming()
                                                                                                        .segmentDiskMaxBytes(),
-                                                                                                 resolveStreamWalDir(config)));
+                                                                                                 resolveStreamWalDir(config)),
+                                                           backupWithRemote);
 
         return storageSetupsResult;
     }
