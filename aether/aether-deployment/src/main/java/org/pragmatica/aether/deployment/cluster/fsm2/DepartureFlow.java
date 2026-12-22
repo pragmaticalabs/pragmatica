@@ -26,6 +26,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -61,6 +62,17 @@ public sealed interface DepartureFlow {
         return recorded
                ? m
                : depart(m, ctx, node, cause, false);
+    }
+
+    /// A committed membership record. One that says `node` departed is also a removal input for it. The removal runs before the record is
+    /// indexed, because its guard asks whether the node was departed before this record: once the record is indexed, a node whose
+    /// re-admission is in flight reads as departed, no departure would be recorded, and the admission would land unopposed.
+    static ClusterModel onNodeRecordPut(ClusterModel m, Ctx ctx, NodeId node, NodeRecordValue value) {
+        var next = MembershipSlice.hasDeparted(value)
+                   ? onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED)
+                   : m;
+
+        return Indexer.indexNodeRecord(next, node, value);
     }
 
     /// C17s: the backstop records the departure its class's own signals imply. The submission stands in for the lost removal input, so

@@ -157,10 +157,12 @@ public sealed interface Handlers {
                                                                                                           ctx);
             case FsmWarningKey k when value instanceof FsmWarningValue v -> Warnings.onPut(m, ctx, k, v);
             // Lane L5a: a committed membership record updates the slice. Lane L7c (C-L5A-1): an ADMITTED one arms its join_timeout.
+            // One that says the node departed is also its removal here.
             // Lane L6b (C-L6B-1): the settled row may change the commanded set, so the leader sends the DrainCommands it now projects.
-            case NodeRecordKey k when value instanceof NodeRecordValue v -> DrainCommands.send(Lifecycle.armJoinTimeout(Indexer.indexNodeRecord(m,
-                                                                                                                                                k.nodeId(),
-                                                                                                                                                v),
+            case NodeRecordKey k when value instanceof NodeRecordValue v -> DrainCommands.send(Lifecycle.armJoinTimeout(DepartureFlow.onNodeRecordPut(m,
+                                                                                                                                                      ctx,
+                                                                                                                                                      k.nodeId(),
+                                                                                                                                                      v),
                                                                                                                         ctx,
                                                                                                                         k.nodeId()),
                                                                                                ctx);

@@ -188,6 +188,15 @@ public sealed interface Joins {
 
     private static ClusterModel evaluateRows(ClusterModel m, Ctx ctx, NodeId node, PendingJoin join) {
         m.pendingJoins = m.pendingJoins.remove(node);
+        // After the removal above: a refused join is over, so no later pass evaluates it, or warns, again.
+        if (m.membership.isDeparted(node)) {
+            return refuse(m,
+                          ctx,
+                          node,
+                          "join-refused-departed",
+                          "Node " + node.id() + " departed by its committed membership record: not re-admitted");
+        }
+
         var admission = join.admission();
         var record = m.records.get(node);
 

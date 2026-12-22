@@ -21,6 +21,7 @@ import org.pragmatica.aether.deployment.membership.committed.MembershipState;
 import org.pragmatica.aether.deployment.membership.committed.NodeLifecycle;
 import org.pragmatica.aether.deployment.membership.committed.NodePhase;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier;
 import org.pragmatica.aether.deployment.membership.committed.RingId;
 import org.pragmatica.aether.deployment.membership.committed.Transition;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -211,6 +212,28 @@ public record MembershipSlice(MembershipState state,
     /// The committed value of `node`'s record, verbatim.
     public Option<NodeRecordValue> committed(NodeId node) {
         return Option.option(committed.get(node));
+    }
+
+    /// Whether `node`'s committed record says it departed: DEPARTED, or a later phase of a departed node.
+    public boolean isDeparted(NodeId node) {
+        return committed(node).filter(MembershipSlice::hasDeparted)
+                        .isPresent();
+    }
+
+    /// The nodes whose committed records say they departed.
+    Set<NodeId> departedNodes() {
+        return committed.entrySet()
+                        .stream()
+                        .filter(entry -> hasDeparted(entry.getValue()))
+                        .map(Map.Entry::getKey)
+                        .collect(Collectors.toSet());
+    }
+
+    /// The one reading of a committed record's phase as departed. An unknown phase is not one.
+    static boolean hasDeparted(NodeRecordValue record) {
+        return phaseOf(record.phase()).option()
+                      .filter(NodeRecordApplier::isDeparted)
+                      .isPresent();
     }
 
     /// The committed value of the ring state under `key`, verbatim.
