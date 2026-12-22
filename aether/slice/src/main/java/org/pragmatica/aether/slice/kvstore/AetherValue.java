@@ -5978,11 +5978,15 @@ public sealed interface AetherValue {
         }
 
         /// One reference-counting holder of a stream (spec 3.2, `StreamHolderKey`). [WitnessedRemoval]: only the writer of the current
-        /// incarnation may remove it, so `holderVersion` is its fence version. The fence against a removed node's late put is on the key, not here
-        /// (A-STR-1 Q14, `seams.md#S9`).
-        record StreamHolderValue(long acquiredAtMs, long holderVersion) implements AetherValue, WitnessedRemoval {
-            public static StreamHolderValue streamHolderValue(long acquiredAtMs, long holderVersion) {
-                return new StreamHolderValue(acquiredAtMs, holderVersion);
+        /// incarnation may remove it, so `holderVersion` is its fence version. [HolderBound] (C-K-HOLDER): `boundHolder` is the boot token the
+        /// holder wrote under, and the fence against a removed node's late put is LIVE: `StreamHolderKey` is `HolderGuarded` on the node's
+        /// `NodeRecordKey`, so the applier refuses a put bound to a token that is no longer the node record's `fenceHolder()` (A-STR-1 Q14,
+        /// `seams.md#S9`). A value bound to none passes, as the `HolderGuarded` contract says.
+        record StreamHolderValue(long acquiredAtMs, long holderVersion, Option<String> boundHolder) implements AetherValue, WitnessedRemoval, HolderBound {
+            public static StreamHolderValue streamHolderValue(long acquiredAtMs,
+                                                              long holderVersion,
+                                                              Option<String> boundHolder) {
+                return new StreamHolderValue(acquiredAtMs, holderVersion, boundHolder);
             }
 
             @Override

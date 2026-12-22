@@ -80,13 +80,14 @@ class EmberClusterHeldBackRegistrationTest {
         return null;
     }
 
-    /// Answers `start()` with the test's own promise; anything else the path touches answers, the rest throws.
+    /// Answers `start()` with the test's own promise and the C-D6-1.am4 `dhtMarkerCheck()` with a pending promise; anything else the path touches answers, the rest throws.
     private static AetherNode fakeNode(NodeId id, Promise<Unit> start) {
         return (AetherNode) Proxy.newProxyInstance(AetherNode.class.getClassLoader(),
                                                    new Class<?>[]{AetherNode.class},
                                                    (proxy, method, args) -> switch (method.getName()) {
             case "start" -> start;
             case "stop" -> Promise.success(StopReport.clean());
+            case "dhtMarkerCheck" -> Promise.<Unit> promise();
             case "self" -> id;
             case "isReady" -> false;
             case "leader" -> Option.empty();

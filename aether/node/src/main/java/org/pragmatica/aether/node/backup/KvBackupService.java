@@ -324,16 +324,18 @@ public final class KvBackupService {
     public Promise<Unit> stopFlushed(TimeSpan deadline, Replica replica) {
         return stopped.get()
                ? Promise.unitPromise()
-               : flushBounded(deadline, replica).map(this::stopAfterFlush);
+               : flushBounded(deadline, replica).flatMap(this::stopAfterFlush);
     }
 
     /// The stop runs INSIDE the transformation, so the promise [#stopFlushed] returns is resolved only once the service is stopped: a
     /// reader of that promise (`await`, `isResolved`) never sees it resolved with the stop still pending (an `onResultRun` action runs after
     /// the result is visible). The flush cannot fail here ([#boundedFlush] absorbs its failure), so the stop runs on every path.
-    private Unit stopAfterFlush(Unit flushed) {
-        stop();
-
-        return flushed;
+    ///
+    /// #4276: the stop runs on a thread of its own, never on the caller's. It reaps the git trees in flight synchronously, up to the repository's own
+    /// command bound (60 s), and a transformation chained on a promise that is already resolved runs at once on the chaining thread: a flush that beat
+    /// the caller, or a partial replica's (resolved at once), ran the whole reap inside [#stopFlushed], before the caller could bound its wait.
+    private Promise<Unit> stopAfterFlush(Unit flushed) {
+        return Promise.async(this::stop);
     }
 
     private Promise<Unit> flushBounded(TimeSpan deadline, Replica replica) {

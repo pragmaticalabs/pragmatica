@@ -62,7 +62,7 @@ class StreamSegmentDhtReclaimTest {
         var setup = StorageFactory.defaultStreamStorage(Option.some(dht), dir, "test-node").unwrap();
 
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dht, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(ScriptedMarkerKv.scriptedMarkerKv().core(), check)
                                                .await()
                                                .onFailure(cause -> fail("admitting the streams DHT tier failed: " + cause.message())));
 
@@ -118,7 +118,7 @@ class StreamSegmentDhtReclaimTest {
         var setup = StorageFactory.defaultStreamStorage(Option.some(dht), dir, "test-node").unwrap();
 
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dht, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(ScriptedMarkerKv.scriptedMarkerKv().core(), check)
                                                .await()
                                                .onFailure(cause -> fail("admitting the streams DHT tier failed: " + cause.message())));
 
@@ -154,7 +154,7 @@ class StreamSegmentDhtReclaimTest {
         var setup = StorageFactory.defaultStreamStorage(Option.some(dht), dir, "test-node").unwrap();
 
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dht, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(ScriptedMarkerKv.scriptedMarkerKv().core(), check)
                                                .await()
                                                .onFailure(cause -> fail("admitting the streams DHT tier failed: " + cause.message())));
 

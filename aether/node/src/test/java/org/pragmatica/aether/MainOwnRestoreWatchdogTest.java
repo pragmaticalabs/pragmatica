@@ -100,7 +100,18 @@ class MainOwnRestoreWatchdogTest {
 
     @Test
     void startNodeAndWait_armsTheWatchdog_beforeAwaitingStart() {
-        assertThat(mainCode()).contains("armOwnRestoreWatchdog(node);node.start()");
+        // The pinned property is ORDER, not adjacency: C-D6-1.am4 (oss 834a7be21) put failStopOnRefusal between the
+        // arming and start(); the watchdog still arms before start(), and so does the marker-refusal observer.
+        var code = mainCode();
+        var method = code.indexOf("voidstartNodeAndWait(");
+        var start = code.indexOf("node.start()", method);
+        var arm = code.indexOf("armOwnRestoreWatchdog(node);", method);
+        var failStop = code.indexOf("failStopOnRefusal(node.dhtMarkerCheck()", method);
+
+        assertThat(method).as("startNodeAndWait is found in Main.java").isNotNegative();
+        assertThat(start).as("startNodeAndWait calls node.start()").isGreaterThan(method);
+        assertThat(arm).as("the watchdog is armed in startNodeAndWait, before node.start()").isGreaterThan(method).isLessThan(start);
+        assertThat(failStop).as("the marker-refusal observer is wired in startNodeAndWait, before node.start()").isGreaterThan(method).isLessThan(start);
     }
 
     @Test

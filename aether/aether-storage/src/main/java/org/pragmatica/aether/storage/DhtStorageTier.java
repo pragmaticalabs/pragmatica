@@ -24,7 +24,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 public final class DhtStorageTier implements StorageTier {
     /// #858 C1: default bound a gated read waits for the post-formation admission check
-    /// (`StorageFactory.verifyDhtMarker`) to resolve `readGate` before failing with
+    /// (`StorageFactory.verifyKvMarker`) to resolve `readGate` before failing with
     /// [StorageError.TierNotAdmitted]. Same value as `StorageFactory#DHT_MARKER_TIMEOUT`, which bounds
     /// ONE attempt of that check. #1052: the check retries attempts that could not complete, so `readGate`
     /// can stay pending longer than this bound. Each operation waiting on it is still refused after this
@@ -75,7 +75,7 @@ public final class DhtStorageTier implements StorageTier {
                                   Addressing.OPAQUE);
     }
 
-    /// #858: the post-formation DHT-marker check (`StorageFactory.verifyDhtMarker`) resolves
+    /// #858: the post-formation DHT-marker check (`StorageFactory.verifyKvMarker`) resolves
     /// `readGate` only after it has verified/written this namespace's encryption marker -- so an
     /// operation issued before that point (impossible for `artifacts`/`streams`, only reachable via
     /// deployed slices which themselves need post-formation leader election, but enforced here rather
@@ -147,7 +147,7 @@ public final class DhtStorageTier implements StorageTier {
     ///
     /// `.timeout()` is applied to a `.map()`-derived, single-use promise -- never to `readGate`
     /// itself. `readGate` is shared and resolved from a separate call path
-    /// (`StorageFactory.verifyDhtMarker`); `Promise.timeout(TimeSpan)`'s scheduled failure task
+    /// (`StorageFactory.verifyKvMarker`); `Promise.timeout(TimeSpan)`'s scheduled failure task
     /// resolves the promise it was called ON, so calling it directly on `readGate` would let a firing
     /// timeout permanently fail `readGate` (`resolve` is compare-and-set, first-writer-wins) for every
     /// future reader if it lost a race with the real admission. A `.map()` result is a fresh promise

@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -89,7 +90,7 @@ class DrainGuardRowSourceBootTest {
     @Timeout(value = 180, unit = SECONDS)
     void fsm2Node_managementSliceFloor_readsTheObservedRows() {
         boot(ClusterTestPorts.freeTcpAndUdpPort());
-        var server = ((Option<?>) accessor("managementServer")).unwrap();
+        var server = ((Option<?>) ((AtomicReference<?>) accessor("managementServerRef")).get()).unwrap();
         var floor = (SliceFloor) Result.lift(() -> {
             var field = server.getClass().getDeclaredField("sliceFloor");
 

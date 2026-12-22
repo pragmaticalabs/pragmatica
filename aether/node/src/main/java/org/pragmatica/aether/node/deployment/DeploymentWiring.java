@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ScheduledFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
@@ -26,8 +27,11 @@ import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
+import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
+import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
+import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerLeaveDecision;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
@@ -51,6 +55,8 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
 
 import io.micrometer.core.instrument.Counter;
@@ -97,6 +103,8 @@ public final class DeploymentWiring {
     private final AdmissionSeam admissions;
     private final Fsm2Routes routes;
     private final Option<NodeSideHolder> nodeSide;
+    private final Option<QuorumServingMonitor> quorumMonitor;
+    private volatile Option<ScheduledFuture<?>> quorumTicks = Option.none();
     private final Map<String, String> bindings = new ConcurrentSkipListMap<>();
     private volatile Option<Fsm2System> system = Option.none();
     private volatile Option<Runnable> legacyNodeStop = Option.none();
@@ -118,20 +126,45 @@ public final class DeploymentWiring {
         bindings.put("B21.SliceRows", nodeTarget("fsm2:SliceRowSource.observed"));
         this.routes = Fsm2Routes.fsm2Routes(routeTargets(node, this::deliverToNode, this::deliverToCluster));
         this.nodeSide = nodeSideOf(worker, node.self());
+        this.quorumMonitor = nodeSide.map(holder -> QuorumServingMonitor.quorumServingMonitor(holder));
     }
 
     /// The core's one [NodeSideHolder] (lane L7a, OneNodeSidePerNode), at the Init of its record on the global ring (a core record
-    /// is on the global ring, C-4137-1); a worker holds none (worker records wait for Q-D). UNARMED: only the core's record route
-    /// writes it and nothing in production reads it.
+    /// is on the global ring, C-4137-1); a worker holds none (worker records wait for Q-D). The core's record route writes it, and
+    /// lane L7h's quorum monitor steps and reads it.
     private static Option<NodeSideHolder> nodeSideOf(boolean worker, NodeId self) {
         return worker
                ? Option.none()
                : Option.some(NodeSideHolder.nodeSideHolder(NodeSide.nodeSide(self, MembershipSlice.GLOBAL_RING)));
     }
 
+    /// The core's quorum timer (lane L7h, membership N-3/A-3): one `NodeQuorumTick` per leader heartbeat interval, and
+    /// [#QUORUM_TIMEOUT] ticks without a majority heartbeat halt the node. Marked guess: the spec fixes no `quorum_loss_timeout`,
+    /// only `quorum_heartbeat_interval <= quorum_loss_timeout / 5`; 15 ticks of 1 s keeps today's 15 s `QuorumLossDetector`
+    /// split timeout.
+    static final long QUORUM_TICK_MS = Timing.DEFAULT.heartbeatInterval();
+    /// Design-out: the literal is positive, the factory's only refusal.
+    static final QuorumTimeout QUORUM_TIMEOUT = QuorumTimeout.quorumTimeout(15).unwrap();
+
+    private static ScheduledFuture<?> quorumTicking(QuorumServingMonitor monitor) {
+        return SharedScheduler.scheduleAtFixedRate(() -> monitor.onTick(QUORUM_TIMEOUT),
+                                                   TimeSpan.timeSpan(QUORUM_TICK_MS).millis());
+    }
+
     /// The core's node-side holder; none on a worker (tests).
     Option<NodeSideHolder> nodeSideHolder() {
         return nodeSide;
+    }
+
+    /// The core's quorum monitor (lane L7h, C-L9-1), over the core's ONE [NodeSideHolder] (OneNodeSidePerNode, v4248a N1):
+    /// the record apply and the heartbeat and tick steps update the same side. None on a worker (tests).
+    Option<QuorumServingMonitor> quorumServingMonitor() {
+        return quorumMonitor;
+    }
+
+    /// The core's armed quorum tick, from [#start] (v4271a F2): none on a worker, under LEGACY, or before [#start]; [#stop] cancels it (tests).
+    Option<ScheduledFuture<?>> quorumTicks() {
+        return quorumTicks;
     }
 
     /// The FSM2 routes' targets: the node's stamp accessors and, for the writer's boot token, its admission seam (delta 7).
@@ -385,6 +418,7 @@ public final class DeploymentWiring {
     private void registerFsm2Kv(KVNotificationRouter.Builder<AetherKey, AetherValue> builder) {
         routes.register(builder);
         nodeSide.onPresent(holder -> routes.registerNodeRecords(builder, holder));
+        quorumMonitor.onPresent(monitor -> routes.registerQuorumHeartbeats(builder, monitor));
         Fsm2Routes.CLUSTER_PUT_FAMILIES.forEach(type -> bindings.put("B1.cluster." + type.getSimpleName() + ".put",
                                                                      "fsm2:Fsm2Routes"));
         Fsm2Routes.CLUSTER_REMOVE_FAMILIES.forEach(type -> bindings.put("B1.cluster." + type.getSimpleName() + ".remove",
@@ -702,6 +736,7 @@ public final class DeploymentWiring {
     public void start() {
         guard.evaluate();
         system.onPresent(Fsm2System::start);
+        quorumTicks = quorumMonitor.filter(_ -> isFsm2()).map(DeploymentWiring::quorumTicking);
     }
 
     /// The node is stopping: the FSM2 interpreters close (`Close` only, design 7), and under LEGACY the legacy node FSM is stopped (#3754: its
@@ -709,6 +744,7 @@ public final class DeploymentWiring {
     /// Idempotent.
     @Contract
     public void stop() {
+        quorumTicks.onPresent(ticks -> ticks.cancel(false));
         system.onPresent(Fsm2System::stop);
         legacyNodeStop.onPresent(Runnable::run);
     }

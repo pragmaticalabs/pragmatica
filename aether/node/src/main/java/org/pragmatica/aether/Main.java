@@ -919,6 +919,7 @@ public record Main(String[] args) {
 
     private void startNodeAndWait(AetherNode node, NodeId nodeId) {
         armOwnRestoreWatchdog(node);
+        failStopOnRefusal(node.dhtMarkerCheck(), this::exitWithError);
         node.start()
             .onSuccess(_ -> log.info("Node {} is running. Press Ctrl+C to stop.", nodeId))
             .onFailure(cause -> onStartFailure(cause, this::exitWithError))
@@ -1025,6 +1026,18 @@ public record Main(String[] args) {
                                                                              stopped.message());
             default -> exitWithError.accept(cause.message());
         }
+    }
+
+    /// #4216, C-D6-1.am4: `start()` launches the DHT encryption-marker check and does not await it (C-D6-1.am2), so a
+    /// terminal refusal (`EncryptedTierRequiresKeyring`, and any other terminal cause the check ends with) no longer fails
+    /// `start()`. It reaches [#exitWithError] through this observer instead: a non-zero exit with the refusal text, never
+    /// a node left `JOINING` forever. The check's promise resolves only on a terminal cause, so a retryable one (restore
+    /// pending, `NodeInactive`, an attempt timing out) never exits and the node stays not ready. A stop's
+    /// `DhtMarkerCheckAbandoned` takes [#onStartFailure]'s INFO branch, as on the old `start()` path. Package-private with
+    /// the exit injected so `MainShutdownTest` pins it without a `System.exit`.
+    @Contract
+    static void failStopOnRefusal(Promise<Unit> dhtMarkerCheck, Consumer<String> exitWithError) {
+        dhtMarkerCheck.onFailure(cause -> onStartFailure(cause, exitWithError));
     }
 
     private void exitWithError(String message) {

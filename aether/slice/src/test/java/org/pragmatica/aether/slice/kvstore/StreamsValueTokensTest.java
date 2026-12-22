@@ -57,8 +57,8 @@ class StreamsValueTokensTest {
 
     @Test
     void streamHolder_removalNeedsTheCommittedValueAsWitness() {
-        var committed = StreamHolderValue.streamHolderValue(1_000L, 1L);
-        var stale = StreamHolderValue.streamHolderValue(1_000L, 2L);
+        var committed = StreamHolderValue.streamHolderValue(1_000L, 1L, Option.none());
+        var stale = StreamHolderValue.streamHolderValue(1_000L, 2L, Option.none());
 
         kv.put(committed);
         kv.removeWitnessed(stale);

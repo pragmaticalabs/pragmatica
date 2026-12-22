@@ -181,13 +181,23 @@ class SealedHistoryRecoveryTest {
         /// An upper bound, not a target: the appender runs until the READER stops it, so the two overlap
         /// however fast either side turns out to be.
         private static final long CONCURRENT_APPENDS_CAP = 2_000_000;
-        private static final long BOUNDARY_TARGET_READS = 500;
         private static final long APPEND_PACE_NANOS = 20_000;
         private static final int BOUNDARY_BATCH = 64;
         private static final long RECLAIM_AT_LEAST = 500;
-        /// The loop stops with the appender or at this bound, whichever comes first, and a read that waits
-        /// out an in-flight seal costs about 2 s — so a read count is not a time budget.
+        /// The loop stops once an eviction was observed AND BOUNDARY_READS_AFTER_EVICTION reads ran after it
+        /// (and BOUNDARY_MIN_READS ran), or at this bound, the appender stopping, or the refusal cap; a read
+        /// that waits out an in-flight seal costs about 2 s — so this deadline, not a read count, bounds the
+        /// time (#4262).
         private static final long BOUNDARY_LOOP_SECONDS = 20;
+        /// Marked guess (the old loop's 500 total reads): MA must see reads UNDER eviction, so the loop keeps
+        /// reading after the first observed eviction instead of exiting on it (v4267a: MA survived with 3 reads).
+        /// It pins read volume under eviction only; BOUNDARY_LOOP_SECONDS still bounds the loop, so a slow host
+        /// may stop short of it, and that is not asserted.
+        private static final long BOUNDARY_READS_AFTER_EVICTION = 500;
+        /// Marked guess: the floor MA needs to see the race, asserted after the loop so a slow runner that
+        /// hits the deadline with fewer reads under eviction fails instead of passing vacuously. Sized from
+        /// CI, about 36% of the 278 reads after eviction at c0506a0cfe (g1 job 156980021947).
+        private static final long BOUNDARY_MIN_READS_AFTER_EVICTION = 100;
         /// Deliberately low: a boundary read that waits out an in-flight seal costs about 2 s, so the
         /// meaningful control is that the ring EVICTED under the reads, asserted separately below.
         private static final long BOUNDARY_MIN_READS = 3;
@@ -214,24 +224,38 @@ class SealedHistoryRecoveryTest {
             var reads = 0L;
             var transients = 0L;
             var misaligned = 0L;
+            var readsAtEviction = -1L;
 
-            while (reads < BOUNDARY_TARGET_READS && !done.get() && System.nanoTime() < deadline && refusals.length() < 2_000) {
+            while (!(reads >= BOUNDARY_MIN_READS && readsAtEviction >= 0
+                     && reads - readsAtEviction >= BOUNDARY_READS_AFTER_EVICTION)
+                   && !done.get() && System.nanoTime() < deadline && refusals.length() < 2_000) {
                 var from = Math.max(0, partitionManager.earliestRetainedOffset(STREAM, PARTITION) - (reads % 2));
                 var batch = substrate.read(KEYSPACE, PARTITION, from, BOUNDARY_BATCH).await();
 
                 reads++;
                 transients += batch.fold(cause -> recordUnlessTransient(refusals, from, cause), _ -> 0L);
                 misaligned += batch.fold(_ -> 0L, records -> misalignedIn(records, from));
+                readsAtEviction = firstEvictionRead(readsAtEviction, reads, evictedSince(partitionManager, earliestBefore));
             }
 
             done.set(true);
             appender.join();
             System.out.println("boundary reads=" + reads
+                              + " readsAfterEviction=" + readsAfterEviction(reads, readsAtEviction)
                               + " transients(in-flight seal)=" + transients
                               + " misaligned(ring torn, #1340)=" + misaligned);
+            assertThat(evictedSince(partitionManager, earliestBefore))
+                      .as("control: no eviction observed within " + BOUNDARY_LOOP_SECONDS + " s or before the appender stopped (reads=" + reads
+                          + ", earliestBefore=" + earliestBefore + ", earliestNow="
+                          + partitionManager.earliestRetainedOffset(STREAM, PARTITION)
+                          + "): the race was never exercised")
+                      .isTrue();
             assertThat(reads).as("control: the boundary loop must have run").isGreaterThanOrEqualTo(BOUNDARY_MIN_READS);
-            assertThat(partitionManager.earliestRetainedOffset(STREAM, PARTITION)).as("control: the ring must have evicted UNDER the reads, or the race was never exercised")
-                      .isGreaterThan(earliestBefore);
+            assertThat(readsAfterEviction(reads, readsAtEviction))
+                      .as("control: too few reads under eviction (reads=" + reads + ", readsAfterEviction="
+                          + readsAfterEviction(reads, readsAtEviction) + ", deadline=" + BOUNDARY_LOOP_SECONDS
+                          + " s): the race was not exercised")
+                      .isGreaterThanOrEqualTo(BOUNDARY_MIN_READS_AFTER_EVICTION);
             assertThat(refusals.toString()).as("a read at the boundary must reroute to sealed storage, never surface CursorExpired")
                       .isEmpty();
         }
@@ -326,6 +350,22 @@ class SealedHistoryRecoveryTest {
                                                                                             .map(EntityLogRecord::key)
                                                                                             .or("<undecodable>")))
                             .count();
+        }
+
+        private static long readsAfterEviction(long reads, long readsAtEviction) {
+            return readsAtEviction < 0
+                   ? 0
+                   : reads - readsAtEviction;
+        }
+
+        private static long firstEvictionRead(long readsAtEviction, long reads, boolean evicted) {
+            return readsAtEviction >= 0 || !evicted
+                   ? readsAtEviction
+                   : reads;
+        }
+
+        private static boolean evictedSince(StreamPartitionManager partitionManager, long earliestBefore) {
+            return partitionManager.earliestRetainedOffset(STREAM, PARTITION) > earliestBefore;
         }
 
         /// Appends until the reader stops it (or the cap is reached), so eviction is still running under
