@@ -3,13 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.config;
 
+import org.pragmatica.testlogging.SourceWalk;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -30,7 +28,6 @@ final class ResourceQualifierScan {
     /// A key no node section registers.
     static final String PROBE_KEY = "resource_probe_key";
 
-    private static final Set<String> SKIPPED_DIRECTORIES = Set.of("target", ".git", ".m2-local", "node_modules");
     private static final Pattern ANNOTATION = Pattern.compile("(?m)^\\s*@ResourceQualifier\\s*\\(([^)]*)\\)");
     private static final Pattern TYPE = Pattern.compile("\\btype\\s*=\\s*([\\w.]+)\\.class");
     private static final Pattern CONFIG = Pattern.compile("\\bconfig\\s*=\\s*\"([^\"]*)\"");
@@ -209,25 +206,13 @@ final class ResourceQualifierScan {
         var found = new LinkedHashMap<Path, String>();
 
         try {
-            Files.walkFileTree(root, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
-                    return SKIPPED_DIRECTORIES.contains(String.valueOf(directory.getFileName()))
-                           ? FileVisitResult.SKIP_SUBTREE
-                           : FileVisitResult.CONTINUE;
+            for (var file : SourceWalk.files(root)) {
+                var path = file.toString().replace('\\', '/');
+
+                if (path.contains("/src/main/java/") && path.endsWith(".java")) {
+                    found.put(file, Files.readString(file));
                 }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                    var path = file.toString().replace('\\', '/');
-
-                    if (path.contains("/src/main/java/") && path.endsWith(".java")) {
-                        found.put(file, Files.readString(file));
-                    }
-
-                    return FileVisitResult.CONTINUE;
-                }
-            });
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
