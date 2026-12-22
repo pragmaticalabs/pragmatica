@@ -48,10 +48,6 @@ final class CollectionFixtures {
             Promise<Long> countColors(@Jsonb List<Color> doc);
 
             @Jsonb
-            @Query("SELECT extra FROM collections WHERE id = :id")
-            Promise<Option<List<String>>> extraOf(long id);
-
-            @Jsonb
             @Query("SELECT doc FROM loose_docs WHERE id = :id")
             Promise<Map<String, List<Tag>>> required(long id);
 

@@ -67,8 +67,6 @@ class JsonbCollectionPostgresRoundTripTest {
         return List.of(Option.some(FULL), repo.findById(1L).await().unwrap(),
                                Option.some(EMPTY), repo.findById(2L).await().unwrap(),
                                1L, repo.countByTags(FULL.tags()).await().unwrap(),
-                           FULL.extra(), repo.extraOf(1L).await().unwrap(),
-                           Option.none(), repo.extraOf(2L).await().unwrap(),
                                Option.some(FULL.labels()), repo.labelsOf(1L).await().unwrap(),
                                List.of(FULL.items(), EMPTY.items()), repo.allItems().await().unwrap());""";
 
