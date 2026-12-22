@@ -7,7 +7,6 @@ package org.pragmatica.aether.deployment.wiring;
 import java.util.List;
 import java.util.Set;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.fsm2.Admission;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
@@ -37,19 +36,18 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.SELF;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 
-/// Ruling C-L5A2-1 (option B): no legacy departure cause maps to the membership step's `UnplannedDepart` before lane L7. Legacy supersedes any
-/// DEPARTED `NodeDepartureKey` row whatever its cause (`Departures.isSuperseded` -> `DepartureFlow.onRecordPut` / the sweep -> `admittedRewrite`),
-/// while a DEPARTED node record never resurrects (DepartedNeverResurrects): a legacy departure that wrote the record could depart a node legacy
-/// re-admits. So every legacy cause the production assembly can produce (`NODE_REMOVED`, `WORKER_LEAVE`, the inferred `STALE`) commits its
+/// A legacy departure never writes the node's membership record, whatever its cause. Legacy re-admits a node after any departure it recorded
+/// itself, while a DEPARTED membership record is final: a legacy departure that wrote the record would depart for good a node legacy may still
+/// re-admit. So every legacy cause the production assembly can produce (`NODE_REMOVED`, `WORKER_LEAVE`, the inferred `STALE`) commits its
 /// departure row and leaves an ACTIVE node record untouched. `SELF_SHUTDOWN` has no producer in the cluster FSM, and `UNKNOWN` is the codec
-/// sentinel: neither is drivable. L7 owes `UnplannedDepart` from `ConfirmedFailure` only, with legacy re-admission of a DEPARTED node gated.
+/// sentinel: neither is drivable. The other direction holds too: a node whose record is DEPARTED is not re-admitted by legacy.
 class LegacyDepartureWritesNoNodeRecordTripwireTest {
-    private static final String FLIP = "flip in L7: UnplannedDepart from ConfirmedFailure only, with legacy re-admission gated (C-L5A2-1)";
+    private static final String UNTOUCHED = "a legacy departure never writes the membership record";
     private static final NodeId WORKER = NodeId.nodeId("worker-5").unwrap();
     private static final AetherValue.ProcessIncarnation P1 = new AetherValue.ProcessIncarnation(1L, 0x0AL);
     private static final int SETTLING_TICKS = 3;
 
-    /// ENABLED tripwire: a core removed by legacy (`NODE_REMOVED`) commits its departure row, and its ACTIVE record is not written.
+    /// A core removed by legacy (`NODE_REMOVED`) commits its departure row, and its ACTIVE record is not written.
     @Test
     void nodeRemoved_ofANodeWithAnActiveRecord_writesTheDepartureRowButNoNodeRecord() {
         try (var rig = new ClusterRig()) {
@@ -65,7 +63,7 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
         }
     }
 
-    /// ENABLED tripwire: a worker that left (`WORKER_LEAVE`) commits its departure row, and its ACTIVE record is not written.
+    /// A worker that left (`WORKER_LEAVE`) commits its departure row, and its ACTIVE record is not written.
     @Test
     void workerLeave_ofANodeWithAnActiveRecord_writesTheDepartureRowButNoNodeRecord() {
         try (var rig = new ClusterRig()) {
@@ -81,7 +79,7 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
         }
     }
 
-    /// ENABLED tripwire: a core the backstop infers departed (`STALE`, C17s: it holds a directive and is out of the core view past the removal bound)
+    /// A core the backstop infers departed (`STALE`, C17s: it holds a directive and is out of the core view past the removal bound)
     /// commits its departure row, and its ACTIVE record is not written.
     @Test
     void inferredStale_ofANodeWithAnActiveRecord_writesTheDepartureRowButNoNodeRecord() {
@@ -105,9 +103,8 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
         }
     }
 
-    /// The real assertion, for L7: a node whose committed record is DEPARTED is not re-admitted by a same-process legacy rejoin; its legacy
+    /// A node whose committed record is DEPARTED is not re-admitted by a same-process legacy rejoin; its legacy
     /// departure row is not rewritten ADMITTED and its record stays DEPARTED.
-    @Disabled("L7: enable when legacy re-admission of a v2-DEPARTED node is gated (ruling C-L5A2-1); the tripwires above flip in the same change")
     @Test
     void departedRecord_sameProcessLegacyRejoin_isNotReadmitted() {
         try (var rig = new ClusterRig()) {
@@ -131,9 +128,13 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
     private static void assertDepartedWithoutRecord(ClusterRig rig, NodeId node, DepartureCause cause) {
         await().untilAsserted(() -> assertThat(departureOf(rig, node).flatMap(NodeDepartureValue::cause)).as("control: the legacy departure committed")
                                                                                                          .isEqualTo(some(cause)));
-        assertThat(recordTransactions(rig, node)).as(FLIP)
+        // A write of the record that follows the departure would come from a later pass.
+        ticks(rig);
+        rig.interpreter.deliver(new ClusterInput.Flush());
+        rig.settle();
+        assertThat(recordTransactions(rig, node)).as(UNTOUCHED)
                                                  .isEmpty();
-        assertThat(phaseOf(rig, node)).as(FLIP)
+        assertThat(phaseOf(rig, node)).as(UNTOUCHED)
                                       .isEqualTo(some(NodePhase.ACTIVE));
     }
 
