@@ -51,9 +51,10 @@ jobs:
   # Draft PRs (O-1222-CI): a pull_request run whose PR is a draft runs push-dedupe, deps-prime and static-gates only; marking the PR
   # ready starts a new run (`ready_for_review`) with every job. Both runs have the SAME head sha, and a PR can be enqueued before
   # the second one has posted anything, so a job skipped for a draft must not post under a required name either: that head must
-  # read as "expected, not reported". The draft arm of each `if:` and `name:` reads the event payload, never an output of this
-  # job: a cancelled or failed push-dedupe has no outputs, and its skipped dependants would then post their plain names. A payload
-  # without the field (push, merge_group, workflow_dispatch) is not a draft and runs. Pinned by tools/test_ci_push_dedupe.py.
+  # read as "expected, not reported". Observed on #4321: GitHub posts the UNEXPANDED `name:` expression of a job skipped by its
+  # `if:`, not the renamed form. Neither form may be a required name, so each `name:` stays an expression AND has a draft arm; the
+  # arm reads the event payload, never an output of this job (a cancelled or failed push-dedupe has none). A payload without
+  # the field (push, merge_group, workflow_dispatch) is not a draft and runs. Pinned by tools/test_ci_push_dedupe.py.
   push-dedupe:
     runs-on: ubuntu-latest
     timeout-minutes: 5

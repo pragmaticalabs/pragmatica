@@ -401,7 +401,7 @@ class DraftTest(unittest.TestCase):
                         runs, name = job.outcome(self.DRAFT, dedupe, cancelled)
                         self.assertNotIn(name, self.REQUIRED)
                         self.assertTrue(ident in self.ON_DRAFTS or not runs, "runs on a draft")
-                        # a skipped matrix job posts its unexpanded template
+                        # a job skipped by its `if:` posts its unexpanded name (observed on #4321)
                         self.assertNotIn(job.scalar("name") or ident, self.REQUIRED)
 
     def test_every_other_event_runs_every_job_under_its_own_name(self):
