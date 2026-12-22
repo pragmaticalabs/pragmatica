@@ -984,11 +984,11 @@ The diff operates at `(source, role)` granularity. Changes are classified, order
 
 **REQ-9.3.2**: Immutable fields (cluster name) MUST be rejected. The diff MUST report these as errors, not actionable changes.
 
-**REQ-9.3.3**: A wave failure (any node failing to come up or drain within its timeout) **halts in place**. `apply` does not auto-rollback and does not auto-continue. The operator must explicitly re-invoke `apply --resume` to retry the remaining waves. Unwinding the changes already applied (`apply --rollback`) is **not implemented (#686)**: the flag fails with a non-zero exit and changes nothing; the intended behaviour is described under REQ-9.3.5.
+**REQ-9.3.3**: Removed (#3925, #686). The client-side wave rollout it described is deleted; `apply` actuates scale changes only.
 
 **REQ-9.3.4**: Runtime changes that alter the wire protocol between Aether versions cannot use rolling restart — they require a full-cluster replacement via source-level change. The diff engine flags cross-major-version runtime upgrades and forces the replace-before-retire path.
 
-**REQ-9.3.5**: `apply --resume` reads the last wave state and continues from the first unfinished wave, re-running pre-flight before each resumption. `apply --rollback` (#686) terminates the VMs the ledger recorded, newest first, as described in `reference/cli.md`; it does not recreate nodes a wave removed (they are listed as not restored). The earlier design intent was to reverse completed waves in LIFO order: re-provision drained nodes, re-join cluster, destroy nodes that were added, restore prior firewall rules.
+**REQ-9.3.5**: Removed (#3925, #686). `apply --resume` and `apply --rollback` do not exist; a server-side rollout is a separate design.
 
 > **Superseded by #1543 (2026-10-09):** the runtime-change and source-level rolling restarts described in this section (drain and destroy a node, then start another in its place, the SSH branch under the same id) are no longer executed: `apply` refuses a runtime change with an error naming the supported ways. Nodes move onto new software by replacement under a fresh id (`aether cluster upgrade --version X.Y.Z --wait`, `POST /api/v1/nodes/replace/{id}`). There is no supported way today to change a source role's runtime profile on a running cluster.
 
@@ -1027,8 +1027,6 @@ Apply these changes? [y/N]
 | `aether cluster apply --config <file>` | Desired-state diff and apply |
 | `aether cluster apply --config <file> --dry-run` | Show diff plan only |
 | `aether cluster apply --config <file> --yes` | Apply without confirmation prompt |
-| `aether cluster apply --resume` | Resume a halted-in-place apply from the first unfinished wave |
-| `aether cluster apply --rollback` | Terminates the VMs the halted apply's ledger recorded (#686); non-zero and ledger kept if any is left |
 | `aether cluster destroy [--yes]` | Full cluster teardown |
 
 ### 10.2 Operational Commands
