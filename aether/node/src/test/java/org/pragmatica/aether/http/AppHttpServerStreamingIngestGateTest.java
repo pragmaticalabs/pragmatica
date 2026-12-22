@@ -781,7 +781,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     /// on its storage the whole time. Over HTTP/1.1 the request is answered once the write lands.
     @Test
     void aStorageStallPastTheQuicIdleTimeout_isAnswered_overHttp1() throws Exception {
-        contentTier = disk -> StallingTier.stallingTier(disk, stallNextWrite, PAST_QUIC_IDLE);
+        contentTier = _ -> StallingTier.stallingTier(memoryContent(), stallNextWrite, PAST_QUIC_IDLE);
         start(Protocol.H1, defaults(), 10 * MIB);
         stallNextWrite.set(true);
 
@@ -794,7 +794,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     /// sends nothing while it waits, the connection idles out at 5 s, and the exchange reads `closed`.
     @Test
     void aStorageStallPastTheQuicIdleTimeout_isAnswered_overHttp3() throws Exception {
-        contentTier = disk -> StallingTier.stallingTier(disk, stallNextWrite, PAST_QUIC_IDLE);
+        contentTier = _ -> StallingTier.stallingTier(memoryContent(), stallNextWrite, PAST_QUIC_IDLE);
         start(Protocol.H3, defaults(), 10 * MIB);
         stallNextWrite.set(true);
 

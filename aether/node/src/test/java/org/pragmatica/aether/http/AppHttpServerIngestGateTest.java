@@ -60,6 +60,7 @@ import org.pragmatica.aether.http.adapter.RouteDecorator;
 import org.pragmatica.aether.http.adapter.SliceRouter;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.storage.LocalDiskTier;
+import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.StorageTier;
 import org.pragmatica.aether.http.handler.HttpResponseData;
@@ -1261,11 +1262,19 @@ class AppHttpServerIngestGateTest {
     }
 
     private void aRouteMayDeclareMoreFilesThanTheDecodersDefaultCap(Protocol protocol) throws Exception {
+        contentTier = _ -> memoryContent();
         start(protocol, defaults(), 10 * MIB);
 
         assertThat(statusOf(protocol, "/api/manyfiles/", multipart(filesOf(150)))).as("150 files, limit 200").isEqualTo(200);
         assertThat(statusOf(protocol, "/api/manyfiles/", multipart(filesOf(250)))).as("250 files, limit 200").isEqualTo(413);
         assertThat(served.get()).isEqualTo(1);
+    }
+
+    /// Content storage held in memory, for a many-file upload whose subject is not the disk. On disk every file of the
+    /// body is a block written and forced on its own, one after another: 150 of them take seconds on a quiet host, and a
+    /// loaded one outlasts the client's read bound.
+    static StorageTier memoryContent() {
+        return MemoryTier.memoryTier(64L * MIB);
     }
 
     static Part[] filesOf(int count) {
