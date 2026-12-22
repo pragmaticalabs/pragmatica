@@ -64,9 +64,15 @@ class EmberMarkerRefusalFailStopTest {
         var check = Promise.<Unit> promise();
 
         EmberCluster.onMarkerRefusal(check, cause -> record(cause, failStoppedWith, failStopped));
+        // Event handlers of one promise run in registration order inside one task: the probe registered after
+        // onMarkerRefusal runs once the refusal handler has decided, which is the positive control for the absence below.
+        var handlersRan = new CountDownLatch(1);
+
+        check.onFailure(cause -> handlersRan.countDown());
         check.fail(new EncryptionError.DhtMarkerCheckAbandoned("artifacts"));
 
-        assertFalse(failStopped.await(1, TimeUnit.SECONDS), "a stop's abandon is the cluster's own stop, not a refusal");
+        assertTrue(handlersRan.await(10, TimeUnit.SECONDS), "control: the failure reached the handlers registered on the check");
+        assertEquals(1L, failStopped.getCount(), "a stop's abandon is the cluster's own stop, not a refusal");
         assertNull(failStoppedWith.get());
     }
 

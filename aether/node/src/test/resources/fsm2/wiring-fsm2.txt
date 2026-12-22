@@ -108,6 +108,8 @@ B6.SelfReady -> fsm2:SelfReady effect
 B7.LeaderChange -> fsm2:Fsm2System.onLeaderChange
 B8.LeaderKey -> fsm2:Fsm2Routes.leaderEntries
 B9.NodeJoined -> fsm2:MembershipInputs
+B9.NodeReadyMessage -> fsm2:ClusterInput.NodeReady
+B9.NodeReadySender -> fsm2:NodeReadySender
 B9.NodeRemoved -> fsm2:MembershipInputs
 B9.cdm.NodeDecommissioned -> dropped
 B9.cdm.NodeDraining -> dropped

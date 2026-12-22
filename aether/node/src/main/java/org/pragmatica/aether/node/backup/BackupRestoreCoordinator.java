@@ -40,10 +40,12 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CommunityValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupDocument;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
+import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -634,6 +636,15 @@ public final class BackupRestoreCoordinator {
         }
     }
 
+    /// One event per withheld orphan cursor (ruling C-4291-ORPHAN), also an `OperatorWarning` cluster event through the node's sink.
+    @Contract
+    private void warnOrphanCursorsNotRestored(BackupDocument document) {
+        orphanCursorsNotRestored(document).forEach(key -> warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED,
+                                                                                                    "stream cursor " + key
+                                                                                                   + " was not restored: the backup holds no consumer group for it,"
+                                                                                                   + " so its consumer position is lost")));
+    }
+
     // --- restoring ---
     private Promise<Unit> start(Loaded loaded) {
         var marker = BackupRestoreValue.backupRestoreValue(BackupRestoreOutcome.IN_PROGRESS,
@@ -648,6 +659,7 @@ public final class BackupRestoreCoordinator {
                  marker.incarnation(),
                  marker.revision());
         warnEntityCheckpointsNotRestored(loaded.document());
+        warnOrphanCursorsNotRestored(loaded.document());
 
         return submit(markerTransaction(marker)).flatMap(_ -> restore(loaded, marker));
     }
@@ -669,7 +681,8 @@ public final class BackupRestoreCoordinator {
                                   .entrySet()
                                   .stream()
                                   .filter(entry -> !(entry.getKey() instanceof ClusterIncarnationKey))
-                                  .flatMap(entry -> normalised(entry).stream())
+                                  .flatMap(entry -> normalised(entry,
+                                                               loaded.document().entries()).stream())
                                   .filter(preCheck)
                                   .filter(entry -> !kvStore.get(entry.getKey())
                                                            .equals(Option.some(entry.getValue())))
@@ -677,7 +690,7 @@ public final class BackupRestoreCoordinator {
                                                                                        entry.getValue()))
                                                      .or(() -> success(0))
                                                      .map(size -> new Sized(entry, size)))
-                                  .toList()).map(sized -> split(sized, CHUNK_BYTES));
+                                  .toList()).map(sized -> phased(sized, CHUNK_BYTES));
     }
 
     /// THE restore normalisation — the one place a backed-up entry is changed or withheld on its way into
@@ -699,7 +712,20 @@ public final class BackupRestoreCoordinator {
     ///   checkpoints below it (the value is monotonic-fenced) and, once the new log passed it, seed the fold
     ///   from the OLD state and skip the new records. It stays in the backup document; [#entityCheckpointsNotRestored]
     ///   names what was withheld.
-    static Option<Map.Entry<AetherKey, AetherValue>> normalised(Map.Entry<AetherKey, AetherValue> entry) {
+    /// - [Streams.ConsumerGroupValue] at generation G → G+1 with every assignment removed (#4246). The assignments name
+    ///   the old cluster's consumers, which a fresh cluster cannot vouch for (no member record covers a worker consumer),
+    ///   and G is the token a client of the old cluster still holds: installed above G, the applier's token-equality arm
+    ///   (`KVStore.heldAssignment`) refuses that client's cursor commit at G on every replica. Reassigning the partitions
+    ///   at the next generation is the leader's ConsumerGroupService reconcile, not yet built (no main code writes
+    ///   `Streams.ConsumerGroupValue` today besides this restore), so a restored group stays unassigned until it lands.
+    /// - [Streams.CursorValue] → `groupGeneration` rewritten to its group's installed generation (the group taken from
+    ///   the same document). The guard arm also checks a restore chunk's cursor put against the COMMITTED group, so a
+    ///   cursor at G would be refused and stop the restore; [#phased] applies it in a chunk after its group's. The offset,
+    ///   owner epoch and rewind generation are kept. A cursor whose group the document does not hold → withheld (ruling
+    ///   C-4291-ORPHAN): no authority exists to admit it, so installed it would stop the restore (ARM); its consumer
+    ///   position is lost, and [#orphanCursorsNotRestored] names each one in its own operator event.
+    static Option<Map.Entry<AetherKey, AetherValue>> normalised(Map.Entry<AetherKey, AetherValue> entry,
+                                                                Map<AetherKey, AetherValue> document) {
         return switch (entry.getValue()) {
             case CommunityValue community when isLiveMembershipState(community.state()) -> Option.some(Map.entry(entry.getKey(),
                                                                                                                  community.withState(CommunityState.FORMING)));
@@ -707,8 +733,37 @@ public final class BackupRestoreCoordinator {
             case SchemaVersionValue schema when schema.status() == SchemaStatus.MIGRATING -> Option.some(Map.entry(entry.getKey(),
                                                                                                                    schema.withStatus(SchemaStatus.PENDING)));
             case EntityFoldCheckpointValue _ -> Option.none();
+            case Streams.ConsumerGroupValue group -> Option.some(Map.entry(entry.getKey(), installed(group)));
+            case Streams.CursorValue cursor when entry.getKey() instanceof AetherKey.Streams.CursorKey key -> underInstalledGroup(key,
+                                                                                                                                  cursor,
+                                                                                                                                  document);
             default -> Option.some(entry);
         };
+    }
+
+    /// The restored group one generation above the backed-up one, with no assignment: see [#normalised].
+    private static Streams.ConsumerGroupValue installed(Streams.ConsumerGroupValue group) {
+        return Streams.ConsumerGroupValue.consumerGroupValue(group.generation() + 1, Map.of(), group.kind());
+    }
+
+    /// The restored cursor under its restored group's installed generation; none when the document holds no group for it (an orphan,
+    /// see [#orphanCursorsNotRestored]).
+    private static Option<Map.Entry<AetherKey, AetherValue>> underInstalledGroup(AetherKey.Streams.CursorKey key,
+                                                                                 Streams.CursorValue cursor,
+                                                                                 Map<AetherKey, AetherValue> document) {
+        return restoredGroupOf(key, document).map(group -> Map.<AetherKey, AetherValue> entry(key,
+                                                                                              Streams.CursorValue.cursorValue(cursor.offset(),
+                                                                                                                              cursor.ownerEpoch(),
+                                                                                                                              cursor.rewindGen(),
+                                                                                                                              cursor.updatedAtMs(),
+                                                                                                                              installed(group).generation())));
+    }
+
+    private static Option<Streams.ConsumerGroupValue> restoredGroupOf(AetherKey.Streams.CursorKey key,
+                                                                      Map<AetherKey, AetherValue> document) {
+        return Option.option(document.get(key.guardKey()))
+                     .filter(Streams.ConsumerGroupValue.class::isInstance)
+                     .map(Streams.ConsumerGroupValue.class::cast);
     }
 
     private static boolean isLiveMembershipState(CommunityState state) {
@@ -724,6 +779,36 @@ public final class BackupRestoreCoordinator {
                        .map(AetherKey::asString)
                        .sorted()
                        .toList();
+    }
+
+    /// The cursors a restore of `document` withholds because the document holds no group for them (see [#normalised]), by key.
+    static List<String> orphanCursorsNotRestored(BackupDocument document) {
+        return document.entries()
+                       .keySet()
+                       .stream()
+                       .filter(AetherKey.Streams.CursorKey.class::isInstance)
+                       .map(AetherKey.Streams.CursorKey.class::cast)
+                       .filter(key -> restoredGroupOf(key,
+                                                      document.entries()).isEmpty())
+                       .map(AetherKey::asString)
+                       .sorted()
+                       .toList();
+    }
+
+    /// The chunks of a restore in two phases: every entry whose key is [AssignmentGuarded] (a `Streams.CursorKey`) travels in a chunk
+    /// after every other entry's. The applier's guard arm (`KVStore.heldAssignment`) reads committed storage only, so a guarded put is
+    /// admitted only once its authority (the `Streams.ConsumerGroupKey`) committed in an EARLIER transaction; a refused chunk stops the
+    /// restore (ARM).
+    static List<List<Map.Entry<AetherKey, AetherValue>>> phased(List<Sized> entries, long limit) {
+        var byPhase = entries.stream()
+                             .collect(Collectors.partitioningBy(sized -> sized.entry()
+                                                                              .getKey() instanceof AssignmentGuarded));
+
+        return Stream.concat(split(byPhase.get(false),
+                                   limit).stream(),
+                             split(byPhase.get(true),
+                                   limit).stream())
+                     .toList();
     }
 
     static List<List<Map.Entry<AetherKey, AetherValue>>> split(List<Sized> entries, long limit) {

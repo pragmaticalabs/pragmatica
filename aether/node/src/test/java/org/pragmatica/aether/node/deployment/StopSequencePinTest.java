@@ -42,6 +42,10 @@ class StopSequencePinTest {
     private static final String STOP = "public Promise<StopReport> stop() {";
     private static final String FSM2_CLOSE = "private Promise<Unit> stopDeploymentWiring() {";
     private static final String COMPONENTS = "private Promise<Unit> stopNodeComponents(Promise<Unit> backupFlushed) {";
+    /// #4273: the deployment wiring's start, whose teardown stops the wiring when the FSM2 close found it starting (that step is the only
+    /// one that defers the wiring's stop, and it runs after leaveQuorum, so the teardown keeps R-3776-1's order).
+    private static final String WIRING_START = "private Promise<Unit> armPeriodicTasks(Unit unit) {";
+    private static final String WIRING_START_END = "private void startSnapshotCollector() {";
     private static final String COMPONENTS_END = "return backupFlushed.flatMap(() -> streamsStopped);";
     /// The whole stop, in the order the ruling fixes (route(passive) -> drained -> quiesce -> FSM2 close -> the remaining teardown ->
     /// backupFlushed -> streamsStopped -> the rest of NodeStopSequence), as the landmarks `stop()` must show, in this order, with nothing of the
@@ -57,8 +61,8 @@ class StopSequencePinTest {
                                                                "this::stopDeploymentWiring,",
                                                                "() -> stopNodeComponents(backupFlushed),",
                                                                "this::releaseWatchesThenDeactivate,",
-                                                               "listenerStopped(managementServerRef.get()",
-                                                               "listenerStopped(appHttpServer.stop()),",
+                                                               "listenerStopped(components.managementServer()",
+                                                               "listenerStopped(components.appHttpServer()",
                                                                "sliceInvoker::stop,",
                                                                "this::closeSharedResources,",
                                                                "this::shutdownStorage,",
@@ -187,20 +191,25 @@ class StopSequencePinTest {
                                      .isEqualTo(FSM2_CLOSE
                                                 + " return Promise.promise(this::deploymentWiringClosed).timeout(DEPLOYMENT_WIRING_STOP_BOUND); }"
                                                 + " private Result<Unit> deploymentWiringClosed() { awaitStopHold(StopStage.DEPLOYMENT_WIRING);"
-                                                + " return Result.lift(NodeStopSequence.Threw::threw, deploymentWiring::stop); }");
+                                                + " return Result.lift(NodeStopSequence.Threw::threw, this::closeDeploymentWiring); }"
+                                                + " @Contract private void closeDeploymentWiring() {"
+                                                + " components.deploymentWiring().stoppedNow(deploymentWiring::stop); }");
     }
 
     /// b06 (#3776 review): `deploymentWiring.stop()` ends the FSM2 interpreters and runs the legacy node FSM's stop, and the ruled order puts it AFTER `leaveQuorum` (R-3776-1):
-    /// the FSM must be left Dormant by the quorum leave before `Shutdown` reaches it. The call appears exactly once in the node, in the FSM2 close, which
-    /// `theWholeStop_runsInTheRuledOrder...` places after the quiesce; a second call anywhere else (before `leaveQuorum`, say) is not that order. Mutant: an extra
+    /// the FSM must be left Dormant by the quorum leave before `Shutdown` reaches it. The call appears in the FSM2 close, which
+    /// `theWholeStop_runsInTheRuledOrder...` places after the quiesce, and (#4273) as the start's teardown, run only for a stop that FSM2 close
+    /// deferred; a third call anywhere else (before `leaveQuorum`, say) is not that order. Mutant: an extra
     /// `deploymentWiring.stop();` ahead of `leaveQuorum` goes red here.
     @Test
     void theWiringsStop_isCalledOnce_andOnlyByTheFsm2Close() {
         var source = read(NODE_SOURCE);
         var calls = Pattern.compile("deploymentWiring(?:\\.stop\\(\\)|::stop)\\b");
 
-        assertThat(count(calls, source)).as("the node calls the wiring's stop once").isEqualTo(1L);
-        assertThat(count(calls, fsm2Close(source))).as("and that call is the FSM2 close, which the stop sequence runs after leaveQuorum").isEqualTo(1L);
+        assertThat(count(calls, source)).as("the node names the wiring's stop twice: the FSM2 close and the start's teardown (#4273)").isEqualTo(2L);
+        assertThat(count(calls, fsm2Close(source))).as("one is the FSM2 close, which the stop sequence runs after leaveQuorum").isEqualTo(1L);
+        assertThat(count(calls, between(source, WIRING_START, WIRING_START_END)))
+            .as("the other is the start's teardown, run only for a stop the FSM2 close deferred, so after leaveQuorum too").isEqualTo(1L);
     }
 
     /// #3557: the node's stop closes the membership FSM, once, among the components' stops. Without it the FSM's per-member timers

@@ -174,6 +174,7 @@ class CommittedDeadVotersTest {
 
         return CoreVoterReconciler.coreVoterReconciler(A,
                                                        () -> true,
+                                                       () -> true,
                                                        () -> installed,
                                                        () -> installed,
                                                        () -> 5,

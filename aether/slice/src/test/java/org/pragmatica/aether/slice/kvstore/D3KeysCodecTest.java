@@ -9,7 +9,9 @@ import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GlobalDeleteLogKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GlobalGcSweepKey;
 import org.pragmatica.serialization.FrameworkCodecs;
@@ -31,6 +33,15 @@ class D3KeysCodecTest {
         assertThat(SystemTags.tagFor(PREFIX + "GlobalDeleteLogKey")).isEqualTo(3261);
         assertThat(SystemTags.tagFor(PREFIX + "EncryptionMarkerKey")).isEqualTo(3262);
         assertThat(SystemTags.tagFor(PREFIX + "ArtifactPointerKey")).isEqualTo(3263);
+        assertThat(SystemTags.tagFor(PREFIX + "EncryptionMarkerCoveredKey")).as("O-1219-ENC-B").isEqualTo(3264);
+    }
+
+    @Test
+    void coveredValue_holdsItsPinnedTag_andRoundTripsThroughTheCodec() {
+        var value = EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue();
+
+        assertThat(SystemTags.tagFor("org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue")).isEqualTo(3254);
+        assertThat(roundTrip(value)).isEqualTo(value);
     }
 
     @Test
@@ -38,6 +49,7 @@ class D3KeysCodecTest {
         var keys = List.<AetherKey>of(GlobalGcSweepKey.globalGcSweepKey(),
                                       GlobalDeleteLogKey.globalDeleteLogKey(1023).unwrap(),
                                       EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
+                                      EncryptionMarkerCoveredKey.forNamespace("orders-ns").unwrap(),
                                       ArtifactPointerKey.artifactPointerKey(ArtifactBase.artifactBase("org.example:orders-slice").unwrap(),
                                                                             "1.0.0",
                                                                             "slice.jar")

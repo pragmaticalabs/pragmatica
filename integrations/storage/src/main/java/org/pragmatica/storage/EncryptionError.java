@@ -91,8 +91,8 @@ public sealed interface EncryptionError extends Cause {
         private String unrecordedKeyIdMessage() {
             return "Storage instance '" + instanceName
                  + "' was encrypted but its key id is not recorded (the cluster marker holds none) and no encryption keyring is"
-                 + " configured for it now: set encrypted = true and supply the original keyring in [storage.encryption.keys],"
-                 + " or migrate to a fresh directory or DHT namespace (#831)";
+                 + " configured for it now: the namespace is encrypted; migrate to a fresh namespace, or set encrypted = true and"
+                 + " supply the original keyring in [storage.encryption.keys] (#831, O-1219-ENC-A)";
         }
     }
 

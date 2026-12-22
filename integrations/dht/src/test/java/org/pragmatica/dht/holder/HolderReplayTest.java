@@ -63,7 +63,11 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// dropping the holder and its store without closing anything; "reopen" is a new [GlobalBlockStore] over the same journal
 /// directory and tier, and a new holder over it, as a process restart builds them.
 class HolderReplayTest {
-    private static final TimeSpan CALL_TIMEOUT = timeSpan(300).millis();
+    /// 10 s because a real forced journal write has taken over 300 ms on a loaded runner.
+    private static final TimeSpan CALL_TIMEOUT = timeSpan(10).seconds();
+
+    /// Only for a tier put that answers late, on a store reopened over a written journal: it forces no record.
+    private static final TimeSpan LATE_PUT_TIMEOUT = timeSpan(300).millis();
     private static final Set<NodeId> ABC = Set.of(A, B, C);
     private static final Partition PARTITION = Partition.partition(7).unwrap();
 
@@ -71,7 +75,11 @@ class HolderReplayTest {
     Path dir;
 
     private GlobalBlockStore storeOver(StorageTier tier, StampJournal.Forcer forcer) {
-        return GlobalBlockStore.globalBlockStore(PARTITION, dir.resolve("journal"), tier, CALL_TIMEOUT, forcer)
+        return storeOver(tier, forcer, CALL_TIMEOUT);
+    }
+
+    private GlobalBlockStore storeOver(StorageTier tier, StampJournal.Forcer forcer, TimeSpan bound) {
+        return GlobalBlockStore.globalBlockStore(PARTITION, dir.resolve("journal"), tier, bound, forcer)
                                .unwrap();
     }
 
@@ -84,6 +92,14 @@ class HolderReplayTest {
     }
 
     /// B and C report applied prefix `(1, delIdx)` through digests that carry no blocks.
+    /// The first boot forces the genesis record under [#CALL_TIMEOUT]; the reopen replays it and writes nothing.
+    private GlobalHolder latePutBooted(StorageTier tier) {
+        booted(tier);
+        var store = storeOver(tier, StampJournal.forcing(), LATE_PUT_TIMEOUT);
+
+        return GlobalHolder.globalHolder(A, view(1, 3, ABC), store).unwrap();
+    }
+
     private static Unit peersReport(GlobalHolder holder, long delIdx) {
         succeeded(holder.applyStorageMutation(digestFrom(B, 1, delIdx, Map.of())));
         succeeded(holder.applyStorageMutation(digestFrom(C, 1, delIdx, Map.of())));
@@ -101,7 +117,7 @@ class HolderReplayTest {
     void latePut_awaitsReplay_andAfterReplayTheBlockIsNotLiveAndReadRefusesIt() {
         var late = Promise.<Unit> promise();
         var tier = fakeTier().whenPut((_, _) -> late);
-        var holder = booted(tier);
+        var holder = latePutBooted(tier);
 
         assertThat(refusal(holder.applyStorageMutation(putOf("x", 1, 1)))).isInstanceOf(OutcomeUnknown.class);
         succeeded(tier.applyPut(block("x"), bytes("x")).await());
