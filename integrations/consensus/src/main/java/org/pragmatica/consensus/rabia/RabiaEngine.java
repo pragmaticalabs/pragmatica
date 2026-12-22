@@ -1241,8 +1241,16 @@ public class RabiaEngine<C extends Command> {
     /// Whether the current sync episode already reported its refusal to activate outside the electorate.
     private final AtomicBoolean electorateRefusalReported = new AtomicBoolean();
 
+    /// The local callers waiting for a slot's results. The key holds the batch id as well (#4333): other commands sent under
+    /// an already used submission id are another batch, and must not be answered with the first batch's results.
     @SuppressWarnings("rawtypes")
-    private final Map<CorrelationId, Promise> correlationMap = new ConcurrentHashMap<>();
+    private final Map<PendingAnswer, Promise> correlationMap = new ConcurrentHashMap<>();
+
+    private record PendingAnswer(Id batchId, CorrelationId correlationId) {
+        static PendingAnswer pendingAnswer(Id batchId, CorrelationId correlationId) {
+            return new PendingAnswer(batchId, correlationId);
+        }
+    }
 
     /// Decisions delivered to a node whose engine is `Stopped` / `Syncing` are buffered here
     /// instead of applied immediately. Applying them in those states causes asymmetric apply:
@@ -2299,15 +2307,46 @@ public class RabiaEngine<C extends Command> {
         return Unit.unit();
     }
 
+    /// Submits `commands` once, under a submission id of its own. A caller that may retry mints the id itself and uses
+    /// [#apply(CorrelationId, List)].
     public <R> Promise<List<R>> apply(List<C> commands) {
+        return apply(CorrelationId.randomCorrelationId(), commands);
+    }
+
+    /// Submits `commands` under the caller's `submissionId` (#4333). A retry (same id, same commands) joins the attempt that
+    /// is still pending here, and both get that slot's results; once this voter's ledger holds the submission as committed the
+    /// retry takes no slot and fails with [ConsensusError.AlreadyCommitted] ([ConsensusError#confirmsApplied(Cause)] tells
+    /// whether that is success). The ledger's bound applies, see [CommittedBatchLedger]. A refusal judged before the ledger
+    /// is read (not active, paused, backpressure, the submit guard) says nothing about an earlier attempt.
+    public <R> Promise<List<R>> apply(CorrelationId submissionId, List<C> commands) {
         var pendingAnswer = Promise.<List<R>> promise();
 
-        return submitCommands(commands,
-                              batch -> correlationMap.put(batch.correlationIds().getFirst(),
-                                                          pendingAnswer),
+        return submitCommands(submissionId,
+                              commands,
+                              batch -> awaitAnswer(batch, pendingAnswer),
                               pendingAnswer::fail).async()
                              .flatMap(_ -> pendingAnswer.timeout(config.applyTimeout())
                                                         .mapError(this::toApplyTimeout));
+    }
+
+    /// Registers a local caller for the batch's results. A caller already waiting under the same key (a retry overtook its
+    /// own first attempt) keeps its answer: both are resolved by the one slot.
+    private Unit awaitAnswer(Batch<C> batch, Promise<?> pendingAnswer) {
+        correlationMap.merge(PendingAnswer.pendingAnswer(batch.id(),
+                                                         batch.correlationIds().getFirst()),
+                             pendingAnswer,
+                             RabiaEngine::answerBoth);
+
+        return Unit.unit();
+    }
+
+    /// A promise whose outcome resolves both callers. They are not linked to each other: a caller's timeout fails its own
+    /// promise ([Promise#timeout]), and must not end the other's wait.
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static Promise answerBoth(Promise waiting, Promise retry) {
+        Promise<Object> both = Promise.promise();
+
+        return both.onResult(waiting::resolve).onResult(retry::resolve);
     }
 
     /// Replaces the generic `CoreError.Timeout` produced by `Promise.timeout` with the
@@ -2353,12 +2392,14 @@ public class RabiaEngine<C extends Command> {
     @Contract
     @MessageReceiver
     public void handleSubmit(SubmitCommands<C> submitCommands) {
-        submitCommands(submitCommands.commands(),
+        submitCommands(CorrelationId.randomCorrelationId(),
+                       submitCommands.commands(),
                        _ -> {},
                        _ -> {});
     }
 
-    private synchronized Result<Batch<C>> submitCommands(List<C> commands,
+    private synchronized Result<Batch<C>> submitCommands(CorrelationId submissionId,
+                                                         List<C> commands,
                                                          Consumer<Batch<C>> onBatchPrepared,
                                                          Consumer<Cause> onRejected) {
         if (stopping.get()) {
@@ -2376,10 +2417,9 @@ public class RabiaEngine<C extends Command> {
 
         return validateSubmission(commands).flatMap(_ -> submitGuard.get()
                                                                     .apply(commands))
-                                 .map(_ -> prepareBatch(commands))
-                                 .onSuccess(batch -> safeExecute(() -> registerBatch(batch, onBatchPrepared),
-                                                                 () -> onRejected.accept(new ConsensusError.NodeInactive(self))))
-                                 .onSuccess(batch -> safeExecute(() -> broadcastBatch(batch)));
+                                 .map(_ -> prepareBatch(submissionId, commands))
+                                 .onSuccess(batch -> safeExecute(() -> registerBatch(batch, onBatchPrepared, onRejected),
+                                                                 () -> onRejected.accept(new ConsensusError.NodeInactive(self))));
     }
 
     private Result<List<C>> validateSubmission(List<C> commands) {
@@ -2406,23 +2446,44 @@ public class RabiaEngine<C extends Command> {
         return Result.success(commands);
     }
 
-    private Batch<C> prepareBatch(List<C> commands) {
-        var batch = stateMachine.createBatch(commands);
+    private Batch<C> prepareBatch(CorrelationId submissionId, List<C> commands) {
+        var batch = stateMachine.createBatch(submissionId, commands);
 
         log.trace("Node {}: client submitted {} command(s). Prepared batch: {}", self, commands.size(), batch);
 
         return batch;
     }
 
-    private void registerBatch(Batch<C> batch, Consumer<Batch<C>> onBatchPrepared) {
-        // #958: the id is a content hash, so a second local submission of identical commands
-        // must merge its correlationId into the already-pending batch, exactly as
-        // doHandleNewBatch does for a remote one. A plain put() replaced the pending batch,
-        // dropping the first caller's correlationId; commitChanges() then completed only the
-        // survivor and the first caller saw ApplyTimeout although its command had applied.
+    /// #4333: a submission this voter knows as committed is answered from the ledger, neither queued nor broadcast. Runs on the
+    /// engine executor, as commits do, so no commit falls between the check and the registration.
+    private void registerBatch(Batch<C> batch, Consumer<Batch<C>> onBatchPrepared, Consumer<Cause> onRejected) {
+        committedLedger.outcomeOf(batch)
+                       .onPresent(outcome -> answerCommitted(batch.id(), outcome, onRejected))
+                       .onEmpty(() -> admitSubmission(batch, onBatchPrepared));
+    }
+
+    /// The answer waits for the state machine's pending notifications, as a commit's answer does: a caller that treats
+    /// "applied" as success then reads its own write in every subscriber's view.
+    private void answerCommitted(Id batchId, CommittedOutcome outcome, Consumer<Cause> onRejected) {
+        Promise<Unit> delivered = Promise.promise();
+
+        delivered.onResultRun(() -> onRejected.accept(committedCause(batchId, outcome)));
+        stateMachine.completeAfterDelivery(delivered, Unit.unit());
+    }
+
+    private Cause committedCause(Id batchId, CommittedOutcome outcome) {
+        return switch (outcome) {
+            case APPLIED -> new ConsensusError.AlreadyCommitted(self, batchId.id(), outcome);
+            case UNKNOWN -> new ConsensusError.CommittedOutcomeUnknown(self, batchId.id());
+        };
+    }
+
+    /// A retry of a submission that is still pending here merges into its batch and keeps its place in the queue.
+    private void admitSubmission(Batch<C> batch, Consumer<Batch<C>> onBatchPrepared) {
         mergePending(batch);
         metrics.updatePendingBatches(self, pendingBatches.size());
         onBatchPrepared.accept(batch);
+        broadcastBatch(batch);
         triggerPhaseIfNeeded();
     }
 
@@ -2713,17 +2774,18 @@ public class RabiaEngine<C extends Command> {
     /// #2045 limit 2: a peer's ledger holds these correlation ids as committed under this batch id, in a slot this voter
     /// did not apply (a snapshot restore skipped it). Record them, so the batch is refused here as everywhere else, and
     /// drop them from the queue, so this voter stops proposing a batch the others will never learn. A local caller
-    /// waiting on one of them cannot be given the slot's result, which this voter never computed.
+    /// waiting on one of them cannot be given the slot's results, which this voter never computed; it is told the outcome
+    /// the peer recorded (#4333).
     private void doHandleBatchCommitted(BatchCommitted batchCommitted) {
         if (authorityFailure.isPresent() || !isTrustedPeer(batchCommitted.sender())) {
             return;
         }
 
-        committedLedger.record(batchCommitted.batchId(), batchCommitted.correlationIds());
+        committedLedger.record(batchCommitted.batchId(), batchCommitted.correlationIds(), batchCommitted.outcome());
         stripSatisfied(batchCommitted.batchId(), batchCommitted.correlationIds());
-        failCorrelations(batchCommitted.correlationIds(),
-                         new ConsensusError.CommittedOutcomeUnknown(self,
-                                                                    batchCommitted.batchId().id()));
+        failCorrelations(batchCommitted.batchId(),
+                         batchCommitted.correlationIds(),
+                         committedCause(batchCommitted.batchId(), batchCommitted.outcome()));
     }
 
     private void doHandleNewBatch(Batch<C> incoming) {
@@ -2749,7 +2811,9 @@ public class RabiaEngine<C extends Command> {
                        .onPresent(committed -> network.send(proposer,
                                                             new BatchCommitted(self,
                                                                                proposed.id(),
-                                                                               committed)));
+                                                                               committed,
+                                                                               committedLedger.outcomeOf(proposed)
+                                                                                              .or(CommittedOutcome.UNKNOWN))));
         learnProposedBatch(proposed);
     }
 
@@ -3560,12 +3624,12 @@ public class RabiaEngine<C extends Command> {
     }
 
     private void failPendingCorrelations(Batch<C> batch, Cause cause) {
-        failCorrelations(batch.correlationIds(), cause);
+        failCorrelations(batch.id(), batch.correlationIds(), cause);
     }
 
-    private void failCorrelations(List<CorrelationId> correlationIds, Cause cause) {
+    private void failCorrelations(Id batchId, List<CorrelationId> correlationIds, Cause cause) {
         for (var correlationId : correlationIds) {
-            Option.option(correlationMap.remove(correlationId)).onPresent(promise -> promise.fail(cause));
+            Option.option(correlationMap.remove(PendingAnswer.pendingAnswer(batchId, correlationId))).onPresent(promise -> promise.fail(cause));
         }
     }
 
@@ -4690,10 +4754,12 @@ public class RabiaEngine<C extends Command> {
         stripSatisfied(decision.value().id(),
                        decided);
         committedLedger.record(decision.value().id(),
-                               decided);
+                               decided,
+                               CommittedOutcome.APPLIED);
         for (var correlationId : decided) {
-            Option.option(correlationMap.remove(correlationId)).onPresent(promise -> stateMachine.completeAfterDelivery(promise,
-                                                                                                                        results));
+            Option.option(correlationMap.remove(PendingAnswer.pendingAnswer(decision.value().id(),
+                                                                            correlationId)))
+                  .onPresent(promise -> stateMachine.completeAfterDelivery(promise, results));
         }
     }
 

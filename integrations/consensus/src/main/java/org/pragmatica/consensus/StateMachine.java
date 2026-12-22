@@ -141,6 +141,12 @@ public interface StateMachine<C extends Command> {
         return Batch.create(serializer(), commands);
     }
 
+    /// The batch of the submission `submissionId`: a retry with the same id and the same commands gives the same batch id
+    /// (#4333). See [Batch#create(Serializer, CorrelationId, List)].
+    default Batch<C> createBatch(CorrelationId submissionId, List<C> commands) {
+        return Batch.create(serializer(), submissionId, commands);
+    }
+
     /// Merges two batches that share the same id. Combines their distinct correlationIds
     /// (this batch's first, then the other's) and keeps the earliest timestamp; the id and
     /// commands of the first batch are retained.
