@@ -93,8 +93,21 @@ final class CtmTenureWorld implements AutoCloseable {
     /// The DEBUG line of `whileCurrent` (#4138) when a continuation of a node's reap reaches the fence under a tenure that was replaced: `DROP_LINE`, the node, `DROP_LINE_TAIL`.
     private static final String DROP_LINE = "continuation of the reap of ";
     private static final String DROP_LINE_TAIL = " dropped";
-    /// Four times the span of one chain (150ms provisioning timeout, 12 re-checks): the margin an ABSENCE is asserted after.
-    private static final Duration SETTLE = Duration.ofMillis(600);
+    /// The DEBUG drop lines of the fences an absence row waits on (#4170), each `<chain><subject> dropped`: the stale act of the chain met the fence
+    /// and was dropped there. `reapDrainedNode`'s fence (chain A).
+    private static final String DRAINED_DROP = "continuation of the drained reap of ";
+    /// `terminateDeparted`'s fence (chains B1, B2, the surplus-trim F3 pair).
+    private static final String DEPARTED_DROP = "continuation of the departed reap of ";
+    /// `reapRetiredIn`'s fence (chains C1, C2).
+    private static final String LISTING_DROP = "continuation of the reap listing of ";
+    /// `confirmedReap`'s fence (the F3 pairs whose act is not refused).
+    private static final String CONFIRMED_DROP = "confirmed reap of ";
+    /// `retryRefusedReap`'s fence (the F3 pairs whose act is refused).
+    private static final String REFUSED_DROP = "refused reap of ";
+    /// `recheckDeferredReap`'s fence (the decision of `onSwimFaulty` across a reactivation).
+    private static final String DEFERRED_DROP = "deferred reap of ";
+    /// `reconcileWorkerTopologyIn`'s fence (chains D1-D3); its subject is the tenure, not a node.
+    private static final String WORKER_DROP = "continuation of the worker reconcile of tenure ";
     /// The margin an effect that follows a hook IMMEDIATELY on the same thread is awaited for, while the next tenure's own timer is parked.
     private static final Duration PROBE = Duration.ofMillis(200);
     private static final TimeSpan POLL = timeSpan(100).millis();
@@ -193,6 +206,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// Set when the replacement hook of an act has run to its end: what the refusal of a reap waits for, so it is never consumed by the hook.
     private final AtomicBoolean hookDone = new AtomicBoolean();
     private final AtomicBoolean refuseNextReap = new AtomicBoolean();
+    /// The node whose act the refusal is for: the retries of a control's reap of another node ask for a refusal too, and must not consume it (#4170).
+    private final AtomicReference<NodeId> refusedNode = new AtomicReference<>();
     /// Holds the timer of a replacement tenure still, so the verdict is read before it acts on its own behalf; released at [#close].
     private final AtomicBoolean timerReleased = new AtomicBoolean();
     /// The background re-check of the unconfirmed marks, held at its entry ([#parkTheRecheck]) until the row releases it; released at [#close] too.
@@ -237,10 +252,11 @@ final class CtmTenureWorld implements AutoCloseable {
         var passesAtHook = new AtomicLong(-1);
         var tenureBefore = ctm.drainTenure();
         var tenureAfter = new AtomicLong();
+        var dropsBefore = dropLines(DEFERRED_DROP, PEER_D);
 
         betweenGuardAndCapture.set(() -> replaceTenure(passesAtHook, tenureAfter));
         ctm.onSwimFaulty(PEER_D);
-        settle();
+        awaitDrop(DEFERRED_DROP, PEER_D, dropsBefore);
         assertThat(passesAtHook.get()).as("the hook did not fire: the log line between the guard and the capture changed")
                   .isNotNegative();
         assertThat(tenureAfter.get()).as("the hook must have replaced the tenure")
@@ -252,7 +268,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// Activates the manager for the drain chains: a drain of an unremarkable node is neither refused nor held by a hierarchy write.
     void activateForDrains() {
-        ctm.setRetirementRefusal(_ -> refusalOfTheReap());
+        ctm.setRetirementRefusal(this::refusalOfTheReap);
         ctm.setHierarchyStateWriter(HierarchyStateWriter.unavailable());
         ctm.activate();
     }
@@ -267,15 +283,16 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// Chain A (G21): the tenure is replaced (`deactivate`, `activate`) right after the fence of the grace expiry read it
     /// (`reapOwned`'s `holds(entry.epoch())`) and before the act of the chain (`reapDrainedNode`). Returns the reaps of `node` logged after
-    /// the grace expiry has run and the world settled: 0 when the act stayed on the tenure the fence checked and found it gone.
+    /// the act's own fence (`reapDrainedNode`'s `holds(e)`) has dropped it: 0 when the act stayed on the tenure the fence checked and found it gone.
     long reapsAfterReplacementAtTheFence(NodeId node) {
         var tenureBefore = ctm.drainTenure();
+        var dropsBefore = dropLines(DRAINED_DROP, node);
 
         cell.arm(HookedCell.When.AFTER, this::reactivate, "reapOwned");
         assertThat(ctm.drainNode(node, DrainReason.OPERATOR_COMMAND).await().isSuccess()).as("the drain was refused")
                   .isTrue();
         await().atMost(Duration.ofSeconds(10)).until(cell::fired);
-        settle();
+        awaitDrop(DRAINED_DROP, node, dropsBefore);
         assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
                   .isPositive()
                   .isNotEqualTo(tenureBefore);
@@ -299,6 +316,7 @@ final class CtmTenureWorld implements AutoCloseable {
         swimAlive.set(Set.of(node));
 
         return actsAfterReplacement(node,
+                                    DEPARTED_DROP,
                                     this::swimClearedAndReactivated,
                                     () -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                     "recheckDeferredReap");
@@ -319,6 +337,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         return actsAfterReplacement(node,
                                     HookedCell.Scope.ARMING_THREAD,
+                                    LISTING_DROP,
                                     this::reactivate,
                                     () -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                     "confirmedReap");
@@ -333,6 +352,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         return actsAfterReplacement(node,
                                     HookedCell.Scope.ARMING_THREAD,
+                                    LISTING_DROP,
                                     this::reactivate,
                                     () -> rivalReadsFenceThenChainRuns(node, rival),
                                     "confirmedReap");
@@ -372,6 +392,7 @@ final class CtmTenureWorld implements AutoCloseable {
         swimAlive.set(Set.of());
         ctm.setUnconfirmedMarks(() -> markLoan.getAndSet(Map.of()));
         var recorded = actsAfterReplacement(node,
+                                            LISTING_DROP,
                                             () -> reactivateLendingMark(node),
                                             () -> {},
                                             "recheckUnconfirmed");
@@ -395,10 +416,12 @@ final class CtmTenureWorld implements AutoCloseable {
     /// replay finds the inventory empty and is not the subject. Returns the lifecycle calls recorded for `node`: 0 when the act stayed on the tenure
     /// the guard checked and found gone.
     long actsAfterReplacementAtOrphanGuard(NodeId node) {
+        var dropsBefore = dropLines(DEPARTED_DROP, node);
+
         lendOrphan(node, this::armReplacementAtTheGuard);
         reactivate();
         await().atMost(Duration.ofSeconds(10)).until(cell::fired);
-        settle();
+        awaitDrop(DEPARTED_DROP, node, dropsBefore);
         assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
                   .isPositive()
                   .isNotEqualTo(tenureAtArming.get());
@@ -529,14 +552,23 @@ final class CtmTenureWorld implements AutoCloseable {
     /// The fences of the F3 pairs: a tenure read on the FIRST line of a method, and the act that method then performs on the epoch it read.
     enum Fence {
         /// `reapDrainedNode`: the acts are `terminateDrained` and, for a refused reap, `parkRefusedReap`.
-        DRAINED_NODE("reapDrainedNode"),
+        DRAINED_NODE("reapDrainedNode", CONFIRMED_DROP),
         /// `surplusTrimGraceExpired`: the act is `reapUnlessLive`.
-        SURPLUS_TRIM("surplusTrimGraceExpired"),
+        SURPLUS_TRIM("surplusTrimGraceExpired", DEPARTED_DROP),
         /// `terminateDeparted`: the acts are `terminateRetired` and, for a refused reap, `parkRefusedReap`.
-        DEPARTED("terminateDeparted");
+        DEPARTED("terminateDeparted", CONFIRMED_DROP);
         private final String method;
-        Fence(String method) {
+        private final String drop;
+        Fence(String method, String drop) {
             this.method = method;
+            this.drop = drop;
+        }
+
+        /// The drop line of the fence the stale act meets next: `drop`, or, for a refused act, the fence of the refused-reap retry.
+        private String drop(boolean refused) {
+            return refused
+                   ? REFUSED_DROP
+                   : drop;
         }
     }
 
@@ -544,6 +576,7 @@ final class CtmTenureWorld implements AutoCloseable {
     /// call is recorded; a refused reap is retried first). Proves the probe can answer the act, so an absence asserted later is an absence of the act.
     void reapRunsToTheAct(Fence fence, NodeId node, boolean refused) {
         refuseNextReap.set(refused);
+        refusedNode.set(node);
         hookDone.set(false);
         cell.arm(HookedCell.When.AFTER, () -> hookDone.set(true), fence.method);
         triggerReap(fence, node);
@@ -556,7 +589,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// 0 when the act used the epoch the fence checked, instead of reading the tenure again.
     long actsAfterReplacementAt(Fence fence, NodeId node, boolean refused) {
         refuseNextReap.set(refused);
-        var recorded = actsAfterReplacement(node, this::reactivate, () -> triggerReap(fence, node), fence.method);
+        refusedNode.set(node);
+        var recorded = actsAfterReplacement(node, fence.drop(refused), this::reactivate, () -> triggerReap(fence, node), fence.method);
 
         assertThat(refuseNextReap.get()).as("the refusal arm of the act was not reached").isFalse();
 
@@ -1835,10 +1869,12 @@ final class CtmTenureWorld implements AutoCloseable {
         atHookEnd.set(workerPasses.get());
     }
 
-    /// Waits for the worker hook, lets the world settle and asserts, before the verdict, that the hook ran to its end and replaced the tenure.
+    /// Waits for the worker hook and for the stale pass to be dropped at `reconcileWorkerTopologyIn`'s fence (the terminal event of the chain on the
+    /// replaced tenure; no tenure's drop line precedes its replacement, so none is counted before), and asserts, before the verdict, that the hook ran
+    /// to its end and replaced the tenure.
     private long passesAfterTheHook(AtomicLong tenureAtHook, AtomicInteger atHookEnd) {
         await().atMost(Duration.ofSeconds(10)).until(() -> atHookEnd.get() >= 0);
-        settle();
+        awaitDrop(WORKER_DROP, tenureAtHook.get(), 0);
         assertThat(cell.fired()).as("the hook did not fire").isTrue();
         assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
                   .isPositive()
@@ -1922,26 +1958,28 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.activate();
     }
 
-    /// Arms the one-shot hook at `methods`, runs `trigger`, and returns the lifecycle calls recorded for `node` once the hook has fired and the world
-    /// settled. Asserts, before returning, that the tenure was replaced (the hook cannot fire without a read, and cannot replace without the change).
-    private long actsAfterReplacement(NodeId node, Runnable hook, Runnable trigger, String... methods) {
-        return actsAfterReplacement(node, HookedCell.Scope.ANY_THREAD, hook, trigger, methods);
+    /// Arms the one-shot hook at `methods`, runs `trigger`, and returns the lifecycle calls recorded for `node` once the hook has fired and the fence
+    /// whose drop line is `drop` has dropped the stale act ([#awaitDrop]). Asserts, before returning, that the tenure was replaced (the hook cannot fire without a read, and cannot replace without the change).
+    private long actsAfterReplacement(NodeId node, String drop, Runnable hook, Runnable trigger, String... methods) {
+        return actsAfterReplacement(node, HookedCell.Scope.ANY_THREAD, drop, hook, trigger, methods);
     }
 
     /// As above, with the hook fired only by reads of `scope`: a chain the arming thread runs itself ([HookedCell.Scope#ARMING_THREAD]) is not interleaved by
     /// the read of another chain's retry on a timer thread (#4054), which the control of the chain leaves behind.
     private long actsAfterReplacement(NodeId node,
                                       HookedCell.Scope scope,
+                                      String drop,
                                       Runnable hook,
                                       Runnable trigger,
                                       String... methods) {
         var tenureBefore = ctm.drainTenure();
+        var dropsBefore = dropLines(drop, node);
 
         hookDone.set(false);
         cell.arm(scope, HookedCell.When.AFTER, () -> runThenMark(hook), methods);
         trigger.run();
         await().atMost(Duration.ofSeconds(10)).until(cell::fired);
-        settle();
+        awaitDrop(drop, node, dropsBefore);
         assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
                   .isPositive()
                   .isNotEqualTo(tenureBefore);
@@ -1955,9 +1993,10 @@ final class CtmTenureWorld implements AutoCloseable {
         hookDone.set(true);
     }
 
-    /// The refusal of a reap, once, and only to the act that follows the replacement hook (never to the drain's own check before it).
-    private Option<String> refusalOfTheReap() {
-        return hookDone.get() && refuseNextReap.getAndSet(false)
+    /// The refusal of a reap, once, and only to the act on `node` that follows the replacement hook (never to the drain's own check before it, nor
+    /// to a retry of another node's reap).
+    private Option<String> refusalOfTheReap(NodeId node) {
+        return hookDone.get() && node.equals(refusedNode.get()) && refuseNextReap.getAndSet(false)
                ? Option.some("test refusal")
                : Option.none();
     }
@@ -2108,8 +2147,20 @@ final class CtmTenureWorld implements AutoCloseable {
                                             .isGreaterThanOrEqualTo(expected));
     }
 
-    private static void settle() {
-        await().pollDelay(SETTLE).atMost(SETTLE.plusSeconds(5)).until(() -> true);
+    /// The drop lines of the fence `chain` logged for `subject` ([#dropsOfLine]).
+    private long dropLines(String chain, Object subject) {
+        return dropsOfLine(chain + subject + DROP_LINE_TAIL);
+    }
+
+    /// Waits until the fence `chain` has dropped the stale act of `subject`: one drop line beyond the `before` already logged. Nothing of the chain
+    /// acts after that fence, so the count a row reads then is the count AFTER the fence, not after a fixed pause. A fence that is missing or never
+    /// runs logs no line, and the row fails here, naming the subject, not on a count read too early (#4170).
+    private void awaitDrop(String chain, Object subject, long before) {
+        await("the fence's drop line \"" + chain + subject + DROP_LINE_TAIL + "\"").atMost(Duration.ofSeconds(10))
+             .untilAsserted(() -> assertThat(dropLines(chain, subject) - before).as("drop lines \""
+                                                                                   + chain + subject + DROP_LINE_TAIL
+                                                                                   + "\" of " + subject)
+                                            .isPositive());
     }
 
     private void fireHook(Level level, String message) {

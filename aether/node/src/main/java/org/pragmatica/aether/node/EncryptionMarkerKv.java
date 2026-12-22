@@ -41,8 +41,10 @@ import org.pragmatica.lang.Unit;
 /// re-checks that the engine still observes: the only reset of that frontier (engine stop) leaves Observing first, so a
 /// read taken over a reset frontier never counts.
 ///
-/// Either precondition that is not met answers a non-terminal cause, so the check's retry loop polls it while the tier
-/// stays gated and the node stays not-ready.
+/// A voter or worker opens through [#committedModeAfterWriting] (O-1219-ENC-A): the read precondition, then a fenced write of
+/// its own mode (write-once: the first committed mode wins, `WriteOnceKey`), then the committed mode, which the check compares
+/// with its own. Either precondition that is not met answers a non-terminal cause, so the check's retry loop polls it while
+/// the tier stays gated and the node stays not-ready.
 public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
                                  Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                  boolean backupEnabled,
@@ -98,12 +100,30 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
         return kvStore.getTyped(key, EncryptionMarkerValue.class);
     }
 
-    /// Commits `value` under `key` through consensus. Never reached on an observer, which only reads ([#observedMarker]):
-    /// an observer cannot decide a marker. On a backup-enabled cluster a write before the restore decision is
-    /// refused [RestoreGate.RestorePending], which is retryable.
+    /// O-1219-ENC-A, the open sequence of a voter or worker (architect answers :83-94): [#readable], then [#mark] of `own`,
+    /// then the committed marker. A core node's `apply` completes only after the command applied on THIS node (RabiaEngine
+    /// `commitChanges` applies, then completes the caller), so its read sees the committed winner. A worker's forwarded write
+    /// does not order its replica, so it re-runs [#readable] first; a replica still lacking the marker then reads absent, which
+    /// the caller treats as retryable (C-D6MODE-1 Q6).
+    public Promise<Option<EncryptionMarkerValue>> committedModeAfterWriting(EncryptionMarkerKey key,
+                                                                            EncryptionMarkerValue own) {
+        return readable(key).flatMap(_ -> mark(key, own))
+                       .flatMap(_ -> ownWriteVisible(key))
+                       .map(_ -> marker(key));
+    }
+
+    /// Commits `value` under `key` through consensus as a fenced write: `key` is `FencedWriteOnly` and write-once, so a
+    /// different committed value refuses it (ARM) and leaves the committed one, which the caller reads back. Never reached
+    /// on an observer, which only reads ([#observedMarker]): an observer cannot decide a marker. On a backup-enabled cluster
+    /// a write before the restore decision is refused [RestoreGate.RestorePending], which is retryable.
     public Promise<Unit> mark(EncryptionMarkerKey key, EncryptionMarkerValue value) {
-        return applier.apply(List.of(new KVCommand.Put<AetherKey, AetherValue>(key, value)))
+        return applier.apply(List.of(KVCommand.FencedWrite.fencedWrite(List.of(new KVCommand.Put<AetherKey, AetherValue>(key,
+                                                                                                                         value)))))
                       .mapToUnit();
+    }
+
+    private Promise<Unit> ownWriteVisible(EncryptionMarkerKey key) {
+        return replicaReady.fold(() -> Promise.UNIT, _ -> readable(key));
     }
 
     private Result<Unit> restoreDecided() {
@@ -135,15 +155,17 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
                       .mapToUnit();
     }
 
-    /// C-D6-1.am7: a keyring node reads an explicit plaintext marker -- the cluster's namespace is recorded unencrypted while
-    /// this node would encrypt it. Not a missing marker: waiting cannot resolve it, so it is terminal and fail-stops the node
-    /// (am4) instead of leaving it joining forever. Only an observer reaches it, since a voter with a keyring writes the marker.
+    /// C-D6-1.am7, O-1219-ENC-A: a keyring node reads a committed plaintext marker -- the namespace's mode was decided
+    /// plaintext by its first opener while this node would encrypt it. Not a missing marker: waiting cannot resolve it, so it
+    /// is terminal and fail-stops the node (am4) instead of leaving it joining forever. Every keyring branch reaches it: an
+    /// observer reading the marker, a voter or worker whose fenced write the committed plaintext marker refused. Enabling
+    /// encryption over a plaintext namespace, rolling or not, is this refusal at boot (C-D6MODE-1 Q4).
     public record ModeMismatch(String instanceName) implements Cause.Terminal {
         @Override
         public String message() {
             return "DHT instance '" + instanceName
-                 + "': this node has an encryption keyring (encrypted mode), but the cluster's "
-                 + "encryption marker records plaintext; start the node without a keyring or re-encrypt the cluster";
+                 + "': this node has an encryption keyring (encrypted mode), but the cluster's encryption marker records "
+                 + "plaintext: the namespace is plaintext; migrate to a fresh namespace, or start the node without a keyring";
         }
     }
 
@@ -174,11 +196,21 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
             }
         }
 
-        /// A keyring observer read no encrypted marker (C-D6-1.am3): it cannot write one, so it waits for a voter's.
+        /// An observer, with or without a keyring, read no marker (C-D6-1.am3, C-D6MODE-1 Q5): it never writes one, so the
+        /// namespace's mode is not yet decided and it waits for a voter's. The one cause both observer kinds use.
         record AwaitingVoterMark() implements MarkerReadPending {
             @Override
             public String message() {
-                return "encryption-marker check deferred: an observer with a keyring cannot write the marker; waiting for a voter's";
+                return "encryption-marker check deferred: namespace mode not yet decided by a voter; an observer never writes it";
+            }
+        }
+
+        /// A voter or worker read no marker after its own fenced write (C-D6MODE-1 Q6): a worker's forwarded write has not
+        /// reached its replica yet. A core node cannot reach it, since its write applies here before `apply` completes.
+        record OwnWritePending() implements MarkerReadPending {
+            @Override
+            public String message() {
+                return "encryption-marker read deferred: this node's own mode write is not yet visible in its replica";
             }
         }
 
