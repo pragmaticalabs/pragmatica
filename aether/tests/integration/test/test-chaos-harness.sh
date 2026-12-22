@@ -1218,9 +1218,19 @@ case_run_section() {
 }
 d=$(new_case); echo cloud > "$d/env"; tier2_setup "$d" container
 printf 'VERDICT_FILE="$STUB_DIR/verdict"\necho quorum-lost > "$VERDICT_FILE"\n' >> "$d/setup.sh"
-run_in "$d" "$SELF_DRAIN_SUITE" case_run_section
+AETHER_S19_SURVIVOR_OUTCOME=exit run_in "$d" "$SELF_DRAIN_SUITE" case_run_section
 g9_lines=$(sed -n 's/^SECTION_LINES=\([0-9]*\);$/\1/p' "$d/out")
 check "$d" "G9 the scenario section records the exit-code step through its disposition and names S20 by its enforced budget" \
+
+# G9b: the DEFAULT outcome is the FSM2 serving gate: the survivors step asserts the gate, and the three exit-path steps
+# (exit code, drain-trigger signature, post-drain KV writes) are visible SKIPs, never silent passes. Cloud full-drain
+# S20 is a SKIP too (idle survivors are not a confirmed drain).
+d=$(new_case); echo cloud > "$d/env"; tier2_setup "$d" container
+printf 'VERDICT_FILE="$STUB_DIR/verdict"\necho quorum-lost > "$VERDICT_FILE"\n' >> "$d/setup.sh"
+run_in "$d" "$SELF_DRAIN_SUITE" case_run_section
+check "$d" "G9b default outcome (gate): gate step RUNS, exit/signature/KV steps and cloud full-drain S20 are SKIPs, no exit-path step runs" \
+    eval 'has "$d" "RUN_TEST|Survivors close the serving gate and stay up (S19, FSM2)|test_survivors_gate_and_stay_up" && has "$d" "SKIP_TEST|Survivor exit codes are 2 (Runtime.halt(2))|" && has "$d" "SKIP_TEST|Drain-trigger log signature present on survivors|" && has "$d" "SKIP_TEST|No KV-writes after drain trigger (negative assertion)|" && has "$d" "SKIP_TEST|Cluster recovers to 5 healthy cores within 600s of drain confirmation (S20, cloud full drain)|" && ! has "$d" "RUN_TEST|Survivors self-drain and exit" && ! has "$d" "RUN_TEST|Drain-trigger log signature"'
+
     eval '[ "${g9_lines:-0}" -ge 8 ] && has "$d" "SKIP_TEST|Survivor exit codes are 2 (Runtime.halt(2))|GAP-A (cloud --runtime container)" && ! has "$d" "RUN_TEST|Survivor exit codes are 2" && has "$d" "RUN_TEST|Cluster recovers to 5 healthy cores within 600s of drain confirmation (S20, cloud full drain)|test_cluster_recovers_to_five_on_duty" && has "$d" "PRINT_SUMMARY"'
 
 # G10: the post-drain KV-write check is docker-log based. On cloud it must be a visible SKIP, not a PASS recorded
