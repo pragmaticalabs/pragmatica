@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
@@ -27,7 +28,7 @@ import org.pragmatica.lang.Option;
 /// read. The members are kept as read and asked of nobody; a caller asks only the questions below, and never chooses members.
 ///
 /// The unit read first answers `decide` about the unit read at an attempt (design 3.4, TR's one rule): the eight rows, 0 to 7, are one
-/// comparison of epochs and the directive clause, and no other condition exists. Its caller is `TerminationRetirement`.
+/// `Incarnations.sameIncarnation(reference, now)` comparison and the directive clause, and no other condition exists. Its caller is `TerminationRetirement`.
 ///
 /// **Bound (ABA at an equal value, #3837).** "If any member moved" is a comparison by VALUE, never by instance: the removal expects the exact
 /// value read and an "absent" witness expects absence. A member removed and re-issued at an EQUAL value between the read and the commit passes
@@ -74,8 +75,8 @@ public record RetirementUnit(NodeId node,
     }
 
     /// What a retirement does at an attempt (design 3.4, the table of TR's one rule): DONE, the unit is empty, so nothing is left to retire;
-    /// END, the unit is no longer the one first read, so what is present stays; REMOVE, the unit read now is retired; WAIT, the record is
-    /// ADMITTED at the epoch first read, so the departure is still to commit.
+    /// END, the unit is no longer the reference incarnation (the decided pair `d`, or else the first read's pair), so what is present stays; REMOVE, the unit read now is retired; WAIT, the record is
+    /// ADMITTED of the reference incarnation, so the departure is still to commit.
     public enum Decision {
         DONE,
         END,
@@ -90,11 +91,11 @@ public record RetirementUnit(NodeId node,
                && receipt.isEmpty();
     }
 
-    /// The answer of the eight-row table (design 3.4), asked of the unit first read about `now`, the unit read at this attempt. An empty `now`
-    /// is DONE (row 0). Otherwise one comparison of epochs, an absent record counting as epoch 0 on both sides (rows 1, 5, 6): epochs that
-    /// differ END, and equal epochs go by the record now. The directive clause (a directive now that is absent or equal to the one first read)
-    /// is asked at every REMOVE (rows 2, 3, 5, 6): a DEPARTED or an absent record REMOVEs when it holds and ENDs when it fails, an ADMITTED
-    /// record WAITs (row 4), any other state ENDs (row 7).
+    /// The answer of the eight-row table (design 3.4), asked of the unit first read about `now`, the unit read at this attempt, with the first
+    /// read's pair as the reference ([#decide(IncarnationPair, RetirementUnit)]). The directive clause (a directive now that is absent or equal
+    /// to the one first read) is asked at every REMOVE (rows 2, 3, 5, 6): a DEPARTED or an absent record REMOVEs when it holds and ENDs when it
+    /// fails, an ADMITTED record WAITs (row 4), any other state ENDs (row 7). The fragment below is the TLA+ module's text at the pin; its
+    /// `SameInc` form (design 3.5) lands with the `DirectiveReceipt` lane.
     ///
     /// ```tla DirectiveReceipt:Decide
     /// \* TR's one rule (3.4 of the memo), rows 0 to 7 from the top, as this method with `decideOnTheSameIncarnation` and `decideOn`
@@ -110,14 +111,28 @@ public record RetirementUnit(NodeId node,
     ///   ELSE IF clause THEN "REMOVE" ELSE "END"
     /// ```
     public Decision decide(RetirementUnit now) {
+        return decide(pair(), now);
+    }
+
+    /// The eight-row table against `reference`, the pair this retirement decided (#4226 3.5, I-ID): the carried `d` when `TR.retire(N, d)` was
+    /// called, else the first read's pair, and the same reference at EVERY read, never the previous read. An empty `now` is DONE (row 0).
+    /// Otherwise one comparison, `Incarnations.sameIncarnation(reference, now)`, an absent record counting as epoch 0 with the unknown process
+    /// (rows 1, 5, 6): a different incarnation ENDs, and the same one goes by the record now.
+    public Decision decide(IncarnationPair reference, RetirementUnit now) {
         return now.isEmpty()
                ? Decision.DONE
-               : epochOf(now.record) == epochOf(record)
-                 ? decideAtTheEpochFirstRead(now)
+               : Incarnations.sameIncarnation(reference, now.pair())
+                 ? decideOnTheSameIncarnation(now)
                  : Decision.END;
     }
 
-    private Decision decideAtTheEpochFirstRead(RetirementUnit now) {
+    /// The incarnation pair this read's record names (epoch 0 and the unknown process when it holds none).
+    public IncarnationPair pair() {
+        return Incarnations.pairOf(record.filter(NodeDepartureValue.class::isInstance)
+                                         .map(NodeDepartureValue.class::cast));
+    }
+
+    private Decision decideOnTheSameIncarnation(RetirementUnit now) {
         return now.record.filter(NodeDepartureValue.class::isInstance)
                          .map(NodeDepartureValue.class::cast)
                          .fold(() -> removeWhenTheDirectiveHolds(now),
@@ -137,13 +152,6 @@ public record RetirementUnit(NodeId node,
         return now.directive.isEmpty() || now.directive.equals(directive)
                ? Decision.REMOVE
                : Decision.END;
-    }
-
-    private static long epochOf(Option<AetherValue> record) {
-        return record.filter(NodeDepartureValue.class::isInstance)
-                     .map(NodeDepartureValue.class::cast)
-                     .map(NodeDepartureValue::epoch)
-                     .or(0L);
     }
 
     /// The same read in the guarding form.
