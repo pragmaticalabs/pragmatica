@@ -133,20 +133,26 @@ final class ResourceQualifierScan {
                                                .map(ResourceQualifierScan::snakeCase);
     }
 
+    /// The source declaring the factory's config type: the imported one, else the one of the factory's package,
+    /// which may sit in another module.
     private Path configFile(Path factory, String config) {
         var imported = Pattern.compile("(?m)^import\\s+([\\w.]+\\." + config + ");").matcher(sources.get(factory));
-
-        if (!imported.find()) {
-            return factory.resolveSibling(config + ".java");
-        }
-
-        var suffix = Path.of(imported.group(1).replace('.', '/') + ".java");
+        var suffix = imported.find()
+                     ? Path.of(imported.group(1).replace('.', '/') + ".java")
+                     : Path.of(packagePath(factory), config + ".java");
 
         return sources.keySet()
                       .stream()
                       .filter(path -> path.endsWith(suffix))
                       .findFirst()
-                      .orElseThrow(() -> new AssertionError("no source for " + imported.group(1)));
+                      .orElseThrow(() -> new AssertionError("no source " + suffix + " for a config of " + factory));
+    }
+
+    private static String packagePath(Path source) {
+        var directory = source.getParent().toString().replace('\\', '/');
+        var marker = "/src/main/java/";
+
+        return directory.substring(directory.indexOf(marker) + marker.length());
     }
 
     /// The component names of a record header, from the position after its opening parenthesis.
