@@ -1908,7 +1908,7 @@ class KvBackupServiceTest {
         @Test
         void containment_ofACaptureWithoutAMarker_isEmpty() {
             assertThat(KvBackupService.markerNamespacesToAttest(Map.of())).isEmpty();
-            assertThat(KvBackupService.markerNamespacesToAttest(Map.of(covered(), EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue())))
+            assertThat(KvBackupService.markerNamespacesToAttest(Map.<AetherKey, AetherValue>of(covered(), EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue())))
                 .as("an attestation without its marker attests nothing").isEmpty();
         }
 
