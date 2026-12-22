@@ -49,6 +49,7 @@ import org.pragmatica.swim.SwimConfig;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -281,7 +282,7 @@ class LegacyMembershipGateTest {
     /// node leaving already; the write then ends without effect while the node is seen again, and an inferred departure would be dropped.
     @ParameterizedTest
     @MethodSource("ineffective")
-    void departedRecord_duringAnInferredDeparture_outlivesItsFailure(Settlement settlement) {
+    void departedRecord_duringAnInferredDeparture_outlivesItsFailure(Settlement settlement, long waitNs) {
         var rig = Rig.activated(record(SELF, NodePhase.ACTIVE),
                                 record(D, NodePhase.ACTIVE),
                                 new KvPut(ActivationDirectiveKey.activationDirectiveKey(D), ActivationDirectiveValue.core()));
@@ -296,7 +297,7 @@ class LegacyMembershipGateTest {
         rig.step(record(D, NodePhase.DEPARTED));
         rig.step(listing(D));
         rig.settle(NodeDepartureKey.nodeDepartureKey(D), settlement);
-        rig.advance(Timing.DEFAULT.departingReread() * MS);
+        rig.advance(waitNs);
         rig.reconcile(2);
 
         assertThat(rig.rowsOf(D)).as("the removal the record owes is written")
@@ -309,8 +310,10 @@ class LegacyMembershipGateTest {
         assertThat(rig.rowsOf(D)).as("a recorded removal is not written again").hasSize(2);
     }
 
-    private static Stream<Settlement> ineffective() {
-        return Stream.of(new Settlement.Failed("lost"), new Settlement.Refused(some(LEADER), Map.of()));
+    /// A failed write is resubmitted after the re-read period, a refused one at once.
+    private static Stream<Arguments> ineffective() {
+        return Stream.of(Arguments.of(new Settlement.Failed("lost"), Timing.DEFAULT.departingReread() * MS),
+                         Arguments.of(new Settlement.Refused(some(LEADER), Map.of()), 0L));
     }
 
     /// Failing input: one transaction retires a departed core's row, directive and receipt; each removal is its own input, and a pass runs after
