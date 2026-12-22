@@ -311,11 +311,14 @@ public sealed interface DepartureFlow {
                                                          "node " + node.id() + " departed; its exclusion is cleared"));
     }
 
-    /// An ADMITTED record committed. If it replaced a DEPARTED(STALE), the wrong recording is reversed (C11f, R-2.16).
+    /// An ADMITTED record committed. If it replaced a DEPARTED(STALE), the wrong recording is reversed (C11f, R-2.16). If the node's committed
+    /// membership record says it departed, the admission was written before that record and landed after it: the node is removed again.
     private static ClusterModel admitted(ClusterModel m, Ctx ctx, NodeId node, Option<NodeDepartureValue> previous) {
         previous.filter(DepartureFlow::isInferred).onPresent(record -> reversed(m, ctx, node, record));
 
-        return m;
+        return m.membership.isDeparted(node)
+               ? onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED)
+               : m;
     }
 
     private static boolean isInferred(NodeDepartureValue record) {
