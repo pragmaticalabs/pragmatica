@@ -130,7 +130,7 @@ class BuildInfoJarCacheTest {
         while (!stop.get()) {
             try (var loader = loaderOver(jar); var in = loader.getResourceAsStream(STAMP_ENTRY)) {
                 // closing the stream and the loader is the whole point
-            } catch (IOException | IllegalStateException _) {
+            } catch (IOException | IllegalStateException | NullPointerException _) {
                 // losing the race is expected here
             }
         }
@@ -142,6 +142,9 @@ class BuildInfoJarCacheTest {
             return false;
         } catch (IllegalStateException _) {
             return true;
+        } catch (NullPointerException _) {
+            // the JDK's other outcome of the same race: the jar left the cache in the middle of connect()
+            return false;
         }
     }
 }
