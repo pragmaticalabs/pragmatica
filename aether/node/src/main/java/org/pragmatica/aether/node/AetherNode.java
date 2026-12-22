@@ -1931,6 +1931,8 @@ public interface AetherNode extends ManageableNode {
                           Map<StopStage, CountDownLatch> stopHolds,
                           // #4273: the holds a test put on start stages ([AetherNode#holdStart]); empty in production.
                           Map<StartStage, CountDownLatch> startHolds,
+                          // #4273 (C-4273-STICKY): one lifecycle per component start() starts, so a stop racing the start leaves none running.
+                          ComponentLifecycle.NodeComponents components,
                           // #4216, C-D6-1.am2: the post-formation marker check's outcome, launched by start(), not awaited by it.
                           Promise<Unit> dhtMarkerCheck) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
@@ -1987,69 +1989,78 @@ public interface AetherNode extends ManageableNode {
                 // expired and no cold-boot FAULTY-suppression at all.
                 swimBootAt.set(System.currentTimeMillis());
                 awaitStartHold(StartStage.COMPONENTS);
-                snapshotCollector.start();
-                awaitStartHold(StartStage.SNAPSHOT_COLLECTOR);
-                workerMetricsAggregator.start();
-                SliceRuntime.setSliceInvoker(sliceInvoker);
-                certRenewalScheduler.onPresent(CertificateRenewalScheduler::start);
-
-                return managementServerRef.get()
-                                          .map(ManagementServer::start)
-                                          .or(Promise.unitPromise())
-                                          .flatMap(_ -> appHttpServer.start())
-                                          // v2 §5 cold-start fix: register SWIM start on the network's
-                                          // transport-ready signal BEFORE starting the cluster. SWIM must
-                                          // start when the QUIC transport binds — NOT after startClusterAsync()
-                                          // resolves, because clusterNode.start() resolves only on consensus
-                                          // quorum, which itself needs the peers SWIM discovers (the deadlock
-                                          // §5.4 exposed once the static dial-set seed was removed).
-                                          // #1308: the SWIM start's outcome is joined into this start —
-                                          // see startClusterUnlessSwimFails.
-                                          .flatMap(_ -> startClusterUnlessSwimFails())
-                                          // #644: arm the deferred periodic tasks only now, once cluster
-                                          // formation has resolved — a created-but-unstarted node performs
-                                          // no periodic work, and none of the deferred tasks participates
-                                          // in formation itself (clusterNode.start() resolves inside the
-                                          // consensus stack; the activation level-heal's own gate,
-                                          // clusterNode::isActive, is true by this point in the one
-                                          // dropped-edge scenario it exists to heal). A MAP stage, not an
-                                          // onSuccess observer, deliberately: observers race an await() on
-                                          // the same promise (CI caught the race), while a stage makes
-                                          // "start() resolved ⇒ periodic work armed" a real guarantee.
-                                          // PeriodicTasks.arm() is a no-op after stop(), closing the
-                                          // late-resolution race in the other direction.
-                                          .map(this::armPeriodicTasks)
-                                          // #858: check/write each DHT-tier instance's encryption marker
-                                          // here — AFTER startClusterAsync() resolves (cluster formation
-                                          // complete). D6: the marker is Core KV state, read only once the
-                                          // read precondition holds (EncryptionMarkerKv#readable).
-                                          //
-                                          // #1052: AFTER armPeriodicTasks, not before. The check now retries
-                                          // for as long as the marker cannot be read or written (restore
-                                          // pending, a replica not ready, a round timing out),
-                                          // and LeaderManager picks the lowest id of the sorted topology, so
-                                          // a replacement still retrying can already be leader. Holding the
-                                          // periodic work behind the check would switch off that leader's
-                                          // generation bump, readiness sweep and activation heal. What must
-                                          // not precede the check is enforced elsewhere, not by this order:
-                                          // every DHT-tier get/put/delete/exists waits on the instance's
-                                          // readGate (#874), and the node reports not-ready until every gate
-                                          // admits (markSubsystemsReadyOnceDhtAdmitted).
-                                          //
-                                          // #4216, C-D6-1.am2: LAUNCHED here, not awaited. start() resolves
-                                          // once formation has resolved and periodic work is armed; the
-                                          // check's outcome is [#dhtMarkerCheck]. Awaiting it held start()
-                                          // through the whole restore window and forever on an observer
-                                          // (it cannot submit the barrier). The guarantee is the read gate
-                                          // plus not-ready readiness above. C-D6-1.am4: a terminal refusal
-                                          // (EncryptedTierRequiresKeyring, or any other terminal cause but
-                                          // a stop) fail-stops through the owner (Main#exitWithError,
-                                          // Ember's abortStart), which reads dhtMarkerCheck(); a timeout,
-                                          // a pending restore or an unreachable quorum is retried, never
-                                          // exits, and keeps the node not ready.
-                                          .map(this::launchDhtMarkerCheck)
-                                          .onSuccess(_ -> log.info("Aether node {} started, cluster forming...",
-                                                                   self()));
+                // #4273 (C-4273-STICKY): every component starts through its lifecycle. A stop that claimed a component first refuses its
+                // start (the chain fails with StartAfterStop and starts nothing after it); a stop that came while it was starting is
+                // carried out by its finish step here. The stop never waits on this chain.
+                return components.snapshotCollector()
+                                 .startedNow(this::startSnapshotCollector, snapshotCollector::stop)
+                                 .flatMap(_ -> components.workerMetricsAggregator()
+                                                         .startedNow(workerMetricsAggregator::start,
+                                                                     workerMetricsAggregator::stop))
+                                 .flatMap(_ -> components.sliceInvoker()
+                                                         .startedNow(() -> SliceRuntime.setSliceInvoker(sliceInvoker),
+                                                                     SliceRuntime::clear))
+                                 .flatMap(_ -> components.certRenewalScheduler()
+                                                         .startedNow(this::startCertRenewal, this::stopCertRenewal))
+                                 .flatMap(_ -> components.managementServer()
+                                                         .startedOnSettle(this::startManagementServer,
+                                                                          this::stopManagementServer))
+                                 .flatMap(_ -> components.appHttpServer()
+                                                         .startedOnSettle(appHttpServer::start, appHttpServer::stop))
+                                 // v2 §5 cold-start fix: register SWIM start on the network's
+                                 // transport-ready signal BEFORE starting the cluster. SWIM must
+                                 // start when the QUIC transport binds — NOT after startClusterAsync()
+                                 // resolves, because clusterNode.start() resolves only on consensus
+                                 // quorum, which itself needs the peers SWIM discovers (the deadlock
+                                 // §5.4 exposed once the static dial-set seed was removed).
+                                 // #1308: the SWIM start's outcome is joined into this start —
+                                 // see startClusterUnlessSwimFails.
+                                 .flatMap(_ -> startClusterUnlessSwimFails())
+                                 // #644: arm the deferred periodic tasks only now, once cluster
+                                 // formation has resolved — a created-but-unstarted node performs
+                                 // no periodic work, and none of the deferred tasks participates
+                                 // in formation itself (clusterNode.start() resolves inside the
+                                 // consensus stack; the activation level-heal's own gate,
+                                 // clusterNode::isActive, is true by this point in the one
+                                 // dropped-edge scenario it exists to heal). A stage, not an
+                                 // onSuccess observer, deliberately: observers race an await() on
+                                 // the same promise (CI caught the race), while a stage makes
+                                 // "start() resolved ⇒ periodic work armed" a real guarantee.
+                                 // PeriodicTasks.arm() is a no-op after stop(), closing the
+                                 // late-resolution race in the other direction (#4273: as is the
+                                 // deployment wiring's start, through its lifecycle).
+                                 .flatMap(this::armPeriodicTasks)
+                                 // #858: check/write each DHT-tier instance's encryption marker
+                                 // here — AFTER startClusterAsync() resolves (cluster formation
+                                 // complete). D6: the marker is Core KV state, read only once the
+                                 // read precondition holds (EncryptionMarkerKv#readable).
+                                 //
+                                 // #1052: AFTER armPeriodicTasks, not before. The check now retries
+                                 // for as long as the marker cannot be read or written (restore
+                                 // pending, a replica not ready, a round timing out),
+                                 // and LeaderManager picks the lowest id of the sorted topology, so
+                                 // a replacement still retrying can already be leader. Holding the
+                                 // periodic work behind the check would switch off that leader's
+                                 // generation bump, readiness sweep and activation heal. What must
+                                 // not precede the check is enforced elsewhere, not by this order:
+                                 // every DHT-tier get/put/delete/exists waits on the instance's
+                                 // readGate (#874), and the node reports not-ready until every gate
+                                 // admits (markSubsystemsReadyOnceDhtAdmitted).
+                                 //
+                                 // #4216, C-D6-1.am2: LAUNCHED here, not awaited. start() resolves
+                                 // once formation has resolved and periodic work is armed; the
+                                 // check's outcome is [#dhtMarkerCheck]. Awaiting it held start()
+                                 // through the whole restore window and forever on an observer
+                                 // (it cannot submit the barrier). The guarantee is the read gate
+                                 // plus not-ready readiness above. C-D6-1.am4: a terminal refusal
+                                 // (EncryptedTierRequiresKeyring, or any other terminal cause but
+                                 // a stop) fail-stops through the owner (Main#exitWithError,
+                                 // Ember's abortStart), which reads dhtMarkerCheck(); a timeout,
+                                 // a pending restore or an unreachable quorum is retried, never
+                                 // exits, and keeps the node not ready.
+                                 .map(this::launchDhtMarkerCheck)
+                                 .onSuccess(_ -> log.info("Aether node {} started, cluster forming...",
+                                                          self()));
             }
 
             /// #4216, C-D6-1.am2: the stage of [#start]'s chain that launches [#verifyDhtMarkers] and settles
@@ -2106,11 +2117,42 @@ public interface AetherNode extends ManageableNode {
             /// The #644 arming stage of [#start]'s chain — a named identity so the arm rides the
             /// promise PIPELINE (resolution of the returned stage happens-after the arm) instead of
             /// an observer that races awaiters.
-            private Unit armPeriodicTasks(Unit unit) {
+            ///
+            /// #4273: the deployment wiring starts through its lifecycle, so a stop that claimed it first refuses the start.
+            private Promise<Unit> armPeriodicTasks(Unit unit) {
                 periodicTasks.arm();
-                deploymentWiring.start();
 
-                return unit;
+                return components.deploymentWiring()
+                                 .startedNow(deploymentWiring::start, deploymentWiring::stop);
+            }
+
+            /// #4273: the snapshot collector's start, the component's starting window ([StartStage#SNAPSHOT_COLLECTOR] holds it open).
+            @Contract
+            private void startSnapshotCollector() {
+                snapshotCollector.start();
+                awaitStartHold(StartStage.SNAPSHOT_COLLECTOR);
+            }
+
+            @Contract
+            private void startCertRenewal() {
+                certRenewalScheduler.onPresent(CertificateRenewalScheduler::start);
+            }
+
+            @Contract
+            private void stopCertRenewal() {
+                certRenewalScheduler.onPresent(CertificateRenewalScheduler::stop);
+            }
+
+            private Promise<Unit> startManagementServer() {
+                return managementServerRef.get()
+                                          .map(ManagementServer::start)
+                                          .or(Promise.unitPromise());
+            }
+
+            private Promise<Unit> stopManagementServer() {
+                return managementServerRef.get()
+                                          .map(ManagementServer::stop)
+                                          .or(Promise.unitPromise());
             }
 
             @Override
@@ -2162,10 +2204,10 @@ public interface AetherNode extends ManageableNode {
                                                                          this::stopDeploymentWiring,
                                                                          () -> stopNodeComponents(backupFlushed),
                                                                          this::releaseWatchesThenDeactivate,
-                                                                         () -> listenerStopped(managementServerRef.get()
-                                                                                                                  .map(ManagementServer::stop)
-                                                                                                                  .or(Promise.unitPromise())),
-                                                                         () -> listenerStopped(appHttpServer.stop()),
+                                                                         () -> listenerStopped(components.managementServer()
+                                                                                                         .stopped(this::stopManagementServer)),
+                                                                         () -> listenerStopped(components.appHttpServer()
+                                                                                                         .stopped(appHttpServer::stop)),
                                                                          sliceInvoker::stop,
                                                                          this::closeSharedResources,
                                                                          this::shutdownStorage,
@@ -2188,19 +2230,25 @@ public interface AetherNode extends ManageableNode {
             private Result<Unit> deploymentWiringClosed() {
                 awaitStopHold(StopStage.DEPLOYMENT_WIRING);
 
-                return Result.lift(NodeStopSequence.Threw::threw, deploymentWiring::stop);
+                return Result.lift(NodeStopSequence.Threw::threw, this::closeDeploymentWiring);
+            }
+
+            /// #4273: the deployment wiring's stop through its lifecycle; while it is starting, its starter stops it.
+            @Contract
+            private void closeDeploymentWiring() {
+                components.deploymentWiring().stoppedNow(deploymentWiring::stop);
             }
 
             /// The components' stops, after the quiesce and the FSM2 close (rc5's order, restored by #2688). Returns the backup's
             /// bounded flush and then the sealer's, which the stop waits for (rc5's join order, backup first).
             private Promise<Unit> stopNodeComponents(Promise<Unit> backupFlushed) {
                 controlLoop.stop();
-                workerMetricsAggregator.stop();
+                components.workerMetricsAggregator().stoppedNow(workerMetricsAggregator::stop);
                 metricsScheduler.stop();
                 deploymentMetricsScheduler.stop();
                 scheduledTaskManager.stop();
-                snapshotCollector.stop();
-                SliceRuntime.clear();
+                components.snapshotCollector().stoppedNow(snapshotCollector::stop);
+                components.sliceInvoker().stoppedNow(SliceRuntime::clear);
                 // #488: detach declarative stream consumers BEFORE the partition manager closes, so
                 // each one flushes its cursor while its ring buffer and cursor store are still alive.
                 streamConsumerManager.stop();
@@ -2218,7 +2266,7 @@ public interface AetherNode extends ManageableNode {
                 var streamsStopped = streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND)
                                                         .map(this::closeStreamPartitions);
 
-                certRenewalScheduler.onPresent(CertificateRenewalScheduler::stop);
+                components.certRenewalScheduler().stoppedNow(this::stopCertRenewal);
                 swimHealthDetector.stop();
                 presenceSampler.stop();
                 // #3557: the membership FSM's per-member timers (join grace, eviction backstop, DEPARTING timeout, rejoin
@@ -2302,7 +2350,8 @@ public interface AetherNode extends ManageableNode {
             /// ends (the sequence has no step after it but the KV store's close): the node is going down either way.
             private Promise<Unit> stopClusterNodeWithinBound() {
                 return Promise.promise(() -> stopHoldReleased(StopStage.CLUSTER_NODE))
-                              .flatMap(() -> clusterNode.stop())
+                              .flatMap(() -> components.clusterNode()
+                                                       .stopped(clusterNode::stop))
                               .timeout(CLUSTER_NODE_STOP_BOUND);
             }
 
@@ -2428,8 +2477,11 @@ public interface AetherNode extends ManageableNode {
                 var outcome = Promise.<Unit> promise();
 
                 clusterNode.network().whenReady(() -> startSwimTrigger.accept(outcome));
-
-                return formationUnlessSwimFails(startClusterAsync(), outcome);
+                // #4273: the cluster node is starting only while clusterNode.start() runs; formation may never resolve once the
+                // peers stop, so a stop must not be deferred to it.
+                return formationUnlessSwimFails(components.clusterNode()
+                                                          .startedOnCall(this::startClusterAsync, clusterNode::stop),
+                                                outcome);
             }
 
             /// The in-process formation effects (event-loop metrics, the first election kick) are a DEPENDENT step
@@ -4064,6 +4116,7 @@ public interface AetherNode extends ManageableNode {
                                   Promise.promise(),
                                   new ConcurrentHashMap<>(),
                                   new ConcurrentHashMap<>(),
+                                  ComponentLifecycle.NodeComponents.nodeComponents(StartAfterStop.startAfterStop(config.self())),
                                   dhtMarkerCheck);
 
         nodeDeploymentManager.setShutdownCallback(node::stop);
