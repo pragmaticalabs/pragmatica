@@ -13,7 +13,8 @@
   failed attempt, the cause (for example "not yet in a remote backup").
 - **Boot refusal: an encrypted DHT namespace requires `[backup]` with a remote (`EncryptedDhtRequiresBackup`).** An
   instance encrypted over a DHT tier, or `streams_encrypted` with the DHT enabled, refuses the boot, naming the instance,
-  when `[backup]` is off, has no path, or has a blank `remote` (a local-only backup is not a kept backup). Refused before
-  any tier is built, so nothing is written. An encrypted instance with no DHT tier (S3, or no DHT) and a plaintext DHT
+  when `[backup]` is off, has no path, or has a blank `remote` (a local-only backup is not a kept backup). The refused
+  instance builds no tier and no encryption marker is written (a sibling instance may already have created its disk
+  directory). An encrypted instance with no DHT tier (S3, or no DHT) and a plaintext DHT
   namespace are not refused. [mechanism: `StorageFactory.createOne` and the streams arm, on `backupWithRemote` that
   `StorageAssembly` derives once from `[backup]`]

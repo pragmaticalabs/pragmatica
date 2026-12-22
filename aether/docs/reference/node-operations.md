@@ -111,9 +111,11 @@ from a live incident, not a diagnosis already reached here.
   reason, for example `artifacts (waiting: encryption-marker check deferred: encrypted namespace 'artifacts-blocks' is
   not yet in a remote backup; ...)`. The log carries an INFO line per attempt for the first 65 s, then a WARN and the
   `STORAGE_DHT_MARKER_UNVERIFIED` degrade.
-- **What to do.** On a first boot, wait: the window is the backup debounce plus one push. If the status persists,
-  check that the leader can reach the `[backup] remote` and that the remote accepts fast-forward pushes (push
-  failures are logged at DEBUG only). The namespace opens on the next attempt after a push lands; no restart is needed.
+- **What to do.** On a first boot, wait: the window is the backup debounce plus one push, plus the wait for the next
+  retry of the marker check (backoff up to about 30 s). If the status persists, check that the leader can reach the
+  `[backup] remote` and that the remote accepts fast-forward pushes. Once pushes have failed for 60 s the leader logs
+  `BACKUP_PUSH_FAILING` (WARN); it is a log line, not a cluster event, so look in the current leader's log. The
+  namespace opens on the next attempt after a push lands; no restart is needed.
 - Covered means only that a push to the remote holding the marker capture completed. It does not mean that backup can
   be restored.
 
