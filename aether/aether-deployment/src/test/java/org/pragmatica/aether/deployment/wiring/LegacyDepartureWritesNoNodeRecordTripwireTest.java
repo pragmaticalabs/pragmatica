@@ -112,6 +112,8 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             commit(rig, ClusterRig.CORE_2, none(), some(departedRecord(9L)));
             rig.departed(ClusterRig.CORE_2, P1);
             rig.activate();
+            var recorded = departureOf(rig, ClusterRig.CORE_2);
+
             rig.interpreter.deliver(new ClusterInput.NodeJoined(ClusterRig.CORE_2, Admission.admission(P1)));
             rig.settle();
             rig.interpreter.deliver(new ClusterInput.Flush());
@@ -120,6 +122,8 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
 
             assertThat(departureOf(rig, ClusterRig.CORE_2).map(NodeDepartureValue::state)).as("no ADMITTED rewrite of the departure row")
                                                                                           .isEqualTo(some(DepartureState.DEPARTED));
+            assertThat(departureOf(rig, ClusterRig.CORE_2)).as("the row is the one recorded before the rejoin, not a later departure of a landed admission")
+                                                           .isEqualTo(recorded);
             assertThat(phaseOf(rig, ClusterRig.CORE_2)).as("a DEPARTED record never resurrects")
                                                        .isEqualTo(some(NodePhase.DEPARTED));
         }
