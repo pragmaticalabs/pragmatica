@@ -161,7 +161,8 @@ class Fsm2RoutesTest {
         void put(AetherKey key, AetherValue value) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey
+                || key instanceof AetherKey.AdmissionEpochKey) {
                 plantEffect(new KVCommand.Put(key, value));
                 return;
             }
@@ -247,7 +248,8 @@ class Fsm2RoutesTest {
         void remove(AetherKey key) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey
+                || key instanceof AetherKey.AdmissionEpochKey) {
                 plantEffect(new KVCommand.Remove(key, raw.get(key).map(v -> (Object) v)));
                 return;
             }

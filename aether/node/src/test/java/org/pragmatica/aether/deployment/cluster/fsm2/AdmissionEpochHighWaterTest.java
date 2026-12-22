@@ -113,6 +113,8 @@ class AdmissionEpochHighWaterTest {
         retireUnit(w, CORE_2);
         assertThat(w.recordOf(CORE_2)).as("control: the retire removed the record").isEqualTo(Option.none());
 
+        // The id is configured, so the same NodeId boots again (design 3.7): its next departure finds no record (epoch 0), then it rejoins.
+        w.h.deliver(new ClusterInput.NodeRemoved(CORE_2));
         w.h.deliver(new ClusterInput.NodeJoined(CORE_2, w.admissionOf(CORE_2)));
 
         assertThat(w.recordOf(CORE_2).map(NodeDepartureValue::state)).as("control: re-admitted")

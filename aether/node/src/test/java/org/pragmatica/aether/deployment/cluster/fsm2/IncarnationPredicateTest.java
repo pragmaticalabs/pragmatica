@@ -80,6 +80,12 @@ class IncarnationPredicateTest {
         var hits = new ArrayList<String>();
 
         for (var source : sources()) {
+            if (source.getFileName()
+                      .toString()
+                      .equals(DEFINITION)) {
+                continue;
+            }
+
             Files.readAllLines(source)
                  .stream()
                  .filter(IncarnationPredicateTest::isCode)
@@ -101,6 +107,7 @@ class IncarnationPredicateTest {
                              .containsExactlyInAnyOrderElementsOf(CALLERS);
     }
 
+    /// The predicate's own body is the one epoch equality allowed.
     @Test
     void noEpochEquality_remainsInDeploymentOrNodeMain() throws IOException {
         assertThat(epochEqualities()).as("every incarnation comparison goes through sameIncarnation")
