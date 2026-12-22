@@ -76,6 +76,10 @@ public enum OperatorWarningCode {
     BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED("backup-restore-entity-checkpoints-dropped",
                                               "kv-backup",
                                               WarningLevel.WARNING),
+    /// A whole-cluster restore withheld a stream cursor whose consumer group the backup does not hold (ruling C-4291-ORPHAN): no
+    /// group can admit it, so the restore drops it and completes; that consumer position is lost. One event per cursor, naming it. A
+    /// point event with no recovery pairing: nothing an operator does clears it, which is why it is INFO.
+    BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED("backup-restore-orphan-cursor-dropped", "kv-backup", WarningLevel.INFO),
     /// A cold start cannot read the KV backup (unreachable, undecodable); cluster-state writes stay refused
     /// until it can, or until a restart with `[backup] restore = "fresh"` (#1533).
     BACKUP_RESTORE_BLOCKED("backup-restore-blocked", "kv-backup", WarningLevel.CRITICAL),

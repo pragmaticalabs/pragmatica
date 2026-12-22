@@ -1646,6 +1646,13 @@ class BackupRestoreCoordinatorTest {
                                                                                                                                   GROUP);
         private static final AetherKey.Streams.CursorKey CURSOR_KEY = AetherKey.Streams.CursorKey.cursorKey(UID, GROUP, 0)
                                                                                                .unwrap();
+        /// A cursor of a group the backup does not hold (ruling C-4291-ORPHAN).
+        private static final AetherKey.Streams.CursorKey ORPHAN_KEY = AetherKey.Streams.CursorKey.cursorKey(UID,
+                                                                                                         ConsumerGroupId.consumerGroupId("orders",
+                                                                                                                                         "audit",
+                                                                                                                                         Option.none()),
+                                                                                                         0)
+                                                                                               .unwrap();
 
         /// RED at the base: nothing reads a restored group, so the restored generation is committed as it was backed up and the
         /// stale client's commit at it is admitted. Turns green when the restore installs the group above G.
@@ -1708,8 +1715,27 @@ class BackupRestoreCoordinatorTest {
             assertThat(kvStore.get(CURSOR_KEY)).as("the orphan cursor is not installed").isEqualTo(Option.none());
         }
 
+        /// Ruling C-4291-ORPHAN: each dropped orphan cursor raises exactly one operator event, naming its key; a cursor beside its group raises
+        /// none.
+        @Test
+        void anOrphanCursor_raisesOneOperatorEvent_namingIt() {
+            restoreDocument(Map.<AetherKey, AetherValue> of(GROUP_KEY,
+                                                            group(RESTORED_GENERATION, STALE),
+                                                            CURSOR_KEY,
+                                                            cursor(RESTORED_GENERATION),
+                                                            ORPHAN_KEY,
+                                                            cursor(RESTORED_GENERATION)));
+
+            assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED);
+            assertThat(warnings.getFirst()
+                               .detail()).contains(ORPHAN_KEY.asString());
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(ORPHAN_KEY)).as("the orphan cursor is not installed").isEqualTo(Option.none());
+            assertThat(kvStore.get(CURSOR_KEY)).as("the cursor beside its group is").isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+        }
+
         /// The two arms of the restore normalisation this obligation adds: the group one generation above G with no assignment, its cursor
-        /// under that generation, and a cursor whose group the document does not hold kept as it was backed up.
+        /// under that generation, and a cursor whose group the document does not hold withheld (ruling C-4291-ORPHAN).
         @Test
         void normalised_installsTheGroupAboveItsGeneration_withoutAssignments_andItsCursorUnderIt() {
             var document = Map.<AetherKey, AetherValue> of(GROUP_KEY, group(RESTORED_GENERATION, STALE), CURSOR_KEY, cursor(RESTORED_GENERATION));
@@ -1722,7 +1748,7 @@ class BackupRestoreCoordinatorTest {
                                                .map(Map.Entry::getValue)).isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
             assertThat(BackupRestoreCoordinator.normalised(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION)),
                                                            Map.of(CURSOR_KEY, cursor(RESTORED_GENERATION)))
-                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(cursor(RESTORED_GENERATION)));
+                                               .map(Map.Entry::getValue)).as("an orphan cursor is withheld").isEqualTo(Option.none());
         }
 
         /// The guard arm reads committed storage only, so a cursor is admitted only after its group committed in an EARLIER chunk: in either

@@ -8,6 +8,10 @@
 - **A restored cursor no longer stops the restore.** The guard arm checks a restore chunk's cursor put against the
   committed group, so each restored cursor is installed under its group's installed generation, in a chunk applied
   after every group's. [mechanism: `BackupRestoreCoordinator.phased` and `normalised`]
+- **A restored cursor whose consumer group the backup does not hold is dropped instead of stopping the restore.** No
+  group can admit it, so installing it stopped the restore; it is now withheld, the restore completes, and each dropped
+  cursor raises one INFO operator event, `backup-restore-orphan-cursor-dropped`, naming it. That consumer position is
+  lost. [mechanism: `BackupRestoreCoordinator.normalised` and `orphanCursorsNotRestored`]
 - **Every key class a worker index files under a node scope is now classified**: handled by the worker's own-scope
   selection or reviewed as node-only; a key class that gains a node scope unreviewed fails the tripwire.
   [verified: aether/node/src/test/java/org/pragmatica/aether/worker/metadata/WorkerMetadataIndexTest.java]
