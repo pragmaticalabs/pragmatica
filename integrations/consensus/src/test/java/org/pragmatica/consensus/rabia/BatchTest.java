@@ -21,6 +21,7 @@ import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.StateMachine.Batch;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -74,11 +75,21 @@ class BatchTest {
     }
 
     @Test
-    void create_producesSha256Id() {
-        var batch = Batch.create(SERIALIZER, List.of(new TestCommand("a")));
+    void create_idIsTheSubmissionIdAndAShortHashOfTheCommands() {
+        var submissionId = CorrelationId.randomCorrelationId();
+        var batch = Batch.create(SERIALIZER, submissionId, List.of(new TestCommand("a")));
 
-        // "batch-" + 64 lowercase hex chars (SHA-256)
-        assertThat(batch.id().id()).matches("batch-[0-9a-f]{64}");
+        assertThat(batch.id().id()).matches("batch-" + submissionId.id() + "-[0-9a-f]{16}");
+    }
+
+    /// Many submissions share a millisecond here, so a merely time-stamped id would not be enough.
+    @Test
+    void create_idsSortInSubmissionOrder_whateverTheCommands() {
+        var ids = IntStream.range(0, 1_000)
+                           .mapToObj(index -> Batch.create(SERIALIZER, List.of(new TestCommand("value-" + index))).id())
+                           .toList();
+
+        assertThat(ids).isSorted().doesNotHaveDuplicates();
     }
 
     /// Two requests with equal commands are two submissions: sharing an id would complete the later one with a slot

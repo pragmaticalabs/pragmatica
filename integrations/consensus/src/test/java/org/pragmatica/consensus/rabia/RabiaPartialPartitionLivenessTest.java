@@ -12,7 +12,6 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.ScheduledCluster.Delivery;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -256,15 +255,10 @@ class RabiaPartialPartitionLivenessTest {
     private static java.util.function.Consumer<Probe> q7Workload(Probe sizing) {
         var serializer = sizing.cluster.machines.getFirst().serializer();
         Function<String, Batch<TestCommand>> submission = value -> Batch.create(serializer, List.of(new TestCommand(value)));
+        // Batch ids sort by creation, so C's batches are created first.
+        var cBatches = Stream.of("q7-c-0", "q7-c-1").map(submission).toList();
         var aliceBatches = Stream.of("q7-a-0", "q7-a-1").map(submission).toList();
-        var smallestA = aliceBatches.stream().map(Batch::id).min(Comparator.naturalOrder()).orElseThrow();
-        // Every submission has its own id, so each of C's commands is submitted anew until its id sorts first.
-        var cBatches = Stream.of("q7-c-0", "q7-c-1")
-                             .map(value -> Stream.generate(() -> submission.apply(value))
-                                                 .filter(batch -> batch.id().compareTo(smallestA) < 0)
-                                                 .findFirst()
-                                                 .orElseThrow())
-                             .toList();
+        assertThat(cBatches.getLast().id()).as("CONTROL: C's ids sort below A's").isLessThan(aliceBatches.getFirst().id());
         return probe -> {
             aliceBatches.forEach(batch -> probe.submit(0, batch));
             cBatches.forEach(batch -> probe.submit(2, batch));

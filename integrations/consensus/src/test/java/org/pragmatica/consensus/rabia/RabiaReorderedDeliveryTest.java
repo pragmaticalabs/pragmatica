@@ -443,17 +443,12 @@ class RabiaReorderedDeliveryTest {
         assertThat(IntStream.range(2, 4).map(index -> cluster.engines.get(index).pendingBatchCountForTesting()).toArray())
             .as("CONTROL: X{c2} pending where it arrived after the commit").containsExactly(1, 1);
         var later = new TestCommand("later");
-        var h = sortingLast(Batch.create(serializer, List.of(later)));
+        var h = Batch.create(serializer, List.of(later));
         assertThat(h.id().compareTo(c1.id())).as("CONTROL: H sorts above X").isPositive();
         var startPhase = cluster.engines.getFirst().currentPhaseForTesting().value();
         IntStream.range(0, 4).forEach(index -> cluster.engines.get(index).handleNewBatch(new NewBatch<>(cluster.members.getFirst(), h)));
 
         return new RequeuedHead(cluster, commands.getFirst(), later, startPhase);
-    }
-
-    /// The same submission under the highest batch id.
-    private static Batch<TestCommand> sortingLast(Batch<TestCommand> batch) {
-        return new Batch<>(new Batch.Id("batch-" + "f".repeat(64)), batch.correlationIds(), batch.timestamp(), batch.commands());
     }
 
     /// The batch an `apply` broadcast, with its caller's correlation id: #2045 completes a caller only through a Decision

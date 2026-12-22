@@ -15,7 +15,6 @@
  */
 package org.pragmatica.consensus;
 
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -165,12 +164,14 @@ public interface StateMachine<C extends Command> {
     }
 
     /// Represents a proposal value (batch of commands) in the consensus protocol.
-    /// The [Id] names one submission (hash of the submission id and the commands): copies of a
+    /// The [Id] names one submission (submission id and a short hash of the commands): copies of a
     /// batch that reach a node more than once share it, separate submissions never do.
     ///
     /// @param <C> Command type
     @Codec
     record Batch<C extends Command>(Id id, List<CorrelationId> correlationIds, long timestamp, List<C> commands) implements Comparable<Batch<C>> {
+        private static final int SHORT_HASH_BYTES = 8;
+
         public Batch {
             commands = List.copyOf(commands);
             correlationIds = List.copyOf(correlationIds);
@@ -200,22 +201,24 @@ public interface StateMachine<C extends Command> {
                                                           CorrelationId submissionId,
                                                           List<C> commands) {
             // Route through the validating Id factory rather than `new Id(...)` (JBCT-VO-02).
-            // The argument is a non-blank SHA-256 hex prefix, so validation always succeeds; the
-            // `randomId` fallback is unreachable and exists only to satisfy the bare-Batch return.
-            var batchId = Id.id("batch-" + sha256Hex(submissionId, serializer.encode(commands))).or(Id.randomId());
+            // The argument is never blank, so validation always succeeds; the `randomId` fallback is
+            // unreachable and exists only to satisfy the bare-Batch return.
+            //
+            // The submission id comes first because a voter proposes its lowest pending batch id: ids
+            // minted by `randomCorrelationId` sort by time, so an older submission is proposed before a
+            // newer one, whatever their commands, and a retry under the same submission id keeps its place.
+            // This is a preference, not a guarantee: a voter that never received the older batch, or clocks
+            // that differ by more than the gap between two submissions, can still reorder them.
+            var batchId = Id.id("batch-" + submissionId.id() + "-" + shortHash(serializer.encode(commands))).or(Id.randomId());
 
             return new Batch<>(batchId, List.of(submissionId), System.nanoTime(), commands);
         }
 
-        /// SHA-256 of the submission id, a zero byte and the encoded commands, lowercase hex. A fresh
-        /// `MessageDigest` per call (the instance is not thread-safe); cheap, runs on the caller thread.
-        private static String sha256Hex(CorrelationId submissionId, byte[] encodedCommands) {
-            var digest = sha256();
-
-            digest.update(submissionId.id().getBytes(StandardCharsets.UTF_8));
-            digest.update((byte) 0);
-
-            return HexFormat.of().formatHex(digest.digest(encodedCommands));
+        /// The first 8 bytes of the SHA-256 of the encoded commands, lowercase hex: it only has to tell apart
+        /// command lists sent under one submission id. A fresh `MessageDigest` per call (the instance is not
+        /// thread-safe); cheap, runs on the caller thread.
+        private static String shortHash(byte[] encodedCommands) {
+            return HexFormat.of().formatHex(sha256().digest(encodedCommands), 0, SHORT_HASH_BYTES);
         }
 
         @SuppressWarnings("JBCT-EX-01")  // SHA-256 is a JVM-mandated algorithm (always present); the

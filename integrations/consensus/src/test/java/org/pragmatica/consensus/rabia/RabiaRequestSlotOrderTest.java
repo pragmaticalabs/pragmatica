@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -199,6 +200,64 @@ class RabiaRequestSlotOrderTest {
         assertThat(correlationIdsBySlot()).allSatisfy((slot, ids) -> assertThat(ids).as("ids decided for %s", slot)
                                                                                     .singleElement()
                                                                                     .satisfies(list -> assertThat(list).hasSize(1)));
+    }
+
+    /// Every voter holds every batch before the first slot is decided, so only the order of the pending batches decides.
+    @Test
+    void pendingBatches_areDecidedInSubmissionOrder_whateverTheirContent() {
+        var values = IntStream.range(0, 8).mapToObj(index -> "write " + index).toList();
+
+        holdTheFirstSlotOpen();
+        IntStream.range(0, values.size()).forEach(index -> submit(index % 3, values.get(index)));
+        deliverEveryNewBatch();
+        deliverEverything();
+
+        var expected = Stream.concat(Stream.of("previous"), values.stream()).toList();
+        assertThat(IntStream.range(0, 3).mapToObj(this::applied)).allSatisfy(log -> assertThat(log).isEqualTo(expected));
+    }
+
+    /// A sweep re-issues a write whose first attempt timed out at its caller and is still pending here; a reload then
+    /// writes a newer value. The reload was submitted last, so it stands, for each of several keys.
+    @Test
+    void reloadAfterATimedOutWriteAndItsReissue_isTheLastWriteApplied() {
+        var stale = IntStream.range(0, 4).mapToObj(key -> "put k" + key + "=stale").toList();
+        var reloaded = IntStream.range(0, 4).mapToObj(key -> "put k" + key + "=reloaded").toList();
+
+        holdTheFirstSlotOpen();
+        stale.forEach(value -> submit(slow, value));
+        stale.forEach(value -> submit(peer, value));
+        reloaded.forEach(value -> submit(peer, value));
+        deliverEveryNewBatch();
+        deliverEverything();
+
+        assertThat(IntStream.range(0, 3).mapToObj(this::applied))
+            .allSatisfy(log -> assertThat(log).endsWith(reloaded.toArray(String[]::new)).containsAll(stale));
+    }
+
+    /// Every replica has proposed `previous` in the first slot and none can decide it: all traffic waits on its link.
+    private void holdTheFirstSlotOpen() {
+        lagging = Set.of(0, 1, 2);
+        submit(peer, "previous");
+        exchange();
+        List.of(slow, otherPeer)
+            .forEach(target -> deliverThrough(new Link(peer, target), delivery -> delivery.message() instanceof Propose<?>));
+        exchange();
+    }
+
+    /// Delivers on every link up to its last `NewBatch`; what the replicas answer stays in flight.
+    private void deliverEveryNewBatch() {
+        exchange();
+        List.copyOf(inFlight.values()).forEach(this::deliverThroughLastNewBatch);
+
+        var pending = cluster.engines.stream().map(engine -> engine.pendingBatchCountForTesting()).toList();
+        assertThat(IntStream.range(0, 3).mapToObj(this::applied)).as("CONTROL: no slot is decided yet").allMatch(List::isEmpty);
+        assertThat(Set.copyOf(pending)).as("CONTROL: every voter holds the same batches: %s", pending).hasSize(1);
+    }
+
+    private void deliverThroughLastNewBatch(Deque<Delivery> link) {
+        while (link.stream().anyMatch(delivery -> delivery.message() instanceof NewBatch<?>)) {
+            deliver(link.poll());
+        }
     }
 
     /// Runs the schedule up to the second submission and returns its promise. Nothing of the slot that carries the first
