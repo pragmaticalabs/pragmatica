@@ -27,7 +27,10 @@ main() {
     require_sha_tool
     detect_platform
     get_latest_version
-    if [ "$JAR_ONLY" = "0" ] && try_archive_install; then
+    # Only the availability probe belongs in the condition: errexit is off for everything run inside one, and a failed
+    # install step must end the run.
+    if [ "$JAR_ONLY" = "0" ] && archives_available; then
+        archive_install
         setup_path
         install_completions
         print_success
@@ -172,7 +175,7 @@ fetch_checksums() {
 }
 
 # Verifies $TEMP_DIR/$1 against its SHA256SUMS line. Older releases list build paths, so only the last path segment of
-# the listed name is compared. Exits explicitly: errexit is off inside a function called from an "if" condition.
+# the listed name is compared.
 verify_checksum() {
     expected=$(awk -v name="$1" '{ n = $2; sub(/^\*/, "", n); sub(/.*\//, "", n); if (n == name) print $1 }' "$TEMP_DIR/SHA256SUMS")
     if [ -z "$expected" ]; then
@@ -194,7 +197,7 @@ verify_checksum() {
 
 # --- Self-contained archive install (includes bundled JRE) ---
 
-try_archive_install() {
+archives_available() {
     BASE_URL="https://github.com/$REPO/releases/download/v$VERSION"
 
     # Check if platform archives exist for this release
@@ -209,7 +212,9 @@ try_archive_install() {
         echo "  Platform archives not available. Falling back to JAR install."
         return 1
     fi
+}
 
+archive_install() {
     echo "  Found platform archives. Downloading..."
     TEMP_DIR=$(mktemp -d) || exit 1
     fetch_checksums "$BASE_URL"
@@ -248,7 +253,6 @@ try_archive_install() {
 
     INSTALL_MODE="archive"
     rm -rf "$TEMP_DIR"
-    return 0
 }
 
 # --- JAR-only install (requires local JDK) ---
