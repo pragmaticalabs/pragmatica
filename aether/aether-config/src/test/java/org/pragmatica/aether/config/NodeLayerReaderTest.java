@@ -32,7 +32,9 @@ import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 /// vary stays visible as a red test to be settled with a pair, not hidden.
 class NodeLayerReaderTest {
     /// Live keys no `ConfigLoader` read site consumes, each with the reason; they are skipped, not passed.
-    private static final Map<String, String> NOT_READ_BY_LOADER = Map.of("cluster|name",
+    private static final Map<String, String> NOT_READ_BY_LOADER = Map.of("jwt|",
+                                                                         "a key-less section: the @Jwt resource names it and binds nothing from it",
+                                                                         "cluster|name",
                                                                          "written by BootstrapOverlayGenerator for tooling and diagnostics; no ConfigLoader read site",
                                                                          "cluster|genesis_voters",
                                                                          "read through ConfigurationProvider at AetherNode.configuredGenesis (AetherNode:4426), not by ConfigLoader",

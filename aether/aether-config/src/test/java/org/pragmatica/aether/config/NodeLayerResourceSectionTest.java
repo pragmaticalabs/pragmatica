@@ -38,6 +38,11 @@ class NodeLayerResourceSectionTest {
     }
 
     @Test
+    void jwtSection_withAnyKey_isRefused() {
+        assertThat(refusal("[jwt]\nalgorithm = \"HS256\"\n")).contains("[jwt] unknown key(s) algorithm");
+    }
+
+    @Test
     void storageSection_withNodeOnlyOrForeignKey_isRefused() {
         assertThat(refusal("[storage]\ndisk_path = \"/tmp/a\"\n")).contains("[storage] unknown key(s) disk_path");
         assertThat(refusal("[storage]\nhost = \"h\"\n")).contains("[storage] unknown key(s) host");

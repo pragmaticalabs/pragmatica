@@ -24,8 +24,8 @@ import java.util.stream.Stream;
 
 /// The sections the repository's resource qualifiers bind, read from the main sources: every
 /// `@ResourceQualifier(type = T.class, config = "name")`, a `Topic` constant name resolved to its topic, together with
-/// the keys of the config records the factories of `T` bind. With no key to name (no factory serves `T`, or its
-/// record is empty) the section gets [#PROBE_KEY] alone, which only an open section accepts.
+/// the keys of the config records the factories of `T` bind. An empty record names no key: the section is loaded
+/// bare. A type no factory serves gets [#PROBE_KEY] alone, which only an open section accepts.
 final class ResourceQualifierScan {
     /// A key no node section registers.
     static final String PROBE_KEY = "resource_probe_key";
@@ -107,17 +107,19 @@ final class ResourceQualifierScan {
     }
 
     private Set<String> configKeys(String type) {
-        var keys = sources.entrySet()
-                          .stream()
-                          .flatMap(source -> FACTORY.matcher(source.getValue())
-                                                    .results()
-                                                    .filter(match -> match.group(1).equals(type))
-                                                    .flatMap(match -> recordKeys(source.getKey(), match.group(2))))
-                          .collect(Collectors.toCollection(LinkedHashSet::new));
+        var records = sources.entrySet()
+                             .stream()
+                             .flatMap(source -> FACTORY.matcher(source.getValue())
+                                                       .results()
+                                                       .filter(match -> match.group(1).equals(type))
+                                                       .map(match -> recordKeys(source.getKey(), match.group(2)).toList()))
+                             .toList();
 
-        return keys.isEmpty()
+        return records.isEmpty()
                ? Set.of(PROBE_KEY)
-               : keys;
+               : records.stream()
+                        .flatMap(List::stream)
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     private Stream<String> recordKeys(Path factory, String config) {

@@ -165,6 +165,7 @@ public sealed interface NodeLayer {
                                 live("app-http.tls", Kind.STRING, "cert_path", "key_path"),
                                 live("management", Kind.STRING, "security_mode"),
                                 live("cloud", Kind.STRING, "provider"),
+                                bare("jwt"),
                                 live("storage", Kind.INT, "chunk_size_bytes", "write_window", "read_ahead"),
                                 live("storage", Kind.TOKEN, "compression"),
                                 live("storage", Kind.STRING, "namespace"),
@@ -361,6 +362,11 @@ public sealed interface NodeLayer {
         return rows(scope, Status.LIVE, kind, "", keys);
     }
 
+    /// A section a resource qualifier names and binds no key from: admitted empty, every key refused.
+    private static Stream<Row> bare(String scope) {
+        return rows(scope, Status.LIVE, Kind.NONE, "");
+    }
+
     /// Removed keys of a section or, with no key, the whole section.
     private static Stream<Row> removed(String scope, String note, String... keys) {
         return rows(scope, Status.REMOVED, Kind.NONE, note, keys);
@@ -389,7 +395,7 @@ public sealed interface NodeLayer {
                                              .map(scope -> registerScope(builder,
                                                                          scope.getKey(),
                                                                          scope.getValue())),
-                                       impliedAncestors(scopes.keySet()).map(ancestor -> registerImplied(builder,
+                                       impliedAncestors(scopes.keySet()).map(ancestor -> registerKeyless(builder,
                                                                                                          ancestor)))
                                .toList();
 
@@ -429,14 +435,18 @@ public sealed interface NodeLayer {
     /// A removed section keeps the rules of the keys that carry their own (a key that moved elsewhere says where);
     /// a belongs-in section has no key rows.
     private static Scoped registerWholeSection(LayerBuilder builder, Row whole, List<Row> rows) {
-        return whole.status() == Status.REMOVED
-               ? Scoped.scoped(whole.scope(),
-                               Option.none(),
-                               liveHandles(withRules(builder.removedSectionExcept(whole.scope(), whole.detail()),
-                                                     rows),
-                                           rows))
-               : whenRegistered(builder.belongsInSection(whole.scope(), whole.detail()),
-                                whole.scope());
+        return switch (whole.status()) {
+            case REMOVED -> registerRemovedSection(builder, whole, rows);
+            case LIVE -> registerKeyless(builder, whole.scope());
+            case BELONGS_IN, FREE_MAP -> whenRegistered(builder.belongsInSection(whole.scope(), whole.detail()),
+                                                        whole.scope());
+        };
+    }
+
+    private static Scoped registerRemovedSection(LayerBuilder builder, Row whole, List<Row> rows) {
+        var ruled = withRules(builder.removedSectionExcept(whole.scope(), whole.detail()), rows);
+
+        return Scoped.scoped(whole.scope(), Option.none(), liveHandles(ruled, rows));
     }
 
     private static Scoped whenRegistered(LayerBuilder registered, String scope) {
@@ -519,9 +529,9 @@ public sealed interface NodeLayer {
                         .filter(prefix -> !prefix.contains("*"));
     }
 
-    private static Scoped registerImplied(LayerBuilder builder, String ancestor) {
-        return Scoped.scoped(ancestor,
-                             Option.some(builder.section(ancestor).handle()),
+    private static Scoped registerKeyless(LayerBuilder builder, String scope) {
+        return Scoped.scoped(scope,
+                             Option.some(builder.section(scope).handle()),
                              Map.of());
     }
 
