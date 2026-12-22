@@ -9,9 +9,12 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.aether.node.StopReport.StepFailure;
 
 import org.slf4j.Logger;
@@ -180,6 +183,56 @@ sealed interface NodeStopSequence {
         LOG.error("{} threw; continuing node shutdown: {}", name, threw.message(), threw.thrown());
 
         return StepFailure.stepFailure(name, threw);
+    }
+
+    /// C-LC-R1: `stop`, the stop of `component`, waited for no longer than `bound`. Inside the bound the outcome is the stop's own. Past it the
+    /// wait fails with [TornDownLate], which the step's failure carries into the report, and the stop's outcome is logged when it settles.
+    ///
+    /// The wait is a promise of its own, because a timeout fails the promise it is called on: `stop` keeps its outcome, and is asked for it
+    /// once the wait ended, so an outcome that lands together with the bound is returned or logged, never lost.
+    static Promise<Unit> settledWithin(String component, TimeSpan bound, Promise<Unit> stop) {
+        return stop.fold(Result::async)
+                   .timeout(bound)
+                   .fold(_ -> outcomeOrLate(component, bound, stop));
+    }
+
+    private static Promise<Unit> outcomeOrLate(String component, TimeSpan bound, Promise<Unit> stop) {
+        return stop.isResolved()
+               ? stop
+               : late(component, bound, stop);
+    }
+
+    private static Promise<Unit> late(String component, TimeSpan bound, Promise<Unit> stop) {
+        stop.onFailure(cause -> LOG.warn("{} was torn down late, and its teardown failed: {}",
+                                         component,
+                                         cause.message()))
+            .onSuccess(_ -> LOG.info("{} was torn down late, cleanly", component));
+
+        return TornDownLate.tornDownLate(component, bound).promise();
+    }
+
+    /// Waits for every one of `stops`. One failure is returned as it is, so its report and log line are the ones of a step of its own;
+    /// several are returned together, each naming itself.
+    static Promise<Unit> allSettled(List<Promise<Unit>> stops) {
+        return Promise.allOf(stops).flatMap(results -> joined(results).async());
+    }
+
+    private static Result<Unit> joined(List<Result<Unit>> results) {
+        var failed = results.stream().filter(Result::isFailure).toList();
+
+        return failed.size() == 1
+               ? failed.getFirst()
+               : Result.allOf(failed).mapToUnit();
+    }
+
+    /// A component whose stop had not settled when its step's bound ended: it is torn down after the stop resolved.
+    record TornDownLate(String component, TimeSpan bound, String message) implements Cause {
+        static final Fn2<TornDownLate, String, TimeSpan> FACTORY = Causes.forTwoValues("%s is torn down late: its stop had not settled within %s, its outcome is logged when it does",
+                                                                                       TornDownLate::new);
+
+        static TornDownLate tornDownLate(String component, TimeSpan bound) {
+            return FACTORY.apply(component, bound);
+        }
     }
 
     /// The failure of a step that threw instead of returning a promise.

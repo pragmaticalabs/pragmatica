@@ -62,8 +62,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// #4273 (C-4273-STICKY): a `stop()` racing `start()` leaves nothing running once the start settles, and the stop never waits on the
-/// start. One test per interleaving: the stop claimed after the start passed its stop-claim gate but before any component started; the
+/// #4273 (C-4273-STICKY): a `stop()` racing `start()` leaves nothing running once the start settles, and (C-LC-R1) the stop waits for
+/// the teardown of a component it found starting within its stop step's bound, or names it as torn down late. One test per interleaving: the stop claimed after the start passed its stop-claim gate but before any component started; the
 /// stop claimed while a component is starting (the snapshot collector, the certificate renewal scheduler and the deployment wiring, each
 /// held inside its start window); the stop after the start resolved; the stop before the formation effects and while they run.
 ///
