@@ -71,18 +71,17 @@ final class JsonCodecEmitter {
 
     private final JsonTypeAnalyzer analyzer;
     private final Map<String, Set<String>> requestBound;
+    private final boolean unmodifiableContainers;
     private final Map<String, String> names = new HashMap<>();
     private final Set<String> taken = new HashSet<>();
 
-    JsonCodecEmitter(JsonTypeAnalyzer analyzer) {
-        this(analyzer, Map.of());
-    }
-
     /// `requestBound` names, per record (by qualified name), the components a route fills from its path or query
     /// (#2957): the record's reader does not require them and skips a body member of the same name unread.
-    JsonCodecEmitter(JsonTypeAnalyzer analyzer, Map<String, Set<String>> requestBound) {
+    /// `unmodifiableContainers` wraps every decoded `List`, `Set` and `Map` (stored documents, #3969).
+    JsonCodecEmitter(JsonTypeAnalyzer analyzer, Map<String, Set<String>> requestBound, boolean unmodifiableContainers) {
         this.analyzer = analyzer;
         this.requestBound = requestBound;
+        this.unmodifiableContainers = unmodifiableContainers;
     }
 
     /// The holder `holderName`, marked as generated for `generatedFor` (`JsonCodecGenerator.generatedForMarker`).
@@ -90,7 +89,7 @@ final class JsonCodecEmitter {
                 String holderName,
                 String generatedBy,
                 String generatedFor,
-                List<JsonType.ListOf> containerRoots) {
+                List<JsonType> containerRoots) {
         assignNames(none(), HOLDER_SUFFIX);
         var containers = containerNames(containerRoots);
         var out = new ArrayList<String>();
@@ -228,21 +227,25 @@ final class JsonCodecEmitter {
     }
 
     // One name per distinct container root type, in root order; a name no record or enum codec took.
-    private Map<String, JsonType.ListOf> containerNames(List<JsonType.ListOf> containerRoots) {
-        var byType = new LinkedHashMap<String, JsonType.ListOf>();
+    private Map<String, JsonType> containerNames(List<JsonType> containerRoots) {
+        var byType = new LinkedHashMap<String, JsonType>();
 
         containerRoots.forEach(root -> byType.putIfAbsent(javaType(root), root));
-        var named = new LinkedHashMap<String, JsonType.ListOf>();
+        var named = new LinkedHashMap<String, JsonType>();
 
         byType.values().forEach(root -> named.put(freeName(containerBase(root)), root));
 
         return named;
     }
 
-    private static String containerBase(JsonType.ListOf root) {
-        return (root.set()
-                ? "Set"
-                : "List") + "Root" + HOLDER_SUFFIX;
+    private static String containerBase(JsonType root) {
+        var kind = switch (root) {
+            case JsonType.ListOf list when list.set() -> "Set";
+            case JsonType.ListOf _ -> "List";
+            default -> "Map";
+        };
+
+        return kind + "Root" + HOLDER_SUFFIX;
     }
 
     private String freeName(String base) {
@@ -257,7 +260,7 @@ final class JsonCodecEmitter {
 
     // ---- container roots -----------------------------------------------------------------------
     // The same write and read code a component of this type gets, as the static methods of its own codec.
-    private List<String> emitContainerRoot(String name, JsonType.ListOf root) {
+    private List<String> emitContainerRoot(String name, JsonType root) {
         var type = javaType(root);
         var lines = new ArrayList<String>();
 
@@ -288,7 +291,7 @@ final class JsonCodecEmitter {
         return lines;
     }
 
-    private List<String> emitContainers(Map<String, JsonType.ListOf> containers) {
+    private List<String> emitContainers(Map<String, JsonType> containers) {
         var entries = new ArrayList<String>();
 
         containers.forEach((name, root) -> entries.add("java.util.Map.entry(new org.pragmatica.lang.type.TypeToken<" + javaType(root)
@@ -296,7 +299,7 @@ final class JsonCodecEmitter {
                                                       + ".CODEC)"));
         var lines = new ArrayList<String>();
 
-        lines.add("    /// The codec of every List and Set root, by its generic type as a TypeToken of it reports.");
+        lines.add("    /// The codec of every container root, by its generic type as a TypeToken of it reports.");
         lines.add("    java.util.Map<java.lang.reflect.Type, " + RT
                  + "JsonTypeCodec<?>> CONTAINERS = java.util.Map.ofEntries(");
         for (int i = 0; i < entries.size(); i++) {
@@ -838,7 +841,9 @@ final class JsonCodecEmitter {
                               ind + "        values.add(" + readElement(list.element()) + ");",
                               ind + "    }",
                               ind + "}",
-                              ind + "return values;");
+                              ind + "return " + decoded(list.set()
+                                                        ? "unmodifiableSet"
+                                                        : "unmodifiableList") + ";");
             }
             case JsonType.MapOf map -> List.of(ind + "var values = new java.util.LinkedHashMap<" + javaType(map.key()) + ", " + javaType(map.value()) + ">();",
                                                ind + "if (in.beginObject()) {",
@@ -848,9 +853,16 @@ final class JsonCodecEmitter {
                                                ind + "        }",
                                                ind + "    }",
                                                ind + "}",
-                                               ind + "return values;");
+                                               ind + "return " + decoded("unmodifiableMap") + ";");
             default -> List.of(ind + "return " + readValue(type) + ";");
         };
+    }
+
+    // The `values` local of a container reader, wrapped by `wrapper` when containers must be unmodifiable.
+    private String decoded(String wrapper) {
+        return unmodifiableContainers
+               ? "java.util.Collections." + wrapper + "(values)"
+               : "values";
     }
 
     // An element of a container: nested containers go through a lambda-free inline helper chain.

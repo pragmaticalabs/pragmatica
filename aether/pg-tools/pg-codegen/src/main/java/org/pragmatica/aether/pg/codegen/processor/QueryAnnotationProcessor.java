@@ -915,13 +915,17 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         return optionElement(type).flatMap(QueryAnnotationProcessor::nullableRepr);
     }
 
-    /// A record or enum (or `Option` of one) without a `ValueMapping` is a document when its column is json/jsonb: an
+    /// A record, enum, `List` or `Map` (or `Option` of one) without a `ValueMapping` is a document when its column is
+    /// json/jsonb: an
     /// enum is then a JSON string. On a column the schema does not know, an enum stays marked.
     private static boolean isInferredDocument(TypeMirror type) {
         var target = optionElement(type).or(type);
-        return target instanceof DeclaredType declared && INFERRED_KINDS.contains(declared.asElement()
-                                                                                         .getKind()) && ValueMappingResolver.resolve(target)
-                                                                                                                            .isEmpty();
+        return target instanceof DeclaredType declared && isInferable(declared.asElement()) && ValueMappingResolver.resolve(target)
+                                                                                                                  .isEmpty();
+    }
+
+    private static boolean isInferable(Element element) {
+        return INFERRED_KINDS.contains(element.getKind()) || JsonbCodecs.isContainer(element);
     }
 
     private static final Set<ElementKind> INFERRED_KINDS = Set.of(ElementKind.RECORD, ElementKind.ENUM);
