@@ -13,12 +13,14 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -26,9 +28,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// Invariant: a request completes only with a slot that was decided after the request was submitted.
 ///
-/// Three real engines; the test delivers every message itself, in emission order per link. One replica's inbound links are
-/// slow: it is still in slot `s-1` while the other two decide `s-1`, `s` (its first submission) and `s+1` (another
-/// replica's command). It then submits the same commands again and only afterwards receives the traffic of `s`.
+/// Real engines; the test delivers every message itself, in emission order per link. The inbound links of the lagging
+/// replicas are slow. With three voters one replica lags: it is still in slot `s-1` while the other two decide `s-1`, `s`
+/// (its first submission) and `s+1` (another replica's command). It then submits the same commands again and only
+/// afterwards receives the traffic of `s`. With five voters two replicas lag, and the request is submitted on one of them
+/// while the other one evaluates slot `s`.
 class RabiaRequestSlotOrderTest {
     private static final TimeSpan COMPLETES = TimeSpan.timeSpan(10).seconds();
     /// How long a request that must stay open is observed. It decides no ordering: no message is delivered meanwhile.
@@ -36,25 +40,34 @@ class RabiaRequestSlotOrderTest {
     /// Tasks an engine may chain from one delivery (decide, commit, release, start the next slot), with margin.
     private static final int CHAINED_TASKS = 8;
 
-    private final Map<Integer, Deque<Delivery>> toSlow = new HashMap<>();
+    private final Map<Link, Deque<Delivery>> inFlight = new HashMap<>();
+    private final List<Delivery> disseminated = new ArrayList<>();
+    private Set<Integer> lagging = Set.of();
     private ScheduledCluster cluster;
     private int slow;
     private int peer;
     private int otherPeer;
     private boolean newBatchesLost;
+    private int newBatchCopies = 1;
+
+    /// A directed link between two replicas.
+    private record Link(int source, int target) {}
 
     @BeforeEach
-    void startCluster() {
-        cluster = new ScheduledCluster(3, 0);
+    void startThreeVoters() {
+        startVoters(3);
+        peer = (slow + 1) % 3;
+        otherPeer = (slow + 2) % 3;
+        lagging = Set.of(slow);
+    }
+
+    private void startVoters(int size) {
+        cluster = new ScheduledCluster(size, 0);
         cluster.allowIdenticalCommands = true;
         cluster.start();
         cluster.pumpUntil(() -> cluster.pending.isEmpty() && cluster.parked.isEmpty() && cluster.emitted.isEmpty());
         cluster.sent.clear();
         slow = firstInProposalOrder(cluster.members);
-        peer = (slow + 1) % 3;
-        otherPeer = (slow + 2) % 3;
-        toSlow.put(peer, new ArrayDeque<>());
-        toSlow.put(otherPeer, new ArrayDeque<>());
     }
 
     @AfterEach
@@ -105,12 +118,95 @@ class RabiaRequestSlotOrderTest {
         assertThat(correlationIdsBySlot()).allSatisfy((slot, ids) -> assertThat(ids).as("ids decided for %s", slot).hasSize(1));
     }
 
+    /// Five voters, two of them lagging in slot `s-1`: `evaluator` and `requester`. The other three decide `s` (a barrier)
+    /// and `s+1` (`between`). The requester then submits a barrier of its own; its dissemination reaches the evaluator, which
+    /// evaluates slot `s` itself and announces the Decision to the requester. No quorum is split and no message is lost that
+    /// the protocol needs, yet a shared batch id would complete the requester's barrier with slot `s`.
+    @Test
+    void barrierOnALaggingReplica_isNotCompletedByAnotherLaggingReplicasDecisionOfAnEarlierSlot() {
+        stopCluster();
+        startVoters(5);
+        var evaluator = slow;
+        var requester = (evaluator + 1) % 5;
+        peer = (evaluator + 2) % 5;
+        lagging = Set.of(evaluator, requester);
+        var fast = List.of(peer, (evaluator + 3) % 5, (evaluator + 4) % 5);
+
+        submit(peer, "previous");
+        settle();
+        submit(peer, "barrier");
+        exchange();
+        deliverThrough(new Link(peer, evaluator), delivery -> carriesNewBatch(delivery, "barrier"));
+        deliverThrough(new Link(peer, requester), delivery -> delivery.message() instanceof Propose<?>);
+        exchange();
+        assertThat(applied(peer)).as("CONTROL: three voters decided the first barrier").containsExactly("previous", "barrier");
+
+        var intervening = submit(peer, "between");
+        exchange();
+        assertThat(intervening.await(COMPLETES).isSuccess()).as("CONTROL: the intervening command is acknowledged").isTrue();
+        assertThat(applied(evaluator)).as("CONTROL: the evaluator is in the previous slot").isEmpty();
+        assertThat(applied(requester)).as("CONTROL: the requester is in the previous slot").isEmpty();
+
+        newBatchesLost = true;
+        var request = submit(requester, "barrier");
+        exchange();
+        disseminate(new Link(requester, evaluator), "barrier");
+
+        fast.forEach(source -> deliverBefore(new Link(source, evaluator), delivery -> carriesDecision(delivery, "barrier")));
+        fast.forEach(source -> deliverUntilApplied(new Link(source, evaluator), "barrier"));
+        assertThat(applied(evaluator)).as("CONTROL: the evaluator applied slot s and no further").containsExactly("previous", "barrier");
+
+        deliverUntilApplied(new Link(peer, requester), "previous");
+        deliverUntilApplied(new Link(evaluator, requester), "barrier");
+        fast.forEach(source -> deliverUntilApplied(new Link(source, requester), "barrier"));
+        assertThat(applied(requester)).as("CONTROL: the requester applied slot s and no further").containsExactly("previous", "barrier");
+
+        assertThat(request.await(STAYS_OPEN).isSuccess())
+            .as("the barrier completed while its replica had applied only %s", applied(requester))
+            .isFalse();
+
+        deliverEverything();
+
+        assertThat(request.await(COMPLETES).isSuccess()).as("CONTROL: the barrier completes in the end").isTrue();
+        assertThat(applied(requester)).containsExactly("previous", "barrier", "between", "barrier");
+        assertThat(applied(evaluator)).isEqualTo(applied(requester));
+        assertThat(correlationIdsBySlot()).allSatisfy((slot, ids) -> assertThat(ids).as("ids decided for %s", slot).hasSize(1));
+    }
+
+    /// Re-delivery stays idempotent: copies of one `NewBatch` that arrive before and after its slot are one submission.
+    @Test
+    void newBatchDeliveredAgain_beforeAndAfterItsCommit_appliesOnceWithOneCorrelationId() {
+        submit(peer, "previous");
+        settle();
+        var request = submit(peer, "once");
+        exchange();
+        newBatchCopies = 2;
+        deliverThrough(new Link(peer, slow), delivery -> carriesNewBatch(delivery, "once"));
+        assertThat(applied(slow)).as("CONTROL: both copies arrived before the slot").isEmpty();
+
+        // The slow replica evaluates the slot itself, from its own proposal, which it built from both copies.
+        lagging.forEach(target -> List.of(peer, otherPeer)
+                                      .forEach(source -> deliverBefore(new Link(source, target),
+                                                                       delivery -> carriesDecision(delivery, "once"))));
+        assertThat(applied(slow)).as("CONTROL: the slow replica decided the slot itself").containsExactly("previous", "once");
+        deliverEverything();
+        assertThat(request.await(COMPLETES).isSuccess()).as("CONTROL: the request completes").isTrue();
+
+        List.copyOf(disseminated).forEach(this::deliver);
+        deliverEverything();
+
+        assertThat(IntStream.range(0, 3).mapToObj(this::applied)).allSatisfy(log -> assertThat(log).containsExactly("previous", "once"));
+        assertThat(correlationIdsBySlot()).allSatisfy((slot, ids) -> assertThat(ids).as("ids decided for %s", slot)
+                                                                                    .singleElement()
+                                                                                    .satisfies(list -> assertThat(list).hasSize(1)));
+    }
+
     /// Runs the schedule up to the second submission and returns its promise. Nothing of the slot that carries the first
     /// submission has reached the slow replica yet.
     private Promise<List<String>> submitAgainAfterAnInterveningSlot(String repeated, String between) {
         var previous = submit(peer, "previous");
         exchange();
-        deliverToSlowThroughFirstProposal();
+        deliverThrough(new Link(peer, slow), delivery -> delivery.message() instanceof Propose<?>);
         exchange();
 
         submit(slow, repeated);
@@ -136,34 +232,54 @@ class RabiaRequestSlotOrderTest {
         return cluster.engines.get(replica).apply(List.of(new TestCommand(value)));
     }
 
-    /// The slow replica enters the previous slot and votes there; everything behind that proposal stays in flight.
-    private void deliverToSlowThroughFirstProposal() {
-        var link = toSlow.get(peer);
-        var proposed = false;
+    /// Delivers on `link` up to and including the first message that matches; everything behind it stays in flight.
+    private void deliverThrough(Link link, Predicate<Delivery> last) {
+        deliverBefore(link, last);
+        assertThat(queue(link)).as("CONTROL: the awaited message travels on %s", link).isNotEmpty();
+        deliver(queue(link).poll());
+    }
 
-        while (!proposed && !link.isEmpty()) {
-            proposed = link.peek().message() instanceof Propose<?>;
-            deliver(link.poll());
+    /// Delivers on `link` up to the first message that matches; that one and everything behind it stay in flight.
+    private void deliverBefore(Link link, Predicate<Delivery> stop) {
+        while (!queue(link).isEmpty() && !stop.test(queue(link).peek())) {
+            deliver(queue(link).poll());
         }
+    }
 
-        assertThat(proposed).as("CONTROL: the slow replica received the previous slot's proposal").isTrue();
+    /// Hands the target the `NewBatch` that carries `value`, although dissemination is otherwise lost by now.
+    private void disseminate(Link link, String value) {
+        var newBatches = queue(link).stream().filter(delivery -> carriesNewBatch(delivery, value)).toList();
+
+        assertThat(newBatches).as("CONTROL: one NewBatch of %s travels on %s", value, link).hasSize(1);
+        cluster.engines.get(link.target()).handleNewBatch((NewBatch<?>) newBatches.getFirst().message());
+        settle();
+    }
+
+    private static boolean carriesNewBatch(Delivery delivery, String value) {
+        return delivery.message() instanceof NewBatch<?> newBatch && newBatch.batch().commands().contains(new TestCommand(value));
+    }
+
+    private static boolean carriesDecision(Delivery delivery, String value) {
+        return delivery.message() instanceof Decision<?> decision && decision.value().commands().contains(new TestCommand(value));
     }
 
     /// One link at a time, one message at a time, stopping at the first message after which `value` has applied.
     private void deliverToSlowUntilApplied(String value) {
-        for (var link : List.of(toSlow.get(peer), toSlow.get(otherPeer))) {
-            while (!applied(slow).contains(value) && !link.isEmpty()) {
-                deliver(link.poll());
-            }
-        }
+        List.of(peer, otherPeer).forEach(source -> deliverUntilApplied(new Link(source, slow), value));
 
         assertThat(applied(slow)).as("CONTROL: applied up to the first submission and no further").containsExactly("previous", value);
     }
 
+    private void deliverUntilApplied(Link link, String value) {
+        while (!applied(link.target()).contains(value) && !queue(link).isEmpty()) {
+            deliver(queue(link).poll());
+        }
+    }
+
     private void deliverEverything() {
         exchange();
-        while (toSlow.values().stream().anyMatch(link -> !link.isEmpty())) {
-            toSlow.values().forEach(this::deliverNext);
+        while (inFlight.values().stream().anyMatch(link -> !link.isEmpty())) {
+            List.copyOf(inFlight.values()).forEach(this::deliverNext);
             exchange();
         }
     }
@@ -174,16 +290,20 @@ class RabiaRequestSlotOrderTest {
         }
     }
 
-    /// Delivers all traffic towards the two fast replicas until none is left; traffic towards the slow one queues per link.
+    /// Delivers all traffic towards the fast replicas until none is left; traffic towards a lagging one queues per link.
     private void exchange() {
         settle();
         for (var delivery = cluster.emitted.poll(); delivery != null; delivery = nextEmitted()) {
-            if (delivery.target() == slow) {
-                toSlow.get(delivery.source()).add(delivery);
+            if (lagging.contains(delivery.target())) {
+                queue(new Link(delivery.source(), delivery.target())).add(delivery);
             } else {
                 deliver(delivery);
             }
         }
+    }
+
+    private Deque<Delivery> queue(Link link) {
+        return inFlight.computeIfAbsent(link, _ -> new ArrayDeque<>());
     }
 
     private Delivery nextEmitted() {
@@ -194,6 +314,7 @@ class RabiaRequestSlotOrderTest {
 
     private void deliver(Delivery delivery) {
         if (delivery.message() instanceof NewBatch<?> newBatch) {
+            disseminated.add(delivery);
             deliverNewBatch(delivery.target(), newBatch);
         } else {
             cluster.deliver(delivery);
@@ -204,7 +325,7 @@ class RabiaRequestSlotOrderTest {
 
     private void deliverNewBatch(int target, NewBatch<?> newBatch) {
         if (!newBatchesLost) {
-            cluster.engines.get(target).handleNewBatch(newBatch);
+            IntStream.range(0, newBatchCopies).forEach(_ -> cluster.engines.get(target).handleNewBatch(newBatch));
         }
     }
 
@@ -226,7 +347,7 @@ class RabiaRequestSlotOrderTest {
     }
 
     /// The replica whose own proposal comes first when a slot's proposals are iterated: `PhaseData` keeps them in a
-    /// `ConcurrentHashMap` keyed by node id, so the order is a function of the ids ("voter-0".."voter-2") alone.
+    /// `ConcurrentHashMap` keyed by node id, so the order is a function of the ids ("voter-0", "voter-1", ...) alone.
     private static int firstInProposalOrder(List<NodeId> members) {
         var order = new ConcurrentHashMap<NodeId, Integer>();
 
