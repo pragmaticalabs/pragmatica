@@ -1676,8 +1676,9 @@ class BackupRestoreCoordinatorTest {
                                                .isEqualTo(Option.none());
         }
 
-        /// Control, green at the base: once the leader reassigns the partition to a live node at the next generation, a commit at that
-        /// generation is admitted and one at the restored generation is still refused.
+        /// Control, green at the base: the fixture's scenario, in which the test itself commits the reassignment the leader's consumer
+        /// group reconcile would make (that reconcile is not yet built, #4304). Once the partition is reassigned to a live node at the
+        /// next generation, a commit at that generation is admitted and one at the restored generation is still refused.
         @Test
         void afterReassignment_aCommitAtTheReassignedGeneration_isAdmitted_andOneAtTheRestoredGenerationIsRefused() {
             restoreGroupAssignedTo(STALE);
