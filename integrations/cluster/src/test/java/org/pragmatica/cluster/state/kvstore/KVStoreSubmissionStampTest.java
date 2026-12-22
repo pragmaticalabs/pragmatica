@@ -278,6 +278,18 @@ class KVStoreSubmissionStampTest {
     // --- Where the rule does not apply ---
 
     @Test
+    void batchWithAGeneratedSubmissionId_isJudgedByThatId() {
+        Batch<KVCommand<StructuredKey>> older = Batch.create(NO_BYTES, List.of(put(KEY, "older")));
+        Batch<KVCommand<StructuredKey>> newer = Batch.create(NO_BYTES, List.of(put(KEY, "newer")));
+
+        assertThat(store.applyCommitted(newer, ++slot).isSuccess()).as("a generated id carries a stamp").isTrue();
+        store.applyCommitted(older, ++slot)
+             .onSuccess(results -> assertThat(results).as("the older submission must be refused").isNull())
+             .onFailure(cause -> assertThat(cause).isInstanceOf(StaleSubmission.class));
+        assertThat(store.get(KEY)).isEqualTo(Option.some("newer"));
+    }
+
+    @Test
     void batchWithCommandsAndNoStamp_isRefused_andTheEmptyBatchIsNot() {
         var unstamped = new Batch<KVCommand<StructuredKey>>(Batch.Id.id("batch-without-a-stamp").unwrap(),
                                                             List.of(CorrelationId.emptyCorrelationId()),
