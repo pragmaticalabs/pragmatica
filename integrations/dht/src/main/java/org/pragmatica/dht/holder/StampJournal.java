@@ -7,6 +7,7 @@ import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -36,6 +37,13 @@ import static org.pragmatica.lang.Unit.unit;
 ///
 /// Opening cuts a torn tail and refuses damage ([HolderError.JournalDamaged]), leaving a damaged file as it is, so no
 /// later acknowledged record is cut. The file name carries the partition and the generation (C-D9-LAYOUT-1, C-D9B-2 G2).
+///
+/// Opening makes what it replays durable. A record can be whole in the file and yet not on the device: the process died
+/// before the force, or the force failed. The holder may answer from the replayed state without appending anything, so the
+/// records after the snapshot are written again in place, the same bytes at the same offsets, and forced before the journal
+/// is returned; if either step fails, the open fails. A force alone is not enough: after a failed force the kernel may hold
+/// the page as clean, and then no later force writes it. The snapshot needs none of this, because its anchor was written
+/// only after the snapshot was forced.
 ///
 /// **Snapshot bound (G2).** A generation after the first starts with a snapshot whose extent its anchor names
 /// ([SnapshotBound]). Opening checks the bound BEFORE the torn-tail rule: a file holding fewer whole records than the
@@ -122,16 +130,26 @@ final class StampJournal {
     private static Result<StampJournal> replayed(Path file, FileChannel channel, Forcer forcer, SnapshotBound bound) {
         return Result.lift(Causes::fromThrowable,
                            () -> Channels.newInputStream(channel).readAllBytes())
-                     .map(JournalCodec::scan)
-                     .flatMap(scan -> intact(file, channel, scan))
-                     .flatMap(scan -> snapshotWhole(file, channel, scan, bound))
-                     .flatMap(scan -> cutTail(channel, forcer, scan))
+                     .flatMap(content -> scanned(file, channel, forcer, bound, content))
                      .map(scan -> new StampJournal(file,
                                                    channel,
                                                    forcer,
                                                    bound,
                                                    scan.records(),
                                                    scan.validEnd()));
+    }
+
+    /// Both refusals come first, so a refused file is never written.
+    private static Result<Scan> scanned(Path file,
+                                        FileChannel channel,
+                                        Forcer forcer,
+                                        SnapshotBound bound,
+                                        byte[] content) {
+        return intact(file,
+                      channel,
+                      JournalCodec.scan(content)).flatMap(scan -> snapshotWhole(file, channel, scan, bound))
+                     .flatMap(scan -> cutTail(channel, forcer, scan))
+                     .flatMap(scan -> tailDurable(channel, forcer, bound, scan, content));
     }
 
     /// Damage is refused before anything is written. The channel is then abandoned; a failed close is absorbed (design-out:
@@ -164,7 +182,7 @@ final class StampJournal {
         return Result.lift(Causes::fromThrowable, channel::close).fold(_ -> unit(), _ -> unit());
     }
 
-    /// Only a journal with a torn tail is written at open: a clean one is left byte-identical.
+    /// Only a torn tail is cut; [#tailDurable] then writes the whole records again, which leaves their bytes identical.
     private static Result<Scan> cutTail(FileChannel channel, Forcer forcer, Scan scan) {
         return scan.ending() == Ending.TORN_TAIL
                ? truncated(channel, forcer, scan.validEnd()).map(_ -> scan)
@@ -175,6 +193,25 @@ final class StampJournal {
         return Result.lift(Causes::fromThrowable,
                            () -> channel.truncate(validEnd))
                      .flatMap(_ -> forcer.apply(channel));
+    }
+
+    /// The records after the snapshot written again and forced. The bytes are the scanned ones, not read a second time: a
+    /// page the kernel dropped after a failed force would read back without the record. With no record after the snapshot
+    /// there is nothing to write. On a failure the channel is abandoned as in [#intact].
+    private static Result<Scan> tailDurable(FileChannel channel,
+                                            Forcer forcer,
+                                            SnapshotBound bound,
+                                            Scan scan,
+                                            byte[] content) {
+        return scan.validEnd() == bound.end()
+               ? Result.success(scan)
+               : writtenAt(channel,
+                           bound.end(),
+                           Arrays.copyOfRange(content,
+                                              (int) bound.end(),
+                                              (int) scan.validEnd())).flatMap(_ -> forcer.apply(channel))
+                          .onFailure(_ -> abandoned(channel))
+                          .map(_ -> scan);
     }
 
     /// The records the journal held when it was opened, in order.
@@ -214,8 +251,8 @@ final class StampJournal {
     }
 
     private Result<Unit> appended(byte[] frame, boolean forced) {
-        return written(frame).flatMap(_ -> forcedWhen(forced))
-                      .map(_ -> advanced(frame.length));
+        return writtenAt(channel, end, frame).flatMap(_ -> forcedWhen(forced))
+                        .map(_ -> advanced(frame.length));
     }
 
     private Result<Unit> forcedWhen(boolean forced) {
@@ -224,13 +261,11 @@ final class StampJournal {
                : Result.unitResult();
     }
 
-    private Result<Unit> written(byte[] frame) {
-        var position = end;
-
+    private static Result<Unit> writtenAt(FileChannel channel, long position, byte[] bytes) {
         return Result.lift(Causes::fromThrowable,
                            () -> channel.position(position))
                      .flatMap(_ -> Result.lift(Causes::fromThrowable,
-                                               () -> Channels.newOutputStream(channel).write(frame)));
+                                               () -> Channels.newOutputStream(channel).write(bytes)));
     }
 
     private Unit advanced(int length) {
