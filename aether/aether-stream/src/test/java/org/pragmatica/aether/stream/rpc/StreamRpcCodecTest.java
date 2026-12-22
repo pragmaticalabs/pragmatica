@@ -20,7 +20,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.serialization.SystemTags;
-import org.pragmatica.serialization.TypeCodec;
 
 import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
@@ -54,8 +53,8 @@ class StreamRpcCodecTest {
                                                                                 "not yet",
                                                                                 none());
 
-    private static List<TypeCodec<?>> codecs() {
-        var codecs = new ArrayList<TypeCodec<?>>(RpcCodecsStream.CODECS);
+    private static List<SliceCodec.TypeCodec<?>> codecs() {
+        var codecs = new ArrayList<SliceCodec.TypeCodec<?>>(RpcCodecsStream.CODECS);
 
         codecs.addAll(StreamCodecsSlice.CODECS);
         codecs.addAll(KvstoreCodecsSlice.CODECS);
