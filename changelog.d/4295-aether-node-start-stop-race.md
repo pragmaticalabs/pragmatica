@@ -4,4 +4,5 @@
   node, deployment wiring) now has its own lifecycle: a stop that claims a component first refuses its later start, and a stop
   that arrives while the component is starting returns at once and leaves the teardown to the start, which then fails with
   `StartAfterStop`. `stop()` never waits on the start, and its step order and bounds are unchanged.
-  [verified: aether/node/src/test/java/org/pragmatica/aether/node/AetherNodeStartStopRaceTest.java, single node, three interleavings]
+  [mechanism: one atomic state per component, so exactly one of the stopper and the starter runs its stop; the three
+  interleavings are pinned on a single in-JVM node by `AetherNodeStartStopRaceTest`]
