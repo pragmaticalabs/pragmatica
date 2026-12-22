@@ -25,6 +25,12 @@ import org.pragmatica.lang.Unit;
 ///
 /// A stop from NEW still runs the component's stop: every component is safe to stop before it starts (#4273's enumeration), and that
 /// is the path a node stopped before its start took before this class.
+///
+/// A start that throws instead of returning is lifted at this boundary: its finish step still runs, so the state never stays
+/// STARTING. It ends STARTED and the start fails with the thrown cause (a later stop runs the component's stop, which is safe on a
+/// partly started component, as a failed listener bind already was), or STOPPED with the teardown run when a stop came meanwhile. A
+/// teardown that throws is lifted the same way, so the start still settles with the refusal. A component's stop that throws in the
+/// stopper propagates to the stop sequence, which lifts every step; the state is already STOPPED, so nothing is left to tear down twice.
 final class ComponentLifecycle {
     enum State {
         NEW,
@@ -81,7 +87,7 @@ final class ComponentLifecycle {
     /// while `start` runs, and the promise it returns (a cluster formation that may never resolve once its peers stop) is passed on.
     Promise<Unit> startedOnCall(Supplier<Promise<Unit>> start, Supplier<Promise<Unit>> teardown) {
         return claimed()
-               ? passedOn(start.get(), teardown)
+               ? passedOn(called(start), teardown)
                : refusal.<Unit> promise();
     }
 
@@ -89,8 +95,7 @@ final class ComponentLifecycle {
     /// then, whatever the outcome.
     Promise<Unit> startedOnSettle(Supplier<Promise<Unit>> start, Supplier<Promise<Unit>> teardown) {
         return claimed()
-               ? start.get()
-                      .fold(outcome -> settled(outcome, teardown))
+               ? called(start).fold(outcome -> settled(outcome, teardown))
                : refusal.<Unit> promise();
     }
 
@@ -128,9 +133,14 @@ final class ComponentLifecycle {
     /// deferred it already succeeded). Mechanism: the refusal is chained on the teardown's settlement (`fold`), whatever its result.
     private Promise<Unit> finished(Supplier<Promise<Unit>> teardown) {
         return switch (state.getAndUpdate(ComponentLifecycle::afterStart)) {
-            case STOP_REQUESTED -> teardown.get().fold(_ -> refusal.<Unit> promise());
+            case STOP_REQUESTED -> called(teardown).fold(_ -> refusal.<Unit> promise());
             case NEW, STARTING, STARTED, STOPPED -> Promise.unitPromise();
         };
+    }
+
+    /// A start or teardown that throws, instead of returning its promise, fails that promise with the thrown cause.
+    private static Promise<Unit> called(Supplier<Promise<Unit>> action) {
+        return Result.lift(action::get).fold(cause -> cause.<Unit> promise(), pending -> pending);
     }
 
     private State stopClaim() {
