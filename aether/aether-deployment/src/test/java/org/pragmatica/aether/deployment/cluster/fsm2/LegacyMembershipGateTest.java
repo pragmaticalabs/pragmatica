@@ -9,18 +9,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
 import org.pragmatica.aether.config.WorkerConfig.SwimSettings;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.DeadSet;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.KvPut;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeArtifactKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeArtifactValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
@@ -50,6 +55,8 @@ class LegacyMembershipGateTest {
     private static final NodeId WORKER = node("worker-5");
     private static final LeaderValue LEADER = LeaderValue.leaderValue(SELF, 7L);
     private static final ProcessIncarnation P1 = new ProcessIncarnation(1L, 0x0AL);
+    private static final ProcessIncarnation P2 = new ProcessIncarnation(2L, 0x0BL);
+    private static final Artifact ARTIFACT = Artifact.artifact("org.example:gate:1.0.0").unwrap();
     private static final String REFUSED = "join-refused-departed";
     private static final long WALL = 1_760_000_000_000L;
 
@@ -99,20 +106,55 @@ class LegacyMembershipGateTest {
     }
 
     // -- supersession ----------------------------------------------------------------------------------------------------
-    /// Failing input: the core view lists a departed node for a whole liveness window, which supersedes its DEPARTED row.
+    /// Failing input: the core view lists a departed node for a whole liveness window, which joins it.
     @Test
     void departedNode_listedForALivenessWindow_isNotSuperseded() {
         var rig = Rig.activated(record(SELF, NodePhase.ACTIVE), record(D, NodePhase.DEPARTED), departedRow(D, DepartureCause.NODE_REMOVED));
-        var listed = new ClusterInput.SeamsRefreshed(Seams.UNWIRED.withCoreView(some(Set.of(SELF, B, D))));
 
-        rig.step(listed);
-        rig.advance(bounds().coreSuspicion());
-        rig.step(listed);
+        rig.listForAWindow(D);
         rig.step(new ClusterInput.Reconcile());
 
-        assertThat(rig.model().joined.contains(D)).as("precondition: the window completed").isTrue();
+        assertThat(rig.model().joined.contains(B)).as("precondition: the window of a live node completed").isTrue();
+        assertThat(rig.model().joined.contains(D)).as("a completed window does not join a departed node").isFalse();
         assertThat(rig.model().departed.contains(D)).as("the node stays departed").isTrue();
         assertThat(rig.rowsOf(D)).as("its DEPARTED row is not rewritten").isEmpty();
+    }
+
+    /// Failing input: a row of a departed node appears while the core view lists it; its removal waits for a window that cannot resolve.
+    @Test
+    void departedNode_listedByTheView_losesTheRowsSeenLater() {
+        var rig = Rig.activated(record(SELF, NodePhase.ACTIVE), record(D, NodePhase.DEPARTED), departedRow(D, DepartureCause.NODE_REMOVED));
+        var row = NodeArtifactKey.nodeArtifactKey(D, ARTIFACT);
+
+        rig.step(listing(D));
+        rig.step(new KvPut(row, NodeArtifactValue.nodeArtifactValue(SliceState.LOADED, WALL)));
+        rig.step(new ClusterInput.Reconcile());
+
+        assertThat(rig.removals(row)).as("the row is removed while the node is listed").isEqualTo(1);
+    }
+
+    /// Failing input: a departed node is listed while its admission names another process; every refresh refuses it, with a warning, again.
+    @Test
+    void departedNode_listedAsAnotherProcess_isRefusedOnce() {
+        var rig = Rig.activated(record(SELF, NodePhase.ACTIVE), record(D, NodePhase.DEPARTED), departedRow(D, DepartureCause.NODE_REMOVED));
+
+        rig.step(new ClusterInput.NodeJoined(D, Admission.admission(P2)));
+        rig.listForAWindow(D);
+        rig.step(listing(D));
+
+        assertThat(rig.warnings(REFUSED)).as("only the join input is refused").isEqualTo(1);
+        assertThat(rig.rowsOf(D)).isEmpty();
+    }
+
+    /// The predicate itself: no input joins a node whose record departed, so `joined` is set here directly.
+    @Test
+    void joinedNode_whoseRecordDeparted_isNotSuperseded() {
+        var rig = Rig.activated(record(SELF, NodePhase.ACTIVE), record(D, NodePhase.DEPARTED), departedRow(D, DepartureCause.NODE_REMOVED));
+        var model = rig.model();
+
+        model.joined = model.joined.add(D);
+
+        assertThat(model.records.get(D).map(row -> Departures.isSuperseded(model, D, row))).isEqualTo(some(false));
     }
 
     // -- the committed record departs the node ---------------------------------------------------------------------------
@@ -144,6 +186,27 @@ class LegacyMembershipGateTest {
 
         assertThat(rig.model().departing.containsKey(D)).as("the removal is still owed").isTrue();
         assertThat(rig.model().joined.contains(D)).isFalse();
+    }
+
+    /// Failing input: the node joins again while its removal is in flight, then its record departs it; the admission lands last.
+    @Test
+    void departedRecord_afterARejoinDuringARemoval_isRemovedAgain() {
+        var rig = Rig.activated(record(SELF, NodePhase.ACTIVE), record(D, NodePhase.ACTIVE));
+
+        rig.step(new ClusterInput.NodeRemoved(D));
+        rig.step(new ClusterInput.NodeJoined(D, Admission.admission(P1)));
+        assertThat(rig.rowsOf(D)).as("precondition: the removal and the later admission are in flight")
+                                 .extracting(NodeDepartureValue::state)
+                                 .containsExactly(DepartureState.DEPARTED, DepartureState.ADMITTED);
+        var admission = rig.rowsOf(D).getLast();
+
+        rig.step(record(D, NodePhase.DEPARTED));
+        rig.step(new KvPut(NodeDepartureKey.nodeDepartureKey(D), admission));
+
+        assertThat(rig.model().departing.containsKey(D)).as("the landed admission is opposed").isTrue();
+        assertThat(rig.rowsOf(D)).extracting(NodeDepartureValue::state, NodeDepartureValue::epoch)
+                                 .last()
+                                 .isEqualTo(tuple(DepartureState.DEPARTED, admission.epoch()));
     }
 
     // -- rebuild ---------------------------------------------------------------------------------------------------------
@@ -192,6 +255,10 @@ class LegacyMembershipGateTest {
                                                          WALL,
                                                          0,
                                                          none()));
+    }
+
+    private static ClusterInput listing(NodeId node) {
+        return new ClusterInput.SeamsRefreshed(Seams.UNWIRED.withCoreView(some(Set.of(SELF, B, node))));
     }
 
     private static AbsenceBounds bounds() {
@@ -253,6 +320,13 @@ class LegacyMembershipGateTest {
             monoNs += ns;
         }
 
+        /// The core view lists `node`, with the live cores, until a liveness window completes.
+        void listForAWindow(NodeId node) {
+            step(listing(node));
+            advance(bounds().coreSuspicion());
+            step(listing(node));
+        }
+
         ClusterModel model() {
             return ((ClusterState.Active) state).model();
         }
@@ -263,6 +337,21 @@ class LegacyMembershipGateTest {
                           .map(ClusterEffect.Warn.class::cast)
                           .filter(warning -> warning.code()
                                                     .equals(code))
+                          .count();
+        }
+
+        /// How many submitted mutations remove `key`.
+        long removals(AetherKey key) {
+            return effects.stream()
+                          .filter(ClusterEffect.Submit.class::isInstance)
+                          .map(ClusterEffect.Submit.class::cast)
+                          .flatMap(submit -> submit.transaction()
+                                                   .mutations()
+                                                   .stream())
+                          .filter(mutation -> mutation.key()
+                                                      .equals(key))
+                          .filter(mutation -> mutation.replacement()
+                                                      .isEmpty())
                           .count();
         }
 
