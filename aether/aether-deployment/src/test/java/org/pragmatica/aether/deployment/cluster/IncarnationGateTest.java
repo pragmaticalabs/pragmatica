@@ -17,6 +17,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -30,6 +31,8 @@ class IncarnationGateTest {
     private static final NodeId NODE = new NodeId("node-1");
     private static final NodeId OTHER = new NodeId("node-2");
     private static final long HOLD_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
+    private static final TimeSpan RACE_WINDOW = TimeSpan.timeSpan(300).millis();
+    private static final TimeSpan BOUND = TimeSpan.timeSpan(5).seconds();
 
     private record Sample(String name, double value) {}
 
@@ -52,6 +55,40 @@ class IncarnationGateTest {
         calls.incrementAndGet();
         clock.addAndGet(HOLD_NANOS);
         return Promise.unitPromise();
+    }
+
+    /// One mutator of the gate run on its own thread from inside `issue`: `entered` resolves just before it is called, `done` once it returned.
+    private final class Racer {
+        private final Runnable mutator;
+        private final Promise<Unit> entered = Promise.promise();
+        private final Promise<Unit> done = Promise.promise();
+        private boolean ranInsideIssue;
+
+        private Racer(Runnable mutator) {
+            this.mutator = mutator;
+        }
+
+        private void run() {
+            entered.succeed(Unit.unit());
+            mutator.run();
+            done.succeed(Unit.unit());
+        }
+
+        /// The provider call of the race: starts the mutator, gives it the race window to finish, then returns the unanswered `pending`.
+        private Promise<Unit> call(Promise<Unit> pending) {
+            Thread.ofPlatform().daemon().start(this::run);
+            assertThat(entered.await(BOUND).isSuccess()).as("control: the mutator's thread runs").isTrue();
+            ranInsideIssue = done.await(RACE_WINDOW).isSuccess();
+            return pending;
+        }
+
+        /// Issues `NODE`'s ticket with this race as its call: the mutator waits for the monitor and completes once `issue` returned.
+        private void assertWaitsForIssue(Promise<Unit> pending) {
+            gate.decide(NODE, Option.none()).issue(() -> call(pending));
+
+            assertThat(ranInsideIssue).as("I-T: the mutator ran while issue was inside the provider call").isFalse();
+            assertThat(done.await(BOUND).isSuccess()).as("the mutator completes once issue returned").isTrue();
+        }
     }
 
     private double total(String name) {
@@ -187,5 +224,45 @@ class IncarnationGateTest {
         awaitSentinel();
 
         assertThat(inFlightRejoins(NODE)).isEmpty();
+    }
+
+    /// I-T race: a join on another thread while `issue` is inside the provider call waits for the monitor; it then finds the call unanswered
+    /// and raises the in-flight event. Red when `bump` does not take the monitor.
+    @Test
+    void bumpDuringTheProviderCall_waitsForIssue_thenRaisesTheInFlightRejoin() {
+        var pending = Promise.<Unit>promise();
+
+        new Racer(() -> gate.bump(NODE)).assertWaitsForIssue(pending);
+        pollUntil(() -> inFlightRejoins(NODE).size(), size -> size == 1, Duration.ofSeconds(5));
+
+        pending.succeed(Unit.unit());
+    }
+
+    /// I-T race, a new activation: `clear` waits for the monitor, then replaces the tenure.
+    @Test
+    void clearDuringTheProviderCall_waitsForIssue_thenReplacesTheTenure() {
+        var ticket = gate.decide(NODE, Option.none());
+
+        new Racer(gate::clear).assertWaitsForIssue(Promise.promise());
+
+        assertRefusedByTenure(ticket);
+    }
+
+    /// I-T race, a deactivation: `endTenure` waits for the monitor, then replaces the tenure.
+    @Test
+    void endTenureDuringTheProviderCall_waitsForIssue_thenReplacesTheTenure() {
+        var ticket = gate.decide(NODE, Option.none());
+
+        new Racer(gate::endTenure).assertWaitsForIssue(Promise.promise());
+
+        assertRefusedByTenure(ticket);
+    }
+
+    private void assertRefusedByTenure(ReapTicket ticket) {
+        var result = ticket.issue(this::answered).await(BOUND);
+
+        assertThat(result.isFailure()).isTrue();
+        result.onFailure(cause -> assertThat(cause).isInstanceOf(IncarnationGate.Refusal.TenureReplaced.class));
+        assertThat(calls.get()).isZero();
     }
 }
