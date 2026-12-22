@@ -1510,10 +1510,82 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                                 reservation.sourceBinding()));
     }
 
-    /// RED-FIRST STUB (#4284 P1b step 1): the pre-gate path; step 4 replaces it with resolve, witness, then the ticket's issue.
+    /// The gated terminate (#4284, design-4226 2.1 "the sink"): the termination inventory, the committed binding, RESOLVE (the one provider
+    /// lookup, made before the gate), the C1 witness, and only in its continuation the ticket's [ReapTicket#issue] of the provider terminate
+    /// of the resolved instance. The gate compares the ticket with its tenure and the node's incarnation inside its monitor, so a join of the
+    /// node learned at any point before the issue refuses the call (I-T). Additive in P1b: P1c moves the callers onto it.
     @Override
     public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
-        return terminateNode(ticket.node(), source);
+        if (externalNode(ticket.node())) {
+            return Promise.unitPromise();
+        }
+
+        return ensureTerminationInventory().flatMap(_ -> records().reservation(ticket.node())
+                                                                .toResult(Causes.cause("Cannot terminate without a committed capacity source binding"))
+                                                                .async())
+                                         .flatMap(reservation -> terminateTicketed(ticket,
+                                                                                   source,
+                                                                                   reservation.sourceBinding()));
+    }
+
+    private Promise<Unit> terminateTicketed(ReapTicket ticket, SourceName source, String binding) {
+        if (leader().isEmpty()) {
+            return Causes.cause("Core leadership required before provider termination").promise();
+        }
+
+        return records().reservation(ticket.node())
+                      .filter(value -> value.sourceName()
+                                            .equals(source.value()) && value.sourceBinding()
+                                                                            .equals(binding))
+                      .toResult(Causes.cause("Termination does not match the committed capacity source binding"))
+                      .async()
+                      .flatMap(reservation -> resolveAndIssue(ticket, source, binding, reservation))
+                      .flatMap(_ -> instancesForNode(ticket.node(),
+                                                     source,
+                                                     binding).mapToUnit());
+    }
+
+    /// RESOLVE before the gate: [ProviderLifecycle#terminateInstance] takes an [InstanceId], so nothing after this point can list.
+    private Promise<Unit> resolveAndIssue(ReapTicket ticket,
+                                          SourceName source,
+                                          String binding,
+                                          CapacityReservationValue reservation) {
+        return delegate.ownInstancesOf(ticket.node(),
+                                       source,
+                                       binding)
+                       .flatMap(instances -> resolvedInstance(ticket.node(),
+                                                              instances).async())
+                       .flatMap(instance -> instance.fold(Promise::unitPromise,
+                                                          id -> issueFenced(ticket, source, binding, reservation, id)));
+    }
+
+    /// None: already gone, the requested end state (the rule of NLM's matched-instance terminate, #1050). One: its id. More than one: the
+    /// `operationNotSupported` answer NLM's matched-instance terminate gives, since no single instance is the node's.
+    private static Result<Option<InstanceId>> resolvedInstance(NodeId node, List<InstanceInfo> instances) {
+        if (instances.size() > 1) {
+            log.warn("terminate of {} skipped: found {} instances for the node (expected 1)",
+                     node.id(),
+                     instances.size());
+
+            return EnvironmentError.operationNotSupported("terminate: found " + instances.size()
+                                                         + " instances for node " + node.id()
+                                                         + " (expected 1)").result();
+        }
+
+        return Result.success(instances.isEmpty()
+                              ? Option.none()
+                              : Option.some(instances.getFirst().id()));
+    }
+
+    /// The gated terminate's sink (C1): the provider is asked only in the continuation of an accepted witness of the reservation as read
+    /// here, and then only through the ticket's gate.
+    private Promise<Unit> issueFenced(ReapTicket ticket,
+                                      SourceName source,
+                                      String binding,
+                                      CapacityReservationValue reservation,
+                                      InstanceId instance) {
+        return fenced(List.of(records().witness(ticket.node(), Option.some(reservation))),
+                      () -> ticket.issue(() -> delegate.terminateInstance(instance, source, binding)));
     }
 
     private Promise<Unit> terminateBound(NodeId node, SourceName source, String binding) {

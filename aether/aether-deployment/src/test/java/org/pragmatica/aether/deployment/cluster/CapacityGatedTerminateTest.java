@@ -138,13 +138,13 @@ class CapacityGatedTerminateTest {
                 new AetherValue.CapacityReservationValue("east", "binding", "worker", AetherValue.CapacityReservationPhase.OBSERVED))))));
     }
 
-    /// A visible server carrying the node-id tag of `NODE`.
+    /// A visible server carrying the node-id tag of `NODE`: the create applies after 400 ms and is listed 750 ms later.
     private void server() {
         var context = ProvisionContext.forBootstrap(ClusterName.clusterName("test-cluster").unwrap(), "core", EAST, NODE.id());
         var spec = ProvisionSpec.provisionSpec(InstanceType.ON_DEMAND, "cx23", "core", context).unwrap();
 
         model.createFrom(ProvisionRequest.resolve(spec, model.providerDefaults()).unwrap());
-        time.advance(1_000);
+        time.advance(2_000);
     }
 
     /// Design 2.4 "NLM lookup": the listing of N is held, N joins again, the listing is released: no provider terminate.
