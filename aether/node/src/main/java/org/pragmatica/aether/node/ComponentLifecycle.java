@@ -16,11 +16,16 @@ import org.pragmatica.lang.Unit;
 /// #4273 (C-4273-STICKY), #4312 (C-LC-R1): the lifecycle of one component the node's `start()` starts, so a `stop()` racing that start
 /// leaves the component stopped. It generalizes #644's refused late [PeriodicTasks] arm to every startable component.
 ///
-/// The one invariant: when `stop()` resolves, every component is STOPPED with its teardown settled and that teardown's failure in the
-/// [StopReport], or its stop step's failure names it as torn down late and the teardown's eventual outcome is logged once it settles.
+/// The one invariant: when `stop()` resolves, every component of [NodeComponents] is STOPPED with its teardown settled and that
+/// teardown's failure in the [StopReport], or its stop step's failure names it as torn down late and the teardown's eventual outcome is
+/// logged once it settles.
 /// The enforcer is a type: every stopper returns `settlement`, the outcome of the component's one stop or teardown, whichever side runs
 /// it, and the stop step waits for it no longer than its own bound ([NodeStopSequence#settledWithin]). So the stop waits for a teardown,
 /// for a bounded time, and never for the start itself without a bound; no lock spans the start and the stop.
+///
+/// The exception (#4329): the SWIM failure detector has no lifecycle here and may still be STARTING while `stop()` runs. Its `Stopped`
+/// state closes the late protocol's transport ([org.pragmatica.aether.node.health.fsm.SwimHealthState.Stopped]), but the stop neither
+/// waits for that nor names the detector late, and nothing logs it.
 ///
 /// States: NEW -> STARTING -> STARTED, a sticky STOP_REQUESTED, and a terminal STOPPED. The stopper moves NEW or STARTED to STOPPED and
 /// runs the component's stop; it moves STARTING to STOP_REQUESTED and leaves the teardown to the starter. The starter claims
