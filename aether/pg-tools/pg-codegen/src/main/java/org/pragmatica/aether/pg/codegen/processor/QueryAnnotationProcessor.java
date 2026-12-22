@@ -321,7 +321,9 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         var pairing = schemaOpt.map(schema -> parsedCst.fold(_ -> SqlParamPairing.Pairing.NONE,
                                                              cst -> SqlParamPairing.pairing(cst, bindOrder, schema)))
                                .or(SqlParamPairing.Pairing.NONE);
-        var boundBody = boundBodyParams(execElement, expansion.bodyParams(), jsonBindTargets(pairing));
+        var listOperands = parsedCst.fold(_ -> Set.<String>of(),
+                                          cst -> SqlParamPairing.listOperands(cst, bindOrder));
+        var boundBody = boundBodyParams(execElement, expansion.bodyParams(), jsonBindTargets(pairing), listOperands);
         var inferred = inferredDocuments(execElement);
         schemaOpt.onPresent(schema -> validateQueryParamTypes(execElement,
                                                               expansion.sql(),
@@ -679,7 +681,8 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                       : params;
         var boundBody = boundBodyParams(execElement,
                                         rawBody,
-                                        crudJsonBindTargets(parsed, table, rawBody));
+                                        crudJsonBindTargets(parsed, table, rawBody),
+                                        crudListOperands(parsed, rawBody));
         validateCrudParamTypes(execElement, parsed, table, boundBody);
         if (recordExpansion.hasExpansion()) {
             validateJsonbComponents(execElement, table, recordParamElement(execElement));
@@ -742,11 +745,10 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             return null;
         }
         var mapperColumns = boundMapperColumns(execElement, resolved, resolveMapperColumns(execElement, resolved), Set.of());
-        var boundBody = boundBodyParams(execElement,
-                                        recordExpansion.hasExpansion()
-                                        ? recordExpansion.bodyParams()
-                                        : params,
-                                        Set.of());
+        var rawBody = recordExpansion.hasExpansion()
+                      ? recordExpansion.bodyParams()
+                      : params;
+        var boundBody = boundBodyParams(execElement, rawBody, Set.of(), crudListOperands(parsed, rawBody));
         return new FactoryGenerator.MethodInfo(methodName,
                                                FactoryGenerator.toSqlConstantName(methodName),
                                                sql,
@@ -909,16 +911,25 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// How `element` (a param or record component) crosses the column boundary when its type is not a plain column
     /// type: a `@Jsonb` document, a value object's `ValueMapping`, a document inferred from a json/jsonb column the
     /// schema knows (`onJsonColumn`), or an `Option` of a column type or value object. Empty when it is none of these.
-    private Option<ColumnRepr> reprFor(Element element, ExecutableElement site, boolean onJsonColumn) {
+    /// A `List` or `Map` that supplies an `IN` list or a `LIKE` pattern (`listOperand`) would be bound whole, as one
+    /// document: it is never inferred as one, and a marked one is refused.
+    private Option<ColumnRepr> reprFor(Element element,
+                                       ExecutableElement site,
+                                       boolean onJsonColumn,
+                                       boolean listOperand) {
         var type = element.asType();
+        var documentAsList = listOperand && isContainerType(type);
         if (isMarked(element)) {
+            if (documentAsList) {
+                error(ProcessorError.documentAsListOperand(element.getSimpleName().toString()), site);
+            }
             return Option.some(documentRepr(element, type, site, false));
         }
         var binding = ValueMappingResolver.resolve(type);
         if (binding.isPresent()) {
             return binding.map(ColumnRepr.class::cast);
         }
-        if (onJsonColumn && isInferredDocument(type)) {
+        if (onJsonColumn && !documentAsList && isInferredDocument(type)) {
             return Option.some(documentRepr(element, type, site, true));
         }
         return optionElement(type).flatMap(QueryAnnotationProcessor::nullableRepr);
@@ -931,6 +942,11 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         var target = optionElement(type).or(type);
         return target instanceof DeclaredType declared && isInferable(declared.asElement()) && ValueMappingResolver.resolve(target)
                                                                                                                   .isEmpty();
+    }
+
+    private static boolean isContainerType(TypeMirror type) {
+        return optionElement(type).or(type) instanceof DeclaredType declared
+               && JsonbCodecs.isContainer(declared.asElement());
     }
 
     private static boolean isInferable(Element element) {
@@ -1000,8 +1016,9 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// the lowering expression for binding).
     private List<FactoryGenerator.MethodParam> boundBodyParams(ExecutableElement execElement,
                                                                List<FactoryGenerator.MethodParam> rawBodyParams,
-                                                               Set<String> jsonTargets) {
-        var reprs = collectBindReprs(execElement, jsonTargets);
+                                                               Set<String> jsonTargets,
+                                                               Set<String> listOperands) {
+        var reprs = collectBindReprs(execElement, jsonTargets, listOperands);
 
         validateBindReprs(execElement, rawBodyParams, reprs);
 
@@ -1010,17 +1027,19 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
 
     /// Maps each bind target (a method param, or a component of an expanded payload record) to its column
     /// representation when it has one.
-    private Map<String, ColumnRepr> collectBindReprs(ExecutableElement execElement, Set<String> jsonTargets) {
+    private Map<String, ColumnRepr> collectBindReprs(ExecutableElement execElement,
+                                                     Set<String> jsonTargets,
+                                                     Set<String> listOperands) {
         var reprs = new HashMap<String, ColumnRepr>();
 
         for (var param : execElement.getParameters()) {
             var name = param.getSimpleName().toString();
-            var direct = reprFor(param, execElement, jsonTargets.contains(name));
+            var direct = reprFor(param, execElement, jsonTargets.contains(name), listOperands.contains(name));
 
             if (direct.isPresent()) {
                 reprs.put(name, direct.expect("checked with isPresent above"));
             } else if (isRecordType(param)) {
-                collectRecordFieldReprs(execElement, param, reprs, jsonTargets);
+                collectRecordFieldReprs(execElement, param, reprs, jsonTargets, listOperands);
             }
         }
 
@@ -1030,11 +1049,13 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     private void collectRecordFieldReprs(ExecutableElement execElement,
                                          VariableElement recordParam,
                                          Map<String, ColumnRepr> reprs,
-                                         Set<String> jsonTargets) {
+                                         Set<String> jsonTargets,
+                                         Set<String> listOperands) {
         for (var component : ((TypeElement) ((DeclaredType) recordParam.asType()).asElement()).getEnclosedElements()) {
             if (component.getKind() == ElementKind.RECORD_COMPONENT) {
                 var name = component.getSimpleName().toString();
-                reprFor(component, execElement, jsonTargets.contains(name)).onPresent(repr -> reprs.put(name, repr));
+                reprFor(component, execElement, jsonTargets.contains(name), listOperands.contains(name))
+                    .onPresent(repr -> reprs.put(name, repr));
             }
         }
     }
@@ -1095,7 +1116,8 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         for (var component : innerElement.getEnclosedElements()) {
             if (component.getKind() == ElementKind.RECORD_COMPONENT) {
                 var name = component.getSimpleName().toString();
-                reprFor(component, execElement, jsonTargets.contains(name)).onPresent(repr -> reprs.put(name, repr));
+                reprFor(component, execElement, jsonTargets.contains(name), false)
+                    .onPresent(repr -> reprs.put(name, repr));
             }
         }
 
@@ -1204,6 +1226,24 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             paramIdx += count;
         }
         return names;
+    }
+
+    /// The CRUD params that supply an `IN` list or a `LIKE` pattern.
+    private static Set<String> crudListOperands(MethodNameParser.ParsedMethod parsed,
+                                                List<FactoryGenerator.MethodParam> rawBody) {
+        var names = new HashSet<String>();
+        var paramIdx = 0;
+        for (var condition : parsed.conditions()) {
+            if (isListOperator(condition.operator()) && paramIdx < rawBody.size()) {
+                names.add(rawBody.get(paramIdx).name());
+            }
+            paramIdx += condition.operator().paramCount();
+        }
+        return names;
+    }
+
+    private static boolean isListOperator(MethodNameParser.Operator operator) {
+        return operator == MethodNameParser.Operator.IN || operator == MethodNameParser.Operator.LIKE;
     }
 
     /// `@Query` bind targets on json/jsonb columns: parameters the syntax tree pairs with such a column, uncast.

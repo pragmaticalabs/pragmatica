@@ -68,6 +68,37 @@ public final class SqlParamPairing {
         return walker.result();
     }
 
+    /// The parameters written in an `IN (..)` item or in a `LIKE` or `SIMILAR TO` pattern, at any depth of that
+    /// expression but not inside a subquery. Read off the tree alone, so a column the schema does not pair counts too.
+    public static Set<String> listOperands(CstNode root, List<String> bindOrder) {
+        var operands = new HashSet<String>();
+
+        collectListOperands(root, bindOrder, false, operands);
+
+        return Set.copyOf(operands);
+    }
+
+    private static void collectListOperands(CstNode node,
+                                            List<String> bindOrder,
+                                            boolean inOperand,
+                                            Set<String> operands) {
+        if (node instanceof CstNode.NonTerminal nt) {
+            var below = inOperandBelow(nt.ruleName(), inOperand);
+
+            nt.children().forEach(child -> collectListOperands(child, bindOrder, below, operands));
+        } else if (inOperand && node instanceof CstNode.Token token && "ParamRef".equals(token.ruleName())) {
+            positionName(token.text(), bindOrder).onPresent(operands::add);
+        }
+    }
+
+    private static boolean inOperandBelow(String rule, boolean inOperand) {
+        return switch (rule) {
+            case "InExpr", "LikeExpr", "SimilarToExpr" -> true;
+            case SELECT -> false;
+            default -> inOperand;
+        };
+    }
+
     /// Whether the outermost statement of `root` is an `INSERT` that names its columns.
     public static boolean insertNamesColumns(CstNode root) {
         return firstInsert(root).flatMap(SqlParamPairing::insertColumnList)
@@ -668,20 +699,20 @@ public final class SqlParamPairing {
 
         /// The bound parameter a `$n` token names, by the generated bind order.
         private Option<Hit> hitOf(CstNode.Token token, Cast cast) {
-            return positionName(token.text()).map(name -> new Hit(name,
-                                                                  token.span().start().offset(),
-                                                                  cast));
+            return positionName(token.text(), bindOrder).map(name -> new Hit(name,
+                                                                             token.span().start().offset(),
+                                                                             cast));
+        }
+    }
+
+    private static Option<String> positionName(String placeholder, List<String> bindOrder) {
+        var index = Integer.parseInt(placeholder.substring(1)) - 1;
+
+        if (index < 0 || index >= bindOrder.size()) {
+            return Option.empty();
         }
 
-        private Option<String> positionName(String placeholder) {
-            var index = Integer.parseInt(placeholder.substring(1)) - 1;
-
-            if (index < 0 || index >= bindOrder.size()) {
-                return Option.empty();
-            }
-
-            return Option.present(bindOrder.get(index));
-        }
+        return Option.present(bindOrder.get(index));
     }
 
     /// The `VALUES` rows of an insert source, which the grammar parses as a `SELECT` whose core is `VALUES`.

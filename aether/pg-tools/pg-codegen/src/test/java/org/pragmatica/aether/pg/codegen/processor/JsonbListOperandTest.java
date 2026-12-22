@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// #3969: a `List` or `Map` is one jsonb document. It is never the values of `IN` nor the pattern of `LIKE`: inferred
 /// or marked, such a parameter is a compile error. Everywhere the list is one value it still binds.
 class JsonbListOperandTest {

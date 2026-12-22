@@ -279,6 +279,12 @@ public final class ProcessorError {
              + "; a JSON document needs a json or jsonb column";
     }
 
+    public static String documentAsListOperand(String target) {
+        return PREFIX
+             + "@Jsonb target '" + target
+             + "' is one JSON document, so it cannot supply the values of IN or the pattern of LIKE";
+    }
+
     public static String jsonbMethodNeedsQuery(String methodName) {
         return PREFIX
              + "@Jsonb on method '" + methodName
