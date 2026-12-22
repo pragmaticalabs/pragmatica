@@ -1686,26 +1686,26 @@ class BackupRestoreCoordinatorTest {
         /// (`BackupDocument` holds a `Map.copyOf`); both orders are pinned on [BackupRestoreCoordinator#phased].
         @Test
         void aRestoredCursor_isInstalledUnderItsGroupsInstalledGeneration_andTheRestoreCompletes() {
-            var remote = bareRemote(temp.resolve("remote.git"));
-
-            seedRemote(remote,
-                       BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40),
-                       Map.<AetherKey, AetherValue> of(GROUP_KEY,
-                                                       group(RESTORED_GENERATION, STALE),
-                                                       CURSOR_KEY,
-                                                       cursor(RESTORED_GENERATION)));
-            var coordinator = coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO)));
-
-            coordinator.activate();
-            for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
-                fireRetries(1);
-            }
+            restoreDocument(Map.<AetherKey, AetherValue> of(GROUP_KEY,
+                                                            group(RESTORED_GENERATION, STALE),
+                                                            CURSOR_KEY,
+                                                            cursor(RESTORED_GENERATION)));
 
             assertThat(warnings).as("the restore does not stop on the restored cursor (a refused chunk warns with the refused key)")
                                 .isEmpty();
             assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
             assertThat(kvStore.get(CURSOR_KEY)).as("the restored cursor carries its group's installed generation")
                                                .isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+        }
+
+        /// Ruling C-4291-ORPHAN: a backed-up cursor whose group the document does not hold has no authority the guard arm could admit it
+        /// against, so installed it would stop the restore (ARM). It is dropped and the restore completes.
+        @Test
+        void anOrphanCursor_isDropped_andTheRestoreCompletes() {
+            restoreDocument(Map.<AetherKey, AetherValue> of(CURSOR_KEY, cursor(RESTORED_GENERATION)));
+
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(CURSOR_KEY)).as("the orphan cursor is not installed").isEqualTo(Option.none());
         }
 
         /// The two arms of the restore normalisation this obligation adds: the group one generation above G with no assignment, its cursor
@@ -1737,6 +1737,19 @@ class BackupRestoreCoordinatorTest {
                                                                                                                               .isEqualTo(expected);
             assertThat(BackupRestoreCoordinator.phased(List.of(groupEntry, cursorEntry), BackupRestoreCoordinator.CHUNK_BYTES)).as("cursor after group")
                                                                                                                               .isEqualTo(expected);
+        }
+
+        /// Restores `entries` in production order without asserting completion, so a stopped restore reaches the test's own assertions.
+        private void restoreDocument(Map<AetherKey, AetherValue> entries) {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), entries);
+            var coordinator = coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO)));
+
+            coordinator.activate();
+            for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
+                fireRetries(1);
+            }
         }
 
         private void restoreGroupAssignedTo(NodeId consumer) {
