@@ -291,6 +291,44 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
+    /// The attestation that a remote backup push holding the encryption marker of one storage namespace completed (O-1219-ENC-B),
+    /// whose value is [AetherValue.EncryptionMarkerCoveredValue]. "Covered" means a push to a remote, of a capture holding
+    /// `EncryptionMarkerKey(namespace) = true`, completed; it does NOT mean that backup is restorable. Cluster state and backed up
+    /// (the default). A plain key, not write-once: a repeated Put of the same unit value is accepted (C-ENC-B-CENSUS Q2), and only
+    /// the restore paths remove it.
+    record EncryptionMarkerCoveredKey(String namespace) implements ClusterStateKey {
+        private static final String PREFIX = "encryption-marker-covered/";
+
+        @Override
+        public String asString() {
+            return PREFIX + namespace;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+        public EncryptionMarkerCoveredKey {
+            namespace = checkedNamespace(namespace).fold(AetherKey::refuse, value -> value);
+        }
+
+        public static Result<EncryptionMarkerCoveredKey> forNamespace(String namespace) {
+            return checkedNamespace(namespace).map(EncryptionMarkerCoveredKey::new);
+        }
+
+        private static Result<String> checkedNamespace(String namespace) {
+            return Verify.ensure(namespace, Verify.Is::notBlank, ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR);
+        }
+
+        public static Result<EncryptionMarkerCoveredKey> encryptionMarkerCoveredKey(String key) {
+            return key.startsWith(PREFIX)
+                   ? forNamespace(key.substring(PREFIX.length())).mapError(_ -> ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR.apply(key))
+                   : ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
     /// The pointer to the block manifest of ONE bound file of one coordinate (DHT Wave 1 D3, U2; ruling C-D3-PTR-1), whose value is
     /// [AetherValue.ArtifactPointerValue]: one pointer per file, named exactly as the [ArtifactContentKey] it points from. Cluster state and backed up
     /// (the default), unlike the binding: a restored pointer is what keeps its manifest and blocks alive through the post-restore sweep.
@@ -1974,6 +2012,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid global-delete-log key format: %s");
 
     Fn1<Cause, String> ENCRYPTION_MARKER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid encryption-marker key format: %s");
+
+    Fn1<Cause, String> ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid encryption-marker-covered key format: %s");
 
     Fn1<Cause, String> ARTIFACT_VERSIONS_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid artifact-versions key format: %s");
 

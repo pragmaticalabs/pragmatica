@@ -78,6 +78,7 @@ class StuckSyncingVoterHealTest {
 
         return CoreVoterReconciler.coreVoterReconciler(A,
                                                        leading::get,
+                                                       () -> true,
                                                        () -> Option.some(installed.get()),
                                                        settled::get,
                                                        voters::size,

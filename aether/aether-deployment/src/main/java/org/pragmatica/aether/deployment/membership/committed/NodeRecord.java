@@ -48,6 +48,13 @@ public record NodeRecord(NodePhase phase,
         return nodeRecord(NodePhase.ADMITTED, 1, leaderTerm, boot, ring, 0, DrainOutcome.NONE, none(), Set.of());
     }
 
+    /// `∅ -> ACTIVE` at genesis (`LeaderGenesisAttempt`): `[phase |-> "ACTIVE", ep |-> 1, term |-> 1, boot |-> 1, drainSeq |-> 0,
+    /// drainOutcome |-> "NONE", replacedBy |-> 0, atRiskLives |-> {}]`, with the node's live boot token for `boot` and the
+    /// committing leader's term for `term` (the model's term-1 leader is `min(agreeSet)`; see [NodeLifecycle#genesisAttempt]).
+    public static NodeRecord genesis(long boot, RingId ring, long leaderTerm) {
+        return nodeRecord(NodePhase.ACTIVE, 1, leaderTerm, boot, ring, 0, DrainOutcome.NONE, none(), Set.of());
+    }
+
     /// `ADMITTED -> ACTIVE`: `[rec[n] EXCEPT !.phase = "ACTIVE", !.ep = @ + 1, !.term = leaderTerm]`.
     public NodeRecord activated(long leaderTerm) {
         return nodeRecord(NodePhase.ACTIVE,

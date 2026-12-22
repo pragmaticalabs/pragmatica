@@ -97,6 +97,8 @@ public sealed interface Lifecycle {
                  ctx.settings().timing().heartbeatInterval());
         Schemas.resumeMigrations(m, ctx);
         Slices.activateLoadedAtRebuild(m, ctx);
+        // C-W1-GENESIS (#4268): every activation attempts membership genesis (fairness, GenesisEventuallyCommits).
+        MembershipSlice.attemptGenesis(m, ctx);
         Reconcile.request(m, ctx);
 
         return Warnings.clean(m, ctx);
@@ -176,6 +178,8 @@ public sealed interface Lifecycle {
 
         m.leader = Option.some(value);
         m.membership = m.membership.withLeader(m.leader);
+        // C-W1-GENESIS (#4268): a leader change is an activation of the membership step; genesis is attempted again.
+        MembershipSlice.attemptGenesis(m, ctx);
         if (wasSuspended && !isSuspended(m, ctx)) {
             Schemas.resetStalledMigrations(m, ctx);
             Schemas.announceWithheld(m, ctx);
@@ -208,6 +212,8 @@ public sealed interface Lifecycle {
 
         m.seams = seams;
         m.sampledAfterRebuild = true;
+        // C-W1-GENESIS (#4268): a refreshed sample may carry the installed Rabia roster or the last boot token genesis waits for.
+        MembershipSlice.attemptGenesis(m, ctx);
         Liveness.refresh(m, ctx);
         Absence.refreshAll(m, ctx);
         if (!before.countedCores().equals(seams.countedCores()) || !before.ready().equals(seams.ready()) || !before.draining()
@@ -323,7 +329,7 @@ public sealed interface Lifecycle {
     }
 
     /// The 30 s tick: sample-driven work (completion repair, record GC, pending joins) rides the reconcile it queues; the
-    /// commanded drains are sent again ([DrainCommands]).
+    /// commanded drains are sent again ([DrainCommands]); membership genesis is attempted again.
     private static ClusterModel tick(ClusterModel m, Ctx ctx) {
         m.tickCount = m.tickCount + 1;
         m.joinWarningsDue = true;
@@ -333,6 +339,10 @@ public sealed interface Lifecycle {
                  ctx,
                  TimerId.timerId(Kind.TICK),
                  ctx.settings().timing().tick());
+        // C-W1-GENESIS (#4268): the tick re-attempts membership genesis (fairness, GenesisEventuallyCommits; the leader heartbeat timer of
+        // lane L7h is not wired yet, so this 30 s tick is the leader's periodic attempt).
+        // STAND-IN for the L7h heartbeat timer (PR #4271): whichever of #4271 and #4272 lands second moves this retry onto that tick.
+        MembershipSlice.attemptGenesis(m, ctx);
         // Lane L6b (C-L6B-1): the tick is the DrainCommand retry interval; a dropped send is repeated here.
         return Reconcile.request(DrainCommands.send(m, ctx), ctx);
     }
