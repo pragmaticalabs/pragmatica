@@ -711,6 +711,13 @@ public enum OperatorWarningCode {
     /// at most once per seat by the node that installed the roster; the subject is the seat's node id. Closed by [#GENESIS_SEAT_REACHABLE],
     /// which the node publishes when a consensus tick sees the seat connected or out of the roster; an engine that never activates runs
     /// no such tick, so there the warning is not closed.
+    ///
+    /// Membership genesis reuses this code under two subjects of its own (#4272), raised only by the committed leader while no node
+    /// record is committed, once per entry into the condition: `membership-genesis-epoch` when the installed Rabia configuration is
+    /// past epoch 0 (genesis refuses: a later epoch is never a genesis roster), and `membership-genesis-tokens` when the leader has
+    /// waited longer than 3 genesis rounds (a provisional bound) for the live boot token of an epoch-0 roster member, the message
+    /// naming those members. Neither is closed by [#GENESIS_SEAT_REACHABLE]: the exit is genesis committing or the genesis reset
+    /// (stop every core and every connected worker or governor, then start the cores; durable-control-recovery.md).
     GENESIS_SEAT_UNREACHABLE("genesis-seat-unreachable", "consensus", WarningLevel.WARNING),
     /// The recovery of [#GENESIS_SEAT_UNREACHABLE], same subject (#1654): the seat is a connected peer again, or it left the voter
     /// roster (replaced); the message says which. INFO, published only after a published unreachable event for the seat (#752 mechanism).

@@ -152,6 +152,24 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
                                replicaReported);
     }
 
+    /// `[rec EXCEPT ![n] = added[n]]` for every `n` of `added`.
+    public MembershipState withRecords(Map<NodeId, NodeRecord> added) {
+        var next = new HashMap<>(records);
+
+        next.putAll(added);
+
+        return membershipState(next,
+                               deadLives,
+                               leader,
+                               leaderTerm,
+                               commanded,
+                               ringFenceHolder,
+                               ringEpoch,
+                               committedSlot,
+                               nextDrainSeq,
+                               replicaReported);
+    }
+
     /// `deadLives \cup {life}`.
     public MembershipState withDeadLife(Life life) {
         return membershipState(records,
@@ -170,9 +188,14 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
 
     /// `[ringEpoch EXCEPT ![r] = @ + 1]`.
     public MembershipState withRingEpochBumped(RingId ring) {
+        return withRingEpoch(ring, ringEpochOf(ring) + 1);
+    }
+
+    /// `[ringEpoch EXCEPT ![r] = epoch]`.
+    public MembershipState withRingEpoch(RingId ring, long epoch) {
         var next = new HashMap<>(ringEpoch);
 
-        next.put(ring, ringEpochOf(ring) + 1);
+        next.put(ring, epoch);
 
         return membershipState(records,
                                deadLives,

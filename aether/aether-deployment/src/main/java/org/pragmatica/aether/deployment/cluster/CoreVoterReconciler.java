@@ -57,11 +57,18 @@ import org.pragmatica.lang.io.TimeSpan;
 /// reported non-READY state, or a membership verdict of Dead/Departing), never because no readiness was seen, however long
 /// ago the leader took over; a voter without such evidence is treated as healthy, so a heal drops no healthy voter and a
 /// paired swap's leaver stays the original.
+///
+/// C-W1-GENESIS F1 (#4272, ruling (a), genesis-touchpoint addendum 1): no reconfiguration before membership genesis.
+/// `genesisCommitted` reports that the COMMITTED KV holds at least one voter-phase (`ACTIVE` or `DRAINING`) node record;
+/// until it does, a pass is a no-op, so neither a dead-voter removal (a pre-genesis drain-ledger `Gone`) nor a step toward
+/// a desired count above the epoch-0 roster can install epoch 1 and leave membership genesis waiting on gate (c) forever.
+/// It is read from committed rows, never from leader memory or "genesis attempted".
 public interface CoreVoterReconciler {
     Promise<Unit> reconcile();
 
     static CoreVoterReconciler coreVoterReconciler(NodeId self,
                                                    BooleanSupplier leader,
+                                                   BooleanSupplier genesisCommitted,
                                                    Supplier<Option<VoterConfiguration>> installed,
                                                    Supplier<Option<VoterConfiguration>> settled,
                                                    IntSupplier desired,
@@ -74,6 +81,7 @@ public interface CoreVoterReconciler {
                                                    Function<ClusterConfig, Promise<Unit>> reconfigure) {
         record reconciler(NodeId self,
                           BooleanSupplier leader,
+                          BooleanSupplier genesisCommitted,
                           Supplier<Option<VoterConfiguration>> installed,
                           Supplier<Option<VoterConfiguration>> settled,
                           IntSupplier desired,
@@ -87,7 +95,7 @@ public interface CoreVoterReconciler {
                           AtomicBoolean running) implements CoreVoterReconciler {
             @Override
             public Promise<Unit> reconcile() {
-                if (!leader.getAsBoolean() || !running.compareAndSet(false, true)) {
+                if (!leader.getAsBoolean() || !genesisCommitted.getAsBoolean() || !running.compareAndSet(false, true)) {
                     return Promise.unitPromise();
                 }
 
@@ -132,6 +140,7 @@ public interface CoreVoterReconciler {
 
         return new reconciler(self,
                               leader,
+                              genesisCommitted,
                               installed,
                               settled,
                               desired,

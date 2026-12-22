@@ -13,6 +13,7 @@ import java.util.function.ToLongFunction;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.wiring.FsmTimers.TimerService;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
@@ -43,7 +44,9 @@ import static org.pragmatica.lang.Option.some;
 public final class SeamPoller {
     public static final long INTERVAL_MS = 5_000L;
 
-    /// Where the seams come from. Each supplier is read on the sampling thread and must be cheap and thread-safe.
+    /// Where the seams come from. Each supplier is read on the sampling thread and must be cheap and thread-safe. `rabiaVoters` is the
+    /// consensus layer's installed voter configuration, the roster membership genesis reads (C-W1-GENESIS, #4268); a caller without
+    /// one uses the shorter constructor, which reads none.
     public record Sources(Supplier<Set<NodeId>> countedCores,
                           Supplier<Option<Set<NodeId>>> ready,
                           Supplier<Set<NodeId>> draining,
@@ -53,7 +56,31 @@ public final class SeamPoller {
                           Supplier<Map<NodeId, String>> memberSource,
                           Supplier<Set<NodeId>> coreRoleMembers,
                           Supplier<Set<NodeId>> members,
-                          ToLongFunction<NodeId> tokenOf) {}
+                          ToLongFunction<NodeId> tokenOf,
+                          Supplier<Option<VoterConfiguration>> rabiaVoters) {
+        public Sources(Supplier<Set<NodeId>> countedCores,
+                       Supplier<Option<Set<NodeId>>> ready,
+                       Supplier<Set<NodeId>> draining,
+                       Supplier<Option<Set<NodeId>>> coreView,
+                       Supplier<Option<Set<NodeId>>> localAlive,
+                       Supplier<Set<NodeId>> superseded,
+                       Supplier<Map<NodeId, String>> memberSource,
+                       Supplier<Set<NodeId>> coreRoleMembers,
+                       Supplier<Set<NodeId>> members,
+                       ToLongFunction<NodeId> tokenOf) {
+            this(countedCores,
+                 ready,
+                 draining,
+                 coreView,
+                 localAlive,
+                 superseded,
+                 memberSource,
+                 coreRoleMembers,
+                 members,
+                 tokenOf,
+                 Option::none);
+        }
+    }
 
     /// What the poller delivers to: the cluster interpreter.
     public interface Sink {
@@ -98,7 +125,8 @@ public final class SeamPoller {
                            sources.localAlive().get(),
                            sources.superseded().get(),
                            sources.memberSource().get(),
-                           sources.coreRoleMembers().get());
+                           sources.coreRoleMembers().get())
+                    .withRabiaVoters(sources.rabiaVoters().get());
     }
 
     /// #3172: the membership `source` label of one node, read from the same supplier [#sample] reads, so an overlay built from it and a later
