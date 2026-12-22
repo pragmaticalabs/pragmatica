@@ -73,8 +73,7 @@ public sealed interface DepartureFlow {
 
     private static ClusterModel depart(ClusterModel m, Ctx ctx, NodeId node, DepartureCause cause, boolean inferred) {
         var expected = m.records.get(node);
-        var admission = knownAdmission(m.admissions.get(node).or(Admission.UNKNOWN),
-                                       expected);
+        var admission = m.admissions.get(node).or(Admission.UNKNOWN);
         var before = m.departing;
 
         m.departing = before.put(node,
@@ -140,10 +139,12 @@ public sealed interface DepartureFlow {
         return m;
     }
 
+    /// The one place that decides the token of a DEPARTED record: `own` is the leader's own admission, and `expected` the record this draft
+    /// was read against, so a token read for an earlier draft never reaches a newer admission's record (#4226 I-EPOCH).
     private static TxDraft departureDraft(ClusterModel m,
                                           Ctx ctx,
                                           NodeId node,
-                                          Admission admission,
+                                          Admission own,
                                           Option<NodeDepartureValue> expected,
                                           DepartureCause cause,
                                           boolean inferred,
@@ -151,7 +152,7 @@ public sealed interface DepartureFlow {
         var key = new NodeDepartureKey(node);
         var record = new NodeDepartureValue(DepartureState.DEPARTED,
                                             Departures.epochOf(expected),
-                                            admission.process(),
+                                            knownAdmission(own, expected).process(),
                                             Option.some(cause),
                                             ctx.nowMs());
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
@@ -518,7 +519,8 @@ public sealed interface DepartureFlow {
                               record);
     }
 
-    /// The admission a write of `n`'s record carries: the leader's own when its token is known, else the committed record's process, so
+    /// The admission a departure or an ADMITTED rewrite of `n`'s record carries (not a join's write: that is a new admission, and it carries the
+    /// join's own token): the leader's own when its token is known, else the process of the record the write expects, so
     /// neither a rewrite nor a departure replaces a known token with 0 (#4226 P2b ruling section 3 item 5: a leader that rebuilt after n left
     /// membership holds no admission for it, Lifecycle#rebuild, and R-ABA0 would lose the evidence).
     private static Admission knownAdmission(Admission admission, Option<NodeDepartureValue> record) {
@@ -639,17 +641,16 @@ public sealed interface DepartureFlow {
 
         var expected = m.records.get(node);
         var cause = pending.cause().or(DepartureCause.NODE_REMOVED);
-        var admission = knownAdmission(pending.admission(), expected);
 
         m.departing = m.departing.put(node,
-                                      new PendingDeparture(admission,
+                                      new PendingDeparture(pending.admission(),
                                                            expected,
                                                            pending.cause(),
                                                            pending.inferred(),
                                                            ctx.monoNs(),
                                                            0L));
 
-        return Outbox.direct(m, departureDraft(m, ctx, node, admission, expected, cause, pending.inferred(), attempt));
+        return Outbox.direct(m, departureDraft(m, ctx, node, pending.admission(), expected, cause, pending.inferred(), attempt));
     }
 
     /// Failed or unattributable: n stays in `departing`, and a timer re-reads the record after one consensus timeout.

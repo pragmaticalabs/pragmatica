@@ -559,7 +559,8 @@ public final class ClusterModel {
     public record ReissueMark(Generation generation, int level) {}
 
     /// A C17 / C17s that was submitted and is not yet resolved (R-4.3.0): the record value it expects, the
-    /// admission it names, whether it was inferred, and when it started. `inFlightEpoch` is the epoch of an admission write that was in
+    /// leader's OWN admission of the node (its token may be unknown; the record's token is merged into each draft and never kept here, #4226
+    /// I-EPOCH), whether it was inferred, and when it started. `inFlightEpoch` is the epoch of an admission write that was in
     /// flight when the departure was decided (0 when none): the removal is ordered after that join, so an ADMITTED record of that epoch is
     /// the admission this departure ends, never one that makes it obsolete `[guess: the mailbox order of a join and a later removal,
     /// R-4.3.0 "within one leader incarnation", applied to a join whose write has not committed yet]`.
