@@ -5,6 +5,7 @@
 package org.pragmatica.aether.forge;
 
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -30,7 +31,7 @@ import org.junit.jupiter.api.BeforeAll;
 
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 import static org.pragmatica.aether.forge.BoundedHttpOperations.boundedHttpOperations;
-import static org.pragmatica.http.JdkHttpOperations.jdkHttpOperations;
+import static org.pragmatica.aether.forge.DeadlineHttpOperations.deadlineHttpOperations;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -78,9 +79,10 @@ abstract class AbstractMultiPartitionStream {
 
     private static final int MAX_IN_FLIGHT = 16;
 
-    /// #1553: every request of this harness goes through the one bounded client, so unanswered requests
-    /// cannot accumulate however long ownership stays unsettled.
-    private final HttpOperations http = boundedHttpOperations(jdkHttpOperations(), MAX_IN_FLIGHT);
+    private final HttpClient client = HttpClient.newHttpClient();
+    /// #1553: every request of this harness goes through this one path, so unanswered requests cannot
+    /// accumulate however long ownership stays unsettled, and each ends at its deadline.
+    private final HttpOperations http = boundedHttpOperations(deadlineHttpOperations(client), MAX_IN_FLIGHT);
 
     /// One stream event as observed by a consumer over HTTP: physical `offset` within its partition
     /// plus the monotonic `seq` the test embedded in the payload at publish time.
@@ -124,6 +126,8 @@ abstract class AbstractMultiPartitionStream {
             httpDelete(leaderPort, "/api/v1/blueprints/" + blueprintId());
             LifecycleAwait.bestEffort("cluster stop in tearDown()", cluster, cluster.stop());
         }
+        // Aborts whatever an interrupted caller abandoned, so no request outlives the test.
+        client.shutdownNow();
     }
 
     private void startAndAwaitReady() {

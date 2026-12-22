@@ -106,8 +106,9 @@ class MultiPartitionStreamHarnessTest {
         var published = new AtomicBoolean(true);
 
         try (var server = StallingServer.partialBodyServer()) {
-            var publisher = Thread.ofVirtual()
-                                  .start(() -> published.set(harness.publish(server.port(), 0, BODY_STALL_TIMEOUT)));
+            var publisher = Thread.ofVirtual().start(() -> published.set(harness.publish(server.port(),
+                                                                                         0,
+                                                                                         BODY_STALL_TIMEOUT)));
 
             assertThat(publisher.join(JOIN_TIMEOUT)).describedAs("a stalled body is bounded by the publish timeout")
                       .isTrue();

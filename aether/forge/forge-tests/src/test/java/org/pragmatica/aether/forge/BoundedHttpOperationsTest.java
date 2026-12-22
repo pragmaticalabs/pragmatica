@@ -5,6 +5,7 @@
 package org.pragmatica.aether.forge;
 
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse.BodyHandler;
 import java.util.ArrayList;
@@ -18,7 +19,7 @@ import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.Test;
 
-import static org.pragmatica.http.JdkHttpOperations.jdkHttpOperations;
+import static org.pragmatica.aether.forge.DeadlineHttpOperations.deadlineHttpOperations;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -27,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// a request resolves.
 class BoundedHttpOperationsTest {
     private static final HttpRequest REQUEST = HttpRequest.newBuilder(URI.create("http://localhost:1/")).build();
+
     private static final TimeSpan ANSWER_BOUND = timeSpan(5).seconds();
 
     @Test
@@ -50,14 +52,14 @@ class BoundedHttpOperationsTest {
 
     @Test
     void send_clientThrowsSynchronously_failsAndReleasesTheSlot() {
-        var bounded = BoundedHttpOperations.boundedHttpOperations(jdkHttpOperations(), 1);
+        try (var client = HttpClient.newHttpClient()) {
+            var bounded = BoundedHttpOperations.boundedHttpOperations(deadlineHttpOperations(client), 1);
+            // The JDK client rejects a missing body handler by throwing from sendAsync itself.
+            var first = bounded.<String> send(REQUEST, null).await(ANSWER_BOUND);
+            var second = bounded.<String> send(REQUEST, null).await(ANSWER_BOUND);
 
-        // The JDK client rejects a missing body handler by throwing from sendAsync itself.
-        var first = bounded.<String>send(REQUEST, null).await(ANSWER_BOUND);
-        var second = bounded.<String>send(REQUEST, null).await(ANSWER_BOUND);
-
-        assertThat(List.of(first, second)).allSatisfy(result -> assertThat(result.fold(Cause::message, _ -> "sent"))
-                                                              .contains("NullPointerException"));
+            assertThat(List.of(first, second)).allSatisfy(result -> assertThat(result.fold(Cause::message, _ -> "sent")).contains("NullPointerException"));
+        }
     }
 
     /// Records every request handed to the client and answers none of them.
