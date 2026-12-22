@@ -689,6 +689,17 @@ public enum OperatorWarningCode {
     /// says which). INFO, published only after a published lagging event for the node (#752 mechanism); an observer that never lagged
     /// publishes nothing.
     OBSERVER_CONSENSUS_RESUMED("observer-consensus-resumed", "consensus", WarningLevel.INFO, OBSERVER_CONSENSUS_LAGGING),
+    /// A core's serving gate closed (#4271): it saw no majority quorum heartbeat within the quorum timeout, so it refuses new slice
+    /// execution and stream delivery. Raised on every closing edge of an armed gate; the subject is the node and the message names
+    /// it and the action: if the majority removed the node, stop it or let the provider reap it; otherwise it resumes on the next
+    /// majority heartbeat. Management, DHT and stream reads keep answering. Closed by [#QUORUM_SERVING_GATE_REOPENED].
+    QUORUM_SERVING_GATE_CLOSED("quorum-serving-gate-closed", "consensus", WarningLevel.WARNING),
+    /// The recovery of [#QUORUM_SERVING_GATE_CLOSED], same subject (#4271): a majority heartbeat reopened the gate and the node
+    /// executes slices and delivers streams again.
+    QUORUM_SERVING_GATE_REOPENED("quorum-serving-gate-reopened",
+                                 "consensus",
+                                 WarningLevel.INFO,
+                                 QUORUM_SERVING_GATE_CLOSED),
     /// A core voter stayed in one SYNCING episode for the stuck bound (5 minutes) while the leader led without interruption, its own
     /// consensus was active and the voter's reports kept arriving (#2136). From now on the leader counts it as failed evidence for the
     /// core voter reconciler: at most one such voter, only while no voter of the roster has other failure evidence, and it is replaced

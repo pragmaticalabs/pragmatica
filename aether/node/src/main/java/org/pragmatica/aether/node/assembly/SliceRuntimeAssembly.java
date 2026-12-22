@@ -375,7 +375,8 @@ public sealed interface SliceRuntimeAssembly {
                                InFlightRequestTracker inFlightTrackerForDrain,
                                DeploymentManager deploymentManager,
                                OperatorWarningSink operatorWarningSink,
-                               SliceInvoker sliceInvoker) {}
+                               SliceInvoker sliceInvoker,
+                               ServingGate servingGate) {}
 
     /// What `appHttpServer` hands back for the rest of the assembly.
     record AppHttpServerOutputs(Option<EventLoopGroup> serverBossGroup,
@@ -446,9 +447,11 @@ public sealed interface SliceRuntimeAssembly {
                                                         accessibilityFilter);
 
         appHttpServer.setOperatorWarningSink(operatorWarningSink);
-        appHttpServer.setInvocationAdmission(org.pragmatica.aether.invoke.InvocationAdmission.gated(inFlightTrackerForDrain,
-                                                                                                    () -> workerProjectionFreshRef.get()
-                                                                                                                                  .getAsBoolean()));
+        // #4271: the node's one shared admission, the same as DrainAssembly sets on the invocation handler.
+        appHttpServer.setInvocationAdmission(in.servingGate()
+                                               .admission(inFlightTrackerForDrain,
+                                                          () -> workerProjectionFreshRef.get()
+                                                                                        .getAsBoolean()));
 
         return new AppHttpServerOutputs(serverBossGroup,
                                         serverWorkerGroup,

@@ -248,6 +248,7 @@ import org.pragmatica.aether.node.assembly.ClusterEventsAssembly;
 import org.pragmatica.aether.node.assembly.MembershipAssembly;
 import org.pragmatica.aether.node.assembly.WorkerHierarchyAssembly;
 import org.pragmatica.aether.node.assembly.StreamAssembly;
+import org.pragmatica.aether.node.assembly.ServingGate;
 import org.pragmatica.aether.node.assembly.EntityAssembly;
 import org.pragmatica.aether.node.assembly.DhtAssembly;
 import org.pragmatica.aether.node.assembly.ClusterSyncAssembly;
@@ -2985,6 +2986,9 @@ public interface AetherNode extends ManageableNode {
         var clusterConfigReader = clusterSyncOut.clusterConfigReader();
         var clusterCommandApplier = clusterSyncOut.clusterCommandApplier();
         var leaderAwareSnapshotSource = clusterSyncOut.leaderAwareSnapshotSource();
+        // #4271: the node's one serving gate, shared by both admission sites, the quorum-loss chain and the consumer fence.
+        // Bound to the FSM2 core's quorum monitor once the deployment wiring exists; open and unarmed until then.
+        var servingGate = ServingGate.servingGate(config.self());
         var drain = DrainAssembly.drainInfrastructure(new DrainAssembly.InfrastructureInputs(config,
                                                                                              kvStore,
                                                                                              clusterNode,
@@ -2996,7 +3000,8 @@ public interface AetherNode extends ManageableNode {
                                                                                              dhtTopologyListener,
                                                                                              nodeReportedStateHolder,
                                                                                              storageSetups,
-                                                                                             jvmExit));
+                                                                                             jvmExit,
+                                                                                             servingGate));
         var inFlightTrackerForDrain = drain.inFlightTrackerForDrain();
         var clusterEventDrainEmitterRef = drain.clusterEventDrainEmitterRef();
         var departurePushObserverRef = drain.departurePushObserverRef();
@@ -3116,6 +3121,8 @@ public interface AetherNode extends ManageableNode {
                                                                  identityRefusedExit);
 
         sliceRowsRef.set(deploymentWiring.sliceRows());
+        // #4271: an FSM2 core's quorum monitor drives the node's reversible serving gate; LEGACY and workers leave it unbound.
+        deploymentWiring.servingGateMonitor().onPresent(monitor -> servingGate.bind(monitor, operatorWarningSink));
         AssemblyObserver.sliceRows(sliceRowsRef);
         // #1564 / #1617 (R10): deploy warnings are raised through this node's operator-warning sink.
         var blueprintService = BlueprintService.blueprintService(clusterNode,
@@ -3306,7 +3313,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                                inFlightTrackerForDrain,
                                                                                                                deploymentManager,
                                                                                                                operatorWarningSink,
-                                                                                                               sliceInvoker));
+                                                                                                               sliceInvoker,
+                                                                                                               servingGate));
         var serverBossGroup = appHttpServerOut.serverBossGroup();
         var serverWorkerGroup = appHttpServerOut.serverWorkerGroup();
         var taskGroupOwnerResolver = appHttpServerOut.taskGroupOwnerResolver();
@@ -3637,7 +3645,8 @@ public interface AetherNode extends ManageableNode {
                                                                   operatorWarningSink,
                                                                   kvStore,
                                                                   deploymentWiring.sliceRows(),
-                                                                  pongSignalFan);
+                                                                  pongSignalFan,
+                                                                  servingGate);
         var quorumLossDrain = DrainAssembly.quorumLossDrain(quorumLossInputs);
 
         AssemblyObserver.quorumLoss(quorumLossInputs, quorumLossDrain, kvStore, pongSignalFan);
@@ -3853,7 +3862,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                    streamReadForwardMetrics,
                                                                                                    streamForwardClient,
                                                                                                    streamReplicaSetController,
-                                                                                                   periodicTasks::defer));
+                                                                                                   periodicTasks::defer,
+                                                                                                   servingGate));
         var committedStreamOwnerSource = streamServingOut.committedStreamOwnerSource();
         var linearizableBarrier = streamServingOut.linearizableBarrier();
         var streamForwardHandler = streamServingOut.streamForwardHandler();

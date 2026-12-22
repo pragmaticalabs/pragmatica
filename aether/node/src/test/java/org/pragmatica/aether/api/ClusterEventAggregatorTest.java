@@ -3107,6 +3107,7 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.WORKER_COMMUNITY_POLICY_MATCHED,
                 OperatorWarningCode.APPLY_DEADLINE_CLEARED,
                 OperatorWarningCode.PLACEMENT_AUDIENCE_AVAILABLE,
+                OperatorWarningCode.QUORUM_SERVING_GATE_REOPENED,
             });
         assertThat(java.util.Arrays.stream(OperatorWarningCode.values()).filter(OperatorWarningCode::hasRecovery).toList())
             .containsExactlyInAnyOrder(new OperatorWarningCode[]{
@@ -3213,6 +3214,7 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.STRAY_INSTANCE,
                 OperatorWarningCode.WORKER_ABSENCE_UNJUDGEABLE,
                 OperatorWarningCode.WORKER_NO_COMMUNITY_POLICY,
+                OperatorWarningCode.QUORUM_SERVING_GATE_CLOSED,
             });
         var recoveries = java.util.Arrays.stream(OperatorWarningCode.values()).filter(c -> c.recoveryOf().isPresent()).count();
         var t = new AtomicLong(1_000_000L);

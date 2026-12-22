@@ -30,7 +30,7 @@ import org.pragmatica.serialization.SliceCodec;
 ///
 /// #1573: it is also the one place every execution on this node passes, so it records each execution's
 /// outcome for the leader's all-instances-failed detector — success, or a [SliceDefect] the bridge
-/// produced. A failure the method returned itself, DRAINING, and a reply timeout are not recorded.
+/// produced. A failure the method returned itself, an admission refusal, and a reply timeout are not recorded.
 record AdmittedSliceBridge(SliceBridge delegate,
                            Supplier<InvocationAdmission> admission,
                            ExecutionRecorder recorder,
@@ -146,12 +146,23 @@ record AdmittedSliceBridge(SliceBridge delegate,
                          Consumer<Result<byte[]>> completion) {
         var gate = admission.get();
 
-        if (!gate.tryEnter()) {
-            completion.accept(InvocationAdmission.Error.DRAINING.result());
+        return gate.admit()
+                   .fold(cause -> refused(cause, completion),
+                         _ -> admitted(gate, method, input, caller, timeout, completion));
+    }
 
-            return Unit.unit();
-        }
+    private static Unit refused(Cause cause, Consumer<Result<byte[]>> completion) {
+        completion.accept(cause.result());
 
+        return Unit.unit();
+    }
+
+    private Unit admitted(InvocationAdmission gate,
+                          String method,
+                          byte[] input,
+                          Option<CallerIdentity> caller,
+                          TimeSpan timeout,
+                          Consumer<Result<byte[]>> completion) {
         var remaining = new AtomicInteger(2);
         var execution = recorded(method,
                                  ObservabilityCells.around(delegate,

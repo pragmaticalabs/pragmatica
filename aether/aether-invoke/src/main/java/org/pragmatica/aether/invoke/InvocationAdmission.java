@@ -12,19 +12,34 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Unit;
 
 
 /// Admission and lifetime accounting for actual local execution, shared by remote and local calls.
 public interface InvocationAdmission {
     enum Error implements Cause {
-        DRAINING;
+        DRAINING("Node is draining and cannot accept new execution"),
+        /// The node's serving gate is closed: it has seen no majority quorum heartbeat within the quorum timeout. Reversible:
+        /// the next majority heartbeat reopens it.
+        QUORUM_UNAVAILABLE("Node has no current quorum and refuses new execution until the next majority heartbeat");
+        private final String message;
+        Error(String message) {
+            this.message = message;
+        }
         @Override
         public String message() {
-            return "Node is draining and cannot accept new execution";
+            return message;
         }
     }
 
     boolean tryEnter();
+
+    /// Enter, or name the refusal. Entering takes the same accounting as [#tryEnter]; a refusal takes none.
+    default Result<Unit> admit() {
+        return tryEnter()
+               ? Result.unitResult()
+               : Error.DRAINING.result();
+    }
 
     /// Account for execution settlement, independently of a caller's response deadline.
     default <T> Promise<T> execute(Supplier<Promise<T>> execution) {
@@ -34,14 +49,18 @@ public interface InvocationAdmission {
 
     /// Emit exactly one result, including admission refusal, before releasing execution accounting.
     default <T> Promise<T> execute(Supplier<Promise<T>> execution, Consumer<Result<T>> completion) {
-        if (!tryEnter()) {
-            var refused = Error.DRAINING.<T> result();
+        return admit().fold(cause -> refused(cause, completion), _ -> admitted(execution, completion));
+    }
 
-            completion.accept(refused);
+    private static <T> Promise<T> refused(Cause cause, Consumer<Result<T>> completion) {
+        var refused = cause.<T> result();
 
-            return refused.async();
-        }
+        completion.accept(refused);
 
+        return refused.async();
+    }
+
+    private <T> Promise<T> admitted(Supplier<Promise<T>> execution, Consumer<Result<T>> completion) {
         var response = Promise.<T> promise();
 
         execution.get().withResult(completion).withResult(response::resolve).onResultRun(this::exit);
@@ -55,10 +74,23 @@ public interface InvocationAdmission {
     /// Independent admission conditions compose with the lifetime counter; they never reopen
     /// a tracker already closed by drain. Calls admitted before closure retain their accounting.
     static InvocationAdmission gated(InvocationAdmission delegate, BooleanSupplier isCurrent) {
-        record gated(InvocationAdmission delegate, BooleanSupplier isCurrent) implements InvocationAdmission {
+        return gated(delegate, isCurrent, Error.DRAINING);
+    }
+
+    /// As [#gated(InvocationAdmission, BooleanSupplier)], answering `refusal` when `isCurrent` is false. The condition is read
+    /// first, so a closed condition takes no accounting from `delegate`; the delegate's own refusal passes through unchanged.
+    static InvocationAdmission gated(InvocationAdmission delegate, BooleanSupplier isCurrent, Cause refusal) {
+        record gated(InvocationAdmission delegate, BooleanSupplier isCurrent, Cause refusal) implements InvocationAdmission {
             @Override
             public boolean tryEnter() {
-                return isCurrent.getAsBoolean() && delegate.tryEnter();
+                return admit().isSuccess();
+            }
+
+            @Override
+            public Result<Unit> admit() {
+                return isCurrent.getAsBoolean()
+                       ? delegate.admit()
+                       : refusal.result();
             }
 
             @Override
@@ -68,7 +100,7 @@ public interface InvocationAdmission {
             }
         }
 
-        return new gated(delegate, isCurrent);
+        return new gated(delegate, isCurrent, refusal);
     }
 
     static InvocationAdmission open() {

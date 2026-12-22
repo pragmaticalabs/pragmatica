@@ -4,6 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.committed;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.DeliveredHeartbeat;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
@@ -14,8 +18,16 @@ import org.pragmatica.lang.Unit;
 
 /// The node side of the quorum monitor (lane L9): it holds this node's [NodeSide] and drives the pure
 /// [QuorumServingRule] with what the node applies and with its timer. The core's deployment wiring constructs it over the
-/// node's one [NodeSideHolder] and feeds it the committed heartbeat and the node's quorum tick (lane L7h). It reaches no
-/// serving halt: `QuorumLossDetector` stays the only production halt authority until the switch (C-L9-1).
+/// node's one [NodeSideHolder] and feeds it the committed heartbeat and the node's quorum tick (lane L7h). It drives a
+/// reversible serving gate, never a halt: the node reads [#gateOpen] and is told each edge of it ([#onGateEdge]).
+///
+/// - **Armed** ([#armed]) is a one-way latch: set the first time a step leaves this node serving. An unarmed monitor keeps the
+///   gate open, so a core that never had a committed serving record is not refused for ever; such a core keeps the node's
+///   quorum-loss drain instead. The latch mirrors `QuorumLossDetector`'s arm-after-first-quorum.
+/// - **Gate open** ([#gateOpen]) is `not armed OR serves(ORDINARY)`, read live from the held side.
+/// - **Edges** are found after each heartbeat or tick step, under this monitor's lock, so two steps never report one edge
+///   twice or out of order. A record apply that clears serving between steps is reported by the next step (at most one
+///   quorum tick later); [#gateOpen] reads it at once.
 ///
 /// - A delivered [QuorumHeartbeatValue] ([#onDelivered]) is the model's delivered `Heartbeat`: its slot, its committed
 ///   voters and the ballots it CARRIES. Ballots are read from the value, never from its voters, so a heartbeat counts as a
@@ -32,6 +44,11 @@ import org.pragmatica.lang.Unit;
 /// node whose record turns DEPARTED stops serving.
 public final class QuorumServingMonitor {
     private final NodeSideHolder side;
+    private final List<Consumer<Boolean>> gateEdgeListeners = new CopyOnWriteArrayList<>();
+    /// Written under this monitor's lock, read by any thread.
+    private volatile boolean armed;
+    /// The gate state the last step reported; guarded by this monitor's lock.
+    private boolean reportedOpen = true;
 
     private QuorumServingMonitor(NodeSideHolder side) {
         this.side = side;
@@ -48,15 +65,37 @@ public final class QuorumServingMonitor {
     }
 
     /// A committed quorum heartbeat was delivered to this node: applied from a commit or replayed from a snapshot.
-    public Unit onDelivered(QuorumHeartbeatValue value) {
+    public synchronized Unit onDelivered(QuorumHeartbeatValue value) {
         var heartbeat = deliveredHeartbeat(value);
 
-        return side.step(node -> QuorumServingRule.onHeartbeat(node, heartbeat));
+        side.step(node -> QuorumServingRule.onHeartbeat(node, heartbeat));
+
+        return observeGate();
     }
 
     /// The node's quorum timer fired once.
-    public Unit onTick(QuorumTimeout timeout) {
-        return side.step(node -> QuorumServingRule.tick(node, timeout));
+    public synchronized Unit onTick(QuorumTimeout timeout) {
+        side.step(node -> QuorumServingRule.tick(node, timeout));
+
+        return observeGate();
+    }
+
+    /// Whether this monitor has seen this node serving at least once: the one-way latch.
+    public boolean armed() {
+        return armed;
+    }
+
+    /// Whether the serving gate is open now: not armed, or serving ordinary requests.
+    public boolean gateOpen() {
+        return ! armed || serves(RequestClass.ORDINARY);
+    }
+
+    /// `listener` receives `false` on each open -> closed edge of the gate and `true` on each closed -> open edge. It runs on
+    /// the stepping thread (the quorum tick or the heartbeat apply) under this monitor's lock, so it must not block.
+    public Unit onGateEdge(Consumer<Boolean> listener) {
+        gateEdgeListeners.add(listener);
+
+        return Unit.unit();
     }
 
     /// Whether this node serves a request of `requestClass` now.
@@ -67,6 +106,18 @@ public final class QuorumServingMonitor {
     /// The node side now (tests and diagnostics).
     public NodeSide nodeSide() {
         return side.nodeSide();
+    }
+
+    private Unit observeGate() {
+        armed = armed || serves(RequestClass.ORDINARY);
+        var open = gateOpen();
+
+        if (open != reportedOpen) {
+            reportedOpen = open;
+            gateEdgeListeners.forEach(listener -> listener.accept(open));
+        }
+
+        return Unit.unit();
     }
 
     private static DeliveredHeartbeat deliveredHeartbeat(QuorumHeartbeatValue value) {

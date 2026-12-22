@@ -191,6 +191,7 @@ class DrainAtRiskEndRedTest {
                                                       Mockito.mock(DHTTopologyListener.class),
                                                       holder,
                                                       Map.of(),
-                                                      exits::incrementAndGet);
+                                                      exits::incrementAndGet,
+                                                      ServingGate.servingGate(SELF));
     }
 }

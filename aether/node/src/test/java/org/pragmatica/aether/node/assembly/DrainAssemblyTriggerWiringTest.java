@@ -152,7 +152,8 @@ class DrainAssemblyTriggerWiringTest {
                                                                                     OperatorWarningSink.logOnly(),
                                                                                     kvStore,
                                                                                     Mockito.mock(SliceRowSource.class),
-                                                                                    pongFan));
+                                                                                    pongFan,
+                                                                                    ServingGate.servingGate(SELF)));
         }
 
         void assertExitedAndSettled() {
@@ -177,7 +178,8 @@ class DrainAssemblyTriggerWiringTest {
                                                           Mockito.mock(DHTTopologyListener.class),
                                                           holder,
                                                           Map.of(),
-                                                          exits::incrementAndGet);
+                                                          exits::incrementAndGet,
+                                                          ServingGate.servingGate(SELF));
         }
 
         /// A worker node (the core-absence fence is armed only for one) whose core-absence window is short enough to elapse in a test.

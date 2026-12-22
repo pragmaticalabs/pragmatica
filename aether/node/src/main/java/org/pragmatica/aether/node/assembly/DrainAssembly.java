@@ -89,7 +89,8 @@ public sealed interface DrainAssembly {
                                 DHTTopologyListener dhtTopologyListener,
                                 NodeReportedStateHolder nodeReportedStateHolder,
                                 Map<String, StorageFactory.StorageSetup> storageSetups,
-                                Runnable jvmExit) {}
+                                Runnable jvmExit,
+                                ServingGate servingGate) {}
 
     /// The drain infrastructure the rest of the assembly binds to. The three forward-declared refs are bound later by their
     /// owners (the cluster-event aggregator, the scheduled-task manager).
@@ -117,7 +118,8 @@ public sealed interface DrainAssembly {
                             OperatorWarningSink operatorWarningSink,
                             KVStore<AetherKey, AetherValue> kvStore,
                             SliceRowSource sliceRows,
-                            ClusterSyncPongSignalFan pongSignalFan) {}
+                            ClusterSyncPongSignalFan pongSignalFan,
+                            ServingGate servingGate) {}
 
     /// The quorum-loss listener chain and the core-absence detector, which the assembly later reads again.
     /// `drainPort` is the leader's DRAIN channel the management server takes from here (C6-W0).
@@ -144,10 +146,12 @@ public sealed interface DrainAssembly {
         // FSM-integrated DrainCoordinator wired into MembershipFsm/CTM is now a no-op stub.
         // The §8.2 unified drain procedure is owned by DrainProcedure (constructed below).
         var inFlightTrackerForDrain = InFlightRequestTracker.inFlightRequestTracker();
-
-        invocationHandler.setInvocationAdmission(org.pragmatica.aether.invoke.InvocationAdmission.gated(inFlightTrackerForDrain,
-                                                                                                        () -> workerProjectionFreshRef.get()
-                                                                                                                                      .getAsBoolean()));
+        // #4271: the node's one shared admission, also set on the app HTTP server (SliceRuntimeAssembly): the projection
+        // freshness and the reversible serving gate, over the drain's tracker.
+        invocationHandler.setInvocationAdmission(in.servingGate()
+                                                   .admission(inFlightTrackerForDrain,
+                                                              () -> workerProjectionFreshRef.get()
+                                                                                            .getAsBoolean()));
         // E2 Phase 2b (2026-05-28): DrainProcedure replaces SelfDrainCoordinator's execution
         // surface. It is a *pure procedure* — no triggers, no periodic ticks, no orphan
         // checker. The single caller in Phase 2b is the QuorumLossDetector quorum-loss
@@ -240,6 +244,23 @@ public sealed interface DrainAssembly {
         return Unit.unit();
     }
 
+    /// The quorum-loss fence: none on an armed core (its serving gate is the fence), the QUORUM_LOSS drain everywhere else.
+    static Unit quorumLossFence(ServingGate servingGate,
+                                DrainProcedure drainProcedure,
+                                NodeReportedStateHolder nodeReportedStateHolder) {
+        return servingGate.armed()
+               ? Unit.unit()
+               : quorumLossDrainStarted(drainProcedure, nodeReportedStateHolder);
+    }
+
+    private static Unit quorumLossDrainStarted(DrainProcedure drainProcedure,
+                                               NodeReportedStateHolder nodeReportedStateHolder) {
+        drainProcedure.initiate(DrainReason.QUORUM_LOSS);
+        nodeReportedStateHolder.onDrainStarted();
+
+        return Unit.unit();
+    }
+
     /// Quorum loss and core absence drive the drain procedure; the drain set observer marks announced departures.
     static QuorumLossDrain quorumLossDrain(QuorumLossInputs in) {
         var config = in.config();
@@ -261,8 +282,14 @@ public sealed interface DrainAssembly {
         // quorumLossDrainThreshold) and drives the §8.2 unified `DrainProcedure` directly.
         // Trigger detection (QuorumLossDetector) and procedure execution (DrainProcedure)
         // stay separated.
-        Consumer<QuorumLossIntent> quorumLossChain = ((Consumer<QuorumLossIntent>) leaderReconciler::onQuorumLossIntent).andThen(intent -> drainProcedure.initiate(DrainReason.QUORUM_LOSS))
-                                                                                                                        .andThen(intent -> nodeReportedStateHolder.onDrainStarted());
+        //
+        // #4271: each node has exactly one fence. An armed FSM2 core is fenced by its reversible serving gate, so the intent
+        // starts no drain there; a LEGACY core, a worker and an FSM2 core that never served drain as before. `armed` is read
+        // when the intent fires.
+        var servingGate = in.servingGate();
+        Consumer<QuorumLossIntent> quorumLossChain = ((Consumer<QuorumLossIntent>) leaderReconciler::onQuorumLossIntent).andThen(_ -> quorumLossFence(servingGate,
+                                                                                                                                                      drainProcedure,
+                                                                                                                                                      nodeReportedStateHolder));
 
         quorumLossDetector.setQuorumLossListener(quorumLossChain);
         wireQuorumCountTriggers(quorumLossDetector, membershipFsm, clusterNode::onVoterConfiguration);

@@ -427,11 +427,23 @@ class MembershipStepUnarmedTripwireTest {
     private static final Set<String> QUORUM_MONITOR_DECLARATIONS = Set.of("QuorumServingMonitor.java");
     /// Lane L7h: the core's wiring, the one production constructor of the monitor.
     private static final String QUORUM_MONITOR_CONSTRUCTOR = "DeploymentWiring.java";
-    /// Lane L7h: the production sources naming the monitor: its constructor and the heartbeat route it registers.
-    private static final Set<String> QUORUM_MONITOR_READERS = Set.of("DeploymentWiring.java", "Fsm2Routes.java");
+    /// Lane L7h: the production sources naming the monitor: its constructor and the heartbeat route it registers; #4271: the
+    /// node's serving gate, which reads it.
+    private static final Set<String> QUORUM_MONITOR_READERS = Set.of("DeploymentWiring.java", "Fsm2Routes.java", "ServingGate.java");
 
     /// The node-side quorum path: the monitor and the pure rule it drives.
     private static final List<String> QUORUM_PATH_SOURCES = List.of("QuorumServingMonitor.java", "QuorumServingRule.java");
+    /// #4271: the quorum path plus the serving gate it drives: a reversible gate, never a halt.
+    private static final List<String> SERVING_GATE_PATH_SOURCES = List.of("QuorumServingMonitor.java",
+                                                                          "QuorumServingRule.java",
+                                                                          "ServingGate.java");
+    /// #4271: the production sources reading the serving gate: the two shared-admission sites, the quorum-loss chain (which
+    /// skips the drain on an armed core), the consumer fence, and the node assembly that constructs and binds it.
+    private static final List<String> SERVING_GATE_READERS = List.of("AetherNode.java",
+                                                                     "DrainAssembly.java",
+                                                                     "ServingGate.java",
+                                                                     "SliceRuntimeAssembly.java",
+                                                                     "StreamAssembly.java");
 
     /// The serving halts of the production node: the quorum-loss drain assembly and what it drives and is driven by.
     private static final List<String> SERVING_HALT_SYMBOLS = List.of("DrainAssembly",
@@ -466,12 +478,16 @@ class MembershipStepUnarmedTripwireTest {
                   .containsExactlyInAnyOrderElementsOf(QUORUM_MONITOR_READERS);
     }
 
-    /// ENABLED tripwire (C-L9-1): the quorum-serving path reaches no serving halt, so even a constructed monitor halts nothing
-    /// while `QuorumLossDetector` is the only authority. When it fails, the monitor or the rule names a halt: that is the L7 switch.
+    /// ENABLED tripwire, flipped by #4271 (was `quorumServingPath_namesNoServingHalt`): the quorum-serving path now drives a
+    /// reversible serving gate, read where slice execution and stream delivery are admitted and by the quorum-loss chain, and it
+    /// still names no serving halt: the monitor, the rule and the gate drain nothing and exit nothing. When it fails, either the
+    /// gate path names a halt (the latched-closed design) or a new plane reads the gate (a new gated class).
     @Test
-    void quorumServingPath_namesNoServingHalt() {
-        SERVING_HALT_SYMBOLS.forEach(symbol -> assertThat(productionFilesNaming(symbol, Set.of())).as("flip in L7 with the QuorumLossDetector switch: " + symbol)
-                  .doesNotContainAnyElementsOf(QUORUM_PATH_SOURCES));
+    void quorumServingPath_drivesAReversibleGate_andNamesNoServingHalt() {
+        SERVING_HALT_SYMBOLS.forEach(symbol -> assertThat(productionFilesNaming(symbol, Set.of())).as("the serving gate path halts nothing: " + symbol)
+                  .doesNotContainAnyElementsOf(SERVING_GATE_PATH_SOURCES));
+        assertThat(productionFilesNaming("ServingGate", Set.of())).as("the serving gate's readers")
+                  .containsExactlyElementsOf(SERVING_GATE_READERS);
     }
 
     /// ENABLED tripwire (C-L5B-1 am.2): no production path reaches the node half of the drain. When it fails, a production

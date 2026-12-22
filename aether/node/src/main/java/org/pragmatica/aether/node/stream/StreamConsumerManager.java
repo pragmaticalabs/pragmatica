@@ -191,6 +191,12 @@ public interface StreamConsumerManager {
     @Contract
     void setOperatorWarningSink(OperatorWarningSink sink);
 
+    /// #4271: the node's serving gate, read by every consumer fence: while it reads false no subscription delivers, so a
+    /// subscription a reconcile pass re-attaches from the committed mirror reads nothing until the gate opens. Late-bound;
+    /// open until the node wires its gate.
+    @Contract
+    void setServingGate(BooleanSupplier open);
+
     /// #1271: the node's quorum-loss listener with the consumer abandon composed in FRONT of it — delivery
     /// stops before the drain procedure starts, since the drain ends in a halt that may be seconds away and
     /// every batch delivered meanwhile duplicates work the majority's new assignee will redo.
@@ -246,6 +252,10 @@ public interface StreamConsumerManager {
             @Contract
             @Override
             public void setOperatorWarningSink(OperatorWarningSink sink) {}
+
+            @Contract
+            @Override
+            public void setServingGate(BooleanSupplier open) {}
         }
 
         return new inactive();
@@ -485,6 +495,8 @@ public interface StreamConsumerManager {
         private final AtomicLong attachSkippedNoLocalSlice = new AtomicLong();
         /// #752: late-bound ([#setOperatorWarningSink]); log-only until the node wires its cluster sink.
         private volatile OperatorWarningSink operatorWarnings = OperatorWarningSink.logOnly();
+        /// #4271: late-bound ([#setServingGate]); open until the node wires its serving gate.
+        private volatile BooleanSupplier servingGate = () -> true;
 
         ManagerState(StreamConsumerRegistry registry,
                      StreamConsumerRuntime runtime,
@@ -1321,7 +1333,7 @@ public interface StreamConsumerManager {
 
                 @Override
                 public boolean admitted() {
-                    return stillAdmitted(key, epoch);
+                    return stillAdmitted(key, epoch) && servingGate.getAsBoolean();
                 }
             };
         }
@@ -1508,6 +1520,12 @@ public interface StreamConsumerManager {
         @Override
         public void setOperatorWarningSink(OperatorWarningSink sink) {
             this.operatorWarnings = sink;
+        }
+
+        @Contract
+        @Override
+        public void setServingGate(BooleanSupplier open) {
+            this.servingGate = open;
         }
 
         @Override

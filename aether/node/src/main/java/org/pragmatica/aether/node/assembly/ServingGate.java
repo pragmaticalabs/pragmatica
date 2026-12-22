@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node.assembly;
+
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+
+import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
+import org.pragmatica.aether.invoke.InvocationAdmission;
+import org.pragmatica.aether.node.stream.StreamConsumerManager;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
+import org.pragmatica.utility.warning.OperatorWarnings;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+
+/// The node's reversible serving gate (#4271): an armed FSM2 core whose committed quorum heartbeat stops arriving refuses new
+/// slice execution and stream delivery, and serves again on the next majority heartbeat, without draining or exiting.
+///
+/// Refused: slice execution, through the node's one shared admission ([#admission], used by both `InvocationAdmission.gated`
+/// sites), and stream delivery (the consumer fence reads [#open], and each closing edge runs the [#onClosing] actions).
+/// Not gated: management, DHT (including repair) and stream forwards; stream replica apply is never gated.
+///
+/// Each node has exactly one fence. Before [#bind] (LEGACY, a worker, or an FSM2 core before its wiring exists) the gate is
+/// open and not armed, and the quorum-loss chain drains as before. A bound monitor arms on the first step that leaves the
+/// node serving; from then on the chain does not drain and this gate is the fence. An FSM2 core that never served keeps the
+/// drain. Refusal before the first majority heartbeat is a known gap: an unarmed core is never refused.
+public final class ServingGate {
+    private static final Logger log = LoggerFactory.getLogger(ServingGate.class);
+
+    private final NodeId self;
+
+    private final AtomicReference<Option<QuorumServingMonitor>> monitor = new AtomicReference<>(Option.none());
+
+    private final List<Runnable> closingActions = new CopyOnWriteArrayList<>();
+    private volatile OperatorWarningSink warnings = OperatorWarningSink.logOnly();
+
+    private ServingGate(NodeId self) {
+        this.self = self;
+    }
+
+    /// An unbound gate for node `self`: open and not armed until [#bind].
+    public static ServingGate servingGate(NodeId self) {
+        return new ServingGate(self);
+    }
+
+    /// Binds the FSM2 core's quorum monitor, and the sink that carries the gate's warning and its resolved pair. Every closing
+    /// edge of the armed gate raises one warning and runs the [#onClosing] actions; every reopening edge raises the resolved event.
+    public Unit bind(QuorumServingMonitor quorumMonitor, OperatorWarningSink sink) {
+        warnings = sink;
+        monitor.set(Option.some(quorumMonitor));
+
+        return quorumMonitor.onGateEdge(this::onEdge);
+    }
+
+    /// Whether the gate admits new work now: unbound, not armed, or serving ordinary requests.
+    public boolean open() {
+        return monitor.get()
+                      .map(QuorumServingMonitor::gateOpen)
+                      .or(true);
+    }
+
+    /// Whether the bound monitor has seen this node serving at least once. False before [#bind].
+    public boolean armed() {
+        return monitor.get()
+                      .map(QuorumServingMonitor::armed)
+                      .or(false);
+    }
+
+    /// The node's one shared admission over the drain tracker: refused with [InvocationAdmission.Error#QUORUM_UNAVAILABLE]
+    /// while the gate is closed, with `DRAINING` while the projection is stale or the tracker is closed by a drain. The gate
+    /// is read first and never reopens a tracker a drain closed.
+    public InvocationAdmission admission(InvocationAdmission tracker, BooleanSupplier projectionFresh) {
+        return InvocationAdmission.gated(InvocationAdmission.gated(tracker, projectionFresh),
+                                         this::open,
+                                         InvocationAdmission.Error.QUORUM_UNAVAILABLE);
+    }
+
+    /// Fences `manager`'s stream delivery with this gate. Every consumer fence reads [#open], so a subscription a reconcile pass
+    /// re-attaches from the committed mirror reads nothing while the gate is closed; each closing edge abandons the batch in
+    /// flight and its retries without moving the cursor, so an event refused at the edge is redelivered from the committed
+    /// cursor after the gate reopens instead of reaching the error strategy. Resume needs nothing more: the reconcile pass
+    /// re-attaches and the fence opens with the gate.
+    public Unit fence(StreamConsumerManager manager) {
+        manager.setServingGate(this::open);
+
+        return onClosing(manager::abandonAll);
+    }
+
+    /// Runs `action` on each closing edge, on its own virtual thread: never on the stepping thread (the quorum tick or the
+    /// heartbeat apply), since an action such as the consumer abandon waits for a reconcile pass in flight.
+    public Unit onClosing(Runnable action) {
+        closingActions.add(action);
+
+        return Unit.unit();
+    }
+
+    private Unit onEdge(boolean open) {
+        return open
+               ? reopened()
+               : closed();
+    }
+
+    private Unit closed() {
+        OperatorWarnings.raise(log,
+                               warnings,
+                               OperatorWarningCode.QUORUM_SERVING_GATE_CLOSED,
+                               self.id(),
+                               "Node {} saw no majority quorum heartbeat within the quorum timeout and refuses slice execution and stream delivery. If the majority removed it, stop it or let the provider reap it; otherwise it resumes on the next majority heartbeat",
+                               self.id());
+        closingActions.forEach(action -> Thread.ofVirtual()
+                                               .name("serving-gate-closed-" + self.id())
+                                               .start(action));
+
+        return Unit.unit();
+    }
+
+    private Unit reopened() {
+        return OperatorWarnings.raise(log,
+                                      warnings,
+                                      OperatorWarningCode.QUORUM_SERVING_GATE_REOPENED,
+                                      self.id(),
+                                      "Node {} received a majority quorum heartbeat and executes slices and delivers streams again",
+                                      self.id());
+    }
+}

@@ -167,6 +167,12 @@ public final class DeploymentWiring {
         return quorumMonitor;
     }
 
+    /// The monitor that drives the node's serving gate (#4271): the core's quorum monitor under FSM2; none under LEGACY and on a
+    /// worker, which keep the quorum-loss drain as their only fence.
+    public Option<QuorumServingMonitor> servingGateMonitor() {
+        return quorumMonitor.filter(_ -> isFsm2());
+    }
+
     /// The core's armed quorum tick, from [#start] (v4271a F2): none on a worker, under LEGACY, or before [#start]; [#stop] cancels it (tests).
     Option<ScheduledFuture<?>> quorumTicks() {
         return quorumTicks;
