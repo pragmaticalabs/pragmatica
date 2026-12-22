@@ -1007,6 +1007,21 @@ public interface SystemTags {
         pin(table, 3196, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.ConsumerGroupKey");
         pin(table, 3197, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.EntityCheckpointKey");
         pin(table, 3198, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamHolderKey");
+        // streams W2: the replication and forwarding messages of the streams redesign and their helper records. Inside the 3170..3239 streams-w1 reservation.
+        pin(table, 3199, "org.pragmatica.aether.stream.rpc.StreamRpc.ReplicateAppend");
+        pin(table, 3200, "org.pragmatica.aether.stream.rpc.StreamRpc.ReplicateAck");
+        pin(table, 3201, "org.pragmatica.aether.stream.rpc.StreamRpc.FetchRange");
+        pin(table, 3202, "org.pragmatica.aether.stream.rpc.StreamRpc.FetchRangeResponse");
+        pin(table, 3203, "org.pragmatica.aether.stream.rpc.StreamRpc.FenceProbe");
+        pin(table, 3204, "org.pragmatica.aether.stream.rpc.StreamRpc.FenceProbeResponse");
+        pin(table, 3205, "org.pragmatica.aether.stream.rpc.WireRecord");
+        pin(table, 3206, "org.pragmatica.aether.stream.rpc.MismatchHint");
+        pin(table, 3207, "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardAppend");
+        pin(table, 3208, "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardAppendReply");
+        pin(table, 3209, "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardRead");
+        pin(table, 3210, "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardReadReply");
+        pin(table, 3211, "org.pragmatica.aether.stream.rpc.ForwardRefusal");
+        pin(table, 3212, "org.pragmatica.aether.stream.rpc.ForwardRefusal.Kind");
         // Rabia Wave 1 RG (C-RAB-SEQ-1.am1): the redesign's wire records, inside the rabia-w1 reservation 3300..3339 of
         // wire-tag-ranges.txt only; 3305..3339 are later Rabia types.
         pin(table, 3300, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat");
