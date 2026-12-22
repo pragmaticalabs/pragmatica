@@ -328,7 +328,8 @@ class RoutesClaimantTest {
     }
 
     /// The rows attempt-2 (LIST and GET_ONE, over attempt-1's LIST) was failed at, under ALL_OR_NOTHING: the mirror learned attempt-2 from a refusal
-    /// reindex, its fatal failure failed both rows, then its notifications arrived in commit order. The rollback is submitted and held.
+    /// reindex, its fatal failure failed both rows, then attempt-2's own records arrived in commit order, after the failure observation the harness
+    /// delivers early. The rollback is submitted and held.
     private static FsmHarness failedAttemptWithItsRollbackHeld() {
         var h = leader(DeploymentAtomicity.ALL_OR_NOTHING, 0.5, CORE_1);
 

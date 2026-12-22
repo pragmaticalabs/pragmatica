@@ -51,9 +51,10 @@ public sealed interface Routes {
     /// under another attemptId (`NEW_ATTEMPT`: `BlueprintService` stamps a fresh attemptId on every put), or a put under the attemptId the mirror
     /// already holds (`RESTORED`): the only other writer is the rollback restore of #972, which re-puts a committed attempt, with the rolled-back
     /// attemptId for the same id or the restored id's own committed value for a different one, so a restore of identical content is a put of an
-    /// unchanged value and no comparison of content could tell it from nothing. A restore is the only put under which a row `Failed` at the
-    /// blueprint's current attempt is opened again: the rollback ended the failure that row recorded. `NONE` is a reconcile with no put behind it
-    /// (the sweep, a removal), which opens nothing.
+    /// unchanged value and no comparison of content could tell it from nothing. `RESTORED` also requires that a put notification had delivered that
+    /// attempt, or that the mirror held it before a refusal reindex (#3864); `NEW_ATTEMPT` includes the first put of an attempt learned only from
+    /// a refusal. A restore is the only put under which a row `Failed` at the blueprint's current attempt is opened again: the rollback ended the
+    /// failure that row recorded. `NONE` is a reconcile with no put behind it (the sweep, a removal), which opens nothing.
     enum Put {
         NONE,
         NEW_ATTEMPT,
