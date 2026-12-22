@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node.backup;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -22,7 +23,10 @@ import org.pragmatica.aether.node.backup.BackupWarning.Code;
 import org.pragmatica.aether.node.backup.GitBackupRepository.BackupRepositoryError;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -108,6 +112,7 @@ public final class KvBackupService {
     private final BackupWarning.Sink warnings;
     private final Timing timing;
     private final Runnable onStop;
+    private final MarkerCoverageAttestor markerCoverage;
     private final AtomicBoolean leader = new AtomicBoolean(false);
     private final AtomicBoolean dirty = new AtomicBoolean(false);
     private final AtomicBoolean tickScheduled = new AtomicBoolean(false);
@@ -130,6 +135,17 @@ public final class KvBackupService {
     public interface Scheduler {
         @Contract
         void schedule(Runnable task, long delayMillis);
+    }
+
+    /// The encryption-marker coverage seam (O-1219-ENC-B): after a push to a REMOTE landed a capture holding
+    /// `EncryptionMarkerKey(ns) = true` and no `EncryptionMarkerCoveredKey(ns)`, the worker hands it `ns` once, and production
+    /// submits `Put(EncryptionMarkerCoveredKey(ns), EncryptionMarkerCoveredValue())`. "Covered" means a remote push holding the
+    /// marker capture completed; it does NOT mean that backup is restorable. Unrelated to [#isCovered], which asks whether a
+    /// flush outcome left a head containing this node's state.
+    @FunctionalInterface
+    public interface MarkerCoverageAttestor {
+        MarkerCoverageAttestor NONE = _ -> Promise.unitPromise();
+        Promise<Unit> attestMarkerCoverage(String namespace);
     }
 
     /// `headAheadWarnMillis` bounds how long the head may stay ahead of this leader before it warns: a new
@@ -195,7 +211,8 @@ public final class KvBackupService {
                             LongSupplier clock,
                             BackupWarning.Sink warnings,
                             Timing timing,
-                            Runnable onStop) {
+                            Runnable onStop,
+                            MarkerCoverageAttestor markerCoverage) {
         this.kvStore = kvStore;
         this.codec = codec;
         this.repository = repository;
@@ -204,6 +221,7 @@ public final class KvBackupService {
         this.warnings = warnings;
         this.timing = timing;
         this.onStop = onStop;
+        this.markerCoverage = markerCoverage;
         this.retryDelay = new AtomicLong(timing.initialRetryMillis());
     }
 
@@ -221,7 +239,8 @@ public final class KvBackupService {
                                    clock,
                                    warnings,
                                    timing,
-                                   KvBackupService::nothingToRelease);
+                                   KvBackupService::nothingToRelease,
+                                   MarkerCoverageAttestor.NONE);
     }
 
     /// The production service: its own single-threaded worker (so a slow or hung git never delays another
@@ -231,6 +250,16 @@ public final class KvBackupService {
                                                   BackupEntryCodec codec,
                                                   GitBackupRepository repository,
                                                   BackupWarning.Sink warnings) {
+        return kvBackupService(kvStore, codec, repository, warnings, MarkerCoverageAttestor.NONE);
+    }
+
+    /// The production service that also attests encryption-marker coverage through `markerCoverage` after each
+    /// remote push of a capture holding a `true` marker (see [MarkerCoverageAttestor]).
+    public static KvBackupService kvBackupService(KVStore<AetherKey, AetherValue> kvStore,
+                                                  BackupEntryCodec codec,
+                                                  GitBackupRepository repository,
+                                                  BackupWarning.Sink warnings,
+                                                  MarkerCoverageAttestor markerCoverage) {
         var worker = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform()
                                                                       .name("kv-backup")
                                                                       .daemon(true)
@@ -243,7 +272,8 @@ public final class KvBackupService {
                                    KvBackupService::monotonicMillis,
                                    warnings,
                                    Timing.DEFAULT,
-                                   worker::shutdownNow);
+                                   worker::shutdownNow,
+                                   markerCoverage);
     }
 
     /// A service with a caller-supplied release action, so a test can hold [#stop] at a latch.
@@ -255,7 +285,36 @@ public final class KvBackupService {
                                            BackupWarning.Sink warnings,
                                            Timing timing,
                                            Runnable onStop) {
-        return new KvBackupService(kvStore, codec, repository, scheduler, clock, warnings, timing, onStop);
+        return kvBackupService(kvStore,
+                               codec,
+                               repository,
+                               scheduler,
+                               clock,
+                               warnings,
+                               timing,
+                               onStop,
+                               MarkerCoverageAttestor.NONE);
+    }
+
+    /// A service with a caller-supplied release action and marker-coverage seam, so a test can observe each attestation.
+    static KvBackupService kvBackupService(KVStore<AetherKey, AetherValue> kvStore,
+                                           BackupEntryCodec codec,
+                                           GitBackupRepository repository,
+                                           Scheduler scheduler,
+                                           LongSupplier clock,
+                                           BackupWarning.Sink warnings,
+                                           Timing timing,
+                                           Runnable onStop,
+                                           MarkerCoverageAttestor markerCoverage) {
+        return new KvBackupService(kvStore,
+                                   codec,
+                                   repository,
+                                   scheduler,
+                                   clock,
+                                   warnings,
+                                   timing,
+                                   onStop,
+                                   markerCoverage);
     }
 
     @Contract
@@ -734,7 +793,7 @@ public final class KvBackupService {
                ? success(Outcome.AWAITING_GENESIS)
                : codec.encode(captured.revision(),
                               captured.entries())
-                      .flatMap(document -> writeIfChanged(header, document, pushAttempts));
+                      .flatMap(document -> writeIfChanged(header, document, captured, pushAttempts));
     }
 
     /// The committed revision and the entries it produced, read under the store's monitor so neither
@@ -746,7 +805,7 @@ public final class KvBackupService {
         }
     }
 
-    private Result<Outcome> writeIfChanged(BackupHeader header, String document, int pushAttempts) {
+    private Result<Outcome> writeIfChanged(BackupHeader header, String document, Captured captured, int pushAttempts) {
         var body = header.lineageId() + "\n" + header.incarnation() + "\n" + BackupEntryCodec.entrySection(document);
 
         if (lastWrittenBody.equals(Option.some(body)) && !pendingPush) {
@@ -755,7 +814,7 @@ public final class KvBackupService {
 
         return repository.prepare()
                          .flatMap(_ -> readHead())
-                         .flatMap(head -> decideAndWrite(header, document, body, head, pushAttempts));
+                         .flatMap(head -> decideAndWrite(header, document, body, head, captured, pushAttempts));
     }
 
     /// The head this cluster's state is judged against: the remote's when it is reachable, else the
@@ -798,6 +857,7 @@ public final class KvBackupService {
                                            String document,
                                            String body,
                                            Head head,
+                                           Captured captured,
                                            int pushAttempts) {
         var headHeader = head.document().map(codec::decode);
 
@@ -812,14 +872,14 @@ public final class KvBackupService {
             case STALE -> success(Outcome.stale(existing.unwrap(), header));
             case GATED -> success(Outcome.gated(existing.unwrap(), header));
             case FORKED -> success(Outcome.forked(existing.unwrap(), header));
-            case WRITE -> write(document, body, head, pushAttempts);
+            case WRITE -> write(document, body, head, captured, pushAttempts);
         };
     }
 
-    private Result<Outcome> write(String document, String body, Head head, int pushAttempts) {
+    private Result<Outcome> write(String document, String body, Head head, Captured captured, int pushAttempts) {
         return alignWithRemote(head).flatMap(_ -> commitUnlessUnchanged(document))
                               .map(_ -> rememberWritten(body))
-                              .flatMap(_ -> pushIfRemote(head, pushAttempts));
+                              .flatMap(_ -> pushIfRemote(head, captured, pushAttempts));
     }
 
     /// Before committing on top of a remote head this repository does not contain, move onto it: the
@@ -883,7 +943,9 @@ public final class KvBackupService {
         return true;
     }
 
-    private Result<Outcome> pushIfRemote(Head head, int pushAttempts) {
+    /// Only the push-success arm attests marker coverage: the no-remote arm returns the same `WRITTEN` before any push,
+    /// so a hook on the outcome (`settle`) would attest a local commit (O-1219-ENC-B W1).
+    private Result<Outcome> pushIfRemote(Head head, Captured captured, int pushAttempts) {
         if (!repository.hasRemote()) {
             return success(Outcome.WRITTEN);
         }
@@ -899,13 +961,56 @@ public final class KvBackupService {
 
         return repository.push()
                          .fold(cause -> afterPushFailure(cause, pushAttempts),
-                               _ -> success(pushed()));
+                               _ -> success(pushed(captured)));
     }
 
-    private Outcome pushed() {
+    /// `captured` is exactly what landed: the pushed head carries its entry section (`write` commits it or finds it
+    /// already committed), and a rejected push re-captures before it pushes again.
+    private Outcome pushed(Captured captured) {
         pendingPush = false;
+        attestMarkerCoverage(captured.entries());
 
         return Outcome.WRITTEN;
+    }
+
+    /// Submits one attestation per namespace [#markerNamespacesToAttest] names. A failed submit is logged at debug and
+    /// dropped — FER (degrade forward): the gate that reads the attestation stays closed, never opens wrongly, and the
+    /// next flush whose push lands a capture still lacking it submits again; no retry loop (C-ENC-B-CENSUS Q4).
+    @Contract
+    private void attestMarkerCoverage(Map<AetherKey, AetherValue> pushedEntries) {
+        markerNamespacesToAttest(pushedEntries).forEach(this::attestNamespace);
+    }
+
+    @Contract
+    private void attestNamespace(String namespace) {
+        markerCoverage.attestMarkerCoverage(namespace)
+                      .onFailure(cause -> LOG.debug("Encryption marker coverage of {} not attested: {}",
+                                                    namespace,
+                                                    cause.message()));
+    }
+
+    /// The namespaces a landed push covers: each `EncryptionMarkerKey(ns) = true` in `pushedEntries` whose
+    /// `EncryptionMarkerCoveredKey(ns)` is not in the same entries, in namespace order. A `false` marker needs no kept
+    /// backup and is never named.
+    static List<String> markerNamespacesToAttest(Map<AetherKey, AetherValue> pushedEntries) {
+        return pushedEntries.entrySet()
+                            .stream()
+                            .flatMap(KvBackupService::trueMarkerNamespace)
+                            .filter(namespace -> !attested(pushedEntries, namespace))
+                            .sorted()
+                            .toList();
+    }
+
+    private static Stream<String> trueMarkerNamespace(Map.Entry<AetherKey, AetherValue> entry) {
+        return entry.getKey() instanceof EncryptionMarkerKey(String namespace) && entry.getValue() instanceof EncryptionMarkerValue(boolean encrypted) && encrypted
+               ? Stream.of(namespace)
+               : Stream.empty();
+    }
+
+    private static boolean attested(Map<AetherKey, AetherValue> pushedEntries, String namespace) {
+        return EncryptionMarkerCoveredKey.forNamespace(namespace)
+                                         .map(pushedEntries::containsKey)
+                                         .or(false);
     }
 
     /// A rejected push means another writer moved the remote: read it again and decide again. Any other
