@@ -301,6 +301,8 @@ public interface AetherNode extends ManageableNode {
     String CONFIG_CHANGE_FEED_LISTENER = "config-change-feed";
     String DEPLOYMENT_CONFIG_LISTENER = "deployment-config-applied";
     NodeId self();
+    /// This process's live boot token: the one its pongs carry and its genesis record names.
+    long bootToken();
     Promise<Unit> start();
     /// Stops the node. Succeeds with a [StopReport] once every step has settled: clean, or completed with the failures of the steps that
     /// failed (the node is stopped either way, #3565). Fails only when the stop sequence itself could not complete.
@@ -1909,6 +1911,7 @@ public interface AetherNode extends ManageableNode {
                           DeploymentWiring deploymentWiring,
                           NodeReactors reactors,
                           LeaderDeactivation leaderDeactivation,
+                          long bootToken,
                           // #4229: one stop per node. The first stop() claims it atomically before any step runs; every later stop() joins the
                           // completion that stop resolves, so a teardown of a node the abort path already stopped re-runs nothing and waits on no bound.
                           AtomicBoolean stopClaimed,
@@ -2066,10 +2069,15 @@ public interface AetherNode extends ManageableNode {
             ///
             /// #1170: a refusal also takes back the disk markers `createAll` committed for this boot
             /// (`StorageFactory#admitKvMarkers`), so backing out to `encrypted = false` is bootable.
+            ///
+            /// #4288 (ENC-A.am1, CTO 12-22): a worker's marker write goes through `switchableCluster`, which a worker
+            /// switched to its `ForwardingClusterNode` at assembly (`WorkerHierarchyAssembly.workerSwitch`), so the write
+            /// is forwarded to a core. Never `clusterNode::apply` on a worker: that is the passive engine, which answers
+            /// `NodeInactive` on every attempt, and the worker's DHT tier would stay gated forever.
             private Promise<Unit> verifyDhtMarkers() {
                 return StorageFactory.admitKvMarkers(configuredWorker(config)
                                                      ? EncryptionMarkerKv.workerMarkerKv(kvStore,
-                                                                                         clusterNode::apply,
+                                                                                         switchableCluster::apply,
                                                                                          clusterNode::isPassiveClientReady,
                                                                                          enabledBackup(config).isPresent())
                                                      : EncryptionMarkerKv.coreMarkerKv(kvStore,
@@ -4033,6 +4041,7 @@ public interface AetherNode extends ManageableNode {
                                   deploymentWiring,
                                   reactors,
                                   leaderDeactivation,
+                                  bootToken,
                                   new AtomicBoolean(),
                                   Promise.promise(),
                                   new ConcurrentHashMap<>(),
@@ -4101,12 +4110,14 @@ public interface AetherNode extends ManageableNode {
                                                                                                               () -> coreRoleMembers(membershipFsm.memberDescriptors()),
                                                                                                               () -> membershipFsm.memberDescriptors()
                                                                                                                                  .keySet(),
-                                                                                                              admissionSeam::tokenOf),
+                                                                                                              admissionSeam::tokenOf,
+                                                                                                              clusterNode::voterConfiguration),
                                                                                        admissionSeam,
                                                                                        () -> MembershipInputs.deadSet(membershipFsm.deadMembers()),
                                                                                        deploymentWiring.guard(),
                                                                                        FsmTimers.sharedScheduler(),
                                                                                        configuredWorker(config))));
+            deploymentWiring.bindNodeReady(clusterNode.network()::broadcast, delegateRouter::route);
         }
         // Activation level-heal: a cold-start `restart_all_nodes` can drop the single CAS-latched
         // ClusterStateNotification.ACTIVE edge while the router delegate is being rebuilt, leaving NDM

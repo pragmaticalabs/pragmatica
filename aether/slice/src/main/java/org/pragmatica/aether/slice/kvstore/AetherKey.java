@@ -21,6 +21,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
+import org.pragmatica.cluster.state.kvstore.WriteOnceKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.dht.api.GlobalRing;
@@ -254,8 +255,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     }
 
     /// The encryption marker of one storage namespace (DHT Wave 1 D3), whose value is [AetherValue.EncryptionMarkerValue]. Cluster state and
-    /// backed up (the default): the marker is write-once and must survive a cold restart.
-    record EncryptionMarkerKey(String namespace) implements ClusterStateKey {
+    /// backed up (the default): the marker must survive a cold restart. Write-once (O-1219-ENC-A, [WriteOnceKey]): the first opener decides
+    /// the namespace's mode and the applier refuses any other value and any removal; its one write path is a fenced write
+    /// ([FencedWriteOnly], C-D6MODE-1 Q3), and a backup restore's leader transaction or a snapshot install still reinstates it.
+    record EncryptionMarkerKey(String namespace) implements ClusterStateKey, WriteOnceKey, FencedWriteOnly {
         private static final String PREFIX = "encryption-marker/";
 
         @Override
@@ -285,6 +288,44 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return key.startsWith(PREFIX)
                    ? forNamespace(key.substring(PREFIX.length())).mapError(_ -> ENCRYPTION_MARKER_KEY_FORMAT_ERROR.apply(key))
                    : ENCRYPTION_MARKER_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
+    /// The attestation that a remote backup push holding the encryption marker of one storage namespace completed (O-1219-ENC-B),
+    /// whose value is [AetherValue.EncryptionMarkerCoveredValue]. "Covered" means a push to a remote, of a capture holding
+    /// `EncryptionMarkerKey(namespace) = true`, completed; it does NOT mean that backup is restorable. Cluster state and backed up
+    /// (the default). A plain key, not write-once: a repeated Put of the same unit value is accepted (C-ENC-B-CENSUS Q2), and only
+    /// the restore paths remove it.
+    record EncryptionMarkerCoveredKey(String namespace) implements ClusterStateKey {
+        private static final String PREFIX = "encryption-marker-covered/";
+
+        @Override
+        public String asString() {
+            return PREFIX + namespace;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+        public EncryptionMarkerCoveredKey {
+            namespace = checkedNamespace(namespace).fold(AetherKey::refuse, value -> value);
+        }
+
+        public static Result<EncryptionMarkerCoveredKey> forNamespace(String namespace) {
+            return checkedNamespace(namespace).map(EncryptionMarkerCoveredKey::new);
+        }
+
+        private static Result<String> checkedNamespace(String namespace) {
+            return Verify.ensure(namespace, Verify.Is::notBlank, ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR);
+        }
+
+        public static Result<EncryptionMarkerCoveredKey> encryptionMarkerCoveredKey(String key) {
+            return key.startsWith(PREFIX)
+                   ? forNamespace(key.substring(PREFIX.length())).mapError(_ -> ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR.apply(key))
+                   : ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR.apply(key).result();
         }
     }
 
@@ -1995,6 +2036,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid global-delete-log key format: %s");
 
     Fn1<Cause, String> ENCRYPTION_MARKER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid encryption-marker key format: %s");
+
+    Fn1<Cause, String> ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid encryption-marker-covered key format: %s");
 
     Fn1<Cause, String> ARTIFACT_VERSIONS_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid artifact-versions key format: %s");
 

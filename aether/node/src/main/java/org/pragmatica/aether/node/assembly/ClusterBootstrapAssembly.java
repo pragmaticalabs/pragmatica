@@ -36,7 +36,9 @@ import org.pragmatica.aether.node.backup.GitBackupRepository;
 import org.pragmatica.aether.node.backup.KvBackupService;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
@@ -59,6 +61,7 @@ import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.utility.react.ReactExecutor;
@@ -299,7 +302,7 @@ public sealed interface ClusterBootstrapAssembly {
         // #1532: change-triggered, leader-only KV backup — only when [backup] is enabled with a path.
         // #1533 × #1617: the restore-blocked, dropped-checkpoints and forked conditions are also cluster events.
         var backupWarnings = BackupWarning.Sink.operatorWarnings(operatorWarningSink);
-        var kvBackupService = createKvBackupService(config, kvStore, nodeCodec, backupWarnings);
+        var kvBackupService = createKvBackupService(config, kvStore, nodeCodec, backupWarnings, clusterCommandApplier);
 
         kvBackupService.onPresent(service -> routeKvBackup(allEntries, service));
         // #1533: the restore decision precedes every cluster-state seeder — on EVERY node, so a leader
@@ -323,11 +326,29 @@ public sealed interface ClusterBootstrapAssembly {
     private static Option<KvBackupService> createKvBackupService(AetherNodeConfig config,
                                                                  KVStore<AetherKey, AetherValue> kvStore,
                                                                  SliceCodec nodeCodec,
-                                                                 BackupWarning.Sink warnings) {
+                                                                 BackupWarning.Sink warnings,
+                                                                 Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier) {
         return enabledBackup(config).map(backup -> KvBackupService.kvBackupService(kvStore,
                                                                                    BackupEntryCodec.backupEntryCodec(nodeCodec),
                                                                                    kvBackupRepository(backup),
-                                                                                   warnings));
+                                                                                   warnings,
+                                                                                   markerCoverageAttestor(clusterCommandApplier)));
+    }
+
+    /// O-1219-ENC-B: the backup worker's attestation, submitted through consensus as a plain Put of the unit value (not
+    /// write-once, C-ENC-B-CENSUS Q2). "Covered" means a remote push holding the marker capture completed; it does NOT
+    /// mean that backup is restorable.
+    private static KvBackupService.MarkerCoverageAttestor markerCoverageAttestor(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier) {
+        return namespace -> EncryptionMarkerCoveredKey.forNamespace(namespace)
+                                                      .async()
+                                                      .flatMap(key -> submitCoverage(clusterCommandApplier, key));
+    }
+
+    private static Promise<Unit> submitCoverage(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier,
+                                                EncryptionMarkerCoveredKey key) {
+        return clusterCommandApplier.apply(List.of(new KVCommand.Put<AetherKey, AetherValue>(key,
+                                                                                             EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue())))
+                                    .mapToUnit();
     }
 
     /// #1533 — the restore source, when this node backs up: the service and the configured restore mode.

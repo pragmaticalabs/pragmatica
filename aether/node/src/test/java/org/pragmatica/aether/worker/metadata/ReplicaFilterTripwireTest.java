@@ -276,12 +276,13 @@ class ReplicaFilterTripwireTest {
         var keys = List.<AetherKey>of(AetherKey.GlobalGcSweepKey.globalGcSweepKey(),
                                       AetherKey.GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap(),
                                       AetherKey.EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
+                                      AetherKey.EncryptionMarkerCoveredKey.forNamespace("orders-ns").unwrap(),
                                       AetherKey.ArtifactPointerKey.artifactPointerKey(ARTIFACT_BASE, "1.0.0", "slice.jar").unwrap());
 
         keys.forEach(key -> index.put(key, OPAQUE));
 
         assertThat(workerView(index)).as("control: a scoped key reaches the worker").contains(control);
-        assertThat(index.revision()).as("none of the four moves a scope revision").isEqualTo(before);
+        assertThat(index.revision()).as("none of the five moves a scope revision").isEqualTo(before);
         assertThat(keys).as("each is replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
     }
 

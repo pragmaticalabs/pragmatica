@@ -18,7 +18,8 @@
 ///
 /// Markers on the actions without code here:
 /// - `PENDING-CODE Wave 2`: provisioning, reap and termination, proposed by `TopologySlice` (plan Q2).
-/// - `PENDING-CODE Q4`: genesis.
+/// - genesis (`LeaderGenesisAttempt`, `NodeVoteGenesis`): coded, GenesisMode full; S7 pruning (`any`) deferred per Q4 (a). `LeaderGenesisAttempt` is
+///   [NodeLifecycle#genesisAttempt]; `NodeVoteGenesis` is Rabia's epoch-0 install (no message, no KV write; C-W1-GENESIS, #4268).
 /// - `NO-CODE`: an action the implementation never takes (Q3, amendment A-2: NodeIds are never reused), or one an existing
 ///   KVStore arm realises. Code that never takes a model action has a subset of the model's behaviours, so every safety
 ///   invariant checked on the model still holds for it.
@@ -338,7 +339,7 @@
 ///  * ======================================================================== *)
 /// ```
 ///
-/// LeaderGenesisAttempt: PENDING-CODE Q4: genesis.
+/// LeaderGenesisAttempt: coded, GenesisMode full; S7 pruning (`any`) deferred per Q4 (a).
 ///
 /// ```tla CommittedMembership:LeaderGenesisAttempt
 /// \* SIDE: leader
@@ -807,7 +808,7 @@
 ///     /\ UNCHANGED nodeVars
 /// ```
 ///
-/// NodeVoteGenesis: PENDING-CODE Q4: genesis.
+/// NodeVoteGenesis: coded, GenesisMode full; S7 pruning (`any`) deferred per Q4 (a).
 ///
 /// ```tla CommittedMembership:NodeVoteGenesis
 /// (* ========================================================================
