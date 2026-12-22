@@ -206,6 +206,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// Set when the replacement hook of an act has run to its end: what the refusal of a reap waits for, so it is never consumed by the hook.
     private final AtomicBoolean hookDone = new AtomicBoolean();
     private final AtomicBoolean refuseNextReap = new AtomicBoolean();
+    /// The node whose act the refusal is for: the retries of a control's reap of another node ask for a refusal too, and must not consume it (#4170).
+    private final AtomicReference<NodeId> refusedNode = new AtomicReference<>();
     /// Holds the timer of a replacement tenure still, so the verdict is read before it acts on its own behalf; released at [#close].
     private final AtomicBoolean timerReleased = new AtomicBoolean();
     /// The background re-check of the unconfirmed marks, held at its entry ([#parkTheRecheck]) until the row releases it; released at [#close] too.
@@ -266,7 +268,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// Activates the manager for the drain chains: a drain of an unremarkable node is neither refused nor held by a hierarchy write.
     void activateForDrains() {
-        ctm.setRetirementRefusal(_ -> refusalOfTheReap());
+        ctm.setRetirementRefusal(this::refusalOfTheReap);
         ctm.setHierarchyStateWriter(HierarchyStateWriter.unavailable());
         ctm.activate();
     }
@@ -574,6 +576,7 @@ final class CtmTenureWorld implements AutoCloseable {
     /// call is recorded; a refused reap is retried first). Proves the probe can answer the act, so an absence asserted later is an absence of the act.
     void reapRunsToTheAct(Fence fence, NodeId node, boolean refused) {
         refuseNextReap.set(refused);
+        refusedNode.set(node);
         hookDone.set(false);
         cell.arm(HookedCell.When.AFTER, () -> hookDone.set(true), fence.method);
         triggerReap(fence, node);
@@ -586,6 +589,7 @@ final class CtmTenureWorld implements AutoCloseable {
     /// 0 when the act used the epoch the fence checked, instead of reading the tenure again.
     long actsAfterReplacementAt(Fence fence, NodeId node, boolean refused) {
         refuseNextReap.set(refused);
+        refusedNode.set(node);
         var recorded = actsAfterReplacement(node, fence.drop(refused), this::reactivate, () -> triggerReap(fence, node), fence.method);
 
         assertThat(refuseNextReap.get()).as("the refusal arm of the act was not reached").isFalse();
@@ -1989,9 +1993,10 @@ final class CtmTenureWorld implements AutoCloseable {
         hookDone.set(true);
     }
 
-    /// The refusal of a reap, once, and only to the act that follows the replacement hook (never to the drain's own check before it).
-    private Option<String> refusalOfTheReap() {
-        return hookDone.get() && refuseNextReap.getAndSet(false)
+    /// The refusal of a reap, once, and only to the act on `node` that follows the replacement hook (never to the drain's own check before it, nor
+    /// to a retry of another node's reap).
+    private Option<String> refusalOfTheReap(NodeId node) {
+        return hookDone.get() && node.equals(refusedNode.get()) && refuseNextReap.getAndSet(false)
                ? Option.some("test refusal")
                : Option.none();
     }
