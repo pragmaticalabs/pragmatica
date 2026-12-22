@@ -165,6 +165,7 @@ class ReplicaFilterTripwireTest {
         assertThat(filter.excludes(instanceOf(AetherKey.NodeDepartureKey.class))).as("INCLUDED (F5a, know 63ff3388bd): a worker's traffic feed binds departures").isFalse();
         assertThat(filter.excludes(instanceOf(AetherKey.FsmWarningKey.class))).as("cluster FSM only (#2834)").isTrue();
         assertThat(filter.excludes(instanceOf(AetherKey.DirectiveReceiptKey.class))).as("cluster FSM only (#3828)").isTrue();
+        assertThat(filter.excludes(AetherKey.AdmissionEpochKey.INSTANCE)).as("cluster FSM only (#4226 I-EPOCH)").isTrue();
     }
 
     /// Membership Wave 1, lane L2 (Q13, seams S4): the node record is INCLUDED (one row per core) and gives the projection no scope, as
@@ -362,7 +363,7 @@ class ReplicaFilterTripwireTest {
                            .hasSizeGreaterThan(60)
                            .extracting(Class::getSimpleName)
                            .containsAll(unscopedKeys().keySet());
-        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey", "QuorumHeartbeatKey", "RingStateKey", "CursorKey");
+        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey", "QuorumHeartbeatKey", "RingStateKey", "CursorKey", "AdmissionEpochKey");
     }
 
     /// The ring's byte measure sizes a key by `asString()` (R-07). `StructuredKey` gives a default for key families with no canonical text;

@@ -1146,6 +1146,30 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
+    /// #4226 I-EPOCH: the key of the ONE admission epoch high-water of the cluster. Runtime state, as every key that holds an incarnation pair: a
+    /// cold restore drops it together with every record and persisted pair, so restarted epochs collide with no surviving fact; read only by the
+    /// cluster FSM and not replicated to workers. A [LeaderAuthorizedKey]: only the admission's leader transaction writes it.
+    record AdmissionEpochKey() implements RuntimeKey, LeaderAuthorizedKey {
+        public static final AdmissionEpochKey INSTANCE = new AdmissionEpochKey();
+        private static final String KEY = "admission-epoch/high-water";
+
+        @Override
+        public String asString() {
+            return KEY;
+        }
+
+        @Override
+        public String toString() {
+            return KEY;
+        }
+
+        public static Result<AdmissionEpochKey> admissionEpochKey(String key) {
+            return KEY.equals(key)
+                   ? success(INSTANCE)
+                   : ADMISSION_EPOCH_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
     record ConfigKey(String key, Option<NodeId> nodeScope) implements ClusterStateKey {
         private static final String CLUSTER_PREFIX = "config/";
         /// A node-scoped override lives under its own top-level prefix, never under [#CLUSTER_PREFIX]:
@@ -1997,6 +2021,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
     Fn1<Cause, String> CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid config key format: %s");
     Fn1<Cause, String> DRAIN_LEDGER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid drain-ledger key format: %s");
+    Fn1<Cause, String> ADMISSION_EPOCH_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid admission-epoch key format: %s");
 
     Fn1<Cause, String> ACTIVATION_DIRECTIVE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid activation key format: %s");
 

@@ -16,6 +16,7 @@ import java.util.function.LongSupplier;
 import org.pragmatica.aether.deployment.cluster.fsm2.RetirementUnit;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -49,8 +50,10 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.RetirementUnit.retir
 ///
 /// **A refused retirement is retried, but only for the unit the decision read** (CTO rulings `c0b4ae539` (2), amended by `4c533461f`; #3828
 /// design 3.4, TR's one rule): the unit is the node's record, directive and receipt, read once by `RetirementUnit.retirementUnit`. Every attempt,
-/// the first included, reads the unit again and asks `firstRead.decide(now)`: an empty unit is done, a record whose epoch is not the first
-/// read's ends the retirement `Readmitted` and leaves whatever of the unit is present, an ADMITTED record at the epoch first read is waited on
+/// the first included, reads the unit again and asks `firstRead.decide(reference, now)`, the reference being the decided pair `d` of
+/// [#retire(NodeId, IncarnationPair)] or else the first read's pair, at every read (#4226 I-ID): an empty unit is done, a record that is not
+/// the reference's incarnation (`Incarnations.sameIncarnation`) ends the retirement `Readmitted` and leaves whatever of the unit is present,
+/// an ADMITTED record of that incarnation is waited on
 /// (`AwaitingDeparture`, not terminal, so the retry asks again), and a DEPARTED or absent record at that epoch is removed with the unit it was
 /// read in, in ONE leader transaction guarded by the unit's witnesses. The compare-and-set refusal protects the unit read, and a retry must not
 /// turn it into a delayed removal of a new state. The retry also ends when it commits and when the node stops. Nothing else deletes the unit
@@ -60,6 +63,24 @@ public interface TerminationRetirement {
     /// Retires nothing (LEGACY: the cluster deployment FSM deletes the directive at `NodeRemoved`).
     TerminationRetirement NONE = _ -> Promise.unitPromise();
     Promise<Unit> retire(NodeId node);
+
+    /// The pinned retire (#4226 3.5, C-4226-R5): `decided` is the pair the caller's chain decided, carried and never re-read, and the reference
+    /// of every read of this retirement. A retirement with no reference pair (`NONE`, the LEGACY gate, test doubles) retires as [#retire(NodeId)].
+    default Promise<Unit> retire(NodeId node, IncarnationPair decided) {
+        return retire(node);
+    }
+
+    /// The `path` label of [Counter] and of the unknown-token event raised by this retirement.
+    String PATH = "termination-retirement";
+
+    /// `aether_reap_decided_unknown_token_total{path}` (#4226 C-4226-R10(2), R11): one count per retire decided on a pair whose token is
+    /// unknown (0).
+    interface Counter {
+        @Contract
+        void counted(String path);
+
+        Counter NONE = _ -> {};
+    }
 
     /// The retirement was refused: the directive, the record or the committed leader moved since they were read.
     record Refused(NodeId node, String message) implements Cause {
@@ -108,11 +129,21 @@ public interface TerminationRetirement {
                                             Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                             BooleanSupplier stopped,
                                             OperatorWarningSink warnings) {
+        return production(store, applier, stopped, warnings, Counter.NONE);
+    }
+
+    /// [#production] counting each retire decided on an unknown token in `counter`.
+    static TerminationRetirement production(KVStore<AetherKey, AetherValue> store,
+                                            Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+                                            BooleanSupplier stopped,
+                                            OperatorWarningSink warnings,
+                                            Counter counter) {
         return directiveAndRecord(store,
                                   applier,
                                   UNTIL_RETIRED,
                                   stopped,
-                                  Overdue.overdue(warnings, System::nanoTime, OVERDUE_AFTER));
+                                  Overdue.overdue(warnings, System::nanoTime, OVERDUE_AFTER),
+                                  UnknownToken.unknownToken(warnings, counter));
     }
 
     /// How long a retirement may stay refused before it is an operator's concern. Under [#UNTIL_RETIRED] two minutes is about eight attempts
@@ -141,35 +172,108 @@ public interface TerminationRetirement {
                                                     Retry retry,
                                                     BooleanSupplier stopped,
                                                     Overdue overdue) {
-        return node -> retireTheUnitRead(store,
-                                         applier,
-                                         retry,
-                                         stopped,
-                                         node,
-                                         retirementUnit(store::get, node),
-                                         overdue.watch(node));
+        return directiveAndRecord(store,
+                                  applier,
+                                  retry,
+                                  stopped,
+                                  overdue,
+                                  UnknownToken.unknownToken(OperatorWarningSink.logOnly(), Counter.NONE));
     }
 
-    private static Promise<Unit> retireTheUnitRead(KVStore<AetherKey, AetherValue> store,
-                                                   Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
-                                                   Retry retry,
-                                                   BooleanSupplier stopped,
-                                                   NodeId node,
-                                                   RetirementUnit firstRead,
-                                                   Overdue.Watch watch) {
-        return retry.execute(() -> guardedAttempt(store, applier, stopped, node, firstRead).onFailure(watch::refused))
-                    .withResult(watch::ended);
+    /// [#directiveAndRecord] raising the unknown-token event and count through `unknownToken`.
+    static TerminationRetirement directiveAndRecord(KVStore<AetherKey, AetherValue> store,
+                                                    Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+                                                    Retry retry,
+                                                    BooleanSupplier stopped,
+                                                    Overdue overdue,
+                                                    UnknownToken unknownToken) {
+        return UnitRetirement.unitRetirement(store, applier, retry, stopped, overdue, unknownToken);
     }
 
-    /// An attempt unless the node is stopping.
-    private static Promise<Unit> guardedAttempt(KVStore<AetherKey, AetherValue> store,
-                                                Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
-                                                BooleanSupplier stopped,
-                                                NodeId node,
-                                                RetirementUnit firstRead) {
-        return stopped.getAsBoolean()
-               ? Stopped.FACTORY.apply(node).promise()
-               : attempt(store, applier, node, firstRead, retirementUnit(store::get, node));
+    /// The retirement of [#directiveAndRecord]: both verbs read the unit once and retry against one reference pair, the decided `d` when given,
+    /// else the first read's pair.
+    record UnitRetirement(KVStore<AetherKey, AetherValue> store,
+                          Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+                          Retry retry,
+                          BooleanSupplier stopped,
+                          Overdue overdue,
+                          UnknownToken unknownToken) implements TerminationRetirement {
+        static UnitRetirement unitRetirement(KVStore<AetherKey, AetherValue> store,
+                                             Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+                                             Retry retry,
+                                             BooleanSupplier stopped,
+                                             Overdue overdue,
+                                             UnknownToken unknownToken) {
+            return new UnitRetirement(store, applier, retry, stopped, overdue, unknownToken);
+        }
+
+        @Override
+        public Promise<Unit> retire(NodeId node) {
+            return retireFrom(node, retirementUnit(store::get, node));
+        }
+
+        @Override
+        public Promise<Unit> retire(NodeId node, IncarnationPair decided) {
+            unknownToken.decided(node, decided);
+
+            return retireTheUnitRead(node, retirementUnit(store::get, node), decided);
+        }
+
+        private Promise<Unit> retireFrom(NodeId node, RetirementUnit firstRead) {
+            return retireTheUnitRead(node, firstRead, firstRead.pair());
+        }
+
+        private Promise<Unit> retireTheUnitRead(NodeId node, RetirementUnit firstRead, IncarnationPair reference) {
+            var watch = overdue.watch(node);
+
+            return retry.execute(() -> guardedAttempt(node, firstRead, reference).onFailure(watch::refused))
+                        .withResult(watch::ended);
+        }
+
+        /// An attempt unless the node is stopping.
+        private Promise<Unit> guardedAttempt(NodeId node, RetirementUnit firstRead, IncarnationPair reference) {
+            return stopped.getAsBoolean()
+                   ? Stopped.FACTORY.apply(node).promise()
+                   : attempt(store, applier, node, firstRead, reference, retirementUnit(store::get, node));
+        }
+    }
+
+    /// The unknown-token decision (#4226 C-4226-R10(2), R-ABA0's observer): a retire decided on a pair whose token is 0 counts once per decision
+    /// in `counter` and raises [OperatorWarningCode#REAP_DECIDED_UNKNOWN_TOKEN] once per (node, epoch), `raised` holding the pairs already
+    /// raised by this retirement.
+    record UnknownToken(OperatorWarningSink warnings, Counter counter, Set<Decided> raised) {
+        private static final Logger LOG = LoggerFactory.getLogger(TerminationRetirement.class);
+
+        static UnknownToken unknownToken(OperatorWarningSink warnings, Counter counter) {
+            return new UnknownToken(warnings, counter, ConcurrentHashMap.newKeySet());
+        }
+
+        /// One (node, epoch) whose unknown-token event is raised.
+        record Decided(NodeId node, long epoch) {
+            static Decided decided(NodeId node, long epoch) {
+                return new Decided(node, epoch);
+            }
+        }
+
+        @Contract
+        void decided(NodeId node, IncarnationPair decided) {
+            if (decided.process().bootToken() != 0L) {
+                return;
+            }
+
+            counter.counted(PATH);
+            if (raised.add(Decided.decided(node, decided.epoch()))) {
+                OperatorWarnings.raise(LOG,
+                                       warnings,
+                                       OperatorWarningCode.REAP_DECIDED_UNKNOWN_TOKEN,
+                                       node.id(),
+                                       "The retirement of node {} was decided on admission epoch {} with an unknown process token (path {}): a second process"
+                                       + " of that node id under the same admission cannot be told apart from the decided one",
+                                       node.id(),
+                                       decided.epoch(),
+                                       PATH);
+            }
+        }
     }
 
     /// The overdue bound of a retirement and where its events go (owner rule 2026-10-03: an operator-visible condition raises one event on
@@ -233,8 +337,9 @@ public interface TerminationRetirement {
                                          Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                          NodeId node,
                                          RetirementUnit firstRead,
+                                         IncarnationPair reference,
                                          RetirementUnit now) {
-        return switch (firstRead.decide(now)) {
+        return switch (firstRead.decide(reference, now)) {
             case DONE -> Promise.unitPromise();
             case END -> Readmitted.FACTORY.apply(node).promise();
             case WAIT -> AwaitingDeparture.FACTORY.apply(node).promise();

@@ -5304,6 +5304,16 @@ public sealed interface AetherValue {
     @Codec
     record ProcessIncarnation(long bootIncarnation, long bootToken) {}
 
+    /// One incarnation of a NodeId (#4226 I-ID): the admission `epoch` of its record and the admitted `process`. Two pairs are the same
+    /// incarnation only by `Incarnations.sameIncarnation` (aether-deployment fsm2): equal epochs and no positive evidence of a different process
+    /// (C-4226-R5a), never by `equals`. An absent record is epoch 0 with the unknown process.
+    @Codec
+    record IncarnationPair(long epoch, ProcessIncarnation process) {
+        public static IncarnationPair incarnationPair(long epoch, ProcessIncarnation process) {
+            return new IncarnationPair(epoch, process);
+        }
+    }
+
     /// What the leader wants of one (node, artifact) pair (spec R-1.6.1).
     @Codec
     enum SliceGoal {
@@ -5446,6 +5456,16 @@ public sealed interface AetherValue {
     record DirectiveReceiptValue(String role) implements AetherValue, LeaderAuthorized {
         public static DirectiveReceiptValue directiveReceiptValue(String role) {
             return new DirectiveReceiptValue(role);
+        }
+    }
+
+    /// The admission epoch high-water of the cluster, under [AetherKey.AdmissionEpochKey] (#4226 I-EPOCH): the largest admission epoch committed
+    /// since the store last started from zero. Every admission commits `max(highWater, epochOf(expected)) + 1` and writes it here in the same
+    /// leader transaction, expecting the value it read, so no epoch is reused across retires or NodeIds. [LeaderAuthorized]: every write is a
+    /// `LeaderTransaction` mutation.
+    record AdmissionEpochValue(long highWater) implements AetherValue, LeaderAuthorized {
+        public static AdmissionEpochValue admissionEpochValue(long highWater) {
+            return new AdmissionEpochValue(highWater);
         }
     }
 

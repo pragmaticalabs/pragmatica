@@ -24,7 +24,10 @@ class IncarnationPredicateTest {
     /// The P2 set of I-ID: site 4, every RU `decide` read.
     private static final Set<String> CALLERS = Set.of("RetirementUnit.java");
     private static final String DEFINITION = "Incarnations.java";
-    private static final Pattern CALL = Pattern.compile("\\bsameIncarnation\\(");
+    /// The qualified call or its static import. Two unrelated private methods share the simple name at the pin (CTM's `sameIncarnation(NodeId,
+    /// long generation)`, the reap ticket's generation; `KvBackupService.sameIncarnation(BackupHeader, BackupHeader)`), so the bare name is not
+    /// the predicate.
+    private static final Pattern CALL = Pattern.compile("\\bIncarnations\\.sameIncarnation\\(|^import static .*\\.Incarnations\\.sameIncarnation;");
     private static final Pattern EPOCH_EQUALITY = Pattern.compile("(epochOf\\((?:[^()]|\\([^()]*\\))*\\)|\\bepoch\\(\\))\\s*[!=]="
                                                                   + "|[!=]=\\s*[\\w.]*(epochOf\\(|\\bepoch\\(\\))");
 

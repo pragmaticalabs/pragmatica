@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
@@ -166,6 +167,9 @@ public final class ClusterModel {
     /// #3828 (design 3.3): the committed directive receipts by node id, a cache of the KV that `Rebuild`, the notifications and a refusal fill. Nothing in
     /// the model decides from it yet.
     PMap<NodeId, DirectiveReceiptValue> receipts = PMap.empty(scans);
+    /// #4226 I-EPOCH (design 3.7): the committed admission epoch high-water, a cache of the one `AdmissionEpochKey` that `Rebuild`, the
+    /// notifications and a refusal fill. The admission draft expects it, so a draft never expects a stale value once a commit is indexed.
+    Option<AdmissionEpochValue> highWater = Option.none();
     /// R-2.11: ids this leader observed joining **after** its `Rebuild` (a join input, C11f, or core liveness). Empty at `Rebuild`: the
     /// seed never supersedes a committed DEPARTED (D-4 (ii)).
     PSet<NodeId> joined = PSet.empty(scans);
@@ -338,6 +342,7 @@ public final class ClusterModel {
         c.admissions = admissions.rebound(meter);
         c.records = records.rebound(meter);
         c.receipts = receipts.rebound(meter);
+        c.highWater = highWater;
         c.joined = joined.rebound(meter);
         c.inherited = inherited.rebound(meter);
         c.livenessSince = livenessSince.rebound(meter);

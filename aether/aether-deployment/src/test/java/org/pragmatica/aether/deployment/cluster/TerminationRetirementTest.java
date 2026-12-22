@@ -25,6 +25,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -1022,5 +1023,97 @@ class TerminationRetirementTest {
         assertThat(store.get(RECORD)).isEqualTo(Option.none());
         assertThat(store.get(DIRECTIVE)).isEqualTo(Option.none());
         assertThat(store.get(RECEIPT)).isEqualTo(Option.none());
+    }
+
+    // -- #4226 P2: the pinned retire `TR.retire(N, d)` (design 3.5, C-4226-R5, R10(2)) -----------------------------------------------------------
+    /// The DEPARTED record of the unit, its token unknown (0): the pair a chain decides on when the admitter never learned the token.
+    private static final NodeDepartureValue DEPARTED_UNKNOWN_TOKEN = new NodeDepartureValue(DepartureState.DEPARTED, 1L, new ProcessIncarnation(1L, 0L), Option.some(DepartureCause.NODE_REMOVED), 10L);
+    private final List<String> unknownTokenCounts = new CopyOnWriteArrayList<>();
+
+    private TerminationRetirement pinned() {
+        return TerminationRetirement.directiveAndRecord(store,
+                                                        commands -> Promise.success(applyAfterTheInterloper(commands)),
+                                                        SHORT_RETRY,
+                                                        this::isStopping,
+                                                        TerminationRetirement.Overdue.overdue(OperatorWarningSink.logOnly(), System::nanoTime, TerminationRetirement.OVERDUE_AFTER),
+                                                        TerminationRetirement.UnknownToken.unknownToken(OperatorWarningSink.handingOffTo(warnings::add), unknownTokenCounts::add));
+    }
+
+    private void leaderAndADepartedUnit(NodeDepartureValue record) {
+        commitLeader();
+        seed(DIRECTIVE, ActivationDirectiveValue.worker("east-w-0", ""));
+        seed(RECORD, record);
+        seed(RECEIPT, RECEIPT_VALUE);
+    }
+
+    /// F1(a) on the pinned path: the chain decided `d = (k, (b, 0))`, the record departed as `(k, (b, t))` after the late token. The same
+    /// incarnation, so the unit is removed. Red under M-P2-1 (raw pair equality ends it `Readmitted` and keeps the identity).
+    @Test
+    void retireWithDecidedPair_lateTokenRecord_isTheSameIncarnation_andRemovesTheUnit() {
+        leaderAndADepartedUnit(DEPARTED);
+
+        pinned().retire(GONE, IncarnationPair.incarnationPair(1L, new ProcessIncarnation(1L, 0L))).await(BOUND).onFailure(cause -> fail(cause.message()));
+
+        assertThat(store.get(RECORD)).isEqualTo(Option.none());
+        assertThat(store.get(DIRECTIVE)).isEqualTo(Option.none());
+        assertThat(store.get(RECEIPT)).isEqualTo(Option.none());
+    }
+
+    /// R5 pin (ABA, I-EPOCH), TR's half: the chain decided `(1, (b, 0))`; another chain retired N and N was re-admitted at a higher epoch (the
+    /// high-water, never a restart at 1); the new incarnation departs; the first chain's `retire(N, d)` runs. The first read is not `d`'s
+    /// incarnation, so the retirement ends `Readmitted` and the new identity is kept. Red at the pin, where the first read is its own reference
+    /// and the new incarnation's unit is removed.
+    @Test
+    void retireWithDecidedPair_ofAnEarlierIncarnation_endsReadmitted_andKeepsTheNewIdentity() {
+        var readmittedDeparted = new NodeDepartureValue(DepartureState.DEPARTED, 2L, new ProcessIncarnation(2L, 0L), Option.some(DepartureCause.NODE_REMOVED), 30L);
+
+        leaderAndADepartedUnit(readmittedDeparted);
+
+        var outcome = pinned().retire(GONE, IncarnationPair.incarnationPair(1L, new ProcessIncarnation(1L, 0L))).await(BOUND);
+
+        assertThat(causeOf(outcome)).isInstanceOf(TerminationRetirement.Readmitted.class);
+        assertThat(retirementBatches).as("no batch").hasValue(0);
+        assertAllThreeStandAsSeeded(readmittedDeparted);
+    }
+
+    /// F2 on the pinned path: the reference is `d` at EVERY read. The first read is `d` itself, refused once by an interloper that writes the
+    /// DEPARTED record of another known process at the same epoch; the retried read is then not `d`'s incarnation and ENDs. Red under M-P2-3
+    /// (epoch-only retried reads remove the other process's unit).
+    @Test
+    void retireWithDecidedPair_retriedReadOfAnotherProcess_endsReadmitted() {
+        leaderAndADepartedUnit(DEPARTED);
+        beforeFirstApply = () -> seed(RECORD, new NodeDepartureValue(DepartureState.DEPARTED, 1L, new ProcessIncarnation(1L, 0x77L), Option.some(DepartureCause.NODE_REMOVED), 11L));
+
+        var outcome = pinned().retire(GONE, IncarnationPair.incarnationPair(1L, DEPARTED.process())).await(BOUND);
+
+        assertThat(causeOf(outcome)).isInstanceOf(TerminationRetirement.Readmitted.class);
+        assertThat(store.get(RECORD).map(value -> ((NodeDepartureValue) value).process().bootToken())).as("the other process's record stays")
+                                                                                                         .isEqualTo(Option.some(0x77L));
+    }
+
+    /// C-4226-R10(2): a retire decided on a token-0 pair raises `reap-decided-unknown-token` once per (node, epoch), naming the node, the epoch
+    /// and the path, and counts `aether_reap_decided_unknown_token_total{path}` once per decision; the chain re-run (a new leader's activation)
+    /// raises no second event. A decision on a known token raises and counts nothing. Red at the pin: no event, no count.
+    @Test
+    void retireWithDecidedPair_onAnUnknownToken_raisesOneEventPerNodeAndEpoch_andCountsEachDecision() {
+        leaderAndADepartedUnit(DEPARTED_UNKNOWN_TOKEN);
+
+        var retirement = pinned();
+        var decided = IncarnationPair.incarnationPair(1L, DEPARTED_UNKNOWN_TOKEN.process());
+
+        retirement.retire(GONE, decided).await(BOUND).onFailure(cause -> fail(cause.message()));
+        retirement.retire(GONE, decided).await(BOUND).onFailure(cause -> fail(cause.message()));
+        retirement.retire(CORE, IncarnationPair.incarnationPair(3L, new ProcessIncarnation(3L, 0x55L))).await(BOUND);
+        retirement.retire(CORE).await(BOUND);
+
+        assertThat(codesRaised()).as("one event for (GONE, 1), none for the known token or the unpinned retire")
+                                 .containsExactly(OperatorWarningCode.REAP_DECIDED_UNKNOWN_TOKEN);
+        assertThat(warnings.getFirst().subject()).isEqualTo(GONE.id());
+        assertThat(warnings.getFirst().message()).contains(GONE.id())
+                                                 .contains("epoch 1")
+                                                 .contains(TerminationRetirement.PATH);
+        assertThat(unknownTokenCounts).as("one count per decision, labelled with the path")
+                                      .containsExactly(TerminationRetirement.PATH, TerminationRetirement.PATH);
+        assertThat(store.get(RECORD)).as("the decided unit is retired").isEqualTo(Option.none());
     }
 }
