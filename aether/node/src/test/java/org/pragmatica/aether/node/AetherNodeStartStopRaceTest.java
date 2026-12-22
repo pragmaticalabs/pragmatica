@@ -80,6 +80,7 @@ class AetherNodeStartStopRaceTest {
     private static final String AGGREGATOR_STOPPED = "Stopped per-slice metrics broadcaster";
     private static final String FORMATION_COMPLETE = "cluster formation complete";
     private static final String BANNER_DISCOVERY = "|  Discovery:";
+    private static final String FORMED_HELD = "Start stage FORMED held";
     private static final String REGISTER = "registerSelf";
     private static final String CERT_RENEWAL_STARTED = "Certificate renewal scheduler started";
     private static final String CERT_RENEWAL_STOPPED = "Certificate renewal scheduler stopped";
@@ -179,8 +180,8 @@ class AetherNodeStartStopRaceTest {
         assertNothingRuns();
     }
 
-    /// Formation resolves while, or after, the stop runs its deregister step (the start held where formation resolved, before its
-    /// detached side effects): once the start settles and those effects' step has finished, the node is not registered in discovery.
+    /// Stop claimed while the formation effects are starting (held after the in-process effects, before the discovery registration): once
+    /// the start settles and those effects' step has finished, its finish step deregistered the node, after the registration.
     @Test
     @Timeout(value = 120, unit = SECONDS)
     void stop_whileFormationResolves_leavesTheNodeDeregistered() {
@@ -188,7 +189,7 @@ class AetherNodeStartStopRaceTest {
         var release = hold(StartStage.FORMED);
         var start = startAsync();
 
-        awaitLoggedContaining(nodeLog, FORMATION_COMPLETE);
+        awaitLogged(nodeLog, FORMED_HELD);
 
         var stopped = stopWithinBound();
 
@@ -199,7 +200,8 @@ class AetherNodeStartStopRaceTest {
         awaitLogged(nodeLog, BANNER_DISCOVERY);
 
         assertThat(stopped.isSuccess()).as("control: the stop succeeds").isTrue();
-        assertThat(registrationCalls).as("control: the stop deregistered the node").contains(DEREGISTER);
+        assertThat(registrationCalls).as("control: the registration ran inside the starting window, and a deregister followed")
+                                     .contains(REGISTER, DEREGISTER);
         assertThat(registrationCalls.getLast()).as("no registration lands after the stop's deregister: %s", registrationCalls)
                                                .isEqualTo(DEREGISTER);
     }

@@ -418,7 +418,8 @@ public interface AetherNode extends ManageableNode {
         DEPLOYMENT_WIRING,
         /// Cluster formation has resolved and no formation effect has run.
         FORMATION,
-        /// Cluster formation has resolved and its detached side effects (discovery registration, instance tag) have not run.
+        /// The formation effects are starting: the in-process ones have run, the detached ones (discovery registration, instance tag,
+        /// startup banner) have not.
         FORMED
     }
 
@@ -1997,9 +1998,8 @@ public interface AetherNode extends ManageableNode {
                 // expired and no cold-boot FAULTY-suppression at all.
                 swimBootAt.set(System.currentTimeMillis());
                 awaitStartHold(StartStage.COMPONENTS);
-                // #4273 (C-4273-STICKY): every component starts through its lifecycle. A stop that claimed a component first refuses its
-                // start (the chain fails with StartAfterStop and starts nothing after it); a stop that came while it was starting is
-                // carried out by its finish step here. The stop never waits on this chain.
+                // #4273 (C-4273-STICKY): every effect this chain causes is owned as [ComponentLifecycle]'s class doc and #4273's effect
+                // table say; the stop never waits on this chain.
                 return components.snapshotCollector()
                                  .startedNow(this::startSnapshotCollector, snapshotCollector::stop)
                                  .flatMap(_ -> components.workerMetricsAggregator()
@@ -2035,8 +2035,7 @@ public interface AetherNode extends ManageableNode {
                                  // the same promise (CI caught the race), while a stage makes
                                  // "start() resolved ⇒ periodic work armed" a real guarantee.
                                  // PeriodicTasks.arm() is a no-op after stop(), closing the
-                                 // late-resolution race in the other direction (#4273: as is the
-                                 // deployment wiring's start, through its lifecycle).
+                                 // late-resolution race in the other direction.
                                  .flatMap(this::armPeriodicTasks)
                                  // #858: check/write each DHT-tier instance's encryption marker
                                  // here — AFTER startClusterAsync() resolves (cluster formation
@@ -2125,8 +2124,6 @@ public interface AetherNode extends ManageableNode {
             /// The #644 arming stage of [#start]'s chain — a named identity so the arm rides the
             /// promise PIPELINE (resolution of the returned stage happens-after the arm) instead of
             /// an observer that races awaiters.
-            ///
-            /// #4273: the deployment wiring starts through its lifecycle, so a stop that claimed it first refuses the start.
             private Promise<Unit> armPeriodicTasks(Unit unit) {
                 periodicTasks.arm();
 
@@ -2250,7 +2247,6 @@ public interface AetherNode extends ManageableNode {
                 return Result.lift(NodeStopSequence.Threw::threw, this::closeDeploymentWiring);
             }
 
-            /// #4273: the deployment wiring's stop through its lifecycle; while it is starting, its starter stops it.
             @Contract
             private void closeDeploymentWiring() {
                 components.deploymentWiring().stoppedNow(deploymentWiring::stop);
@@ -2407,7 +2403,14 @@ public interface AetherNode extends ManageableNode {
             /// #4273: blocks the calling thread while a test holds `stage` ([AetherNode#holdStart]); returns at once when none does.
             @Contract
             private void awaitStartHold(StartStage stage) {
-                Option.option(startHolds.get(stage)).onPresent(this::awaitRelease);
+                Option.option(startHolds.get(stage)).onPresent(release -> awaitHeldStart(stage, release));
+            }
+
+            /// The line marks the hold as reached, so a test can race a stop against exactly this point.
+            @Contract
+            private void awaitHeldStart(StartStage stage, CountDownLatch release) {
+                log.info("Start stage {} held", stage);
+                awaitRelease(release);
             }
 
             /// #4232: blocks the calling thread while a test holds `stage` ([AetherNode#holdStop]); returns at once when none does.
@@ -2495,38 +2498,53 @@ public interface AetherNode extends ManageableNode {
                 var outcome = Promise.<Unit> promise();
 
                 clusterNode.network().whenReady(() -> startSwimTrigger.accept(outcome));
-                // #4273: the cluster node is starting only while clusterNode.start() runs; formation may never resolve once the
-                // peers stop, so a stop must not be deferred to it.
+
                 return formationUnlessSwimFails(components.clusterNode()
                                                           .startedOnCall(this::startClusterAsync, clusterNode::stop),
                                                 outcome);
             }
 
-            /// The in-process formation effects (event-loop metrics, the first election kick) are a DEPENDENT step
-            /// (`withSuccess`): whoever awaited the start proceeds with them in place. Discovery registration blocks on the
-            /// provider and the instance tag is an external signal bootstrap polls, so those two stay detached.
             private Promise<Unit> startClusterAsync() {
                 return clusterNode.start()
-                                  .withSuccess(_ -> runFormationEffects())
-                                  .onSuccess(_ -> registerFormedNode())
-                                  .onSuccess(_ -> printStartupBanner())
+                                  .withSuccess(_ -> onClusterFormed())
                                   .onFailure(cause -> log.error("Cluster formation failed: {}",
                                                                 cause.message()));
             }
 
-            // A dependent step must not fail the start it follows: a throw from the effects is logged, not propagated.
+            // FER (degrade forward): a stop's refusal of the formation effects is absorbed with an INFO line, the record. Guarantee
+            // earned: the start reports formation, not its by-products. Mechanism: the CAS claim of the `formationEffects` lifecycle.
+            @Contract
+            private void onClusterFormed() {
+                log.info("Aether node {} cluster formation complete", self());
+                awaitStartHold(StartStage.FORMATION);
+                components.formationEffects()
+                          .startedOnSettle(this::startFormationEffects, this::withdrawnFormationEffects)
+                          .onFailure(cause -> log.info("Formation side effects refused or withdrawn by a stop: {}",
+                                                       cause.message()));
+            }
+
+            // The in-process effects run in place (a DEPENDENT step: whoever awaited the start proceeds with them); the discovery
+            // registration blocks on the provider, so it, the instance tag and the banner run detached, inside the starting window.
+            private Promise<Unit> startFormationEffects() {
+                runFormationEffects();
+
+                return Promise.lift(this::applyFormationEffects);
+            }
+
+            private Promise<Unit> withdrawnFormationEffects() {
+                return Promise.lift(this::deregisterFromDiscovery);
+            }
+
             // FER (degrade forward): formation has succeeded, so a failed metrics registration or election kick is absorbed with a
             // WARN. Guarantee earned: the start reports formation, not its by-products. Mechanism: a single run, the WARN is the record.
             @Contract
             private void runFormationEffects() {
-                log.info("Aether node {} cluster formation complete", self());
-                awaitStartHold(StartStage.FORMATION);
-                Result.lift(this::onClusterFormed).onFailure(cause -> log.warn("Cluster formation effects failed: {}",
-                                                                               cause.message()));
+                Result.lift(this::kickFormedCluster).onFailure(cause -> log.warn("Cluster formation effects failed: {}",
+                                                                                 cause.message()));
             }
 
             @Contract
-            private void onClusterFormed() {
+            private void kickFormedCluster() {
                 clusterNode.network().server().onPresent(this::registerEventLoopGroups);
                 clusterNode.leaderManager().triggerElection();
             }
@@ -2537,28 +2555,14 @@ public interface AetherNode extends ManageableNode {
                 log.info("Registered EventLoopGroups for metrics collection");
             }
 
-            // Detached on purpose: `registerSelf` is awaited (it blocks its thread) and the tag is an external signal;
-            // nothing in this process reads either after the start resolves.
-            // #4273 (C-4273-STICKY): formation resolves after the cluster node is STARTED, so these effects are a component of their
-            // own: a stop claimed first refuses them, and a stop that comes while they run returns at once and this step's finish
-            // deregisters ("the starter cleans up"). FER: the refusal is absorbed with an INFO line. Guarantee earned: no discovery
-            // registration is left in force once stop() was called and this step settled. Mechanism: the CAS claim in
-            // [ComponentLifecycle]; the log line is the record.
-            @Contract
-            private void registerFormedNode() {
-                awaitStartHold(StartStage.FORMED);
-                components.formationEffects()
-                          .startedNow(this::applyFormationEffects, this::deregisterFromDiscovery)
-                          .onFailure(cause -> log.info("Formation side effects refused or withdrawn by a stop: {}",
-                                                       cause.message()));
-            }
-
             // The instance tag has no partner on the stop side (stop never removed it): it records that formation happened on this
             // instance, so a tag applied inside the starting window stays, as after any stop of a formed node.
             @Contract
             private void applyFormationEffects() {
+                awaitStartHold(StartStage.FORMED);
                 discoveryProvider.onPresent(this::registerWithDiscovery);
                 applyNodeIdTag();
+                printStartupBanner();
             }
 
             private void registerWithDiscovery(DiscoveryProvider dp) {
@@ -2632,7 +2636,6 @@ public interface AetherNode extends ManageableNode {
                                                cause.message()));
             }
 
-            /// #4273: the stop of the formation effects; a stop before formation still deregisters (every stop did before #4273).
             @Contract
             private void deregisterFromDiscovery() {
                 discoveryProvider.onPresent(this::withdrawRegistration);
