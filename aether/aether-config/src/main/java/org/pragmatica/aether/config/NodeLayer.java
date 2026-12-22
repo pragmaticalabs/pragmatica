@@ -444,7 +444,8 @@ public sealed interface NodeLayer {
     }
 
     private static Scoped registerRemovedSection(LayerBuilder builder, Row whole, List<Row> rows) {
-        var ruled = withRules(builder.removedSectionExcept(whole.scope(), whole.detail()), rows);
+        var ruled = withRules(builder.removedSectionExcept(whole.scope(), whole.detail()),
+                              rows);
 
         return Scoped.scoped(whole.scope(), Option.none(), liveHandles(ruled, rows));
     }

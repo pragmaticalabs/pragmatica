@@ -61,9 +61,9 @@ sealed interface SectionPattern {
     private static boolean matches(String[] patternSegments, String[] nameSegments) {
         var last = patternSegments.length - 1;
 
-        return lengthFits(patternSegments, nameSegments)
-               && IntStream.range(0, nameSegments.length)
-                           .allMatch(i -> segmentMatches(patternSegments[Math.min(i, last)], nameSegments[i]));
+        return lengthFits(patternSegments, nameSegments) && IntStream.range(0, nameSegments.length).allMatch(i -> segmentMatches(patternSegments[Math.min(i,
+                                                                                                                                                          last)],
+                                                                                                                                 nameSegments[i]));
     }
 
     private static boolean lengthFits(String[] patternSegments, String[] nameSegments) {

@@ -43,6 +43,11 @@ class NodeLayerResourceSectionTest {
     }
 
     @Test
+    void resourceSectionResemblingTheKeylessJwtSection_isStillAdmitted() {
+        assertThat(ConfigLoader.loadFromString("[job]\nworkers = 1\n[jms]\nbroker = \"x\"\n").isSuccess()).isTrue();
+    }
+
+    @Test
     void storageSection_withNodeOnlyOrForeignKey_isRefused() {
         assertThat(refusal("[storage]\ndisk_path = \"/tmp/a\"\n")).contains("[storage] unknown key(s) disk_path");
         assertThat(refusal("[storage]\nhost = \"h\"\n")).contains("[storage] unknown key(s) host");

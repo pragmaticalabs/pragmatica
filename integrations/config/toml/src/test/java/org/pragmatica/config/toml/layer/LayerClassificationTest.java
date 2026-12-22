@@ -54,6 +54,10 @@ class LayerClassificationTest {
     private static final ConfigKey<String> ENDPOINT_HOST = ENDPOINTS.string("host");
     private static final ConfigLayer DOTTED_LAYER = DOTTED.build();
 
+    private static final LayerBuilder BARE = ConfigLayer.builder("bare").admitResourceBound();
+    private static final TableKey BARE_SECTION = BARE.section("jwt").handle();
+    private static final ConfigLayer BARE_LAYER = BARE.build();
+
     private static LayerBuilder limits() {
         var section = LIMITS.section("limits");
 
@@ -452,5 +456,11 @@ class LayerClassificationTest {
         assertThat(refusal(DOTTED_LAYER, "[endpoints.db.replica]\nhots = \"b\"\n")).contains(
             "[endpoints.db.replica] unknown key(s) hots");
         assertThat(refusal(DOTTED_LAYER, "[endpoints]\nhost = \"a\"\n")).contains("unknown section(s) endpoints");
+    }
+
+    @Test
+    void bareSection_refusesEveryKey_andDoesNotClaimItsNeighbours() {
+        assertThat(refusal(BARE_LAYER, "[jwt]\nalgorithm = \"x\"\n")).contains("[jwt] unknown key(s) algorithm");
+        open(BARE_LAYER, "[jwt]\n[job]\nworkers = 1\n");
     }
 }
