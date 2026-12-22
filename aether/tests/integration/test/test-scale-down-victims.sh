@@ -293,9 +293,10 @@ settled_run m4 "$REAL_STATUS" 5 3 30
 settled_run m5 "$WORK/body.nostage" 5
 settled_run m6 "$WORK/body.badlist" 5
 settled_run m7 "" 5
-if [ "$(cat "$WORK/msrc.m1")" = "0" ] && [ "$(cat "$WORK/msrc.m2")" = "1" ] && [ "$(cat "$WORK/msrc.m3")" = "1" ] && [ "$(cat "$WORK/msrc.m4")" = "0" ]; then
+if [ "$(cat "$WORK/msrc.m1")" = "0" ] && [ "$(cat "$WORK/msrc.m2")" = "1" ] && [ "$(cat "$WORK/msrc.m3")" = "1" ] && [ "$(cat "$WORK/msrc.m4")" = "0" ] \
+   && [ "$(cat "$WORK/polls.m1")" = "2" ] && [ "$(cat "$WORK/polls.m4")" = "5" ]; then  # poll counts pin "2 consecutive STABLE reads" without wall-clock (#4292)
     ok "M1-M4 the REAL STABLE body (no targetVoters key, 5 installed, 5 members) SETTLES (rc 0); a REQUESTED roster -> 1; members!=voters -> 1; settles after 3 REQUESTED polls -> 0"
-else fail "M rc: m1=$(cat "$WORK/msrc.m1") m2=$(cat "$WORK/msrc.m2") m3=$(cat "$WORK/msrc.m3") m4=$(cat "$WORK/msrc.m4")"; fi
+else fail "M rc: m1=$(cat "$WORK/msrc.m1") m2=$(cat "$WORK/msrc.m2") m3=$(cat "$WORK/msrc.m3") m4=$(cat "$WORK/msrc.m4") polls m1=$(cat "$WORK/polls.m1") m4=$(cat "$WORK/polls.m4")"; fi
 if [ "$(cat "$WORK/msrc.m8")" = "1" ]; then ok "M8 stage CATCHING_UP (no targetVoters, members==voters) is NOT settled: the stage, not only the roster, decides"
 else fail "M8 rc=$(cat "$WORK/msrc.m8")"; fi
 if [ "$(cat "$WORK/msrc.m5")" = "2" ] && grep -q 'no parsable stage' "$WORK/logfail.m5" \
