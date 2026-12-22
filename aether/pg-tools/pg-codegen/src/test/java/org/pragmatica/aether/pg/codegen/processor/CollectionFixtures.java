@@ -18,6 +18,8 @@ final class CollectionFixtures {
         import org.pragmatica.lang.Unit;
 
         record Tag(String name) { static Tag tag(String name) { return new Tag(name); } }
+
+        enum Color { RED }
         """;
 
     private static final String COMPONENTS = "long id, %1$s List<String> tags, %1$s List<Integer> ints, %1$s List<Long> longs, "
@@ -41,6 +43,17 @@ final class CollectionFixtures {
 
             @Query("SELECT count(*) AS count FROM loose_docs WHERE doc = :doc")
             Promise<Long> countNested(@Jsonb List<List<String>> doc);
+
+            @Query("SELECT count(*) AS count FROM loose_docs WHERE doc = :doc")
+            Promise<Long> countColors(@Jsonb List<Color> doc);
+
+            @Jsonb
+            @Query("SELECT extra FROM collections WHERE id = :id")
+            Promise<Option<List<String>>> extraOf(long id);
+
+            @Jsonb
+            @Query("SELECT doc FROM loose_docs WHERE id = :id")
+            Promise<Map<String, List<Tag>>> required(long id);
 
             @Jsonb
             @Query("SELECT labels FROM collections WHERE id = :id")

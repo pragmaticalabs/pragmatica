@@ -67,6 +67,8 @@ class JsonbCollectionPostgresRoundTripTest {
         return List.of(Option.some(FULL), repo.findById(1L).await().unwrap(),
                                Option.some(EMPTY), repo.findById(2L).await().unwrap(),
                                1L, repo.countByTags(FULL.tags()).await().unwrap(),
+                           FULL.extra(), repo.extraOf(1L).await().unwrap(),
+                           Option.none(), repo.extraOf(2L).await().unwrap(),
                                Option.some(FULL.labels()), repo.labelsOf(1L).await().unwrap(),
                                List.of(FULL.items(), EMPTY.items()), repo.allItems().await().unwrap());""";
 
@@ -80,6 +82,10 @@ class JsonbCollectionPostgresRoundTripTest {
 
         public static boolean looseFails(PgSqlConnector db, long id) {
             return BagRepoFactory.bagRepo(db).loose(id).await().isFailure();
+        }
+
+        public static boolean requiredFails(PgSqlConnector db, long id) {
+            return BagRepoFactory.bagRepo(db).required(id).await().isFailure();
         }""";
 
     private static final String INFERRED_CHECKS = """
@@ -143,6 +149,11 @@ class JsonbCollectionPostgresRoundTripTest {
     @Test
     void markedCollections_roundTripFromEveryPosition() throws Exception {
         assertPairs(invoke(marked, "roundTrip"));
+        // `none()` is SQL NULL, not the JSON text `null`; an empty container is `[]` or `{}`.
+        assertThat(connector.update("UPDATE collections SET id = id WHERE id = 2 AND extra IS NULL"
+                                    + " AND tags::text = '[]' AND labels::text = '{}'")
+                            .await()
+                            .unwrap()).isEqualTo(1);
     }
 
     @Test
@@ -161,15 +172,14 @@ class JsonbCollectionPostgresRoundTripTest {
     void sqlNullOrNullElement_intoPlainList_fails() throws Exception {
         connector.update("INSERT INTO loose_docs VALUES (1, NULL), (2, '[\"a\",null]'), (3, '[\"a\"]')").await().unwrap();
 
-        var fails = List.of(marked.getMethods())
-                        .stream()
-                        .filter(method -> method.getName().equals("looseFails"))
-                        .findFirst()
-                        .orElseThrow();
+        var fails = marked.getMethod("looseFails", PgSqlConnector.class, long.class);
+        var requiredFails = marked.getMethod("requiredFails", PgSqlConnector.class, long.class);
 
         assertThat(fails.invoke(null, connector, 1L)).isEqualTo(true);
         assertThat(fails.invoke(null, connector, 2L)).isEqualTo(true);
         assertThat(fails.invoke(null, connector, 3L)).isEqualTo(false);
+        // A method that returns the document itself.
+        assertThat(requiredFails.invoke(null, connector, 1L)).isEqualTo(true);
     }
 
     private static void compileScenarios() throws Exception {

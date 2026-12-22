@@ -114,7 +114,7 @@ final class JsonbCodecs {
     }
 
     // The type as the generated source names it; `TypeMirror.toString` may carry type annotations.
-    private static String sourceName(TypeMirror type) {
+    static String sourceName(TypeMirror type) {
         if (! (type instanceof DeclaredType declared) || !(declared.asElement() instanceof TypeElement element)) {
             return type.toString();
         }

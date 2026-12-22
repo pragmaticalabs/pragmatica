@@ -290,7 +290,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         // A document method reads one column, so it has no row record to map or check against the SELECT list.
         var resolved = documentRepr.isPresent()
                        ? new TypeMirrorResolver.ResolvedReturn(declared.kind(),
-                                                               declared.innerTypeName(),
+                                                               documentTypeName(execElement, declared),
                                                                declared.simpleTypeName(),
                                                                false,
                                                                Option.empty(),
@@ -502,6 +502,15 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     }
 
     // `T` of `Promise<T>`, `Promise<Option<T>>` or `Promise<List<T>>`.
+    // A `List` or `Map` document keeps its type arguments in the generated signature (#3969); no other document
+    // type has any.
+    private static String documentTypeName(ExecutableElement execElement, TypeMirrorResolver.ResolvedReturn declared) {
+        return documentType(execElement.getReturnType(), declared.kind()) instanceof DeclaredType type
+               && JsonbCodecs.isContainer(type.asElement())
+               ? JsonbCodecs.sourceName(type)
+               : declared.innerTypeName();
+    }
+
     private static TypeMirror documentType(TypeMirror returnType, MethodAnalyzer.ReturnKind kind) {
         var inner = ((DeclaredType) returnType).getTypeArguments().getFirst();
         return kind == MethodAnalyzer.ReturnKind.SINGLE

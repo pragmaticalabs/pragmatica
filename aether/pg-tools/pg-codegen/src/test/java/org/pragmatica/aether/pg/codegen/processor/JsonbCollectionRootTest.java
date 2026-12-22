@@ -44,6 +44,8 @@ class JsonbCollectionRootTest {
         assertRoundTrip("LIST_OF_INTEGER_JSON", List.of(1, 2), "[1,2]");
         assertRoundTrip("LIST_OF_LONG_JSON", List.of(5_000_000_000L), "[5000000000]");
         assertRoundTrip("LIST_OF_BOOLEAN_JSON", List.of(true, false), "[true,false]");
+        assertThat(new String(codec("LIST_OF_COLOR_JSON").encode(codec("LIST_OF_COLOR_JSON").decode("[\"RED\"]").unwrap()),
+                              StandardCharsets.UTF_8)).isEqualTo("[\"RED\"]");
     }
 
     @Test
@@ -117,7 +119,7 @@ class JsonbCollectionRootTest {
         var result = TestCompilationHelper.compileWithProcessor(source, "refused/Refused.java", dir);
 
         assertThat(result.success()).as(type).isFalse();
-        assertThat(result.diagnostics()).contains("@Jsonb target 'doc'", reason, "valueMapping()");
+        assertThat(result.diagnostics()).contains("@Jsonb target 'doc'", reason, "ValueMapping<", "valueMapping()");
     }
 
     private static void assertRoundTrip(String field, Object value, String document) throws Exception {
