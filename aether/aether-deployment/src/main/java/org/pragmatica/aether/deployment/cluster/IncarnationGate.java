@@ -37,7 +37,9 @@ public final class IncarnationGate {
 
             @Override
             public String message() {
-                return "Terminate of " + node.id() + " refused: its ticket is of tenure " + ticketTenure + ", the gate is at " + tenure;
+                return "Terminate of " + node.id()
+                     + " refused: its ticket is of tenure " + ticketTenure
+                     + ", the gate is at " + tenure;
             }
         }
 
@@ -48,8 +50,9 @@ public final class IncarnationGate {
 
             @Override
             public String message() {
-                return "Terminate of " + node.id() + " refused: its ticket is of incarnation " + ticketIncarnation + ", the node is now at "
-                       + incarnation;
+                return "Terminate of " + node.id()
+                     + " refused: its ticket is of incarnation " + ticketIncarnation
+                     + ", the node is now at " + incarnation;
             }
         }
     }
@@ -66,7 +69,9 @@ public final class IncarnationGate {
         this.warnings = warnings;
     }
 
-    public static IncarnationGate incarnationGate(LongSupplier nanoClock, MetricSink metrics, Supplier<OperatorWarningSink> warnings) {
+    public static IncarnationGate incarnationGate(LongSupplier nanoClock,
+                                                  MetricSink metrics,
+                                                  Supplier<OperatorWarningSink> warnings) {
         return new IncarnationGate(nanoClock, metrics, warnings);
     }
 

@@ -20,7 +20,11 @@ import org.pragmatica.lang.Unit;
 /// `decided` is the decided incarnation pair every later read of the chain compares against (I-ID). P1 passes none; `Unit` is a placeholder
 /// that `IncarnationPair` (P2, aether/slice) replaces when it lands on this branch.
 public record ReapTicket(NodeId node, long tenure, long incarnation, Option<Unit> decided, IncarnationGate gate) {
-    static ReapTicket reapTicket(NodeId node, long tenure, long incarnation, Option<Unit> decided, IncarnationGate gate) {
+    static ReapTicket reapTicket(NodeId node,
+                                 long tenure,
+                                 long incarnation,
+                                 Option<Unit> decided,
+                                 IncarnationGate gate) {
         return new ReapTicket(node, tenure, incarnation, decided, gate);
     }
 

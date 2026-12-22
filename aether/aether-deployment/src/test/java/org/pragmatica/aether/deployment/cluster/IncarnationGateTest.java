@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -18,13 +19,16 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// #4284 P1b: the incarnation gate at unit level (design-4226 2.1 I-T, 2.3 the in-flight event, 3.6 rows "join after issue" and "gate hold").
 @Timeout(30)
 class IncarnationGateTest {
     private static final NodeId NODE = new NodeId("node-1");
+    private static final NodeId OTHER = new NodeId("node-2");
     private static final long HOLD_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     private record Sample(String name, double value) {}
@@ -33,9 +37,10 @@ class IncarnationGateTest {
     private final List<Sample> samples = new CopyOnWriteArrayList<>();
     private final List<OperatorWarning> raised = new CopyOnWriteArrayList<>();
     private final AtomicInteger calls = new AtomicInteger();
+    private final OperatorWarningSink sink = OperatorWarningSink.handingOffTo(raised::add);
     private final IncarnationGate gate = IncarnationGate.incarnationGate(clock::get,
                                                                          (name, value) -> samples.add(new Sample(name, value)),
-                                                                         () -> raised::add);
+                                                                         () -> sink);
 
     private Promise<Unit> answered() {
         calls.incrementAndGet();
@@ -57,8 +62,18 @@ class IncarnationGateTest {
         return samples.stream().filter(sample -> sample.name().equals(name)).toList();
     }
 
-    private List<OperatorWarning> inFlightRejoins() {
-        return raised.stream().filter(warning -> warning.code() == OperatorWarningCode.TERMINATE_IN_FLIGHT_REJOIN).toList();
+    private List<OperatorWarning> inFlightRejoins(NodeId node) {
+        return raised.stream()
+                     .filter(warning -> warning.code() == OperatorWarningCode.TERMINATE_IN_FLIGHT_REJOIN && warning.subject().equals(node.id()))
+                     .toList();
+    }
+
+    /// The sink hands warnings off in order on its own thread: a later in-flight rejoin of `OTHER` that arrived proves every earlier warning
+    /// arrived too, so an absence asserted after it is not a race.
+    private void awaitSentinel() {
+        gate.decide(OTHER, Option.none()).issue(Promise::promise);
+        gate.bump(OTHER);
+        pollUntil(() -> inFlightRejoins(OTHER).size(), size -> size == 1, Duration.ofSeconds(5));
     }
 
     @Test
@@ -152,15 +167,14 @@ class IncarnationGateTest {
         var issued = gate.decide(NODE, Option.none()).issue(() -> pending);
 
         gate.bump(NODE);
-
-        assertThat(inFlightRejoins()).hasSize(1);
-        assertThat(inFlightRejoins().getFirst().subject()).isEqualTo(NODE.id());
+        pollUntil(() -> inFlightRejoins(NODE).size(), size -> size >= 1, Duration.ofSeconds(5));
 
         pending.succeed(Unit.unit());
         issued.await();
         gate.bump(NODE);
+        awaitSentinel();
 
-        assertThat(inFlightRejoins()).as("answered: no longer in flight").hasSize(1);
+        assertThat(inFlightRejoins(NODE)).as("one event while in flight; answered, no longer in flight").hasSize(1);
     }
 
     @Test
@@ -170,7 +184,8 @@ class IncarnationGateTest {
         gate.bump(NODE);
         ticket.issue(this::answered).await();
         gate.bump(NODE);
+        awaitSentinel();
 
-        assertThat(inFlightRejoins()).isEmpty();
+        assertThat(inFlightRejoins(NODE)).isEmpty();
     }
 }
