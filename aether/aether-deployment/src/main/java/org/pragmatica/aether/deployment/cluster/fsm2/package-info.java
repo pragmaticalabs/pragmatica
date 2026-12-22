@@ -1868,7 +1868,8 @@
 ///             cRcpt |-> FALSE, eRcpt |-> 0, wRcpt |-> "keep", nRcpt |-> 0, issue |-> FALSE, gh |-> 0]
 /// RecTx(k, x, n) == [NoOp(k) EXCEPT !.cRec = TRUE, !.eRec = x, !.wRec = "put", !.nRec = n]
 /// \* The departure keeps e and gt, and writes p: the record's, or the late token (P) when the record's p is 0 (Joins:108-116).
-/// DepartTx(L, x, s) == RecTx(<<IF s THEN "infer" ELSE "depart", L>>, x, Dep(x.e, s, IF x.p = 0 THEN P ELSE x.p, x.gt))
+/// \* q is the late token the writer holds (P in an action; TxSpace ranges it over Ps, because P follows the variable `token`).
+/// DepartTx(L, x, s, q) == RecTx(<<IF s THEN "infer" ELSE "depart", L>>, x, Dep(x.e, s, IF x.p = 0 THEN q ELSE x.p, x.gt))
 /// \* An admission writes ADMITTED(n, p) for the process of token g, p the token the admitter knows (P, g is G).
 /// J1Tx(L, x, w, n, p, g) == [RecTx(<<"join", L>>, x, Adm(n, p, g)) EXCEPT !.cDir = w, !.eDir = w]
 /// AdmitTx(L, x, n, p, g) == RecTx(<<"admit", L>>, x, Adm(n, p, g))
@@ -1892,7 +1893,7 @@
 /// \* Every transaction an action can build: the set P1 quantifies over (TypeOK holds inflight inside it).
 /// AdmOk(t) == t.nRec.e \in AdmEpochs(t.eRec) /\ t.nRec.p \in {0, t.nRec.gt}
 /// TxSpace ==
-///        {DepartTx(L, x, s) : L \in Leaders, x \in RecDom, s \in BOOLEAN}
+///        {DepartTx(L, x, s, q) : L \in Leaders, x \in RecDom, s \in BOOLEAN, q \in Ps}
 ///   \cup {t \in {J1Tx(L, x, w, n, p, g) : L \in Leaders, x \in {y \in RecDom : y.st = "D"}, w \in BOOLEAN, n \in 1..E_max,
 ///                                        g \in Gts, p \in Ps} : AdmOk(t)}
 ///   \cup {t \in {AdmitTx(L, x, n, p, g) : L \in Leaders, x \in RecDom, n \in 1..E_max, g \in Gts, p \in Ps} :
@@ -1926,13 +1927,13 @@
 /// \* W1, W3 (read: mirror): DEPARTED(e, stale = FALSE) at the epoch of the record read, expecting that record. Not fair.
 /// Depart(L) ==
 ///   /\ On("depart")
-///   /\ Submit(DepartTx(L, M(L).rec, FALSE))
+///   /\ Submit(DepartTx(L, M(L).rec, FALSE, P))
 ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
 ///
 /// \* W2, W3 (read: mirror): the same with stale = TRUE. Not fair.
 /// Infer(L) ==
 ///   /\ On("infer")
-///   /\ Submit(DepartTx(L, M(L).rec, TRUE))
+///   /\ Submit(DepartTx(L, M(L).rec, TRUE, P))
 ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
 ///
 /// \* W4: arm J-1 of `join` (read: mirror): ADMITTED(e + 1) over a DEPARTED record that is stale, or of a CORE, or of a
