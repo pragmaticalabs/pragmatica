@@ -9,5 +9,11 @@
 - Plaintext namespaces (keyless, or a marker of `false`) never wait, and neither does the read-only phase 1.
 - Operator signal: for the first 65 s (`KvBackupService.Timing.DEFAULT` maxDelay plus `GitBackupRepository.DEFAULT_TIMEOUT`,
   a bound chosen by taste) each attempt logs an INFO line naming the cause; after that it is the usual WARN plus the
-  `STORAGE_DHT_MARKER_UNVERIFIED` degrade. The boot refusal for encrypted DHT without a backup remote, and the docs, follow
-  in the same PR.
+  `STORAGE_DHT_MARKER_UNVERIFIED` degrade. The `dht-admission` readiness detail names the instance and, from the first
+  failed attempt, the cause (for example "not yet in a remote backup").
+- **Boot refusal: an encrypted DHT namespace requires `[backup]` with a remote (`EncryptedDhtRequiresBackup`).** An
+  instance encrypted over a DHT tier, or `streams_encrypted` with the DHT enabled, refuses the boot, naming the instance,
+  when `[backup]` is off, has no path, or has a blank `remote` (a local-only backup is not a kept backup). Refused before
+  any tier is built, so nothing is written. An encrypted instance with no DHT tier (S3, or no DHT) and a plaintext DHT
+  namespace are not refused. [mechanism: `StorageFactory.createOne` and the streams arm, on `backupWithRemote` that
+  `StorageAssembly` derives once from `[backup]`]
