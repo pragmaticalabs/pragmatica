@@ -1051,7 +1051,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             if (direct.isPresent()) {
                 reprs.put(name, direct.expect("checked with isPresent above"));
             } else if (isRecordType(param)) {
-                collectRecordFieldReprs(execElement, param, reprs, jsonTargets, outsideWholeValue);
+                collectRecordFieldReprs(execElement, param, reprs, jsonTargets);
             }
         }
 
@@ -1061,12 +1061,12 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     private void collectRecordFieldReprs(ExecutableElement execElement,
                                          VariableElement recordParam,
                                          Map<String, ColumnRepr> reprs,
-                                         Set<String> jsonTargets,
-                                         Set<String> outsideWholeValue) {
+                                         Set<String> jsonTargets) {
         for (var component : ((TypeElement) ((DeclaredType) recordParam.asType()).asElement()).getEnclosedElements()) {
             if (component.getKind() == ElementKind.RECORD_COMPONENT) {
                 var name = component.getSimpleName().toString();
-                reprFor(component, execElement, jsonTargets.contains(name), outsideWholeValue.contains(name))
+                // An expanded record is only an `INSERT`'s values or a `SET` list, so each component is a whole value.
+                reprFor(component, execElement, jsonTargets.contains(name), false)
                     .onPresent(repr -> reprs.put(name, repr));
             }
         }

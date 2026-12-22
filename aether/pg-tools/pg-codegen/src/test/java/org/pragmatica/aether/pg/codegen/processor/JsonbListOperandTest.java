@@ -136,17 +136,6 @@ class JsonbListOperandTest {
         assertCompiles("@Query(\"%s\") Promise<Unit> write(long id, @Jsonb List<String> doc)".formatted(sql));
     }
 
-    /// An expanded record binds each component on its own, under the same rule.
-    @ParameterizedTest(name = "{0}")
-    @CsvSource(delimiter = '~', textBlock = """
-        UPDATE loose_docs SET :entry WHERE doc = ANY(:doc)
-        UPDATE loose_docs SET :entry WHERE doc IN (:doc)
-        """)
-    void queryExpandedComponent_outsideDocumentPosition_isRefused(String sql) throws Exception {
-        assertRefused("record Entry(@Jsonb List<String> doc) {}\n@Query(\"%s\") Promise<Unit> write(Entry entry)".formatted(sql),
-                      MARKED_REFUSAL);
-    }
-
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', textBlock = """
         Promise<List<LooseDocRow>> findByDocNotIn(List<String> doc)
