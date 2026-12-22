@@ -4,7 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.StorageConfig;
+import org.pragmatica.lang.Option;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -78,4 +80,15 @@ public sealed interface HermeticStorage {
     }
 
     record unused() implements HermeticStorage {}
+
+    /// O-1219-ENC-B.am1/am2: `[backup]` with a remote, rooted in `tempDir`, for a boot test whose node is encrypted over a DHT
+    /// tier but never starts (it is refused at construction for another reason, or asserts only what construction does).
+    /// Construction reads the remote only as configuration, so the path is not created; a test that starts the node and
+    /// needs the leader's push to land creates a bare repository instead.
+    static Option<BackupConfig> constructionOnlyRemoteBackupIn(Path tempDir) {
+        return Option.some(BackupConfig.backupConfig(true,
+                                                     tempDir.resolve("backups").toString(),
+                                                     tempDir.resolve("backup-remote.git").toString(),
+                                                     BackupConfig.RestoreMode.AUTO));
+    }
 }

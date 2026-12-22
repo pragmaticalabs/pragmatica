@@ -13,8 +13,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -45,6 +47,7 @@ final class ScriptedMarkerKv {
     private final AtomicInteger failingBarriers = new AtomicInteger();
     private final AtomicBoolean quorumUnavailable = new AtomicBoolean();
     private final AtomicInteger barriers = new AtomicInteger();
+    private final AtomicBoolean attestsCoverage = new AtomicBoolean();
 
     private ScriptedMarkerKv() {}
 
@@ -61,6 +64,16 @@ final class ScriptedMarkerKv {
     /// asynchronous to the submitter.
     EncryptionMarkerKv late() {
         return EncryptionMarkerKv.coreMarkerKv(kvStore, this::applyLater, false, () -> false, () -> false);
+    }
+
+    /// O-1219-ENC-B: from now on every committed encrypted marker is followed at once by its coverage attestation
+    /// (`EncryptionMarkerCoveredKey(ns)`), as the backup worker submits it after a remote push holding the marker; returns
+    /// this double. For the restated keyring success cases; the gate's must-fail cases (coverage absent) live in
+    /// `StorageFactoryKvMarkerGateTest`, over a real store.
+    ScriptedMarkerKv attestingCoverage() {
+        attestsCoverage.set(true);
+
+        return this;
     }
 
     /// Commits `EncryptionMarkerValue(true)` for `dhtKeyPrefix`'s namespace, as a keyring node's earlier boot did.
@@ -128,10 +141,22 @@ final class ScriptedMarkerKv {
         commands.stream()
                 .flatMap(ScriptedMarkerKv::puts)
                 .forEach(put -> committed.putIfAbsent((AetherKey) put.key(), (AetherValue) put.value()));
+        if (attestsCoverage.get()) {
+            Map.copyOf(committed)
+               .forEach(this::attestIfEncrypted);
+        }
         assertThat(kvStore.restoreSnapshot(NODE_CODEC.canonical()
                                                      .encode(Map.copyOf(committed)))
                           .isSuccess()).as("the scripted KV must install its committed state")
                                        .isTrue();
+    }
+
+    private void attestIfEncrypted(AetherKey key, AetherValue value) {
+        if (key instanceof EncryptionMarkerKey marker && value instanceof EncryptionMarkerValue mode && mode.encrypted()) {
+            committed.putIfAbsent(EncryptionMarkerCoveredKey.forNamespace(marker.namespace())
+                                                            .unwrap(),
+                                  EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue());
+        }
     }
 
     private Promise<List<Object>> applyLater(List<KVCommand<AetherKey>> commands) {
