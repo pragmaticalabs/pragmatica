@@ -46,7 +46,7 @@ sealed interface NearMiss {
     }
 
     private static boolean isFirstSegmentNear(String segment, String registered) {
-        return !isWildcard(registered) && distance(segment, registered) <= MAX_DISTANCE;
+        return ! isWildcard(registered) && distance(segment, registered) <= MAX_DISTANCE;
     }
 
     private static boolean isWildcard(String segment) {
