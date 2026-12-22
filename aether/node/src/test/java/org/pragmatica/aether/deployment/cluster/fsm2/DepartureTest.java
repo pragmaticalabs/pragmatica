@@ -288,6 +288,24 @@ class DepartureTest {
         assertThat(w.present(new SliceDesiredKey(CORE_2, ORDERS))).isFalse();
     }
 
+    // #4226 P2b ruling section 3 item 5 (R-ABA0 evidence)
+    // Red when: a leader that does not know the admitted token (core-2 left membership before this leader's Rebuild, so the snapshot
+    // carries no admission for it) records the departure with token 0 over the committed record's known token, as rewriteAdmission does not.
+    @Test
+    void inferredDeparture_afterRebuild_keepsTheRecordsKnownToken() {
+        var w = MbWorld.world(CORE_1, CORE_2);
+
+        w.admit(CORE_1, 0x1111L);
+        w.record(CORE_2, DepartureState.ADMITTED, 1L, TOKEN_2, null);
+        w.directive(CORE_2, ActivationDirectiveValue.core());
+        w.seams(s -> s.withCoreView(Option.some(Set.of(CORE_1))));
+        w.activate();
+        w.h.advance(ms(bounds().coreRemoval()) + 31_000L);
+        assertThat(w.recordOf(CORE_2).map(NodeDepartureValue::state)).isEqualTo(Option.some(DepartureState.DEPARTED));
+        assertThat(w.recordOf(CORE_2).map(v -> v.process().bootToken())).as("the departure keeps the record's known token")
+                  .isEqualTo(Option.some(TOKEN_2));
+    }
+
     // NT-112 (cluster half)
     // Red when: an idle falsely-departed node keeps its rows past C17b, or the slice is not re-placed.
     @Test
