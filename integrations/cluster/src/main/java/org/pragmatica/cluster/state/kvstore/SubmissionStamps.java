@@ -26,7 +26,7 @@ import org.pragmatica.utility.ULID;
 final class SubmissionStamps<K extends StructuredKey> {
     /// How many markers are kept. The next one evicts the oldest and raises the floor to its stamp.
     static final int MARKER_LIMIT = 65_536;
-    private static final Pattern STAMPED_BATCH_ID = Pattern.compile("batch-xref-([0-9A-Z]{26})-[0-9a-f]{16}");
+    private static final Pattern STAMPED_BATCH_ID = Pattern.compile("batch-xref-([0-9a-z]{26})-[0-9a-f]{16}");
 
     private static final Cause NOT_A_STAMP_IMAGE = Causes.cause("The snapshot does not carry the submission stamps in the expected form");
 
