@@ -207,7 +207,7 @@ new_case
 installed "jbct: verified install" "$H/.jbct/lib/jbct.jar" "content of jbct.jar" "$BIN" "$JBCT"
 new_case; rm "$F/SHA256SUMS"
 refused "jbct: SHA256SUMS download fails" "$H/.jbct" "could not download SHA256SUMS" "$BIN" "$JBCT"
-new_case; sums "$F" "" aether.jar
+new_case; cp "$F/jbct.jar" "$F/x-jbct.jar"; sums "$F" "" aether.jar x-jbct.jar
 refused "jbct: no SHA256SUMS line" "$H/.jbct" "no entry for jbct.jar" "$BIN" "$JBCT"
 new_case; echo tampered >> "$F/jbct.jar"
 refused "jbct: hash differs" "$H/.jbct" "Checksum mismatch for jbct.jar" "$BIN" "$JBCT"
