@@ -28,6 +28,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
 import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
+import org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
@@ -43,10 +44,12 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.aether.deployment.wiring.FsmTimers;
+import org.pragmatica.aether.deployment.wiring.NodeReadySender;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
@@ -57,6 +60,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.messaging.Message;
 import org.pragmatica.messaging.MessageRouter;
 
 import io.micrometer.core.instrument.Counter;
@@ -108,6 +112,7 @@ public final class DeploymentWiring {
     private final Map<String, String> bindings = new ConcurrentSkipListMap<>();
     private volatile Option<Fsm2System> system = Option.none();
     private volatile Option<Runnable> legacyNodeStop = Option.none();
+    private volatile Option<NodeReadySender> nodeReady = Option.none();
 
     private DeploymentWiring(DeploymentEngine engine,
                              boolean worker,
@@ -130,8 +135,8 @@ public final class DeploymentWiring {
     }
 
     /// The core's one [NodeSideHolder] (lane L7a, OneNodeSidePerNode), at the Init of its record on the global ring (a core record
-    /// is on the global ring, C-4137-1); a worker holds none (worker records wait for Q-D). The core's record route writes it, and
-    /// lane L7h's quorum monitor steps and reads it.
+    /// is on the global ring, C-4137-1); a worker holds none (worker records wait for Q-D). The core's record route writes it; the
+    /// NodeReady sender reads it (lane L7c, [#bindNodeReady]), and lane L7h's quorum monitor steps and reads it.
     private static Option<NodeSideHolder> nodeSideOf(boolean worker, NodeId self) {
         return worker
                ? Option.none()
@@ -335,6 +340,30 @@ public final class DeploymentWiring {
         return system;
     }
 
+    /// Lane L7c (C-L5A-1): binds the core's [NodeReadySender] over its node-side holder. Its `NodeReady` goes to `peers` (every
+    /// other core, through the cluster network) and to `local` (this node's own router): the leader the report is for may be
+    /// this node, and a broadcast skips its sender. Every core's route delivers it to that core's cluster FSM, and only an
+    /// active leader's FSM acts on it (a dormant one drops it). The sender runs from [#start()] to [#stop()]. On a worker, or
+    /// under LEGACY, nothing is bound. The resend interval is the production `Timing.nodeReadyResend`: [Fsm2System#timing]
+    /// builds the production [Timing] from [Timing#DEFAULT] and overrides only the tick and the apply bounds.
+    @Contract
+    public void bindNodeReady(Consumer<ProtocolMessage> peers, Consumer<Message> local) {
+        if (isFsm2()) {
+            nodeReady = nodeSide.map(holder -> NodeReadySender.nodeReadySender(holder,
+                                                                               message -> reported(peers, local, message),
+                                                                               FsmTimers.sharedScheduler(),
+                                                                               Timing.DEFAULT.nodeReadyResend()));
+            nodeReady.onPresent(_ -> bindings.put("B9.NodeReadySender", "fsm2:NodeReadySender"));
+        }
+    }
+
+    private static Unit reported(Consumer<ProtocolMessage> peers, Consumer<Message> local, NodeReadyMessage message) {
+        peers.accept(message);
+        local.accept(message);
+
+        return Unit.unit();
+    }
+
     // -- legacy hooks ------------------------------------------------------------------------------------------------
     /// A legacy hook taking one event. Under LEGACY the target itself; under FSM2 a counted drop.
     public <T> Consumer<T> legacy(String point, Consumer<T> target) {
@@ -510,10 +539,15 @@ public final class DeploymentWiring {
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class,
                                               decision -> system.onPresent(fsm2 -> fsm2.membership()
                                                                                        .onNodeRemoved(decision))));
+        // Lane L7c (C-L5A-1): a core's NodeReady, from a peer or from this node, reaches the cluster FSM's membership step.
+        entries.add(MessageRouter.Entry.route(NodeReadyMessage.class,
+                                              message -> system.onPresent(fsm2 -> fsm2.clusterInterpreter()
+                                                                                      .deliver(ClusterInput.NodeReady.nodeReady(message)))));
         bindings.put("B7.LeaderChange", "fsm2:Fsm2System.onLeaderChange");
         bindings.put("B8.LeaderKey", "fsm2:Fsm2Routes.leaderEntries");
         bindings.put("B9.NodeJoined", "fsm2:MembershipInputs");
         bindings.put("B9.NodeRemoved", "fsm2:MembershipInputs");
+        bindings.put("B9.NodeReadyMessage", "fsm2:ClusterInput.NodeReady");
     }
 
     /// B3: the 5 s activation level-heal. Under LEGACY the legacy driver; under FSM2 the interpreter's entry request.
@@ -736,6 +770,7 @@ public final class DeploymentWiring {
     public void start() {
         guard.evaluate();
         system.onPresent(Fsm2System::start);
+        nodeReady.onPresent(NodeReadySender::start);
         quorumTicks = quorumMonitor.filter(_ -> isFsm2()).map(DeploymentWiring::quorumTicking);
     }
 
@@ -744,6 +779,7 @@ public final class DeploymentWiring {
     /// Idempotent.
     @Contract
     public void stop() {
+        nodeReady.onPresent(NodeReadySender::stop);
         quorumTicks.onPresent(ticks -> ticks.cancel(false));
         system.onPresent(Fsm2System::stop);
         legacyNodeStop.onPresent(Runnable::run);
