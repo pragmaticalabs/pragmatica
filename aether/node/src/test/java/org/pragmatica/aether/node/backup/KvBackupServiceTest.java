@@ -2187,7 +2187,7 @@ class KvBackupServiceTest {
 
     private record OtherCluster(KVStore<AetherKey, AetherValue> store, KvBackupService service, List<BackupWarning> warnings) {
         void apply(AetherKey key, AetherValue value) {
-            store.processCommitted(store.createBatch(List.of(new KVCommand.Put<>(key, value))), store.committedRevision() + 1);
+            store.processCommitted(store.createBatch(List.of(committedWrite(key, value))), store.committedRevision() + 1);
         }
 
         void put(AetherKey key, AetherValue value) {
@@ -2364,7 +2364,16 @@ class KvBackupServiceTest {
     }
 
     private void applyOnly(AetherKey key, AetherValue value) {
-        kvStore.processCommitted(kvStore.createBatch(List.of(new KVCommand.Put<>(key, value))), ++slot);
+        kvStore.processCommitted(kvStore.createBatch(List.of(committedWrite(key, value))), ++slot);
+    }
+
+    /// A `FencedWriteOnly` key reaches the store only through `FencedWrite`: a bare `Put` of it is dropped (#4288).
+    private static KVCommand<AetherKey> committedWrite(AetherKey key, AetherValue value) {
+        var put = new KVCommand.Put<AetherKey, AetherValue>(key, value);
+
+        return key instanceof FencedWriteOnly
+               ? KVCommand.FencedWrite.fencedWrite(List.of(put))
+               : put;
     }
 
     private void seedRemote(String remote, BackupHeader header) {
