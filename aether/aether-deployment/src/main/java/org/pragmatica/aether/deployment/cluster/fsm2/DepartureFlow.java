@@ -650,7 +650,15 @@ public sealed interface DepartureFlow {
                                                            ctx.monoNs(),
                                                            0L));
 
-        return Outbox.direct(m, departureDraft(m, ctx, node, pending.admission(), expected, cause, pending.inferred(), attempt));
+        return Outbox.direct(m,
+                             departureDraft(m,
+                                            ctx,
+                                            node,
+                                            pending.admission(),
+                                            expected,
+                                            cause,
+                                            pending.inferred(),
+                                            attempt));
     }
 
     /// Failed or unattributable: n stays in `departing`, and a timer re-reads the record after one consensus timeout.
