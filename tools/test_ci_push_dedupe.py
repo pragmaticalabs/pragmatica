@@ -245,5 +245,211 @@ class StructureTest(unittest.TestCase):
         self.assertIn("skip_tests: ${{ steps.lookup.outputs.skip_tests }}", block)
 
 
+class Expression:
+    """The subset of GitHub's expression language the job headers use, evaluated: `||`/`&&` return an operand, `==` compares
+    different types as numbers (null and '' are 0), strings compare case-insensitively, an absent field is null."""
+    TOKEN = re.compile(r"\s*(\|\||&&|==|!=|!|\(|\)|,|'(?:[^']|'')*'|[A-Za-z_][\w.*-]*)")
+
+    def __init__(self, text, context, status):
+        self.tokens, at = [], 0
+        while text[at:].strip():
+            m = self.TOKEN.match(text, at)
+            if not m:
+                raise ValueError(f"unreadable expression at {text[at:]!r}")
+            self.tokens.append(m.group(1))
+            at = m.end()
+        self.context, self.status = context, status
+
+    def value(self):
+        result = self.either()
+        if self.tokens:
+            raise ValueError(f"trailing tokens {self.tokens}")
+        return result
+
+    def accept(self, token):
+        return bool(self.tokens and self.tokens[0] == token and self.tokens.pop(0))
+
+    def either(self):
+        left = self.both()
+        while self.accept("||"):
+            right = self.both()
+            left = left or right
+        return left
+
+    def both(self):
+        left = self.equality()
+        while self.accept("&&"):
+            right = self.equality()
+            left = left and right
+        return left
+
+    def equality(self):
+        left = self.unary()
+        while self.tokens and self.tokens[0] in ("==", "!="):
+            negate = self.tokens.pop(0) == "!="
+            left = self.same(left, self.unary()) != negate
+        return left
+
+    @staticmethod
+    def same(a, b):
+        if isinstance(a, str) and isinstance(b, str):
+            return a.lower() == b.lower()
+
+        def number(v):
+            try:
+                return float(v or 0)
+            except ValueError:
+                return float("nan")
+        return a is b or number(a) == number(b)
+
+    def unary(self):
+        if self.accept("!"):
+            return not self.unary()
+        if self.accept("("):
+            inner = self.either()
+            if not self.accept(")"):
+                raise ValueError("missing )")
+            return inner
+        token = self.tokens.pop(0)
+        if token[0] == "'":
+            return token[1:-1].replace("''", "'")
+        if self.accept("("):
+            args = []
+            while not self.accept(")"):
+                args.append(self.either())
+                self.accept(",")
+            return args[1] in (args[0] or []) if token == "contains" else self.status[token]
+        return {"true": True, "false": False, "null": None}[token] if token in ("true", "false", "null") else self.lookup(token)
+
+    def lookup(self, path):
+        node = self.context
+        for part in path.split("."):
+            if isinstance(node, list):
+                node = node if part == "*" else [item.get(part) for item in node]
+            else:
+                node = node.get(part) if isinstance(node, dict) else None
+        return node
+
+
+class Job:
+    """One job header of a workflow: does it run in a given context, and under which check name?"""
+    def __init__(self, ident, block):
+        self.ident, self.header = ident, re.split(r"^    steps:", block, flags=re.M)[0]
+        self.needs = re.findall(r"[a-z0-9-]+", self.scalar("needs") or "")
+
+    def scalar(self, key):
+        m = re.search(rf"^    {key}: (.*(?:\n      .*)*)", self.header, re.M)
+        return re.sub(r"^>-\s*", "", m.group(1)).replace("\n", " ").strip() if m else None
+
+    def outcome(self, github, dedupe, cancelled=False):
+        """(runs, check name). `dedupe` is push-dedupe as `needs` shows it; every other needed job passed."""
+        needs = {n: dedupe if n == "push-dedupe" else {"result": "success", "outputs": {}} for n in self.needs}
+        passed = not cancelled and all(n["result"] == "success" for n in needs.values())
+        status = {"always": True, "cancelled": cancelled, "success": passed, "failure": not passed and not cancelled}
+        context = {"github": github, "needs": needs, "matrix": {}}
+        condition = self.scalar("if") or "success()"
+        condition = re.sub(r"^\$\{\{(.*)\}\}$", r"\1", condition)
+        runs = bool(Expression(condition, context, status).value())
+        if not re.search(r"\b(always|cancelled|success|failure)\(\)", condition):
+            runs = runs and passed   # GitHub prefixes success() to a condition that calls no status function
+        name = re.sub(r"\$\{\{(.*?)\}\}", lambda m: str(Expression(m.group(1), context, status).value() or ""),
+                      self.scalar("name") or self.ident)
+        return runs, name
+
+
+def workflow_jobs(file):
+    return {ident: Job(ident, block) for ident, block in jobs((WORKFLOW.parent / file).read_text()).items()}
+
+
+def trigger_types(file):
+    block = re.search(r"^  pull_request:\n((?:    .*\n)*)", (WORKFLOW.parent / file).read_text(), re.M).group(1)
+    found = re.search(r"^    types: \[(.*)\]", block, re.M)
+    return set(re.split(r",\s*", found.group(1))) if found else {"opened", "synchronize", "reopened"}
+
+
+def pull_request(**fields):
+    return {"event_name": "pull_request", "event": {"action": "synchronize", "pull_request": {"number": 7, **fields}}}
+
+
+class DraftTest(unittest.TestCase):
+    """O-1222-CI: a draft PR runs the static checks only. The draft run and the run started by `gh pr ready` have the SAME head
+    sha and the PR can be enqueued before the second one posts anything, so no job of the draft run may leave a check run named
+    like a required context, whatever happened to push-dedupe (a cancelled one has no outputs)."""
+    # ruleset 27494155, less fragment, fragment-paths and fragment-touched, which changelog.yml and tla-pr-checks.yml post
+    # on drafts too, by running
+    REQUIRED = {"build-and-test", "forge-tests", "stub-suites", "consensus-shard-1", "consensus-shard-2",
+                *(f"ember-shard-{n}" for n in range(1, 7))}
+    ON_DRAFTS = {"push-dedupe", "deps-prime", "static-gates"}
+    SIBLINGS = ["hierarchy-review.yml", "hierarchy-runtime.yml", "s3-tests.yml"]
+    RAN = {"result": "success", "outputs": {"skip": "false", "skip_tests": "false"}}
+    DRAFT = pull_request(draft=True)
+    READY = {"ready PR": pull_request(draft=False), "PR payload without a draft field": pull_request(),
+             "merge_group": {"event_name": "merge_group", "event": {"merge_group": {"head_sha": SHA}}},
+             "push": {"event_name": "push", "event": {}},
+             "workflow_dispatch": {"event_name": "workflow_dispatch", "event": {"inputs": None}}}
+
+    def test_a_draft_runs_the_static_checks_only(self):
+        found = {ident for ident, job in workflow_jobs("ci.yml").items() if job.outcome(self.DRAFT, self.RAN)[0]}
+        self.assertEqual(found, self.ON_DRAFTS)
+
+    def test_no_job_of_a_draft_run_posts_a_required_context(self):
+        dedupes = [self.RAN] + [{"result": r, "outputs": {}} for r in ("failure", "cancelled", "skipped")]
+        for ident, job in workflow_jobs("ci.yml").items():
+            for dedupe in dedupes:
+                for cancelled in (False, True):
+                    with self.subTest(job=ident, dedupe=dedupe, cancelled=cancelled):
+                        runs, name = job.outcome(self.DRAFT, dedupe, cancelled)
+                        self.assertNotIn(name, self.REQUIRED)
+                        self.assertTrue(ident in self.ON_DRAFTS or not runs, "runs on a draft")
+                        # a skipped matrix job posts its unexpanded template
+                        self.assertNotIn(job.scalar("name") or ident, self.REQUIRED)
+
+    def test_every_other_event_runs_every_job_under_its_own_name(self):
+        for event, github in self.READY.items():
+            for ident, job in workflow_jobs("ci.yml").items():
+                with self.subTest(event=event, job=ident):
+                    runs, name = job.outcome(github, self.RAN)
+                    self.assertTrue(runs)
+                    if "matrix." not in name and "matrix." not in (job.scalar("name") or ""):
+                        self.assertEqual(name, ident)
+
+    def test_the_required_names_are_the_ones_ci_yml_posts(self):
+        ci = WORKFLOW.read_text()
+        posted = {"build-and-test", "forge-tests", "stub-suites"}
+        for ident in ("ember-shard", "consensus-shard"):
+            shards = re.search(r"^        shard: \[(.*)\]", jobs(ci)[ident], re.M).group(1)
+            posted |= {f"{ident}-{n}" for n in re.split(r",\s*", shards)}
+        self.assertEqual(posted, self.REQUIRED)
+
+    def test_marking_a_pr_ready_starts_the_run_the_draft_skipped(self):
+        for file in ["ci.yml", *self.SIBLINGS]:
+            with self.subTest(file=file):
+                self.assertLessEqual({"opened", "synchronize", "reopened", "ready_for_review"}, trigger_types(file))
+
+    def test_sibling_workflows_skip_drafts_and_nothing_else(self):
+        labels = [{"name": "run-hierarchy"}]
+        for file in self.SIBLINGS:
+            for ident, job in workflow_jobs(file).items():
+                with self.subTest(file=file, job=ident):
+                    self.assertFalse(job.outcome(pull_request(draft=True, labels=labels), self.RAN)[0])
+                    self.assertTrue(job.outcome(pull_request(draft=False, labels=labels), self.RAN)[0])
+                    self.assertTrue(job.outcome(self.READY["push"], self.RAN)[0])
+                    self.assertTrue(job.outcome(self.READY["workflow_dispatch"], self.RAN)[0])
+
+    def test_a_draft_run_never_cancels_the_full_run_of_the_same_pr(self):
+        # `git push && gh pr ready`: the two runs can be created in either order, and a late draft run sharing the group would
+        # cancel the full one and leave the ready PR blocked with nothing running
+        def group(file, github):
+            text = re.search(r"^concurrency:\n  group: (.*)$", (WORKFLOW.parent / file).read_text(), re.M).group(1)
+            return re.sub(r"\$\{\{(.*?)\}\}", lambda m: str(Expression(m.group(1), {"github": github}, {}).value() or ""), text)
+
+        for file in ("ci.yml", "hierarchy-review.yml"):
+            with self.subTest(file=file):
+                prefix = {"ci.yml": "ci", "hierarchy-review.yml": "hierarchy-review"}[file]
+                self.assertEqual(group(file, pull_request(draft=False)), f"{prefix}-7")
+                self.assertEqual(group(file, pull_request(draft=True)), f"{prefix}-7-draft")
+                self.assertEqual(group(file, {"event_name": "merge_group", "sha": SHA, "event": {}}), f"{prefix}-{SHA}")
+
+
 if __name__ == "__main__":
     unittest.main()
