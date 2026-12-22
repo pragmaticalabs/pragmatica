@@ -2021,6 +2021,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
     Fn1<Cause, String> CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid config key format: %s");
     Fn1<Cause, String> DRAIN_LEDGER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid drain-ledger key format: %s");
+
     Fn1<Cause, String> ADMISSION_EPOCH_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid admission-epoch key format: %s");
 
     Fn1<Cause, String> ACTIVATION_DIRECTIVE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid activation key format: %s");

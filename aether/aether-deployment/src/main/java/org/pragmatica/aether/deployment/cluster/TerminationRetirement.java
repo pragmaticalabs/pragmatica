@@ -268,7 +268,7 @@ public interface TerminationRetirement {
                                        OperatorWarningCode.REAP_DECIDED_UNKNOWN_TOKEN,
                                        node.id(),
                                        "The retirement of node {} was decided on admission epoch {} with an unknown process token (path {}): a second process"
-                                       + " of that node id under the same admission cannot be told apart from the decided one",
+                                      + " of that node id under the same admission cannot be told apart from the decided one",
                                        node.id(),
                                        decided.epoch(),
                                        PATH);
