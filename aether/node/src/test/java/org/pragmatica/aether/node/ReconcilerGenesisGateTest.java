@@ -115,7 +115,7 @@ class ReconcilerGenesisGateTest {
                                                   .isZero();
     }
 
-    /// The gate as one table (v4272b F-A): every [NodePhase] x {`CORE`, `WORKER`}, one committed record of roster member a
+    /// The gate as one table (v4272b F-A): every [NodePhase] x every [NodeRecordRole], one committed record of roster member a
     /// each, over the path (ii) arming. The gate opens only for a `CORE` record in a voter phase (`ACTIVE` or `DRAINING`);
     /// any other record alone, such as an `ADMITTED` or `DEPARTED` `CORE` record or a voter-phase `WORKER` record, keeps
     /// it closed and the reconciler requests nothing. The open rows are the control: the same passes then reconfigure.
@@ -123,7 +123,7 @@ class ReconcilerGenesisGateTest {
     void genesisCommitted_oneCommittedRecordPerPhaseAndRole_opensOnlyForACoreVoterPhase() {
         var softly = new SoftAssertions();
 
-        for (var role : List.of(NodeRecordRole.CORE, NodeRecordRole.WORKER)) {
+        for (var role : NodeRecordRole.values()) {
             for (var phase : NodePhase.values()) {
                 gateRow(softly, role, phase);
             }
