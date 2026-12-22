@@ -52,7 +52,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @EnabledIfSystemProperty(named = "f4.fsm2only", matches = "E15")
 class Fsm2E15RelaunchTest {
     private static final Duration WAIT = Duration.ofSeconds(240);
+
     private static final Duration DEPARTURE_BOUND = Duration.ofSeconds(Long.getLong("f4.departure.bound.s", 180L));
+
     private static final Duration OBSERVE = Duration.ofSeconds(Long.getLong("f4.observe.s", 90L));
     private static final String BLUEPRINT_ID = "forge.test:f4-e15:1.0.0";
 
@@ -87,7 +89,8 @@ class Fsm2E15RelaunchTest {
 
         awaitTrue("C17b removed C's slice rows before the relaunch", WAIT, () -> rowsOf(victim).isEmpty());
         // The first process was stopped from outside, so any exit code recorded from here on is the relaunched process's own.
-        assertThat(cluster.exitCodeOf(victim.id())).as("the cut-off core did not exit by itself").isEqualTo(Option.none());
+        assertThat(cluster.exitCodeOf(victim.id())).as("the cut-off core did not exit by itself")
+                  .isEqualTo(Option.none());
         // The start promise of a refused process never resolves (the node stops during its start; EmberSameIdentityRelaunchTest), so awaiting it
         // only times out (dev11: the test's 10 min bound). The arm observes from the launch; the refusal's evidence is the relaunched process's
         // own exit and a start that never completed.
@@ -100,8 +103,7 @@ class Fsm2E15RelaunchTest {
                   WAIT,
                   () -> cluster.exitCodeOf(victim.id())
                                .isPresent());
-        log("relaunched " + victim.id()
-           + " exit code=" + cluster.exitCodeOf(victim.id()));
+        log("relaunched " + victim.id() + " exit code=" + cluster.exitCodeOf(victim.id()));
         assertThat(launch.await(TimeSpan.timeSpan(1).seconds()).fold(Cause::message, _ -> "launched")).as("the relaunched old-NodeId process never completes a start")
                   .isNotEqualTo("launched");
         awaitTrue("3 ACTIVE on the others", WAIT, () -> active() == 3);
@@ -125,7 +127,9 @@ class Fsm2E15RelaunchTest {
         cluster.getNode(victim.id()).onPresent(node -> node.blackhole(true));
         awaitTrue("C's departure is committed", DEPARTURE_BOUND, () -> departure(victim).isPresent());
         log("C departed: " + departure(victim));
-        LifecycleAwait.settled("E15 stop of the departed core", cluster, cluster.killNode(victim.id()));
+        LifecycleAwait.settled("E15 stop of the departed core",
+                               cluster,
+                               cluster.killNode(victim.id()));
 
         return victim;
     }
