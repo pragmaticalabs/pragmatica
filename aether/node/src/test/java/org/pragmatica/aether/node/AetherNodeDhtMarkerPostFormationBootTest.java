@@ -125,6 +125,9 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static final String STREAMS_PREFIX = "stream-segments";
     private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
     private static final TimeSpan START_BOUND = timeSpan(15).seconds();
+    /// O-1219-ENC-B: an encrypted namespace opens only once the leader's backup worker has pushed its marker to the remote
+    /// and attested it (debounce up to `KvBackupService.Timing` max delay, then the push), so its check gets this bound.
+    private static final TimeSpan COVERED_OPEN_BOUND = timeSpan(60).seconds();
     private static final long CONSTRUCTION_BOUND_MS = 5_000;
     private static final long ACTIVE_BOUND_MS = 30_000;
     private static final long MIN_NOT_ACTIVE_WINDOW_MS = 5_000;
@@ -176,7 +179,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     }
 
     @Test
-    @Timeout(value = 60, unit = SECONDS)
+    @Timeout(value = 120, unit = SECONDS)
     void start_writesDhtMarkerPostFormation_absentBeforePresentAfter_readThroughNodesOwnDhtClient() {
         var provider = (SecretsProvider) path -> Promise.success(Map.of(SECRET_PATH, VALID_AES256_KEY).get(path));
         var environment = Option.some(EnvironmentIntegration.environmentIntegration(Option.none(), Option.some(provider), Option.none()));
@@ -188,7 +191,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                 tempDir.resolve("snapshots").toString(),
                                                 1000, "60s", 5, "", true);
 
-        node = AetherNode.aetherNode(minimalConfig(environment, encryption, artifactsConfig), () -> {})
+        node = AetherNode.aetherNode(minimalConfig(environment, encryption, artifactsConfig, remoteBackup()), () -> {})
                           .onFailure(cause -> fail("construction must not touch the DHT any more (#858), even with "
                                                   + "a keyring configured - " + cause.message()))
                           .unwrap();
@@ -202,8 +205,12 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                 + "construction")
                                              .isFalse();
 
-        startAndCheck(node).await(START_BOUND)
-            .onFailure(cause -> fail("start() must succeed and write the DHT marker post-formation - " + cause.message()));
+        startAndCheck(node).await(COVERED_OPEN_BOUND)
+            .onFailure(cause -> fail("start() must succeed, write the DHT marker post-formation, and open the encrypted "
+                                     + "namespace once the leader's backup push to the remote attested it - " + cause.message()));
+        assertThat(check.readGate()
+                        .isResolved()).as("O-1219-ENC-B end to end: the real leader pushed, attested, and the gate opened")
+                                      .isTrue();
 
         assertThat(kvMarked(node, check.dhtKeyPrefix())).as("start() must have written the DHT marker for the encrypted "
                                               + "'artifacts' instance once cluster formation resolved")
@@ -289,7 +296,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                      .isFalse();
         assertThat(StorageFactory.pendingDhtAdmissions(node.storageSetups())).as("C-D6-1.am2: the read gate stays pending while "
                                                                                  + "the check waits")
-                                                                             .contains("artifacts");
+                                                                             .anySatisfy(entry -> assertThat(entry).startsWith("artifacts"));
         assertThat(node.nodeLifecycle()
                        .currentState()).as("C-D6-1.am2: not ready while the check waits")
                                        .isNotEqualTo(NodeState.ACTIVE);
@@ -349,7 +356,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     /// refused boot must not leave the stamp: backing `artifacts` out to `encrypted = false` would
     /// otherwise trip its reverse guard on a marker no ciphertext justified.
     @Test
-    @Timeout(value = 60, unit = SECONDS)
+    @Timeout(value = 120, unit = SECONDS)
     void start_leavesNoDiskMarker_whenThePostFormationDhtCheckRefusesTheBoot() {
         var provider = (SecretsProvider) path -> Promise.success(Map.of(SECRET_PATH, VALID_AES256_KEY).get(path));
         var environment = Option.some(EnvironmentIntegration.environmentIntegration(Option.none(), Option.some(provider), Option.none()));
@@ -360,7 +367,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         var artifacts = HermeticStorage.storageConfigAt(realRoot, true);
         var marker = Path.of(artifacts.diskPath()).resolve(EncryptingStorageTier.MARKER_FILE_NAME);
 
-        node = AetherNode.aetherNode(minimalConfig(environment, encryption, artifacts), () -> {})
+        node = AetherNode.aetherNode(minimalConfig(environment, encryption, artifacts, remoteBackup()), () -> {})
                           .onFailure(cause -> fail("construction must succeed - " + cause.message()))
                           .unwrap();
 
@@ -370,7 +377,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         seedKvMarker(node, STREAMS_PREFIX);
 
         startAndCheck(node)
-            .await(START_BOUND)
+            .await(COVERED_OPEN_BOUND)
             .onSuccess(_ -> fail("a stream-segments marker present with streams_encrypted off must fail start()"))
             .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
 
@@ -382,7 +389,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     /// `stream-segments/.encryption-enabled` = active key id, absent before, present after, and the
     /// admitted node reaches ACTIVE.
     @Test
-    @Timeout(value = 60, unit = SECONDS)
+    @Timeout(value = 120, unit = SECONDS)
     void start_writesStreamSegmentsMarker_whenStreamsEncrypted() throws InterruptedException {
         var provider = (SecretsProvider) path -> Promise.success(Map.of(SECRET_PATH, VALID_AES256_KEY).get(path));
         var environment = Option.some(EnvironmentIntegration.environmentIntegration(Option.none(), Option.some(provider), Option.none()));
@@ -390,15 +397,20 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                                                       ACTIVE_KEY_ID,
                                                                                       true));
 
-        node = AetherNode.aetherNode(minimalConfig(environment, encryption, tempDir), () -> {})
+        node = AetherNode.aetherNode(minimalConfig(environment,
+                                                   encryption,
+                                                   HermeticStorage.storageConfigAt(HermeticStorage.uncreatableRootIn(tempDir), true),
+                                                   remoteBackup()),
+                                     () -> {})
                           .onFailure(cause -> fail("construction must succeed with streams_encrypted=true - " + cause.message()))
                           .unwrap();
 
         assertThat(kvMarked(node, STREAMS_PREFIX)).as("no streams marker before start()")
                                                                                                  .isFalse();
 
-        startAndCheck(node).await(START_BOUND)
-            .onFailure(cause -> fail("start() must succeed and write the streams DHT marker - " + cause.message()));
+        startAndCheck(node).await(COVERED_OPEN_BOUND)
+            .onFailure(cause -> fail("start() must succeed, write the streams DHT marker, and open both encrypted namespaces "
+                                     + "once the leader's backup push to the remote attested them - " + cause.message()));
 
         assertThat(kvMarked(node, STREAMS_PREFIX)).as("start() must have stamped stream-segments once formation resolved").isTrue();
         awaitActive(node);
@@ -562,6 +574,19 @@ class AetherNodeDhtMarkerPostFormationBootTest {
 
     private static long elapsedMs(long startedAtNanos) {
         return (System.nanoTime() - startedAtNanos) / 1_000_000;
+    }
+
+    /// O-1219-ENC-B.am1/am2: an encrypted DHT namespace boots only with `[backup]` and a remote. An empty bare repository is
+    /// that remote: a cold start with nothing in it starts fresh, and the leader's backup worker pushes to it and attests.
+    private Option<BackupConfig> remoteBackup() {
+        var remote = tempDir.resolve("gate-remote.git");
+
+        git(tempDir, "init", "--quiet", "--bare", remote.toString());
+
+        return Option.some(BackupConfig.backupConfig(true,
+                                                     tempDir.resolve("gate-backups").toString(),
+                                                     remote.toString(),
+                                                     BackupConfig.RestoreMode.AUTO));
     }
 
     /// C-D6-2 (2): a bare git remote whose `kv-backup` branch (the one `ClusterBootstrapAssembly` restores from) holds a KV backup carrying the encrypted marker of the
