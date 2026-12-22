@@ -80,13 +80,15 @@ public final class CoalescedRounds {
     }
 
     /// Runs for success, failure and timeout alike. The waiting round takes over before the finished one resolves,
-    /// so a caller that arrives from here on can only join a later round.
+    /// so a caller that arrives from here on can only join a later round. It is also submitted before that: steps
+    /// chained on the finished callers run inline in `resolve`, and a waiting round has no timeout until submitted.
     private Unit complete(StreamPartitionOwnershipKey arc, Promise<Unit> round, Result<Unit> result) {
         var following = option(arcs.computeIfPresent(arc, (_, rounds) -> afterRound(rounds)));
 
+        following.onPresent(rounds -> submit(arc, rounds.inFlight()));
         round.resolve(result);
 
-        return following.fold(Unit::unit, rounds -> submit(arc, rounds.inFlight()));
+        return unit();
     }
 
     /// Null removes the entry: an idle arc keeps no state.
