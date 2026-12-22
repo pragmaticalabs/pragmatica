@@ -230,6 +230,26 @@ class SuspicionDepartureTest {
         assertThat(CommittedStore.fiveCores().accepts(second, first)).as("E's, then D's").containsExactly(true, false);
     }
 
+    /// Failing input: the departure leaves out the record of a DRAINING voter, or witnesses its own suspect or a node outside the voter set.
+    @Test
+    void departure_witnessesEveryOtherVoterAndNoOtherNode() {
+        var rig = Rig.activated(DeadSet.NONE,
+                                List.of(active(SELF),
+                                        active(B),
+                                        draining(C, 1L),
+                                        active(D),
+                                        active(E),
+                                        put(node("core-6"), NodePhase.DEPARTED, none())));
+
+        rig.reports(Set.of(D), B, E, SELF);
+        assertThat(rig.departed()).as("precondition: D's departure is submitted").containsExactly(D);
+        assertThat(rig.lastDeparture().submit().transaction().guards()).extracting(guard -> (Object) guard.key())
+                                                                       .containsExactlyInAnyOrder(NodeRecordKey.nodeRecordKey(SELF),
+                                                                                                  NodeRecordKey.nodeRecordKey(B),
+                                                                                                  NodeRecordKey.nodeRecordKey(C),
+                                                                                                  NodeRecordKey.nodeRecordKey(E));
+    }
+
     // -- a departure that does not commit ----------------------------------------------------------------------------------
     /// Failing input: the leader holds D's life dead after a departure that failed, so D's later planned drain is never commanded.
     @Test
