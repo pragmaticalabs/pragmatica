@@ -174,7 +174,7 @@
         <aether.storage.defaultRoot>${test.unset}</aether.storage.defaultRoot>
         <cstdump.out>${test.unset}</cstdump.out>
         <durableTopic.forceUnknownFirstWarmup>${test.unset}</durableTopic.forceUnknownFirstWarmup>
-        <f4.departure.bound.s>${test.unset}</f4.departure.bound.s>
+        <f4.fence.bound.s>${test.unset}</f4.fence.bound.s>
         <f4.fsm2only>${test.unset}</f4.fsm2only>
         <f4.observe.s>${test.unset}</f4.observe.s>
         <f4.out>${test.unset}</f4.out>
@@ -833,7 +833,7 @@
                             <aether.storage.defaultRoot>${aether.storage.defaultRoot}</aether.storage.defaultRoot>
                             <cstdump.out>${cstdump.out}</cstdump.out>
                             <durableTopic.forceUnknownFirstWarmup>${durableTopic.forceUnknownFirstWarmup}</durableTopic.forceUnknownFirstWarmup>
-                            <f4.departure.bound.s>${f4.departure.bound.s}</f4.departure.bound.s>
+                            <f4.fence.bound.s>${f4.fence.bound.s}</f4.fence.bound.s>
                             <f4.fsm2only>${f4.fsm2only}</f4.fsm2only>
                             <f4.observe.s>${f4.observe.s}</f4.observe.s>
                             <f4.out>${f4.out}</f4.out>
@@ -946,7 +946,7 @@
                             <aether.storage.defaultRoot>${aether.storage.defaultRoot}</aether.storage.defaultRoot>
                             <cstdump.out>${cstdump.out}</cstdump.out>
                             <durableTopic.forceUnknownFirstWarmup>${durableTopic.forceUnknownFirstWarmup}</durableTopic.forceUnknownFirstWarmup>
-                            <f4.departure.bound.s>${f4.departure.bound.s}</f4.departure.bound.s>
+                            <f4.fence.bound.s>${f4.fence.bound.s}</f4.fence.bound.s>
                             <f4.fsm2only>${f4.fsm2only}</f4.fsm2only>
                             <f4.observe.s>${f4.observe.s}</f4.observe.s>
                             <f4.out>${f4.out}</f4.out>
