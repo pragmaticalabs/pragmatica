@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -12,16 +13,17 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import org.pragmatica.aether.cli.AetherCli;
+import org.pragmatica.aether.environment.ClusterName;
+import org.pragmatica.portbind.HeldPort;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
-import org.pragmatica.aether.cli.AetherCli;
-import org.pragmatica.aether.environment.ClusterName;
-import org.pragmatica.portbind.HeldPort;
-
-import com.sun.net.httpserver.HttpServer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -48,21 +50,7 @@ class ClusterApplyBrokenKeyCliTest {
     @BeforeEach
     void bootstrappedClusterWithAHaltedApply() throws IOException {
         cluster = HeldPort.httpServer();
-        cluster.createContext("/",
-                              exchange -> {
-                                  requests.add(exchange.getRequestMethod()
-                                              + " " + exchange.getRequestURI()
-                                                              .getPath()
-                                              + " key=" + exchange.getRequestHeaders()
-                                                                  .getFirst("X-API-Key"));
-                                  var body = "{}".getBytes(StandardCharsets.UTF_8);
-
-                                  // A refused drain is noted and the terminate goes on (ruling Q10), so no drain is waited out.
-                                  exchange.sendResponseHeaders(500, body.length);
-                                  exchange.getResponseBody()
-                                          .write(body);
-                                  exchange.close();
-                              });
+        cluster.createContext("/", this::recordAndRefuse);
         cluster.start();
         Files.createDirectories(savedKeyFile().getParent());
         Files.writeString(savedKeyFile(), SAVED_KEY);
@@ -74,6 +62,18 @@ class ClusterApplyBrokenKeyCliTest {
         writeStandInDocker();
     }
 
+    /// A refused drain is noted and the terminate goes on (ruling Q10), so no drain is waited out.
+    private void recordAndRefuse(HttpExchange exchange) throws IOException {
+        requests.add(exchange.getRequestMethod()
+                    + " " + exchange.getRequestURI().getPath()
+                    + " key=" + exchange.getRequestHeaders().getFirst("X-API-Key"));
+        var body = "{}".getBytes(StandardCharsets.UTF_8);
+
+        exchange.sendResponseHeaders(500, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
+    }
+
     @AfterEach
     void stop() {
         cluster.stop(0);
@@ -82,19 +82,22 @@ class ClusterApplyBrokenKeyCliTest {
     private void writeLedgerWithAJoinedNode() {
         var recorder = ledger.recorder(CLUSTER, List.of(ApplyScenario.ACTION));
 
-        ApplyState.stateDirResolver = name -> home.resolve(".aether").resolve("clusters").resolve(name.value());
-        ApplyState.save(recorder.snapshot().withNode(ApplyResource.applyResource(ApplyScenario.ACTION,
-                                                                                 "n-1",
-                                                                                 "docker",
-                                                                                 ApplyScenario.some(SERVER),
-                                                                                 ApplyResource.State.JOINED)))
-                  .unwrap();
+        ApplyState.stateDirResolver = name -> home.resolve(".aether")
+                                                  .resolve("clusters")
+                                                  .resolve(name.value());
+        ApplyState.save(recorder.snapshot()
+                                .withNode(ApplyResource.applyResource(ApplyScenario.ACTION,
+                                                                      "n-1",
+                                                                      "docker",
+                                                                      ApplyScenario.some(SERVER),
+                                                                      ApplyResource.State.JOINED))).unwrap();
     }
 
     private void writeStandInDocker() throws IOException {
         var script = Files.createDirectories(home.resolve("bin")).resolve("docker");
 
-        Files.writeString(script, """
+        Files.writeString(script,
+                          """
                 #!/bin/sh
                 echo "$*" >> "%s"
                 case "$1" in
@@ -121,7 +124,8 @@ class ClusterApplyBrokenKeyCliTest {
     }
 
     private Path config() throws IOException {
-        return Files.writeString(home.resolve("aether-cluster.toml"), """
+        return Files.writeString(home.resolve("aether-cluster.toml"),
+                                 """
                 config_version = "1.0.0"
                 [cluster]
                 name = "fresh"
@@ -151,8 +155,9 @@ class ClusterApplyBrokenKeyCliTest {
         builder.environment().remove("AETHER_API_KEY");
         builder.environment().remove("HCLOUD_TOKEN");
         builder.environment().put("AETHER_FRESH_API_KEY", "stale-exported-key");
-        builder.environment().put("PATH", home.resolve("bin") + ":" + System.getenv("PATH"));
-        var process = builder.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null"))).start();
+        builder.environment().put("PATH",
+                                  home.resolve("bin") + ":" + System.getenv("PATH"));
+        var process = builder.redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null"))).start();
 
         if (!process.waitFor(60, TimeUnit.SECONDS)) {
             process.destroyForcibly();
@@ -168,8 +173,7 @@ class ClusterApplyBrokenKeyCliTest {
         var run = runCli(args);
 
         assertThat(requests).as("no request leaves; output:\n%s", run.output()).isEmpty();
-        assertThat(dockerLog()).as("nothing is asked of the compute provider; output:\n%s", run.output())
-                  .doesNotExist();
+        assertThat(dockerLog()).as("nothing is asked of the compute provider; output:\n%s", run.output()).doesNotExist();
         assertThat(ledgerFile()).as("the ledger is left as it was").hasContent(ledgerBefore);
         assertThat(run.output()).as("the error names the file and the reason")
                   .contains(savedKeyFile().toString())
@@ -179,8 +183,7 @@ class ClusterApplyBrokenKeyCliTest {
     }
 
     private void assertRolledBackWithKey(CliRun run, String key) throws IOException {
-        assertThat(requests).as("output:\n%s", run.output())
-                  .containsExactly("POST /api/v1/nodes/drain/n-1 key=" + key);
+        assertThat(requests).as("output:\n%s", run.output()).containsExactly("POST /api/v1/nodes/drain/n-1 key=" + key);
         assertThat(Files.readString(dockerLog())).contains("stop " + SERVER).contains("rm " + SERVER);
         assertThat(run.exit()).as("output:\n%s", run.output()).isZero();
     }
@@ -198,15 +201,18 @@ class ClusterApplyBrokenKeyCliTest {
     @Test
     void rollback_explicitKeyAndEmptyKeyFile_theExplicitKeyTravels() throws Exception {
         Files.writeString(savedKeyFile(), "");
-
-        assertRolledBackWithKey(runCli("--api-key", "explicit-key", "cluster", "apply", "--rollback", config().toString()),
+        assertRolledBackWithKey(runCli("--api-key",
+                                       "explicit-key",
+                                       "cluster",
+                                       "apply",
+                                       "--rollback",
+                                       config().toString()),
                                 "explicit-key");
     }
 
     @Test
     void rollback_absentKeyFile_theRecordedEnvKeyTravels() throws Exception {
         Files.delete(savedKeyFile());
-
         assertRolledBackWithKey(runCli("cluster", "apply", "--rollback", config().toString()), "stale-exported-key");
     }
 

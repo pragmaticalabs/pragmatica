@@ -90,8 +90,7 @@ class AetherCliPostBootstrapKeyTest {
         return runCliWithInput(new java.io.File("/dev/null"), contextEnvKey, args);
     }
 
-    private CliRun runCliWithInput(java.io.File input, String contextEnvKey, String... args) throws IOException,
-                                                                                                   InterruptedException {
+    private CliRun runCliWithInput(java.io.File input, String contextEnvKey, String... args) throws IOException, InterruptedException {
         var command = new ArrayList<String>();
 
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -231,7 +230,8 @@ class AetherCliPostBootstrapKeyTest {
         Files.writeString(savedKeyFile(), "");
         var run = runRepl("--api-key explicit-key cluster status", "cluster status", "exit");
 
-        assertThat(requests).as("only the line that carries a key asks anything; output:\n%s", run.output())
+        assertThat(requests).as("only the line that carries a key asks anything; output:\n%s",
+                                run.output())
                   .isNotEmpty()
                   .allSatisfy(request -> assertThat(request).endsWith("key=explicit-key"));
         assertThat(run.output()).as("the next line is refused for the file")
@@ -243,9 +243,26 @@ class AetherCliPostBootstrapKeyTest {
     void replLineApiKey_savedKeyFile_theLineKeyTravels() throws Exception {
         var run = runRepl("--api-key explicit-key cluster status", "exit");
 
-        assertThat(requests).as("output:\n%s", run.output())
+        assertThat(requests).as("output:\n%s",
+                                run.output())
                   .isNotEmpty()
                   .allSatisfy(request -> assertThat(request).endsWith("key=explicit-key"));
+    }
+
+    @Test
+    void replLineApiKey_isNotCarriedToTheNextLine() throws Exception {
+        var run = runRepl("--api-key explicit-key status", "status", "cluster status", "exit");
+
+        assertThat(requests).as("output:\n%s",
+                                run.output())
+                  .filteredOn(request -> request.endsWith("key=explicit-key"))
+                  .hasSize(1);
+        assertThat(requests).as("output:\n%s", run.output()).first().asString().endsWith("key=explicit-key");
+        assertThat(requests).as("output:\n%s",
+                                run.output())
+                  .hasSizeGreaterThan(1)
+                  .filteredOn(request -> !request.endsWith("key=explicit-key"))
+                  .allSatisfy(request -> assertThat(request).endsWith("key=" + BOOTSTRAP_KEY));
     }
 
     @Test

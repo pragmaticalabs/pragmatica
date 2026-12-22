@@ -30,6 +30,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
+import org.pragmatica.aether.cli.cluster.ClusterHttpClient;
 import org.pragmatica.aether.cli.cluster.ClusterRegistry;
 import org.pragmatica.aether.cli.cluster.ClusterTargetMixin;
 import org.pragmatica.aether.config.AetherConfig;
@@ -469,10 +470,24 @@ public class AetherCli implements Runnable {
         String[] replArgs = input.split("\\s+");
 
         if (replArgs.length > 0) {
-            var fullArgs = buildReplArgs(replArgs);
-
-            cmd.execute(fullArgs);
+            extractApiKeyArg(replArgs).onPresent(key -> runLineWithOwnKey(cmd, replArgs, key))
+                            .onEmpty(() -> runReplLine(cmd, replArgs));
         }
+    }
+
+    /// A line's `--api-key` is that line's alone, on both request paths: [#apiKey], which the next line's arguments are
+    /// assembled from, and `ClusterHttpClient`'s typed key are put back afterwards.
+    @Contract
+    private void runLineWithOwnKey(CommandLine cmd, String[] replArgs, String key) {
+        var sessionKey = apiKey;
+
+        ClusterHttpClient.withExplicitApiKey(key, () -> runReplLine(cmd, replArgs));
+        apiKey = sessionKey;
+    }
+
+    @Contract
+    private void runReplLine(CommandLine cmd, String[] replArgs) {
+        cmd.execute(buildReplArgs(replArgs));
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
@@ -481,8 +496,12 @@ public class AetherCli implements Runnable {
 
         args.add("--connect");
         args.add(nodeAddress);
-        // A broken key file is reported by the command the line runs, not while assembling it.
-        resolveApiKey().onSuccess(resolved -> addApiKeyArg(args, resolved));
+        // A broken key file is reported by the command the line runs, not while assembling it. A line that carries its own
+        // key gets no other: picocli refuses the option twice.
+        if (extractApiKeyArg(replArgs).isEmpty()) {
+            resolveApiKey().onSuccess(resolved -> addApiKeyArg(args, resolved));
+        }
+
         if (tlsSkipVerify) {
             args.add("--tls-skip-verify");
         }

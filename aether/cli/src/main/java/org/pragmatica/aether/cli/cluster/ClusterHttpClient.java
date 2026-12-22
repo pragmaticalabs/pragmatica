@@ -138,6 +138,25 @@ public sealed interface ClusterHttpClient {
         return EXPLICIT_API_KEY.get();
     }
 
+    /// Runs `action` with `apiKey` standing as the operator's typed key, then puts back what stood before (a REPL
+    /// line's `--api-key`). `action` reports its own failures and does not throw.
+    @Contract
+    static void withExplicitApiKey(String apiKey, Runnable action) {
+        var explicit = EXPLICIT_API_KEY.get();
+        var override = API_KEY_OVERRIDE.get();
+
+        setExplicitApiKey(apiKey);
+        action.run();
+        EXPLICIT_API_KEY.set(explicit);
+        API_KEY_OVERRIDE.set(override);
+    }
+
+    /// Fails exactly when a request sent now would fail for the saved key file. For an operation that goes on past a
+    /// failed request (rollback terminates a node it could not drain), which therefore has to ask before it starts (#2745).
+    static Result<Unit> requireUsableApiKey() {
+        return resolveApiKey().mapToUnit();
+    }
+
     @Contract
     static void setRequestTimeout(Duration timeout) {
         REQUEST_TIMEOUT.set(timeout);

@@ -130,11 +130,11 @@ public final class ApplyOrchestrator {
     /// `--rollback`: terminates what the ledger recorded (spec 4.5). The ledger is kept, and the result is a failure, when
     /// any VM is still standing.
     public static Result<ApplyRollback.Report> rollback(ClusterName cluster) {
-        return rollback(cluster,
-                        productionComputes(cluster),
-                        ApplyDrain::drainThroughTheCluster,
-                        ApplyOrchestrator::clusterView,
-                        System.out::println);
+        return ClusterHttpClient.requireUsableApiKey().flatMap(_ -> rollback(cluster,
+                                                                             productionComputes(cluster),
+                                                                             ApplyDrain::drainThroughTheCluster,
+                                                                             ApplyOrchestrator::clusterView,
+                                                                             System.out::println));
     }
 
     static Result<ApplyRollback.Report> rollback(ClusterName cluster,
