@@ -885,6 +885,8 @@ class AppHttpServerIngestGateTest {
         private String readResponse(Socket socket) {
             var out = new ByteArrayOutputStream();
             var buffer = new byte[4096];
+            var started = System.nanoTime();
+            var ending = "end of stream";
 
             try {
                 int read;
@@ -897,9 +899,12 @@ class AppHttpServerIngestGateTest {
                 }
             } catch (IOException e) {
                 // reset after the answer: what arrived is what counts
+                ending = e.toString();
             }
 
-            return out.toString(StandardCharsets.ISO_8859_1);
+            return out.size() > 0
+                   ? out.toString(StandardCharsets.ISO_8859_1)
+                   : "no response: " + ending + " after " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms";
         }
 
         private boolean finalResponseComplete(String text) {
@@ -925,12 +930,15 @@ class AppHttpServerIngestGateTest {
             }
         }
 
+        /// The status of the first line. An exchange that produced no status fails here, naming how it ended: a number
+        /// standing for "nothing was answered" would hide the cause.
         private int status(String text) {
             var parts = text.lines().findFirst().orElse("").split(" ");
 
-            return parts.length > 1
-                   ? Integer.parseInt(parts[1])
-                   : -1;
+            assertThat(parts[0]).as("the server answered a status line; the exchange produced: '%s'", text)
+                                .startsWith("HTTP/");
+
+            return Integer.parseInt(parts[1]);
         }
     }
 
