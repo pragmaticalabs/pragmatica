@@ -70,6 +70,7 @@ class EmberQuorumlessHealReadmissionTest {
 
         silenced.forEach(id -> cluster.getNode(id).onPresent(node -> node.blackhole(true)));
         awaitCondition("control: every node reports the quorum lost within the partition", PARTITION_MS, this::noNodeReportsQuorum);
+        // Intentional partition length (not a settle): the control above proved the quorum loss inside it.
         pause(Math.max(0L, blackholedAt + PARTITION_MS - System.currentTimeMillis()));
         silenced.forEach(id -> cluster.getNode(id).onPresent(node -> node.blackhole(false)));
 
@@ -94,6 +95,7 @@ class EmberQuorumlessHealReadmissionTest {
 
     private String health(int mgmtPort) {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + mgmtPort + "/api/v1/health"))
+                                 // Per-poll request bound inside a bounded await: a timed-out poll reads as not-yet and is retried.
                                  .timeout(Duration.ofSeconds(5))
                                  .GET()
                                  .build();

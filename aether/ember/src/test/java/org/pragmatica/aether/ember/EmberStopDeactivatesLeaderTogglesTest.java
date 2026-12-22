@@ -122,6 +122,7 @@ class EmberStopDeactivatesLeaderTogglesTest {
 
         var stopped = leader.stop();
 
+        // Intentional absence window: the held latch above is the control that the reaction is blocked while stop() runs.
         Thread.sleep(HELD_MS);
         assertThat(stopped.isResolved()).as("stop() has not resolved while the LeaderChange reaction is held").isFalse();
         release.countDown();
