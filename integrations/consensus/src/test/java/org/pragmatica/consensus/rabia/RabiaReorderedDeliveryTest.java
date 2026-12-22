@@ -2,6 +2,7 @@ package org.pragmatica.consensus.rabia;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.StateMachine.Batch;
@@ -279,10 +280,11 @@ class RabiaReorderedDeliveryTest {
         assertThat(scenario.recovering().consecutiveEmptySlotsWithPending()).as("nothing pending").isZero();
     }
 
-    /// A local caller whose correlation id a peer reports committed cannot get the slot's result from this voter: it fails
-    /// with an unknown outcome instead of waiting for an apply that will never happen here, and the queue drops the batch.
+    /// A local caller whose correlation id a peer reports committed cannot get the slot's results from this voter: it is told
+    /// that its commands were applied (#4333) instead of waiting for an apply that will never happen here, and the queue drops
+    /// the batch.
     @Test
-    void batchCommittedFromATrustedPeer_dropsTheBatch_andTellsTheLocalCallerTheOutcomeIsUnknown() {
+    void batchCommittedFromATrustedPeer_dropsTheBatch_andTellsTheLocalCallerItWasApplied() {
         var cluster = new ScheduledCluster(3, 0);
         clusters.add(cluster);
         cluster.start();
@@ -292,13 +294,16 @@ class RabiaReorderedDeliveryTest {
         cluster.settle();
         var batch = submittedBatch(cluster, commands);
 
-        engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), batch.id(), batch.correlationIds()));
+        engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), batch.id(), batch.correlationIds(), CommittedOutcome.APPLIED));
         cluster.settle();
 
         assertThat(engine.pendingBatchCountForTesting()).isZero();
         var outcome = answer.await(timeSpan(3).seconds());
         assertThat(outcome.isFailure()).isTrue();
-        outcome.onFailure(cause -> assertThat(cause).isInstanceOf(org.pragmatica.consensus.ConsensusError.CommittedOutcomeUnknown.class));
+        outcome.onFailure(cause -> assertThat(cause).isEqualTo(new ConsensusError.AlreadyCommitted(cluster.members.getFirst(),
+                                                                                                   batch.id().id(),
+                                                                                                   CommittedOutcome.APPLIED)));
+        outcome.onFailure(cause -> assertThat(ConsensusError.confirmsApplied(cause)).isTrue());
     }
 
     @Test
@@ -312,7 +317,7 @@ class RabiaReorderedDeliveryTest {
         cluster.settle();
         var batch = submittedBatch(cluster, commands);
 
-        engine.handleBatchCommitted(new BatchCommitted(nodeId("stranger").unwrap(), batch.id(), batch.correlationIds()));
+        engine.handleBatchCommitted(new BatchCommitted(nodeId("stranger").unwrap(), batch.id(), batch.correlationIds(), CommittedOutcome.APPLIED));
         cluster.settle();
 
         assertThat(engine.pendingBatchCountForTesting()).isEqualTo(1);

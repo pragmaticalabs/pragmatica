@@ -77,7 +77,7 @@ class RabiaBatchCommittedSubsetTest {
         cluster.settle();
         assertThat(receiver.pendingBatchCountForTesting()).as("CONTROL: one merged batch").isEqualTo(1);
 
-        receiver.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), c1.id(), c1.correlationIds()));
+        receiver.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), c1.id(), c1.correlationIds(), CommittedOutcome.APPLIED));
         cluster.settle();
 
         assertThat(receiver.pendingBatchCountForTesting()).as("c2 was never committed: it stays pending").isEqualTo(1);

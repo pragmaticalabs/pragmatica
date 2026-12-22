@@ -91,6 +91,7 @@ ENUM org.pragmatica.cluster.state.kvstore.CommitRing$RefusalReason EVICTED=0,INC
 ENUM org.pragmatica.cluster.state.kvstore.KVCommand$RefusalKind LEADER=0,WITNESS=1,EXPECTED=2,DISTINCT=3,ARM=4,UNIT=5,GUARD=6,EPOCH=7,SCOPE=8,SPECIAL=9,UNKNOWN=10
 ENUM org.pragmatica.consensus.drain.EndCause COMPLETED=0,CANCELLED=1,SUPERSEDED=2,TERMINATED=3,ATTESTED=4,COMPLETED_WITH_DATA_AT_RISK=5,UNKNOWN=6
 ENUM org.pragmatica.consensus.drain.Origin OPERATOR=0,SHUTDOWN=1,REPLACEMENT=2,MANAGER=3,UNKNOWN=4
+ENUM org.pragmatica.consensus.rabia.CommittedOutcome APPLIED=0,UNKNOWN=1
 ENUM org.pragmatica.consensus.rabia.ResponderState LIVE=0,COLD=1,UNKNOWN=2
 ENUM org.pragmatica.consensus.rabia.StateValue V0=0,V1=1,VQUESTION=2,UNKNOWN=3
 ENUM org.pragmatica.dht.DHTMessage$Readiness SERVING=0,CATCHING_UP=1,UNKNOWN=2
@@ -544,7 +545,7 @@ SHAPE org.pragmatica.consensus.rabia.ClusterConfig (members:java.util.List<org.p
 SHAPE org.pragmatica.consensus.rabia.CorrelationId (id:java.lang.String)
 SHAPE org.pragmatica.consensus.rabia.Phase (value:long)
 SHAPE org.pragmatica.consensus.rabia.RabiaPersistence$SavedState (snapshot:byte[],lastCommittedPhase:org.pragmatica.consensus.rabia.Phase,pendingBatches:java.util.List<org.pragmatica.consensus.StateMachine$Batch<C>>,configuration:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.VoterConfiguration>)
-SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$BatchCommitted (sender:org.pragmatica.consensus.NodeId,batchId:org.pragmatica.consensus.StateMachine$Batch$Id,correlationIds:java.util.List<org.pragmatica.consensus.rabia.CorrelationId>)
+SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$BatchCommitted (sender:org.pragmatica.consensus.NodeId,batchId:org.pragmatica.consensus.StateMachine$Batch$Id,correlationIds:java.util.List<org.pragmatica.consensus.rabia.CorrelationId>,outcome:org.pragmatica.consensus.rabia.CommittedOutcome)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$GenesisAnnouncement (sender:org.pragmatica.consensus.NodeId,round:long,view:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.ClusterConfig>,formed:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.VoterConfiguration>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$NewBatch (sender:org.pragmatica.consensus.NodeId,batch:org.pragmatica.consensus.StateMachine$Batch<C>)
 SHAPE org.pragmatica.consensus.rabia.RabiaProtocolMessage$Asynchronous$ReconfigurationRequest (sender:org.pragmatica.consensus.NodeId,epoch:long,target:org.pragmatica.consensus.rabia.ClusterConfig)
@@ -1137,6 +1138,7 @@ TAG  org.pragmatica.consensus.net.NetworkMessage$LeaderPreVoteRequest 1721
 TAG  org.pragmatica.consensus.net.NetworkMessage$LeaderPreVoteResponse 1722
 TAG  org.pragmatica.consensus.net.NodeInfo 42
 TAG  org.pragmatica.consensus.rabia.ClusterConfig 24
+TAG  org.pragmatica.consensus.rabia.CommittedOutcome 3305
 TAG  org.pragmatica.consensus.rabia.CorrelationId 25
 TAG  org.pragmatica.consensus.rabia.Phase 26
 TAG  org.pragmatica.consensus.rabia.RabiaPersistence$SavedState 27
