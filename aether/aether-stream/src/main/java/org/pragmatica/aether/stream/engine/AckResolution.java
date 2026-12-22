@@ -18,7 +18,7 @@ public sealed interface AckResolution {
         }
     }
 
-    /// The owner cannot say whether the record will commit. It stays in the log above the high watermark, so a retry may duplicate it.
+    /// The owner cannot say whether the record will commit. It stays in the log, above the high watermark only until a later append publishes, so a retry may duplicate it.
     record OutcomeUnknown(long offset) implements AckResolution {
         public static OutcomeUnknown outcomeUnknown(long offset) {
             return new OutcomeUnknown(offset);

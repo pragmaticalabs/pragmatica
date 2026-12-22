@@ -43,7 +43,7 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
         return new AckTracker(List.of(), Map.of());
     }
 
-    /// Parks the append at `offset`, which must be above every offset already parked.
+    /// Parks the append at `offset`. The caller must pass an offset above every offset already parked; this is not checked.
     ///
     /// This is the `pend` part of the step. The log append, the replication messages and the admission guard (role, fence, lease,
     /// `|isr| >= cf`) are PENDING-CODE Wave 2.

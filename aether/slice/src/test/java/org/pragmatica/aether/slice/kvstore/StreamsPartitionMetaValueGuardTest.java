@@ -291,6 +291,27 @@ class StreamsPartitionMetaValueGuardTest {
     }
 
     @Test
+    void ownerMove_withAChangedIsr_isRefused() {
+        var from = first();
+
+        assertRefused(from, meta(B, A, E2, AB, List.of(start(E1, 0)), fence(A), 2), "a move keeps the in-sync set");
+    }
+
+    @Test
+    void restartEpochBump_withAChangedIsr_isRefused() {
+        var from = started();
+
+        assertRefused(from, meta(B, B, E3, AB, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2), "a restart bump keeps the in-sync set");
+    }
+
+    @Test
+    void isrExpand_thatDropsACurrentMember_isRefused() {
+        var from = committed(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
+
+        assertRefused(from, meta(A, A, E1, Set.of(B, C), List.of(start(E1, 0)), Option.none(), 1), "an expand keeps every current member");
+    }
+
+    @Test
     void cfDecrease_isRefused() {
         var from = first();
 
