@@ -2063,10 +2063,15 @@ public interface AetherNode extends ManageableNode {
             ///
             /// #1170: a refusal also takes back the disk markers `createAll` committed for this boot
             /// (`StorageFactory#admitKvMarkers`), so backing out to `encrypted = false` is bootable.
+            ///
+            /// #4288 (ENC-A.am1, CTO 12-22): a worker's marker write goes through `switchableCluster`, which a worker
+            /// switched to its `ForwardingClusterNode` at assembly (`WorkerHierarchyAssembly.workerSwitch`), so the write
+            /// is forwarded to a core. Never `clusterNode::apply` on a worker: that is the passive engine, which answers
+            /// `NodeInactive` on every attempt, and the worker's DHT tier would stay gated forever.
             private Promise<Unit> verifyDhtMarkers() {
                 return StorageFactory.admitKvMarkers(configuredWorker(config)
                                                      ? EncryptionMarkerKv.workerMarkerKv(kvStore,
-                                                                                         clusterNode::apply,
+                                                                                         switchableCluster::apply,
                                                                                          clusterNode::isPassiveClientReady,
                                                                                          enabledBackup(config).isPresent())
                                                      : EncryptionMarkerKv.coreMarkerKv(kvStore,
