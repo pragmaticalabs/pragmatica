@@ -19,10 +19,12 @@ import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.cluster.MembershipLiveness;
 import org.pragmatica.aether.deployment.cluster.NodeAction;
 import org.pragmatica.aether.deployment.cluster.NodeLifecycleManager;
+import org.pragmatica.aether.deployment.cluster.ReapTicket;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.ProvisionSpec;
+import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopologyEntry;
@@ -171,6 +173,11 @@ class TopologyDrainsEvictionReleaseTest {
         @Override
         public Promise<InstanceInfo> provisionNode(ProvisionSpec spec) {
             return Causes.cause("not used").promise();
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> terminateNode(ticket.node(), source));
         }
 
         @Override

@@ -983,6 +983,11 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         }
 
         @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> terminateNode(ticket.node(), source));
+        }
+
+        @Override
         public Promise<Unit> terminateNode(NodeId nodeId) {
             return delegate.terminateNode(nodeId);
         }

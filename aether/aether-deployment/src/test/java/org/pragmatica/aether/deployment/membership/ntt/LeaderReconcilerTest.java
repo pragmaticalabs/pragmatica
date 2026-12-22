@@ -17,6 +17,7 @@ import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.cluster.DrainSink;
 import org.pragmatica.aether.deployment.cluster.NodeReconcilerState;
 import org.pragmatica.aether.deployment.cluster.ProvisionDisposition;
+import org.pragmatica.aether.deployment.cluster.ReapTicket;
 import org.pragmatica.aether.deployment.cluster.ReplacementInstanceState;
 import org.pragmatica.aether.deployment.cluster.SliceOwnershipQuery;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
@@ -5958,6 +5959,11 @@ class LeaderReconcilerTest {
         @Override
         public Promise<org.pragmatica.aether.environment.InstanceInfo> provisionNode(org.pragmatica.aether.environment.ProvisionSpec spec) {
             return delegate.provisionNode(spec);
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> terminateNode(ticket.node(), source));
         }
 
         @Override

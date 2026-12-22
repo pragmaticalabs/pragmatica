@@ -2318,6 +2318,11 @@ final class CtmTenureWorld implements AutoCloseable {
         }
 
         @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> terminateNode(ticket.node(), source));
+        }
+
+        @Override
         public Promise<Unit> terminateNode(NodeId nodeId) {
             acts.add(nodeId);
             terminations.add(nodeId);

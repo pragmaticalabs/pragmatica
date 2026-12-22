@@ -12,6 +12,7 @@ import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProvisionSpec;
+import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
@@ -557,6 +558,8 @@ class ClusterTopologyManagerDrainFenceTest {
 
     /// Records every termination; every node is a plain provider instance.
     private static final class RecordingLifecycleManager implements NodeLifecycleManager {
+        private final ReapInventory reapInventory = new ReapInventory();
+
         private final CopyOnWriteArrayList<NodeId> terminated;
 
         private RecordingLifecycleManager(CopyOnWriteArrayList<NodeId> terminated) {
@@ -571,6 +574,16 @@ class ClusterTopologyManagerDrainFenceTest {
         @Override
         public Promise<InstanceInfo> provisionNode(ProvisionSpec spec) {
             return Promise.success(stubInstance());
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId node, SourceName source) {
+            return reapInventory.listing(node);
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> reapInventory.terminating(ticket.node(), terminateNode(ticket.node(), source)));
         }
 
         @Override

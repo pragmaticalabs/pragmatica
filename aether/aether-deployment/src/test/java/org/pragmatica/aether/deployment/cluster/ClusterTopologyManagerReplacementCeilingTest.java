@@ -114,10 +114,10 @@ class ClusterTopologyManagerReplacementCeilingTest {
         var observer = TopologyObserver.topologyObserver(config, observerRouter, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap();
         var registry = SourceComputeRegistry.sourceComputeRegistry(configRef::get,
                                                                    _ -> Result.success(EnvironmentIntegration.withCompute(unusedProvider())));
-        var lifecycle = NodeLifecycleManager.nodeLifecycleManager(registry,
-                                                                  node -> committedSource.get().apply(node),
-                                                                  Option.none(),
-                                                                  Option.none());
+        var lifecycle = TicketedLifecycle.ticketed(NodeLifecycleManager.nodeLifecycleManager(registry,
+                                                                                             node -> committedSource.get().apply(node),
+                                                                                             Option.none(),
+                                                                                             Option.none()));
 
         manager = ClusterTopologyManager.clusterTopologyManager(observer,
                                                                 lifecycle,

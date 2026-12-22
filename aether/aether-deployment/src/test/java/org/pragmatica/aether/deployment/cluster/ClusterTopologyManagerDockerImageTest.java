@@ -312,6 +312,8 @@ class ClusterTopologyManagerDockerImageTest {
     }
 
     private static final class RecordingLifecycleManager implements NodeLifecycleManager {
+        private final ReapInventory reapInventory = new ReapInventory();
+
         private final AtomicReference<ProvisionSpec> lastSpec = new AtomicReference<>();
 
         ProvisionSpec lastSpec() {
@@ -331,6 +333,16 @@ class ClusterTopologyManagerDockerImageTest {
                                                              InstanceStatus.RUNNING,
                                                              List.of("127.0.0.1"),
                                                              InstanceType.ON_DEMAND).unwrap());
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId node, SourceName source) {
+            return reapInventory.listing(node);
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> reapInventory.terminating(ticket.node(), terminateNode(ticket.node(), source)));
         }
 
         @Override public Promise<Unit> terminateNode(NodeId nodeId) {

@@ -27,6 +27,7 @@ import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.PlacementHint;
 import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.ProvisionSpec;
+import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
@@ -1343,6 +1344,8 @@ class ClusterTopologyManagerWorkerReconcileTest {
     /// and a label that does not round-trip with the selector shows up as divergence instead of
     /// being masked.
     private static final class WorkerRecordingLifecycleManager implements NodeLifecycleManager {
+        private final ReapInventory reapInventory = new ReapInventory();
+
         private final CopyOnWriteArrayList<ProvisionSpec> provisioned = new CopyOnWriteArrayList<>();
         private final CopyOnWriteArrayList<InstanceInfo> inventory = new CopyOnWriteArrayList<>();
         private final CopyOnWriteArrayList<String> terminated = new CopyOnWriteArrayList<>();
@@ -1442,6 +1445,16 @@ class ClusterTopologyManagerWorkerReconcileTest {
             return tagFilter.entrySet()
                             .stream()
                             .allMatch(selector -> selector.getValue().equals(info.tags().get(selector.getKey())));
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId node, SourceName source) {
+            return reapInventory.listing(node);
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> reapInventory.terminating(ticket.node(), terminateNode(ticket.node(), source)));
         }
 
         @Override

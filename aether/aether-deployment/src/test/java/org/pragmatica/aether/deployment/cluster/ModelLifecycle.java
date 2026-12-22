@@ -59,6 +59,16 @@ record ModelLifecycle(NodeLifecycleManager delegate, SourceName source) implemen
     }
 
     @Override
+    public Promise<List<InstanceInfo>> ownInstancesOf(NodeId node, SourceName requested, String expectedBinding) {
+        return delegate.instancesForNode(node);
+    }
+
+    @Override
+    public Promise<Unit> terminateInstance(InstanceId instance, SourceName requested, String expectedBinding) {
+        return delegate.terminateInstance(instance, requested, expectedBinding);
+    }
+
+    @Override
     public Promise<List<InstanceInfo>> instancesForNode(NodeId node) {
         return delegate.instancesForNode(node);
     }

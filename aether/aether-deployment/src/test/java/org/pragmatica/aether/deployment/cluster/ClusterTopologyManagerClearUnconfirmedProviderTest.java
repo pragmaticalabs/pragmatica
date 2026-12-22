@@ -156,7 +156,7 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
                                                      AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT)
                                      .unwrap();
         var manager = ClusterTopologyManager.clusterTopologyManager(observer,
-                                                                    NodeLifecycleManager.nodeLifecycleManager(Option.some(provider)),
+                                                                    TicketedLifecycle.ticketed(NodeLifecycleManager.nodeLifecycleManager(Option.some(provider))),
                                                                     autoHeal,
                                                                     DeploymentMap.deploymentMap(),
                                                                     snapshotSource,

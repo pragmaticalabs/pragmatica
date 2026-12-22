@@ -11,6 +11,7 @@ import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProvisionSpec;
+import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
@@ -141,6 +142,8 @@ class ClusterTopologyManagerClearUnconfirmedFenceTest {
 
     /// Every node is external, so a forced clear has no provider to ask and reaches the delete.
     private static final class ExternalLifecycleManager implements NodeLifecycleManager {
+        private final ReapInventory reapInventory = new ReapInventory();
+
         @Override
         public Promise<ActionResult> executeAction(NodeAction action) {
             return Promise.success(new ActionResult.NodeStarted(stubInstance()));
@@ -149,6 +152,16 @@ class ClusterTopologyManagerClearUnconfirmedFenceTest {
         @Override
         public Promise<InstanceInfo> provisionNode(ProvisionSpec spec) {
             return Promise.success(stubInstance());
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId node, SourceName source) {
+            return reapInventory.listing(node);
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> reapInventory.terminating(ticket.node(), terminateNode(ticket.node(), source)));
         }
 
         @Override

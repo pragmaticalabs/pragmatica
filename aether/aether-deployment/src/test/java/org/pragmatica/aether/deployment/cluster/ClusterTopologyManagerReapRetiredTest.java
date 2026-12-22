@@ -63,7 +63,7 @@ class ClusterTopologyManagerReapRetiredTest {
 
     @BeforeEach
     void setUp() {
-        ctm = ctmOver(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider())));
+        ctm = ctmOver(TicketedLifecycle.ticketed(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider()))));
         ctm.setRetirementRefusal(_ -> Option.none());
         ctm.activate();
     }

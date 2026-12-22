@@ -11,6 +11,7 @@ import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProvisionSpec;
+import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AutoHealStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -421,6 +422,8 @@ class ClusterTopologyManagerAutoHealDurabilityTest {
     /// Auto-heal disable/enable never reaches `NodeLifecycleManager` — every method here is
     /// unreachable from this test's exercised surface and exists only to satisfy the interface.
     private static final class NoOpLifecycleManager implements NodeLifecycleManager {
+        private final ReapInventory reapInventory = new ReapInventory();
+
         @Override public Promise<ActionResult> executeAction(NodeAction action) {
             return Promise.success(new ActionResult.NodeStarted(InstanceInfo.instanceInfo(InstanceId.instanceId("stub").unwrap(),
                                                                                            InstanceStatus.RUNNING,
@@ -433,6 +436,16 @@ class ClusterTopologyManagerAutoHealDurabilityTest {
                                                               InstanceStatus.RUNNING,
                                                               List.of("127.0.0.1"),
                                                               InstanceType.ON_DEMAND).unwrap());
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId node, SourceName source) {
+            return reapInventory.listing(node);
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> reapInventory.terminating(ticket.node(), terminateNode(ticket.node(), source)));
         }
 
         @Override public Promise<Unit> terminateNode(NodeId nodeId) {

@@ -571,6 +571,11 @@ final class DrainE4World {
         }
 
         @Override
+        public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
+            return ticket.issue(() -> terminateNode(ticket.node(), source));
+        }
+
+        @Override
         public Promise<Unit> terminateNode(NodeId nodeId) {
             terminations.incrementAndGet();
 

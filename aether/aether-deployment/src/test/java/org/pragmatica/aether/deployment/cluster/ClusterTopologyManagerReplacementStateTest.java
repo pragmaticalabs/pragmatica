@@ -83,7 +83,7 @@ class ClusterTopologyManagerReplacementStateTest {
     @BeforeEach
     void setUp() {
         configRef = new AtomicReference<>(Option.none());
-        ctm = ctmOver(NodeLifecycleManager.nodeLifecycleManager(Option.some(new ListingProvider(listing))));
+        ctm = ctmOver(TicketedLifecycle.ticketed(NodeLifecycleManager.nodeLifecycleManager(Option.some(new ListingProvider(listing)))));
     }
 
     private ClusterTopologyManager ctmOver(NodeLifecycleManager lifecycleManager) {
@@ -204,7 +204,7 @@ class ClusterTopologyManagerReplacementStateTest {
 
     @Test
     void replacementInstanceState_noComputeProvider_isUnknown_neverAbsent() {
-        ctm = ctmOver(NodeLifecycleManager.nodeLifecycleManager(Option.none()));
+        ctm = ctmOver(TicketedLifecycle.ticketed(NodeLifecycleManager.nodeLifecycleManager(Option.none())));
 
         assertThat(stateOf(REPLACEMENT)).isEqualTo(ReplacementInstanceState.UNKNOWN);
     }
