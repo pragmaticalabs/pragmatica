@@ -65,8 +65,8 @@ import static org.pragmatica.aether.node.storage.StorageIdentityError.WalDirecto
 ///   directory (a fresh ext4 mount root is empty): [DataWithoutIdentity]. A fresh id
 ///   would give existing data a second identity.
 ///
-/// **The mint writes in place.** `writeBytesDurable` is durable, not atomic. A write that fails is deleted again; a crash between open and force can leave a
-/// truncated `storage-id`. That is a refusal on the next acquire ([Malformed]), refused forever and visible, never a
+/// **The mint writes in place.** `writeBytesDurable` is durable, not atomic. A write that fails is deleted again; a
+/// crash between open and force can leave a truncated `storage-id`. That is a refusal on the next acquire ([Malformed]), refused forever and visible, never a
 /// silently different id. Writing a sibling and publishing it would avoid the tear but leave a stray entry that this
 /// volume's own data predicate would then count as data.
 ///
@@ -86,7 +86,7 @@ public final class StorageIdentityLock {
     /// lock's claim directory.
     private static final Set<String> NOT_DATA = Set.of(MountClaim.CLAIM_FILE, CLAIM_DIR);
     /// The directory a filesystem such as ext4 creates at its root when it is made. A volume mounted exactly at the data
-    /// directory holds nothing else when fresh (ruling of mgr-str1), so a directory of this name does not make it data.
+    /// directory holds nothing else when fresh, so a directory of this name does not make it data.
     private static final String FILESYSTEM_RECOVERY_DIR = "lost+found";
     private static final Logger log = LoggerFactory.getLogger(StorageIdentityLock.class);
 
@@ -179,7 +179,11 @@ public final class StorageIdentityLock {
     }
 
     private static Result<StorageIdentityLock> take(Request request, IdWriter idWriter) {
-        return claim(request).flatMap(claim -> identify(request, claim, idWriter));
+        return requireExisting("disk_path",
+                               request.diskPath()).flatMap(_ -> requireExisting("wal_path",
+                                                                                request.walPath()))
+                              .flatMap(_ -> claim(request))
+                              .flatMap(claim -> identify(request, claim, idWriter));
     }
 
     // A missing operator-set path may be an unmounted disk, so it is never created.
@@ -219,7 +223,7 @@ public final class StorageIdentityLock {
     private static Result<StorageId> identityOf(Request request, IdWriter idWriter) {
         return isAbsent(request.idFile())
                ? mint(request, idWriter)
-               : read(request.idFile());
+               : read(request.idFile()).flatMap(id -> requireWalDirectory(request, id));
     }
 
     // Certainly absent: a dangling link exists, and "cannot tell" is not absence.
@@ -254,8 +258,8 @@ public final class StorageIdentityLock {
 
     private static Result<StorageId> mint(Request request, IdWriter idWriter) {
         return refuseEarlierData(request).flatMap(_ -> StorageId.storageId(UUID.randomUUID().toString()))
-                                .flatMap(id -> persist(request, id, idWriter))
-                                .flatMap(id -> createWalDirectory(request, id));
+                                .flatMap(id -> createWalDirectory(request, id))
+                                .flatMap(id -> persist(request, id, idWriter));
     }
 
     // Before the id file: a crash in between leaves an unused empty directory, never an id without its directory.
@@ -266,7 +270,7 @@ public final class StorageIdentityLock {
     }
 
     private static Result<StorageId> createForced(Path directory, StorageId id) {
-        return FileOps.createDirectories(directory)
+        return FileOps.createDirectoriesDurable(directory)
                       .mapError(cause -> unavailable(directory, cause))
                       .map(_ -> id);
     }
@@ -274,6 +278,7 @@ public final class StorageIdentityLock {
     private static Result<StorageId> persist(Request request, StorageId id, IdWriter idWriter) {
         return idWriter.apply(request.idFile(),
                               id.value().getBytes(StandardCharsets.UTF_8))
+                       .onFailure(_ -> deletePartial(request.idFile()))
                        .mapError(cause -> unavailable(request.volume(),
                                                       cause))
                        .map(_ -> id);
@@ -289,10 +294,11 @@ public final class StorageIdentityLock {
     // FER: an embedded or explicitly non-durable node degrades to running without an id, only when nothing shows earlier data.
     private static Result<Option<StorageIdentityLock>> withoutId(Request request, Cause cause) {
         return cause instanceof Unavailable unavailable && request.mayRunWithoutId()
-               ? Result.unitResult()
-                       .onSuccess(_ -> logWithoutId(unavailable))
-                       .onFailure(_ -> logRefused(unavailable))
-                       .map(_ -> Option.none())
+               ? refuseAnySign(request, unavailable).onSuccess(_ -> log.warn("The node has no storage id and keeps no stream data on disk: {}",
+                                                                             unavailable.message()))
+                              .onFailure(_ -> log.warn("The node needs a storage id, there may be earlier stream data: {}",
+                                                       unavailable.message()))
+                              .map(_ -> Option.none())
                : cause.result();
     }
 
@@ -315,16 +321,8 @@ public final class StorageIdentityLock {
                                                       sentinel).<Unit> result());
     }
 
-    private static void logWithoutId(Unavailable unavailable) {
-        log.warn("The node has no storage id and keeps no stream data on disk: {}", unavailable.message());
-    }
-
-    private static void logRefused(Unavailable unavailable) {
-        log.warn("The node cannot run without a storage id, there may be earlier stream data: {}", unavailable.message());
-    }
-
     private static Result<Unit> refuseEarlierData(Request request) {
-        return refuseEntries(request, request.volume(), StorageIdentityLock::isData);
+        return refuseEntries(request, request.volume(), StorageIdentityLock::isData).flatMap(_ -> refuseOwnWal(request));
     }
 
     private static Result<Unit> refuseOwnWal(Request request) {

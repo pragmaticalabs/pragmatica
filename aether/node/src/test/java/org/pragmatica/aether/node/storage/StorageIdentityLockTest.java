@@ -42,8 +42,8 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /// I-2, one stable id per volume (streams W1 S): the enforcer is [StorageIdentityLock#acquire].
 ///
-/// `[guess]` rows are the manager's marked guesses, not rulings: "a volume holds data" is any entry other than the
-/// two claim files this lock and a tier keep and a root-level `lost+found` directory (ruling of mgr-str1: a fresh ext4
+/// `[guess]` rows are marked guesses: "a volume holds data" is any entry other than the
+/// two claim files this lock and a tier keep and a root-level `lost+found` directory (a fresh ext4
 /// mount root is empty), and a same-holder acquire takes over the earlier lock as [MountClaim] does.
 class StorageIdentityLockTest {
     private static final String ID_FILE = "storage-id";
