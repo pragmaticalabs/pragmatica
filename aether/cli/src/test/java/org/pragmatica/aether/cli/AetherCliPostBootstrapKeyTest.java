@@ -87,6 +87,11 @@ class AetherCliPostBootstrapKeyTest {
 
     /// `contextEnvKey` non-null exports `AETHER_FRESH_API_KEY` into the child (an operator who set it by hand).
     private CliRun runCliWithContextEnv(String contextEnvKey, String... args) throws IOException, InterruptedException {
+        return runCliWithInput(new java.io.File("/dev/null"), contextEnvKey, args);
+    }
+
+    private CliRun runCliWithInput(java.io.File input, String contextEnvKey, String... args) throws IOException,
+                                                                                                   InterruptedException {
         var command = new ArrayList<String>();
 
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -106,7 +111,7 @@ class AetherCliPostBootstrapKeyTest {
             builder.environment().put("AETHER_FRESH_API_KEY", contextEnvKey);
         }
 
-        var process = builder.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null"))).start();
+        var process = builder.redirectInput(ProcessBuilder.Redirect.from(input)).start();
 
         if (!process.waitFor(60, TimeUnit.SECONDS)) {
             process.destroyForcibly();
@@ -213,6 +218,34 @@ class AetherCliPostBootstrapKeyTest {
         runWithEmptyKeyFile("--api-key", "explicit-key", "status");
         assertThat(requests).isNotEmpty();
         assertThat(requests.getFirst()).endsWith("key=explicit-key");
+    }
+
+    private CliRun runRepl(String... lines) throws IOException, InterruptedException {
+        var input = Files.write(home.resolve("repl.in"), List.of(lines));
+
+        return runCliWithInput(input.toFile(), "stale-exported-key");
+    }
+
+    @Test
+    void replLineApiKey_emptyKeyFile_travelsForThatLineAndNoOther() throws Exception {
+        Files.writeString(savedKeyFile(), "");
+        var run = runRepl("--api-key explicit-key cluster status", "cluster status", "exit");
+
+        assertThat(requests).as("only the line that carries a key asks anything; output:\n%s", run.output())
+                  .isNotEmpty()
+                  .allSatisfy(request -> assertThat(request).endsWith("key=explicit-key"));
+        assertThat(run.output()).as("the next line is refused for the file")
+                  .contains(savedKeyFile().toString())
+                  .contains("is empty");
+    }
+
+    @Test
+    void replLineApiKey_savedKeyFile_theLineKeyTravels() throws Exception {
+        var run = runRepl("--api-key explicit-key cluster status", "exit");
+
+        assertThat(requests).as("output:\n%s", run.output())
+                  .isNotEmpty()
+                  .allSatisfy(request -> assertThat(request).endsWith("key=explicit-key"));
     }
 
     @Test
