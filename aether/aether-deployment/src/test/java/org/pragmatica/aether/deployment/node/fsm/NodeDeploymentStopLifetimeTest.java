@@ -50,6 +50,7 @@ import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumDisappeared;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumEstablished;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.Shutdown;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
@@ -376,6 +377,34 @@ class NodeDeploymentStopLifetimeTest {
         }
     }
 
+    /// #4333: the gate stands between a retrying caller and consensus.
+    @Nested
+    class SubmissionId {
+        private final CorrelationId submission = CorrelationId.randomCorrelationId();
+        private final List<KVCommand<AetherKey>> commands = List.of(new KVCommand.Noop<>(AetherKey.ClusterConfigKey.CURRENT));
+
+        /// Invariant: one submission id takes at most one slot's effect, so the gate hands on the caller's own id.
+        @Test
+        void liveLifetime_passesTheSubmissionIdOn() {
+            var written = context.cluster().apply(submission, commands).await();
+
+            assertThat(written.isSuccess()).isTrue();
+            assertThat(cluster.submissions).containsExactly(submission);
+            assertThat(cluster.batches).containsExactly(commands);
+        }
+
+        /// Invariant: a write refused after the stop is not submitted, whatever id it carries.
+        @Test
+        void endedLifetime_refusesTheSubmission() {
+            stop();
+            var written = context.cluster().apply(submission, commands).await();
+
+            assertThat(written).isEqualTo(LifetimeGatedCluster.WriteRefused.writeRefused(SELF).result());
+            assertThat(cluster.submissions).isEmpty();
+            assertThat(cluster.batches).isEmpty();
+        }
+    }
+
     @Nested
     class StopPath {
         @Test
@@ -629,6 +658,7 @@ class NodeDeploymentStopLifetimeTest {
     private static final class RecordingClusterNode implements ClusterNode<KVCommand<AetherKey>> {
         private final NodeId self;
         private final List<List<KVCommand<AetherKey>>> batches = new CopyOnWriteArrayList<>();
+        private final List<CorrelationId> submissions = new CopyOnWriteArrayList<>();
         /// When set, every submission fails with it (the delegate is unavailable); otherwise it succeeds.
         private volatile Cause failure;
 
@@ -650,6 +680,12 @@ class NodeDeploymentStopLifetimeTest {
             return failure == null
                    ? Promise.success(List.of())
                    : failure.promise();
+        }
+
+        @Override public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            submissions.add(submissionId);
+
+            return apply(batch);
         }
     }
 
