@@ -14,6 +14,7 @@
 #   E3  500 + ForwardRefused                                           -> fails at once, 1 request
 #   E4  503 forever                                                    -> fails at the deadline, full body logged
 #   E5  no answer anywhere (status 000)                                -> swept until the deadline, then fails
+#   E8  503 forever, deadline shorter than the backoff                  -> one backoff, 2 requests, then fails
 #   Two-endpoint cases (a survivor's refusal must not be authoritative; rule in entity_refusal_class):
 #   N1  A=502, B=200 created/found  -> success   N2  A=404, B=200 -> success   N3  A=504, B=200 -> success
 #   N4  A=500 StorageFailed, B=200  -> FAILS at once (authoritative), 1 request
@@ -29,6 +30,8 @@
 #   R7  READ: 200 absent                                        -> rc 3
 #   The readiness probe (wait_for ... entity_post_any) is deliberately left on entity_post_any: it measures "is the
 #   service answering yet", so a non-2xx must read as not-ready and be re-polled by wait_for itself.
+#   TIME IS VIRTUAL: `$SECONDS` is a plain variable that only `sleep` advances, so a deadline counts the backoffs the
+#   script asked for and nothing else. No case's verdict or request count depends on how fast the runner is (#4297).
 #   Mutations: read path back on entity_post_any (R1, R2, R4); no retry (E1, E1b, E1c, E4); drop the non-2xx body capture (E1b, E1c, E2 body, E4); StorageFailed
 #   allow-listed (E2, E7).   SCRIPT_UNDER_TEST=<path> selects another copy.
 set -uo pipefail
@@ -49,6 +52,10 @@ extract() { sed -n "/^$2() {/,/^}/p" "$1"; }
 {
 cat <<'STUB'
 log_warn() { echo "WARN $*" >&2; }
+# Virtual clock: unsetting SECONDS drops bash's wall-clock behaviour, and `sleep` is the only thing that moves it.
+unset SECONDS
+SECONDS=0
+sleep() { SECONDS=$((SECONDS + $1)); }
 KEY_PREFIX=ENTDUR
 ENTITY_APP_ENDPOINTS="${EPS:-http://n1:8070}"
 refresh_app_endpoints() { return 1; }
@@ -117,6 +124,10 @@ run e5 STATUS=000 BODY='curl: (7) Failed to connect'
 # no HTTP status anywhere: keep sweeping until the deadline (the post-kill window), then fail; not fatal.
 if [ "$(cat "$WORK/rc.e5")" = "1" ] && [ "$(calls e5)" -ge 3 ] && grep -q 'retry deadline; last body: <no node answered>' "$WORK/err.e5"; then ok "E5 no answer anywhere is swept until the deadline ($(calls e5) requests), then fails"
 else fail "E5 rc=$(cat "$WORK/rc.e5") calls=$(calls e5) err=$(tail -1 "$WORK/err.e5" | cut -c1-120)"; fi
+
+run e8 STATUS=503 BODY="$TRANSIENT503" ENTITY_CREATE_RETRY_DEADLINE_S=1 ENTITY_CREATE_RETRY_BACKOFF_S=5
+if [ "$(cat "$WORK/rc.e8")" = "1" ] && [ "$(calls e8)" = "2" ] && grep -q 'at the 1s retry deadline; last body: {.*OwnerNotActivated-TAIL' "$WORK/err.e8"; then ok "E8 deadline shorter than the backoff: one backoff, a second request, then fails at the deadline"
+else fail "E8 rc=$(cat "$WORK/rc.e8") calls=$(calls e8) err=$(tail -1 "$WORK/err.e8" | cut -c1-120)"; fi
 
 run e6 STATUS=200 BODY='{"outcome":"refused","failureType":"EntityAlreadyExists"}'
 if [ "$(cat "$WORK/rc.e6")" = "0" ] && [ "$(calls e6)" = "1" ]; then ok "E6 EntityAlreadyExists counts as our create having landed (1 request)"
