@@ -39,6 +39,7 @@ import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager.Bluepri
 import org.pragmatica.aether.deployment.CommittedSliceTarget;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.SchemaHold;
+import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentContext.TargetResubmission;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.Activate;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.ActivationDirectivePutReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.ActivationDirectiveRemoveReceived;
@@ -105,6 +106,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.Shutdown;
@@ -2179,14 +2181,48 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// a blueprint is resubmitted only while the COMMITTED blueprint of its owner still declares it, and is written as
         /// a compare-and-set on the committed target under that blueprint's value, so a resubmission racing a delete (or a
         /// newer attempt) is refused rather than re-adding a target. The watch repeats once per bound, so a refused
-        /// resubmission needs no retry of its own. An unowned slice has no blueprint to fence on and stays a plain put.
+        /// resubmission needs no retry of its own. An unowned slice has no blueprint to fence on and stays a plain put,
+        /// see [#resubmitUnownedTarget].
         @Contract
         void resubmitTarget(Artifact artifact, Blueprint blueprint, SliceTargetValue pending) {
             blueprint.owner()
-                     .apply(() -> submitBatch(WriteSite.AWAITED_TARGET_RESUBMIT,
-                                              List.of(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(artifact.base()),
-                                                                          pending))),
+                     .apply(() -> resubmitUnownedTarget(artifact, blueprint, pending),
                             owner -> resubmitOwnedTarget(artifact, owner, pending));
+        }
+
+        /// #4333: the watch's repeats are attempts of one submission while the mirror's blueprint and the last submitted value stay
+        /// the same, so an attempt that timed out and commits late cannot overwrite a target written after another attempt
+        /// committed. The submission in progress lives in the context, not in the committed state: a new leader starts another one.
+        private void resubmitUnownedTarget(Artifact artifact, Blueprint blueprint, SliceTargetValue pending) {
+            var decision = TargetResubmission.targetResubmission(blueprint,
+                                                                 ctx.lastTargetPut(artifact),
+                                                                 List.of(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(artifact.base()),
+                                                                                             pending)));
+
+            ctx.resubmissionFor(artifact, decision)
+               .onPresent(resubmission -> writeUnownedResubmission(artifact, resubmission));
+        }
+
+        private void writeUnownedResubmission(Artifact artifact, TargetResubmission resubmission) {
+            termWriter.<Object> write(WriteSite.AWAITED_TARGET_RESUBMIT,
+                                      resubmission.submissionId(),
+                                      resubmission.commands())
+                      .onSuccess(_ -> ctx.resubmissionApplied(artifact,
+                                                              resubmission.submissionId()))
+                      .onFailure(cause -> handleUnownedResubmissionFailure(artifact, resubmission, cause));
+        }
+
+        /// FER (degrade forward): a failed attempt is reported and the submission is kept. Guarantee earned: the next attempt repeats it.
+        /// Mechanism: [AwaitedTargetWatch], once per bound while no committed target names the slice. Only a cause that confirms the
+        /// submission was applied ends it as a success; an unknown outcome does not.
+        private void handleUnownedResubmissionFailure(Artifact artifact, TargetResubmission resubmission, Cause cause) {
+            if (ConsensusError.confirmsApplied(cause)) {
+                ctx.resubmissionApplied(artifact, resubmission.submissionId());
+
+                return;
+            }
+
+            handleBatchFailure(cause, resubmission.commands());
         }
 
         private void resubmitOwnedTarget(Artifact artifact, BlueprintId owner, SliceTargetValue pending) {
