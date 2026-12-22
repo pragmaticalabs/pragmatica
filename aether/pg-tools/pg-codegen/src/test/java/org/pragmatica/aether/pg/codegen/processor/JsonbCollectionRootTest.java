@@ -13,7 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import org.pragmatica.serialization.json.spi.JsonTypeCodec;
+import org.pragmatica.serialization.json.JsonTypeCodec;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -90,8 +90,8 @@ class JsonbCollectionRootTest {
     @CsvSource(delimiter = '|', textBlock = """
         java.util.Set<String>                  | is not a record, enum, List or Map with String keys
         java.util.Map<Integer, String>         | is not a record, enum, List or Map with String keys
-        java.util.List                         | raw
-        java.util.List<?>                      | unsupported type kind WILDCARD
+        java.util.List                         | needs one concrete type argument
+        java.util.List<?>                      | needs one concrete type argument
         java.util.Map<String, ?>               | unsupported type kind WILDCARD
         Box<String>                            | is generic
         java.util.List<Box<String>>            | is generic
