@@ -12,16 +12,27 @@ import org.pragmatica.lang.Option;
 
 /// The guard of resource-bound admission: whether an unregistered section name is most likely a mistyped
 /// registered one. A dotted name is judged by its first segment only: it is a near-miss when that segment
-/// equals, or is within [#MAX_DISTANCE] edits of, the first segment of a registered name, so
+/// equals, or is within the edit limit of, the first segment of a registered name, so
 /// `[timeouts.bogus]`, `[cluster.foo]` and `[clouds.credentials]` refuse while `[database.test]` is admitted
 /// whatever its later segments resemble. A single-segment name is a near-miss when it equals the first
-/// segment of a registered name or is within [#MAX_DISTANCE] edits of a registered single-segment name. A
-/// wildcard segment of a registered pattern never matches.
+/// segment of a registered name or is within the edit limit of a registered single-segment name. The limit is
+/// one edit when the shorter of the two segments has [#SHORT_NAME_LENGTH] letters or fewer, else
+/// [#MAX_DISTANCE]; a swap of neighbouring letters is one edit. A wildcard segment of a registered pattern
+/// never matches.
 sealed interface NearMiss {
     /// The largest edit distance at which a differing segment is taken for a typo.
     int MAX_DISTANCE = 2;
+    /// A first segment of at most this many letters allows one edit only.
+    int SHORT_NAME_LENGTH = 4;
 
     record unused() implements NearMiss {}
+
+    /// The last two rows of the distance table; a swap reaches back two.
+    record Rows(int[] before, int[] last) {
+        static Rows rows(int[] before, int[] last) {
+            return new Rows(before, last);
+        }
+    }
 
     /// The registered section name `section` is closest to, when it is a near-miss of any.
     static Option<String> suggestion(ConfigLayer layer, String section) {
@@ -46,48 +57,65 @@ sealed interface NearMiss {
     }
 
     private static boolean isFirstSegmentNear(String segment, String registered) {
-        return ! SectionPattern.isWildcard(registered) && distance(segment, registered) <= MAX_DISTANCE;
+        return ! SectionPattern.isWildcard(registered) && distance(segment, registered) <= limit(segment, registered);
+    }
+
+    /// One edit when the shorter name is short, else [#MAX_DISTANCE]: two edits turn `db` into `dht` and `sms`
+    /// into `tls`, which are plausible names for an application's own section.
+    private static int limit(String segment, String registered) {
+        return Math.min(segment.length(), registered.length()) <= SHORT_NAME_LENGTH
+               ? 1
+               : MAX_DISTANCE;
     }
 
     private static String[] segments(String name) {
         return name.split("\\.", -1);
     }
 
-    /// Levenshtein distance: insertions, deletions and substitutions of one character each.
+    /// Insertions, deletions, substitutions and swaps of two neighbouring characters, each counted as one edit
+    /// (optimal string alignment).
     private static int distance(String from, String to) {
-        var last = IntStream.rangeClosed(1,
-                                         from.length())
-                            .boxed()
-                            .reduce(IntStream.rangeClosed(0,
-                                                          to.length()).toArray(),
-                                    (previous, row) -> nextRow(previous,
-                                                               from.charAt(row - 1),
-                                                               to,
-                                                               row),
-                                    (_, later) -> later);
+        var start = Rows.rows(new int[0],
+                              IntStream.rangeClosed(0, to.length()).toArray());
 
-        return last[to.length()];
+        return IntStream.rangeClosed(1,
+                                     from.length())
+                        .boxed()
+                        .reduce(start,
+                                (rows, row) -> Rows.rows(rows.last(),
+                                                         nextRow(rows, from, to, row)),
+                                (_, later) -> later)
+                        .last() [to.length()];
     }
 
-    private static int[] nextRow(int[] previous, char fromChar, String to, int row) {
-        return IntStream.range(1, previous.length)
+    private static int[] nextRow(Rows rows, String from, String to, int row) {
+        return IntStream.rangeClosed(1,
+                                     to.length())
                         .boxed()
                         .reduce(new int[]{row},
                                 (current, column) -> append(current,
-                                                            cell(previous,
-                                                                 current,
-                                                                 fromChar == to.charAt(column - 1),
-                                                                 column)),
+                                                            cell(rows, current, from, to, row, column)),
                                 (_, later) -> later);
     }
 
-    private static int cell(int[] previous, int[] current, boolean same, int column) {
-        var substitution = previous[column - 1] + (same
+    private static int cell(Rows rows, int[] current, String from, String to, int row, int column) {
+        var previous = rows.last();
+        var substitution = previous[column - 1] + (from.charAt(row - 1) == to.charAt(column - 1)
                                                    ? 0
                                                    : 1);
         var gap = Math.min(previous[column], current[current.length - 1]) + 1;
+        var unswapped = Math.min(substitution, gap);
 
-        return Math.min(substitution, gap);
+        return isSwap(from, to, row, column)
+               ? Math.min(unswapped, rows.before() [column - 2] + 1)
+               : unswapped;
+    }
+
+    private static boolean isSwap(String from, String to, int row, int column) {
+        return row > 1
+               && column > 1
+               && from.charAt(row - 1) == to.charAt(column - 2)
+               && from.charAt(row - 2) == to.charAt(column - 1);
     }
 
     private static int[] append(int[] row, int value) {

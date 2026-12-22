@@ -135,7 +135,6 @@ final class NodeLayerModel {
         app-http.tls|{cert_path,key_path}|LIVE|STRING|
         management|security_mode|LIVE|STRING|
         cloud|provider|LIVE|STRING|
-        jwt||LIVE|NONE|
         storage|{chunk_size_bytes,write_window,read_ahead}|LIVE|INT|
         storage|compression|LIVE|TOKEN|"none"
         storage|namespace|LIVE|STRING|

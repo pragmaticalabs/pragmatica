@@ -111,7 +111,6 @@ public final class ConfigLayer {
         return Stream.concat(sections.entrySet().stream(),
                              patterns.entrySet().stream())
                      .filter(ConfigLayer::isLiveSection)
-                     .filter(this::holdsSomething)
                      .map(Map.Entry::getKey)
                      .filter(name -> !name.isEmpty());
     }
@@ -134,19 +133,6 @@ public final class ConfigLayer {
 
     private static boolean isLiveSection(Map.Entry<String, Entry> registration) {
         return registration.getValue() instanceof Entry.LiveTable || registration.getValue() instanceof Entry.FreeMap;
-    }
-
-    /// False for a section that takes no key and has no section below it. Nothing written into it is lost by a
-    /// mistyped name, so it is never suggested and the names that resemble it stay free for resource sections.
-    private boolean holdsSomething(Map.Entry<String, Entry> registration) {
-        return ! (registration.getValue() instanceof Entry.LiveTable table && table.keys()
-                                                                                   .isEmpty()) || hasSectionBelow(registration.getKey());
-    }
-
-    private boolean hasSectionBelow(String name) {
-        return Stream.concat(sections.keySet().stream(),
-                             patterns.keySet().stream())
-                     .anyMatch(other -> other.startsWith(name + "."));
     }
 
     private static boolean instantiates(String pattern, String section) {
