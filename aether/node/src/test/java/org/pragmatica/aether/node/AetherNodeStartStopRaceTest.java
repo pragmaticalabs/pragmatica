@@ -14,12 +14,17 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.Consumer;
 import java.util.concurrent.TimeUnit;
 
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
+import org.pragmatica.aether.environment.DiscoveryProvider;
+import org.pragmatica.aether.environment.EnvironmentIntegration;
+import org.pragmatica.aether.environment.PeerInfo;
 import org.pragmatica.aether.metrics.ComprehensiveSnapshotCollector;
 import org.pragmatica.aether.node.AetherNode.StartStage;
 import org.pragmatica.aether.resource.ResourceProvider;
@@ -30,6 +35,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.net.tcp.TlsConfig;
@@ -55,7 +61,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// "Running" per component, each through an existing observation: the management and app HTTP listeners (a TCP connect to their
 /// port), the cluster node's transport (its UDP port cannot be bound by another socket), the snapshot collector and the worker metrics
 /// aggregator (the last of their own started/stopped log lines), the slice invoker (`SliceRuntime.trySliceInvoker`) and the periodic
-/// tasks (`PeriodicTasks.armedCount`).
+/// tasks (`PeriodicTasks.armedCount`). Discovery registration: the register/deregister calls a recording provider saw.
 class AetherNodeStartStopRaceTest {
     private static final long STOP_RETURN_BOUND_MS = AetherNode.STOP_BUDGET.millis() + 10_000L;
     private static final long START_SETTLE_BOUND_MS = 20_000L;
@@ -65,6 +71,10 @@ class AetherNodeStartStopRaceTest {
     private static final String COLLECTOR_STOPPED = "Comprehensive snapshot collection stopped";
     private static final String AGGREGATOR_STARTED = "Started per-slice metrics broadcaster";
     private static final String AGGREGATOR_STOPPED = "Stopped per-slice metrics broadcaster";
+    private static final String FORMATION_COMPLETE = "cluster formation complete";
+    private static final String BANNER_DISCOVERY = "|  Discovery:";
+    private static final String REGISTER = "registerSelf";
+    private static final String DEREGISTER = "deregisterSelf";
 
     @TempDir
     Path tempDir;
@@ -78,6 +88,7 @@ class AetherNodeStartStopRaceTest {
     private LogCapture nodeLog;
     private LogCapture collectorLog;
     private LogCapture aggregatorLog;
+    private final List<String> registrationCalls = new CopyOnWriteArrayList<>();
 
     @AfterEach
     void tearDown() {
@@ -154,6 +165,31 @@ class AetherNodeStartStopRaceTest {
         assertNothingRuns();
     }
 
+    /// Formation resolves while, or after, the stop runs its deregister step (the start held where formation resolved, before its
+    /// detached side effects): once the start settles and those effects' step has finished, the node is not registered in discovery.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_whileFormationResolves_leavesTheNodeDeregistered() {
+        boot(Option.some(discoveryEnvironment()));
+        var release = hold(StartStage.FORMED);
+        var start = startAsync();
+
+        awaitLoggedContaining(nodeLog, FORMATION_COMPLETE);
+
+        var stopped = stopWithinBound();
+
+        assertThat(release.getCount()).as("the stop returned while the start was still held").isEqualTo(1L);
+        release.countDown();
+        settled(start);
+        // The startup banner runs after the formation side effects, in the same detached step.
+        awaitLogged(nodeLog, BANNER_DISCOVERY);
+
+        assertThat(stopped.isSuccess()).as("control: the stop succeeds").isTrue();
+        assertThat(registrationCalls).as("control: the stop deregistered the node").contains(DEREGISTER);
+        assertThat(registrationCalls.getLast()).as("no registration lands after the stop's deregister: %s", registrationCalls)
+                                               .isEqualTo(DEREGISTER);
+    }
+
     private void assertNothingRuns() {
         assertThat(accepts(managementPort)).as("the management server does not listen on %d", managementPort).isFalse();
         assertThat(accepts(appHttpPort)).as("the app HTTP server does not listen on %d", appHttpPort).isFalse();
@@ -205,6 +241,13 @@ class AetherNodeStartStopRaceTest {
                                    .anyMatch(message -> message.startsWith(prefix)));
     }
 
+    private static void awaitLoggedContaining(LogCapture capture, String fragment) {
+        await().atMost(LOGGED_BOUND)
+               .until(() -> capture.messages()
+                                   .stream()
+                                   .anyMatch(message -> message.contains(fragment)));
+    }
+
     private static String lastLifecycle(LogCapture capture, String started, String stopped) {
         return capture.messages()
                       .stream()
@@ -235,12 +278,16 @@ class AetherNodeStartStopRaceTest {
     }
 
     private void boot() {
+        boot(Option.none());
+    }
+
+    private void boot(Option<EnvironmentIntegration> environment) {
         var self = NodeId.nodeId("start-stop-race-" + UUID.randomUUID()).unwrap();
 
         managementPort = ClusterTestPorts.freeTcpAndUdpPort();
         appHttpPort = ClusterTestPorts.freeTcpAndUdpPort();
         clusterPort = ClusterTestPorts.freeClusterPort();
-        node = AetherNode.aetherNode(config(self), () -> {})
+        node = AetherNode.aetherNode(config(self, environment), () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
         nodeLog = capture(LogCapture.capture(node.getClass(), Level.INFO, true));
@@ -254,7 +301,7 @@ class AetherNodeStartStopRaceTest {
         return capture;
     }
 
-    private AetherNodeConfig config(NodeId self) {
+    private AetherNodeConfig config(NodeId self, Option<EnvironmentIntegration> environment) {
         var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", clusterPort).unwrap());
 
         return AetherNodeConfig.builder()
@@ -269,9 +316,54 @@ class AetherNodeStartStopRaceTest {
                                .quicTls(TlsConfig.selfSignedMutual())
                                .certificateProvider(Option.none())
                                .configProvider(Option.none())
-                               .environment(Option.none())
+                               .environment(environment)
                                .managementHttpProtocol(HttpProtocol.H1)
                                .storageConfig(HermeticStorage.nodeStorageIn(tempDir, false))
                                .build();
+    }
+
+    /// An environment whose only provider is a discovery provider recording the register and deregister calls it receives, in order.
+    private EnvironmentIntegration discoveryEnvironment() {
+        return EnvironmentIntegration.environmentIntegration(Option.none(),
+                                                             Option.none(),
+                                                             Option.none(),
+                                                             Option.some(RecordingDiscovery.recordingDiscovery(registrationCalls)));
+    }
+
+    private record RecordingDiscovery(List<String> calls) implements DiscoveryProvider {
+        static RecordingDiscovery recordingDiscovery(List<String> calls) {
+            return new RecordingDiscovery(calls);
+        }
+
+        @Override
+        public Promise<List<PeerInfo>> discoverPeers() {
+            return Promise.success(List.of());
+        }
+
+        @Override
+        public Promise<Unit> watchPeers(Consumer<List<PeerInfo>> onChange) {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Unit> stopWatching() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Unit> registerSelf(PeerInfo self) {
+            return recorded(REGISTER);
+        }
+
+        @Override
+        public Promise<Unit> deregisterSelf() {
+            return recorded(DEREGISTER);
+        }
+
+        private Promise<Unit> recorded(String call) {
+            calls.add(call);
+
+            return Promise.unitPromise();
+        }
     }
 }

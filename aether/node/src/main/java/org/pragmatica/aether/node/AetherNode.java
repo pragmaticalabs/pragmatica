@@ -411,7 +411,9 @@ public interface AetherNode extends ManageableNode {
         /// After `start()` read the stop claim, before any component starts.
         COMPONENTS,
         /// The snapshot collector's start has run and its start step has not finished: the component is starting.
-        SNAPSHOT_COLLECTOR
+        SNAPSHOT_COLLECTOR,
+        /// Cluster formation has resolved and its detached side effects (discovery registration, instance tag) have not run.
+        FORMED
     }
 
     /// Test-only fault injection (#4273): the start does not go past `stage` until `release` is counted down, which opens the window in
@@ -2522,6 +2524,7 @@ public interface AetherNode extends ManageableNode {
             // nothing in this process reads either after the start resolves.
             @Contract
             private void registerFormedNode() {
+                awaitStartHold(StartStage.FORMED);
                 discoveryProvider.onPresent(this::registerWithDiscovery);
                 applyNodeIdTag();
             }
