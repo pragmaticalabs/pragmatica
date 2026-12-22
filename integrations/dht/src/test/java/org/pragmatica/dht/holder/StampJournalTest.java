@@ -47,7 +47,8 @@ import static org.pragmatica.dht.holder.HolderFixtures.view;
 /// [StampJournal] and its frames ([JournalCodec], C-D9B-MECH): every record kind survives a reopen in order; a torn tail
 /// (an invalid frame ending at the end of the file within the largest frame) is cut; any other invalid frame is damage,
 /// refused with the file left as it was, so no acknowledged record is dropped. A failed append ends the journal. Every record
-/// an open replays was written again and forced by that open.
+/// after the snapshot that an open replays was written again and forced by that open (snapshot records are not
+/// rewritten).
 class StampJournalTest {
     /// A PUT or BUMP frame: length 4, kind 1, hash 32, stamp 16, CRC 4.
     private static final int FRAME = 57;

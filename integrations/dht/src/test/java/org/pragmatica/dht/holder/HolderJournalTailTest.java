@@ -35,7 +35,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// retry of it from the replayed state alone, so the replay must have made the record durable: while it cannot, the holder
 /// stays down and answers nothing.
 class HolderJournalTailTest {
-    private static final TimeSpan CALL_TIMEOUT = timeSpan(300).millis();
+    /// 10 s because a real forced journal write has taken over 300 ms on a loaded runner.
+    private static final TimeSpan CALL_TIMEOUT = timeSpan(10).seconds();
     private static final Partition PARTITION = Partition.partition(7).unwrap();
 
     @TempDir
