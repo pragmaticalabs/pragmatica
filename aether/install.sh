@@ -181,7 +181,10 @@ verify_checksum() {
     if [ -z "$expected" ]; then
         echo "Error: SHA256SUMS has no entry for $1"
         case "$1" in
-            *.tar.gz) echo "  To install the JARs instead (requires JDK 25+), pass --jar-only (piped: sh -s -- --jar-only)." ;;
+            *.tar.gz)
+                echo "  To install the JARs instead (requires JDK 25+), run:"
+                echo "    curl -fsSL https://raw.githubusercontent.com/$REPO/main/aether/install.sh | sh -s -- --jar-only"
+                ;;
         esac
         exit 1
     fi
