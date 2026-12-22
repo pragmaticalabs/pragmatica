@@ -16,6 +16,9 @@ import org.pragmatica.aether.config.StorageEncryptionConfig;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.PromotionStallWatch;
 import org.pragmatica.aether.node.StorageFactory;
+import org.pragmatica.aether.node.StorageFactory.StreamDisk;
+import org.pragmatica.aether.node.StorageFactory.StreamDisk.MemoryOnly;
+import org.pragmatica.aether.node.StorageFactory.StreamDisk.OnDisk;
 import org.pragmatica.aether.node.StorageMaintenanceDriver;
 import org.pragmatica.aether.repository.RepositoryFactory;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
@@ -96,12 +99,12 @@ public sealed interface StorageAssembly {
                                                            dhtClientOption,
                                                            storageKeyring,
                                                            new StorageFactory.StreamSetupRequest(dhtClientOption,
-                                                                                                 streamDataDir(config),
+                                                                                                 streamDisk(config,
+                                                                                                            in.withoutStorageId()),
                                                                                                  config.self().id(),
                                                                                                  streamsKeyring,
                                                                                                  config.streaming()
-                                                                                                       .segmentDiskMaxBytes(),
-                                                                                                 resolveStreamWalDir(config)));
+                                                                                                       .segmentDiskMaxBytes()));
 
         return storageSetupsResult;
     }
@@ -270,6 +273,14 @@ public sealed interface StorageAssembly {
                                                                config.timeouts().storageMaintenance().interval()));
 
         return Unit.unit();
+    }
+
+    /// #3923: without a storage id nothing of the streams goes to disk, an explicit `wal_path` included. The WAL directory is not
+    /// even resolved then, because resolving it creates it.
+    private static StreamDisk streamDisk(AetherNodeConfig config, Option<Cause> withoutStorageId) {
+        return withoutStorageId.<StreamDisk> map(MemoryOnly::memoryOnly)
+                               .or(() -> OnDisk.onDisk(streamDataDir(config),
+                                                       resolveStreamWalDir(config)));
     }
 
     /// The per-node stream WAL directory when it is writable.
