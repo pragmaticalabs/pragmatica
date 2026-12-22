@@ -23,6 +23,8 @@ public sealed interface Departures {
     /// leader observed after its `Rebuild`) and `p_d` is not a different process from the node's current admission (R-2.11, C8). The
     /// `Rebuild` seed never supersedes: `joined` starts empty (D-4 (ii)). An ADMITTED record is never superseded: it is never a
     /// departure. A node whose committed membership record says it departed is never superseded: that departure is final.
+    /// No input joins such a node (`Joins#evaluateRows` and `Liveness` refuse it, and the record's put clears `joined`); this term keeps the
+    /// predicate true by itself.
     static boolean isSuperseded(ClusterModel m, NodeId node, NodeDepartureValue record) {
         return record.state() == DepartureState.DEPARTED
                && m.joined.contains(node)
