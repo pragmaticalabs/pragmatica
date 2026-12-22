@@ -53,7 +53,12 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// ([GlobalHolder#restart], G11) brings it up; an all-or-nothing failure leaves it up and changed nothing. Holder A over a [GlobalBlockStore] over a
 /// [FakeTier].
 class GlobalHolderUnknownOutcomeTest {
-    private static final TimeSpan CALL_TIMEOUT = timeSpan(300).millis();
+    /// 10 s because a real forced journal write has taken over 300 ms on a loaded runner. The unlink tests wait it out:
+    /// their journal write and timed-out unlink run on one store, and the bound is per store.
+    private static final TimeSpan CALL_TIMEOUT = timeSpan(10).seconds();
+
+    /// Only for a tier put that answers late, on a store reopened over a written journal: it forces no record.
+    private static final TimeSpan LATE_PUT_TIMEOUT = timeSpan(300).millis();
 
     @TempDir
     Path dir;
@@ -63,10 +68,21 @@ class GlobalHolderUnknownOutcomeTest {
     }
 
     private GlobalHolder holderOver(FakeTier tier, StampJournal.Forcer forcer) {
+        return holderOver(tier, forcer, CALL_TIMEOUT);
+    }
+
+    /// The first boot forces the genesis record under [#CALL_TIMEOUT]; the reopen replays it and writes nothing.
+    private GlobalHolder latePutHolderOver(FakeTier tier) {
+        holderOver(tier);
+
+        return holderOver(tier, StampJournal.forcing(), LATE_PUT_TIMEOUT);
+    }
+
+    private GlobalHolder holderOver(FakeTier tier, StampJournal.Forcer forcer, TimeSpan bound) {
         var store = GlobalBlockStore.globalBlockStore(Partition.partition(7).unwrap(),
                                                       dir.resolve("journal"),
                                                       tier,
-                                                      CALL_TIMEOUT,
+                                                      bound,
                                                       forcer)
                                     .unwrap();
 
@@ -77,7 +93,7 @@ class GlobalHolderUnknownOutcomeTest {
     void lateTierWrite_takesTheHolderDown_untilARestartReplaysTheDisk() {
         var late = Promise.<Unit> promise();
         var tier = fakeTier().whenPut((_, _) -> late);
-        var holder = holderOver(tier);
+        var holder = latePutHolderOver(tier);
 
         assertThat(refusal(holder.applyStorageMutation(putOf("x", 1, 1)))).isInstanceOf(OutcomeUnknown.class);
         succeeded(tier.applyPut(block("x"), bytes("x")).await());
@@ -94,7 +110,7 @@ class GlobalHolderUnknownOutcomeTest {
     void lateTierWrite_fromAVirtualThread_isOutcomeUnknownAndAwaitsReplay() {
         var late = Promise.<Unit> promise();
         var tier = fakeTier().whenPut((_, _) -> late);
-        var holder = holderOver(tier);
+        var holder = latePutHolderOver(tier);
 
         var outcome = onVirtualThread(() -> holder.applyStorageMutation(putOf("x", 1, 1)));
         late.resolve(Result.success(unit()));
@@ -110,7 +126,7 @@ class GlobalHolderUnknownOutcomeTest {
     void replayEqualsDisk() {
         var late = Promise.<Unit> promise();
         var tier = fakeTier().whenPut((_, _) -> late);
-        var holder = holderOver(tier);
+        var holder = latePutHolderOver(tier);
 
         assertThat(refusal(holder.applyStorageMutation(putOf("x", 1, 1)))).isInstanceOf(OutcomeUnknown.class);
         succeeded(tier.applyPut(block("x"), bytes("x")).await());

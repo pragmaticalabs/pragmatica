@@ -55,7 +55,8 @@ class BackupKeyClassificationTest {
             // Streams Wave 1 lane K, ruling C-K-GROUPBK (a), tracker #4246: ConsumerGroupValue is backed up so the group generation keeps rising across a
             // cold restore and a stale client token cannot collide with a restored one. Its assignments name consumer nodes of the cluster that wrote the
             // backup. On cold restore BackupRestoreCoordinator#normalised (#4291) installs the group at generation+1 with every assignment removed, so no
-            // restored name is ever committed and a cursor commit at the backed-up generation is refused by the applier's token-equality arm.
+            // restored name is ever committed. A cursor commit at the backed-up generation G is refused by the applier's token-equality arm; one at G+1
+            // is ADMITTED until #4304 (the leader's ConsumerGroupService assigns the group and fences it): the applier cannot see consumer identity.
             "GroupAssignment.consumer", "kept in the backup for generation monotonicity (C-K-GROUPBK); removed on cold restore, group installed at generation+1 (BackupRestoreCoordinator#normalised, #4246, #4291)");
 
     @Test
