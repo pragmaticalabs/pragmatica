@@ -2617,7 +2617,7 @@ Apply cluster configuration changes with desired-state reconciliation.
 A change of a source role's runtime profile name is refused (#1543): rolling it meant stopping a node and starting another in its place under the same id, and a node id never returns. Nodes move onto new software by replacement under a fresh id (`aether cluster upgrade --version X.Y.Z --wait`, or `POST /api/v1/nodes/replace/{id}` for one node). There is no supported way today to change a source role's runtime profile on a running cluster.
 
 ```bash
-aether cluster apply <config-file> [--cluster <name>] [--dry-run] [--yes] [--resume] [--rollback] [--full-check]
+aether cluster apply <config-file> [--cluster <name>] [--dry-run] [--yes] [--full-check]
 ```
 
 | Option | Description |
@@ -2625,11 +2625,9 @@ aether cluster apply <config-file> [--cluster <name>] [--dry-run] [--yes] [--res
 | `--cluster <name>` | Target the named cluster instead of the active-context one, and rewrite the file's `[cluster].name` to `<name>` before applying — the same rewrite as `aether cluster bootstrap --cluster`, so a cluster bootstrapped under an override accepts its own TOML (`cluster.name` is immutable) |
 | `--dry-run` | Show planned changes without executing |
 | `--yes` | Skip confirmation prompt |
-| `--resume` | Continue a halted wave rollout from its ledger (`apply-state.json`): each node the ledger intended is looked up at its provider by label (adopted if it exists, created only if 12 listings spaced a sixth of the provisioning timeout find nothing), finished actions are skipped, a partly done action creates only the remainder, and an apply-label audit runs before the ledger is closed. A ledger the cluster's commit state or a lost fence has aborted refuses `--resume` (use `--rollback`). With no ledger: "No apply state found" |
-| `--rollback` | Terminate the VMs the halted apply recorded, newest first. Each VM must carry both `aether-cluster=<cluster>` and `aether-apply=<apply id>` (one that does not is refused and named); a node that joined is drained first (bounded 120 s; if the cluster cannot be reached it says so and terminates anyway); absence is decided by listing the provider, never by a terminate error. Exits non-zero and keeps the ledger when any VM is left (each is named `STILL RUNNING AND BILLED` with its removal command); a second `--rollback` retries only those. Removals the apply made are listed as `NOT restored`. Refused once the config is committed. Takes precedence over `--resume` |
 | `--full-check` | Run full network pre-flight checks |
 
-**Plain `apply` (no `--resume`) actuates scale changes only.** It diffs the config
+**`apply` actuates scale changes only.** It diffs the config
 file against what's stored and classifies every change: a role's worker/core count going up or
 down is applied immediately as a fenced desired-count write, for which the worker reconciler then
 provisions or drains nodes. Any other kind of change in the same file — adding/removing a source
@@ -2641,34 +2639,11 @@ Recovery: split the file so scale changes go through plain `apply` and everythin
 separately, or wait for the change to be supported.
 
 **Non-scale changes — sources, roles, runtime, source fields, cluster-level fields — are not
-applicable through `apply` in rc5.** `apply` performs scale-only plans via the leader (a fenced
+applicable through `apply`.** `apply` performs scale-only plans via the leader (a fenced
 desired-count write that the leader's reconciler actuates); a rollout of the other changes needs a
-new cluster. There is no first-time path to a wave rollout: the terraform-style plan and the
-wave-based executor (`ApplyOrchestrator` → `WaveExecutor`, actuating from the operator's machine
-through the cloud provider) are entered only through `--resume`, and they are
-deliberately not wired to plain `apply` — a client-side rollout would be a second actuation
-authority over the same fleet next to the leader's reconciler (#686; the server-side wave design
-is a separate ticket).
-
-**One decider per pool (G1-g): a resumed wave creates nodes only where nothing else does.** Before a scale-up or add-role action creates nodes in a cloud or Docker source, `--resume` asks the running cluster who fills that `(source, role)` pool.
-- **Core**, auto-heal enabled: the leader's reconciler fills it. Apply creates nothing, prints `waiting for the leader to provision core: N live of M` on each poll (every 10 s, up to 15 minutes), and continues once the cluster reports M live core nodes. Auto-heal disabled: apply creates, as before.
-- **Worker and spot**: the leader's worker reconciler fills them whether or not auto-heal is enabled (the switch holds automatic deletions, not worker provisioning), so apply waits for the leader there too.
-- **Refused before the action starts, nothing created, ledger untouched** (the action stays PENDING): a pool whose committed target is below what the config needs (the leader would never fill it; commit with a plain `apply` first), and any pool when the cluster's auto-heal setting or committed config cannot be read. Once apply has decided to wait, the action is IN_PROGRESS; a wait that fails (the live nodes cannot be read, the 15 minutes pass, the wait is interrupted) creates nothing and leaves it IN_PROGRESS for `--resume`.
-- **Docker sources** are the leader's too: the leader resolves a Docker compute provider for them (pinned by `SourceComputeRegistryTest`).
-- Reprovisioning (replace-before-retire) is not gated: it must create the replacement before it drains the old node.
-- Mechanism and limits: `PoolGate` / `ClusterPoolAuthority`. The wait compares the live count of the ROLE across sources with the config's count for the role, since the live-nodes view carries no source. An operator who toggles auto-heal during a resume is seen at the next action, not mid-action.
-
-**`--resume` and `--rollback` act on the apply ledger.** Both begin by loading the apply state for the cluster and abort without it
-(`No apply state found for cluster '<name>'. Nothing to resume.` / `... Nothing to roll back.`). The ledger is written by the client-side
-wave rollout, which the default `cluster apply` does not yet start (#686), so unless a pre-rc5 CLI left a ledger behind (a schema other than 2 is refused, by file name, and left untouched) both report that message.
-
-**Dormant in rc5 (#686): applies only if a wave rollout runs through `--resume`.** **If a wave rollout fails part-way,** it destroys the VMs of the failing step, best-effort. Its error then lists
-each VM the rollout created (node id, provider, server id, IP), because the apply records none of them:
-- `destroyed`: gone, nothing to do;
-- `STILL RUNNING AND BILLED` (its destroy failed): remove it with the printed steps, `aether cluster drain <node-id>
-  --wait --yes`, then the provider's delete (for Hetzner, `hcloud server delete <server-id>`);
-- `kept` (created by an earlier, completed step, so it belongs to the desired configuration): keep it if it joined
-  (`aether nodes`), or remove it the same way.
+new cluster. There is no client-side rollout and there are no `--resume`/`--rollback` flags (#3925,
+#686): a second actuation authority over the same fleet next to the leader's reconciler is not
+wanted, and a server-side rollout is a separate design.
 
 ### `aether cluster rotate-key`
 

@@ -4,7 +4,7 @@ name: Hierarchy runtime acceptance
 # after merge. Foundation-only branches contain no such job and cannot report a partial pass.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, ready_for_review]
   push:
     branches: [main, 'release-*']
     paths:
@@ -25,7 +25,7 @@ jobs:
   selection:
     # No label condition and no build: a selection naming a deleted class, or missing a required one, fails every PR
     # in seconds. #1545 merged unlabelled while the label-gated job below reported skipped, and every release push
-    # failed from then until #1662.
+    # failed from then until #1662. So it runs on drafts too; only the job below skips them (O-1222-CI).
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -39,7 +39,8 @@ jobs:
     # Labels opt code-only PRs into this expensive matrix; unrelated labels do not rerun it.
     if: >-
       github.event_name != 'pull_request' ||
-      (contains(github.event.pull_request.labels.*.name, 'run-hierarchy') &&
+      (github.event.pull_request.draft != true &&
+       contains(github.event.pull_request.labels.*.name, 'run-hierarchy') &&
        (github.event.action != 'labeled' || github.event.label.name == 'run-hierarchy'))
     runs-on: ubuntu-latest
     timeout-minutes: 60

@@ -357,7 +357,6 @@ aether/aether-stream/src/test/java/org/pragmatica/aether/stream/segment/StorageS
 aether/aether-stream/src/test/java/org/pragmatica/aether/stream/segment/V1866R2ProbeTest.java|SLEEP|05eccabb7758
 aether/aether-stream/src/test/java/org/pragmatica/aether/stream/topic/DlqStreamSinkTest.java|SLEEP|dbd5138dd5e1
 aether/aether-stream/src/test/java/org/pragmatica/aether/stream/topic/DlqStreamSinkTest.java|SLEEP|dbd5138dd5e1
-aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/ApplyLiveSweepTest.java|SLEEP|19607f237565
 aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/ClusterHttpClientTest.java|WALL_CLOCK_BOUND|700cd2a11e7e
 aether/cloud-tests/src/test/java/org/pragmatica/aether/cloud/CloudNode.java|FIXED_PORT|40100cf3f0cb
 aether/cloud-tests/src/test/java/org/pragmatica/aether/cloud/CloudNode.java|FIXED_PORT|faeff3a5104f
@@ -1058,13 +1057,6 @@ integrations/consensus/src/test/java/org/pragmatica/consensus/rabia/RabiaSyncAdo
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverConnectivityQuorumTest.java|SLEEP|dbd5138dd5e1
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverTest.java|SLEEP|e8903ffaa590
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverVoterQuorumTest.java|SLEEP|67579e27adcd
-integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
-integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
-integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
-integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
-integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
-integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
-integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|eb6496d19ef2
 integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/PgConnectionTransactionHookOrderTest.java|SLEEP|d7de3ddd4e4f
 integrations/dht/src/test/java/org/pragmatica/dht/DHTAntiEntropySendOutcomeTest.java|SLEEP|885574cbf2ff
 integrations/dht/src/test/java/org/pragmatica/dht/DHTCatchUpGateTest.java|SLEEP|4ffc88b736dd
