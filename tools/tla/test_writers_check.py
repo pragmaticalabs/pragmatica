@@ -84,7 +84,7 @@ class WritersCheck(unittest.TestCase):
         self.assertIn('bound H_max (line): in the enabling of Commit; none of them fair', out)
         self.assertIn('bound MaxRet (input): in the enabling of ExternalConfirm, ForcedClear, Terminate; none of them fair', out)
         self.assertIn('bound MaxTerm (input): in the enabling of LeaderChange; none of them fair', out)
-        self.assertIn('bound MaxToken (input): in the enabling of Restart; none of them fair', out)
+        self.assertIn('bound MaxToken (input): in the enabling of Admit, Restart; none of them fair', out)
 
     # -- the writes: every variable exactly once per path, in one of two literal forms ---------------------------------
     def test_writeBesideItsOwnUnchanged_theFormTlcAccepts_red(self):
@@ -154,7 +154,7 @@ class WritersCheck(unittest.TestCase):
         self.red("`MaxTerm` is in the enabling of no step", self.edited("  /\\ term.n < MaxTerm\n", ''))
 
     def test_inputBoundInAFairStep_red(self):
-        old = "  /\\ M(L).rec.e < E_max\n"
+        old = "  /\\ NextEpoch(M(L).rec) <= E_max\n"
         self.red("the input bound `MaxToken` is in the enabling of the fair step(s) ['ArmJ1']",
                  self.edited(old, old + "  /\\ token < MaxToken\n"))
 

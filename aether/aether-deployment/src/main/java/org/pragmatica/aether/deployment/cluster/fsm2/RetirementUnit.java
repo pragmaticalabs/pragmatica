@@ -99,11 +99,13 @@ public record RetirementUnit(NodeId node,
     /// ```tla DirectiveReceipt:Decide
     /// \* TR's one rule (3.4 of the memo), rows 0 to 7 from the top, as this method with `decideAtTheEpochFirstRead` and `decideOn`
     /// \* answers it; row 7 (any other record state) has no instance in the model's record domain. `first` is the unit first read
-    /// \* (its epoch and its directive), `now` the unit read at this attempt.
+    /// \* (its epoch, token and directive), `now` the unit read at this attempt. #4226 (C-4226-R5a): the pair compares by
+    /// \* SameInc, the same admission epoch and no positive evidence of a different process (Admission.java:34-39).
+    /// SameInc(f, rec) == f.e = rec.e /\ ~(f.p # 0 /\ rec.p # 0 /\ f.p # rec.p)
     /// Decide(first, now) ==
     ///   LET clause == ~now.dir \/ first.dir IN
     ///   IF now.rec.st = "none" /\ ~now.dir /\ now.rcpt = 0 THEN "DONE"
-    ///   ELSE IF now.rec.e # first.e THEN "END"
+    ///   ELSE IF ~SameInc(first, now.rec) THEN "END"
     ///   ELSE IF now.rec.st = "A" THEN "WAIT"
     ///   ELSE IF clause THEN "REMOVE" ELSE "END"
     /// ```
