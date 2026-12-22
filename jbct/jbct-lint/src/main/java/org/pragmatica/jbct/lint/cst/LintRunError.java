@@ -11,7 +11,7 @@ public sealed interface LintRunError extends Cause {
     /// A run asked to act on fewer than one file at a time; `flag` is the option that carried the number.
     record ThreadsBelowOne(String flag, int count, String message) implements LintRunError {
         static final Fn2<ThreadsBelowOne, String, Integer> FACTORY = Causes.forTwoValues("%s must be at least 1, not %d",
-                                                                                          ThreadsBelowOne::new);
+                                                                                         ThreadsBelowOne::new);
 
         static ThreadsBelowOne threadsBelowOne(String flag, int count) {
             return FACTORY.apply(flag, count);

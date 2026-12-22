@@ -141,7 +141,8 @@ public abstract class AbstractJbctMojo extends AbstractMojo {
     @Contract
     protected void perform(RootPlan plan, Result<Invocation> invocation) throws MojoExecutionException, MojoFailureException {
         finish(invocation.map(asked -> asked.withModule(module()))
-                         .flatMap(asked -> asked.withThreads(Option.option(threads), THREADS_FLAG))
+                         .flatMap(asked -> asked.withThreads(Option.option(threads),
+                                                             THREADS_FLAG))
                          .flatMap(asked -> performer.apply(plan, asked)));
     }
 

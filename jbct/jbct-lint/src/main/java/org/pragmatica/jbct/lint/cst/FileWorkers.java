@@ -27,7 +27,9 @@ sealed interface FileWorkers {
         var workers = Math.min(threads, items.size());
 
         return workers <= 1
-               ? items.stream().map(action).toList()
+               ? items.stream()
+                      .map(action)
+                      .toList()
                : pooled(items, action, Executors.newFixedThreadPool(workers, named()));
     }
 
@@ -40,7 +42,8 @@ sealed interface FileWorkers {
     private static <T, R> List<R> pooled(List<T> items, Function<T, R> action, ExecutorService pool) {
         try {
             return joined(items.stream()
-                               .map(item -> CompletableFuture.supplyAsync(() -> action.apply(item), pool))
+                               .map(item -> CompletableFuture.supplyAsync(() -> action.apply(item),
+                                                                          pool))
                                .toList());
         } finally {
             pool.shutdownNow();
@@ -55,7 +58,7 @@ sealed interface FileWorkers {
     }
 
     /// The action's own exception, not the wrapper of the future: a run that dies on a file reports it as one thread does.
-    @SuppressWarnings("JBCT-EX-03") // the JDK boundary: `join` hands every exception over inside a CompletionException
+    @SuppressWarnings("JBCT-EX-03")  // the JDK boundary: `join` hands every exception over inside a CompletionException
     private static <R> R join(CompletableFuture<R> future) {
         try {
             return future.join();

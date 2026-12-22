@@ -86,11 +86,11 @@ public class ScoreCommand implements Callable<Integer> {
         }
 
         var limit = Option.option(maxDensity).map(max -> DensityLimit.densityLimit(max, MAX_DENSITY_FLAG));
-
         var plan = planned.unwrap();
 
         return Invocation.score(Surface.CLI, limit)
-                         .withThreads(Option.option(threads), CliRoots.THREADS_FLAG)
+                         .withThreads(Option.option(threads),
+                                      CliRoots.THREADS_FLAG)
                          .flatMap(invocation -> runSeam.apply(plan, invocation))
                          .fold(CliRoots::refused, this::printed);
     }

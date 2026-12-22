@@ -53,7 +53,8 @@ public class CheckCommand implements Callable<Integer> {
 
         var plan = planned.unwrap();
         var performed = Invocation.check(Surface.CLI)
-                                  .withThreads(Option.option(threads), CliRoots.THREADS_FLAG)
+                                  .withThreads(Option.option(threads),
+                                               CliRoots.THREADS_FLAG)
                                   .flatMap(invocation -> runSeam.apply(plan, invocation));
 
         return CliRoots.finish(performed, verbose, NOTHING_COLLECTED_EXIT);

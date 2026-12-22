@@ -55,10 +55,13 @@ class FileWorkersTest {
     private static int failing(int item, CountDownLatch laterThrew, RuntimeException first) {
         if (item == 9) {
             laterThrew.countDown();
+
             throw new IllegalStateException("item 9");
         }
+
         if (item == 3) {
             await(laterThrew);
+
             throw first;
         }
 
@@ -68,7 +71,12 @@ class FileWorkersTest {
     @Test
     void inOrder_throwsAnErrorAsItIs() {
         var error = new StackOverflowError("deep");
-        var thrown = assertThrows(StackOverflowError.class, () -> FileWorkers.inOrder(ITEMS, 4, _ -> {throw error;}));
+        var thrown = assertThrows(StackOverflowError.class,
+                                  () -> FileWorkers.inOrder(ITEMS,
+                                                            4,
+                                                            _ -> {
+                                                                throw error;
+                                                            }));
 
         assertSame(error, thrown);
     }
@@ -76,7 +84,6 @@ class FileWorkersTest {
     @Test
     void inOrder_endsItsThreads_whenItReturns() {
         FileWorkers.inOrder(ITEMS, 4, this::recorded);
-
         assertAllEnded();
     }
 
@@ -99,8 +106,10 @@ class FileWorkersTest {
         started.add(item);
         if (item == 0) {
             await(running);
+
             throw new IllegalStateException("item 0");
         }
+
         running.countDown();
         sleep(20);
 
@@ -110,15 +119,16 @@ class FileWorkersTest {
     @Test
     void inOrder_usesNoMoreThreadsThanAsked_andNamesThem() {
         FileWorkers.inOrder(ITEMS, 3, this::recorded);
-
         assertTrue(used.size() <= 3, "threads used: " + used.size());
-        assertTrue(used.stream().allMatch(thread -> thread.getName().startsWith(FileWorkers.THREAD_PREFIX)));
+        assertTrue(used.stream().allMatch(thread -> thread.getName()
+                                                          .startsWith(FileWorkers.THREAD_PREFIX)));
     }
 
     @Test
     void inOrder_staysOnTheCallersThread_forOneThread() {
         assertEquals(ITEMS, FileWorkers.inOrder(ITEMS, 1, this::recorded));
-        assertEquals(Set.of(Thread.currentThread()), used);
+        assertEquals(Set.of(Thread.currentThread()),
+                     used);
     }
 
     @Test
@@ -135,7 +145,8 @@ class FileWorkersTest {
     private void assertAllEnded() {
         assertFalse(used.isEmpty());
         assertFalse(used.contains(Thread.currentThread()));
-        assertEquals(List.of(), used.stream().filter(Thread::isAlive).toList());
+        assertEquals(List.of(),
+                     used.stream().filter(Thread::isAlive).toList());
     }
 
     private static void await(CountDownLatch latch) {

@@ -69,7 +69,8 @@ public class LintCommand implements Callable<Integer> {
 
         var plan = planned.unwrap();
         var performed = Invocation.lint(Surface.CLI)
-                                  .withThreads(Option.option(threads), CliRoots.THREADS_FLAG)
+                                  .withThreads(Option.option(threads),
+                                               CliRoots.THREADS_FLAG)
                                   .flatMap(invocation -> runSeam.apply(plan, invocation));
 
         return outputFormat == OutputFormat.text

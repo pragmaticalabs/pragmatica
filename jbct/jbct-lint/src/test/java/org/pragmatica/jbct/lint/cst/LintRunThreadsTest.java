@@ -62,9 +62,12 @@ class LintRunThreadsTest {
         for (var invocation : reading()) {
             var expected = perform(invocation, 1, new Java25Parser()::parse);
 
-            assertEquals(FILES, expected.files().size());
+            assertEquals(FILES,
+                         expected.files().size());
             for (var threads : List.of(2, 4, 8)) {
-                assertEquals(expected, perform(invocation, threads, new Java25Parser()::parse), invocation.command() + " at " + threads);
+                assertEquals(expected,
+                             perform(invocation, threads, new Java25Parser()::parse),
+                             invocation.command() + " at " + threads);
             }
         }
     }
@@ -76,7 +79,8 @@ class LintRunThreadsTest {
         var result = perform(Invocation.check(Surface.CLI), 4, source -> parsedAfter(others, source));
 
         assertEquals(perform(Invocation.check(Surface.CLI), 1, new Java25Parser()::parse), result);
-        assertEquals(file(0), result.files().stream().map(FileResult::file).findFirst().orElseThrow());
+        assertEquals(file(0),
+                     result.files().stream().map(FileResult::file).findFirst().orElseThrow());
     }
 
     private static Result<Cursor> parsedAfter(CountDownLatch others, String source) {
@@ -94,26 +98,34 @@ class LintRunThreadsTest {
         for (var invocation : reading()) {
             var used = threadsOf(invocation);
 
-            assertFalse(used.contains(Thread.currentThread()), invocation.command().toString());
+            assertFalse(used.contains(Thread.currentThread()),
+                        invocation.command().toString());
         }
     }
 
     @Test
     void perform_staysOnTheCallersThread_whenItWritesFiles() {
-        var format = Invocation.format(Surface.CLI, FormatAction.WRITE).fold(cause -> fail(cause.message()), asked -> asked);
+        var format = Invocation.format(Surface.CLI, FormatAction.WRITE).fold(cause -> fail(cause.message()),
+                                                                             asked -> asked);
 
-        assertEquals(Set.of(Thread.currentThread()), threadsOf(format));
-        assertEquals(Set.of(Thread.currentThread()), threadsOf(Invocation.process(Surface.MAVEN, false)));
+        assertEquals(Set.of(Thread.currentThread()),
+                     threadsOf(format));
+        assertEquals(Set.of(Thread.currentThread()),
+                     threadsOf(Invocation.process(Surface.MAVEN, false)));
     }
 
     @Test
     void perform_leavesLaterFilesUntouched_whenAWritingRunDiesOnAFile() throws IOException {
-        var format = Invocation.format(Surface.CLI, FormatAction.WRITE).fold(cause -> fail(cause.message()), asked -> asked);
+        var format = Invocation.format(Surface.CLI, FormatAction.WRITE).fold(cause -> fail(cause.message()),
+                                                                             asked -> asked);
         var before = Files.readString(file(6));
         var death = new IllegalStateException("file 5");
 
-        assertSame(death, assertThrows(IllegalStateException.class, () -> perform(format, 8, source -> dyingOn("C05", death, source))));
-        assertFalse(before.replace("06", "04").equals(Files.readString(file(4))), "the file before was formatted");
+        assertSame(death,
+                   assertThrows(IllegalStateException.class,
+                                () -> perform(format, 8, source -> dyingOn("C05", death, source))));
+        assertFalse(before.replace("06", "04").equals(Files.readString(file(4))),
+                    "the file before was formatted");
         assertEquals(before, Files.readString(file(6)));
     }
 
@@ -123,7 +135,9 @@ class LintRunThreadsTest {
         var laterDied = new CountDownLatch(1);
         var first = new IllegalStateException("C03");
         var thrown = assertThrows(IllegalStateException.class,
-                                  () -> perform(Invocation.lint(Surface.CLI), 8, source -> dying(source, laterDied, first)));
+                                  () -> perform(Invocation.lint(Surface.CLI),
+                                                8,
+                                                source -> dying(source, laterDied, first)));
 
         assertSame(first, thrown);
     }
@@ -131,8 +145,10 @@ class LintRunThreadsTest {
     private static Result<Cursor> dying(String source, CountDownLatch laterDied, RuntimeException first) {
         if (source.contains("class C09{")) {
             laterDied.countDown();
+
             throw new IllegalStateException("C09");
         }
+
         if (source.contains("class C03{")) {
             await(laterDied);
         }
@@ -169,7 +185,8 @@ class LintRunThreadsTest {
             sleep(20);
         }
 
-        return trees.stream().allMatch(tree -> tree.get() == null);
+        return trees.stream()
+                    .allMatch(tree -> tree.get() == null);
     }
 
     /// Every invocation that writes no file.
@@ -178,7 +195,8 @@ class LintRunThreadsTest {
                        Invocation.lint(Surface.CLI),
                        Invocation.formatCheck(Surface.MAVEN),
                        Invocation.score(Surface.CLI, Option.none()),
-                       Invocation.format(Surface.CLI, FormatAction.DRY_RUN).fold(cause -> fail(cause.message()), asked -> asked));
+                       Invocation.format(Surface.CLI, FormatAction.DRY_RUN).fold(cause -> fail(cause.message()),
+                                                                                 asked -> asked));
     }
 
     private Set<Thread> threadsOf(Invocation invocation) {
@@ -198,13 +216,15 @@ class LintRunThreadsTest {
     private RunResult perform(Invocation invocation, int threads, Function<String, Result<Cursor>> parser) {
         return Threads.threads(threads, "threads")
                       .map(invocation::withThreads)
-                      .flatMap(LintRun.lintRun(plan(), parser)::perform)
-                      .fold(cause -> fail(cause.message()), result -> result);
+                      .flatMap(LintRun.lintRun(plan(),
+                                               parser)::perform)
+                      .fold(cause -> fail(cause.message()),
+                            result -> result);
     }
 
     private RootPlan plan() {
-        return RootResolver.resolve(Request.request(List.of(temp.resolve("src/main/java"))))
-                           .fold(cause -> fail(cause.message()), plan -> plan);
+        return RootResolver.resolve(Request.request(List.of(temp.resolve("src/main/java")))).fold(cause -> fail(cause.message()),
+                                                                                                  plan -> plan);
     }
 
     private Path file(int index) {

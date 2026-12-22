@@ -56,8 +56,10 @@ public class FormatCommand implements Callable<Integer> {
         }
 
         var plan = planned.unwrap();
-        var performed = Invocation.format(Surface.CLI, action())
-                                  .flatMap(asked -> asked.withThreads(Option.option(threads), CliRoots.THREADS_FLAG))
+        var performed = Invocation.format(Surface.CLI,
+                                          action())
+                                  .flatMap(asked -> asked.withThreads(Option.option(threads),
+                                                                      CliRoots.THREADS_FLAG))
                                   .flatMap(invocation -> runSeam.apply(plan, invocation));
 
         return CliRoots.finish(performed, verbose, NOTHING_COLLECTED_EXIT);

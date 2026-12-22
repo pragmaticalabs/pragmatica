@@ -20,12 +20,10 @@ class SourceRootTest {
 
     @Test
     void findJavaFiles_returnsPathStringOrder_forFilesCreatedInMixedOrder() throws IOException {
-        var names = IntStream.range(0, 40)
-                             .map(i -> i * 17 % 40)
-                             .mapToObj(i -> "p/C%02d.java".formatted(i))
-                             .toList();
+        var names = IntStream.range(0, 40).map(i -> i * 17 % 40).mapToObj(i -> "p/C%02d.java".formatted(i)).toList();
 
-        assertEquals(names.stream().sorted().toList(), foundAfterCreating(names));
+        assertEquals(names.stream().sorted().toList(),
+                     foundAfterCreating(names));
     }
 
     /// `-` sorts before the separator, so the path strings and a walk that sorts each directory disagree here.
@@ -44,7 +42,8 @@ class SourceRootTest {
 
         return SourceRoot.sourceRoot(temp)
                          .flatMap(SourceRoot::findJavaFiles)
-                         .fold(cause -> fail(cause.message()), this::relative);
+                         .fold(cause -> fail(cause.message()),
+                               this::relative);
     }
 
     private List<String> relative(List<Path> files) {

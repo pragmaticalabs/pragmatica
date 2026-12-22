@@ -68,13 +68,15 @@ public sealed interface RunOutcome permits RunOutcome.unused {
 
         /// `flag` is the option that carried `count`, quoted when it is refused.
         public static Result<Threads> threads(int count, String flag) {
-            return Verify.ensure(count, Is::greaterThanOrEqualTo, 1, LintRunError.ThreadsBelowOne.threadsBelowOne(flag, count))
+            return Verify.ensure(count,
+                                 Is::greaterThanOrEqualTo,
+                                 1,
+                                 LintRunError.ThreadsBelowOne.threadsBelowOne(flag, count))
                          .map(Threads::new);
         }
 
         public static Threads byDefault() {
-            return defaultFor(Runtime.getRuntime()
-                                     .availableProcessors());
+            return defaultFor(Runtime.getRuntime().availableProcessors());
         }
 
         static Threads defaultFor(int processors) {
