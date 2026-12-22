@@ -281,3 +281,39 @@ StreamCursorRetention	aether/aether-stream/src/main/java	bad_no_rewind_fence	fai
 StreamCursorRetention	aether/aether-stream/src/main/java	bad_count_yields	fail	CountSizeNotBlockedByOutage	-	R3: count retention yields to the backup floor during an outage
 StreamCursorRetention	aether/aether-stream/src/main/java	bad_stalled_pins	fail	TimeReclaimsPastStalled	-	R2: a stalled group (backedUp == committed) pins time retention
 StreamCursorRetention	aether/aether-stream/src/main/java	bad_silent_skip	fail	CursorExpiredReported	-	N-11 / P-6: the consumer silently advances past lowOffset
+# StreamPartition (#2981): embedded in the stream engine package. The root is the repository root: the fragments span aether/aether-stream, aether/slice and integrations/storage.
+StreamPartition	.	code_cf1	pass	-	-	the model: (single-member ISR, AgreedPrefixLen, RestartEpochBump)
+StreamPartition	.	code_crash	pass	-	-	the model: 3-node CF=2 crash/restart + failover + lease clock InvariantR verification; two values so a re-appended offset is distinguishable
+StreamPartition	.	code_crash_deep	pass	-	-	the model: 3-node CF=2 crash/restart at two offsets, two values, RestartEpochBump reachable, no failover, lease clock off
+StreamPartition	.	code_damage	pass	-	-	the model: 3-node CF=2 lost copies (MaxDamage=2) + recorded ISR removal below CF + discard after removal + failover probing any CF-sized live ISR subset
+StreamPartition	.	code_destroy	pass	-	-	the model: 3-node CF=2 destroy/recreate cross-life isolation
+StreamPartition	.	code_destroy_lease	pass	-	-	the model: 3-node CF=2 destroy/recreate + move single lease-grant site
+StreamPartition	.	code_failover_cut	pass	-	-	the model: 2-offset CF=2 failover + cutGeneration read fence + stale append fence
+StreamPartition	.	code_failover_read	pass	-	-	the model: 3-node CF=2 failover promotion + committed-prefix read gate (InvariantR)
+StreamPartition	.	code_isr	pass	-	-	the model: 3-node CF=2 ISR shrink + two-phase pendingIsr expand + lease margin
+StreamPartition	.	code_move	pass	-	-	the model: 3-node CF=2 planned moves, fencing (#2981), CommitEpochStart owner CAS
+StreamPartition	.	code_move_ep	pass	-	-	the model: 2-node CF=1 planned moves with append verifying NonDecreasingEpochStarts
+StreamPartition	.	code_resume_align	pass	-	-	the model: 3-node CF=2 failover with divergent uncommitted follower aligned by AgreedPrefixLen
+StreamPartition	.	live	pass	-	-	the model: (CF=2): PromotionCompletes + RestartedOwnerReachesOwner under LiveSpec
+StreamPartition	.	live_cf1	pass	-	-	the model: (CF=1): PromotionCompletes + RestartedOwnerReachesOwner under fair RestartNode
+StreamPartition	.	bad_cf1nolease	fail	AckedUnderValidLease	-	mutant cf1_nolease of code_cf1
+StreamPartition	.	bad_commit_no_owner_check	fail	LeaseExclusion	-	mutant commit_no_owner_check of code_move
+StreamPartition	.	bad_discard_before_isr_removal	fail	AckedNeverLost	-	mutant discard_before_isr_removal of code_damage
+StreamPartition	.	bad_expand_no_pending	fail	IsrHoldsAcked	-	mutant expand_no_pending of code_isr
+StreamPartition	.	bad_no_cut_check	fail	NoStaleCutRead	-	mutant no_cut_check of code_failover_cut
+StreamPartition	.	bad_no_margin	fail	AckedUnderValidLease	-	mutant no_margin of code_isr
+StreamPartition	.	bad_no_restart_bump	fail	RestartedOwnerReachesOwner	-	mutant no_restart_bump of live_cf1
+StreamPartition	.	bad_no_restart_bump_live	fail	RestartedOwnerReachesOwner	-	mutant no_restart_bump of live
+StreamPartition	.	bad_no_restart_fair	fail	PromotionCompletes	-	mutant no_restart_fair of live_cf1
+StreamPartition	.	bad_nofence	fail	LeaseExclusion	-	mutant no_fence of code_move
+StreamPartition	.	bad_noinvr	fail	InvariantR	-	mutant no_invr of code_crash
+StreamPartition	.	bad_noinvr_acked	fail	AckedNeverLost	-	mutant no_invr of code_crash
+StreamPartition	.	bad_noinvr_deep	fail	InvariantR	-	mutant no_invr of code_crash_deep
+StreamPartition	.	bad_nolife	fail	NoCrossLifeContamination	-	mutant no_uid of code_destroy
+StreamPartition	.	bad_nonmono_ep	fail	NonDecreasingEpochStarts	-	mutant no_mono_ep of code_move_ep
+StreamPartition	.	bad_probe_trusts_candidate_view	fail	AckedNeverLost	-	mutant probe_trusts_candidate_view of code_damage
+StreamPartition	.	bad_resolve_below_cf	fail	AckedAtCF	-	mutant resolve_below_cf of code_damage
+StreamPartition	.	bad_resume_from_durable	fail	IsrHoldsAcked	-	mutant resume_from_durable of code_resume_align
+StreamPartition	.	bad_stale_append	fail	IsrHoldsAcked	-	mutant stale_append of code_failover_cut
+StreamPartition	.	bad_stale_lease_grant	fail	LeaseExclusion	-	mutant stale_lease_grant of code_destroy_lease
+StreamPartition	.	bad_uncommitted_read	fail	InvariantR	-	mutant uncommitted_read of code_failover_read

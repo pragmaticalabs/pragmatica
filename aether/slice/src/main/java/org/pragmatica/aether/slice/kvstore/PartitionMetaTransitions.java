@@ -111,6 +111,36 @@ final class PartitionMetaTransitions {
                       .containsAll(to.isr());
     }
 
+    /// The compare-and-set of the model's `CommitEpochStart`, evaluated where the value is applied (`PartitionMetaValue.admitsFrom`). The proposal by
+    /// the promoting candidate, with its role and applied-revision guards, is PENDING-CODE Wave 2.
+    ///
+    /// ```tla StreamPartition:CommitEpochStart
+    /// \* CAS checks (LastMeta.owner = cand, LastMeta.ep = targetEp, no EpochStart for targetEp yet).
+    /// CommitEpochStart(cand) ==
+    ///   /\ up[cand]
+    ///   /\ role[cand] = "PromotingCommit"
+    ///   /\ Len(hist) < MaxHist
+    ///   /\ LastMeta.uid = localUid[cand]
+    ///   /\ (Mut = "commit_no_owner_check" \/
+    ///         (/\ applied[cand] = Len(hist)
+    ///          /\ LastMeta.owner = cand
+    ///          /\ LastMeta.ep = localEp[cand]
+    ///          /\ ~HasEpochStart(LastMeta, localEp[cand])))
+    ///   /\ LET prevStart == IF Len(LastMeta.epochStarts) = 0 THEN 0
+    ///                       ELSE LastMeta.epochStarts[Len(LastMeta.epochStarts)].off
+    ///          stagedOff == IF Mut = "no_mono_ep" /\ prevStart > 0 THEN prevStart - 1
+    ///                       ELSE promoStart[cand]
+    ///      IN /\ (Mut = "no_mono_ep" \/ stagedOff >= prevStart)
+    ///         /\ hist' = Append(hist, [LastMeta EXCEPT
+    ///                       !.activeOwner = cand,
+    ///                       !.isr = IF CF = 1 THEN {cand} ELSE @ \cup {cand},
+    ///                       !.epochStarts = Append(@, [ep |-> localEp[cand], off |-> stagedOff])])
+    ///         /\ applied' = [applied EXCEPT ![cand] = Len(hist) + 1]
+    ///         /\ role' = [role EXCEPT ![cand] = "Owner"]
+    ///   /\ UNCHANGED <<damaged, damages, streamUid, up, localUid, localEp, log, durable, hw, cutGen,
+    ///                  pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend,
+    ///                  msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
+    /// ```
     private static boolean isCommitEpochStart(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
                && !hasStartForCurrentEpoch(from)
