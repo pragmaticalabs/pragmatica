@@ -108,6 +108,9 @@ class AetherNodeSealFailsClosedOnDhtCapacityBootTest {
         System.out.println("deployment engine " + engine + " (selected explicitly by this test)");
         assertThat(node.deploymentWiring().isFsm2()).as("fixture: the boot ran the engine this test selected (" + engine + ")")
                                                     .isEqualTo(engine == DeploymentEngine.FSM2);
+        // #4288: the DHT marker check's stop signal is periodicTasks' cancellation (production cancels only in stop());
+        // settle the check before cancelling, or it abandons (C-D6-1.am4) and the DHT tier stays refused.
+        node.dhtMarkerCheck().await(START_BOUND).onFailure(cause -> fail("the DHT marker check must open: " + cause.message()));
         node.periodicTasks().cancel();
 
         var instance = node.storageSetups().get(StorageFactory.STREAMS_NAME).instance();
