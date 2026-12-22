@@ -4,12 +4,16 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -29,6 +33,7 @@ import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// The longest gap between two consecutive applied `QuorumHeartbeatKey` commits across a leader kill, three FSM2 cores.
 ///
@@ -62,6 +67,7 @@ class EmberHeartbeatGapAcrossLeaderKillTest {
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final long SAMPLE_MS = 50L;
+    private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
     private static final long LEADER_BUDGET_MS = 90_000L;
     private static final long FLOW_BUDGET_MS = 90_000L;
     private static final long RESUME_BUDGET_MS = 120_000L;
@@ -133,23 +139,10 @@ class EmberHeartbeatGapAcrossLeaderKillTest {
     }
 
     private static void awaitCondition(Supplier<String> what, long budgetMs, BooleanSupplier condition) {
-        var deadline = System.currentTimeMillis() + budgetMs;
+        var report = pollUntil(condition::getAsBoolean, met -> met, Duration.ofMillis(budgetMs), POLL_INTERVAL);
 
-        while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) {
-                return;
-            }
-            sleepQuietly(250L);
-        }
-        throw new AssertionError("timed out: " + what.get());
-    }
-
-    @SuppressWarnings("JBCT-EX-01")
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        if (!report.met()) {
+            throw new AssertionError(report.describe(what.get()));
         }
     }
 
@@ -161,22 +154,25 @@ class EmberHeartbeatGapAcrossLeaderKillTest {
         private final Map<String, Long> lastSlot = new ConcurrentHashMap<>();
         private final AtomicLong newLeaderAt = new AtomicLong();
         private volatile String killedLeader = "";
-        private volatile boolean running = true;
-        private final Thread thread;
+        private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(task -> daemon(task));
 
         Sampler(EmberCluster cluster) {
             this.cluster = cluster;
-            this.thread = new Thread(this::run, "hbgap-sampler");
-            this.thread.setDaemon(true);
+        }
+
+        private static Thread daemon(Runnable task) {
+            var thread = new Thread(task, "hbgap-sampler");
+
+            thread.setDaemon(true);
+            return thread;
         }
 
         void start() {
-            thread.start();
+            timer.scheduleWithFixedDelay(this::sampleOnce, 0L, SAMPLE_MS, TimeUnit.MILLISECONDS);
         }
 
         void stop() {
-            running = false;
-            thread.interrupt();
+            timer.shutdownNow();
         }
 
         void markKill(String leaderId, long killStartedNanos) {
@@ -237,13 +233,6 @@ class EmberHeartbeatGapAcrossLeaderKillTest {
                 max = Math.max(max, (before.get(i) - before.get(i - 1)) / 1_000_000L);
             }
             return max;
-        }
-
-        private void run() {
-            while (running) {
-                sampleOnce();
-                sleepQuietly(SAMPLE_MS);
-            }
         }
 
         @SuppressWarnings("JBCT-EX-01")
