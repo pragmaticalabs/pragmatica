@@ -169,7 +169,7 @@ if [ ! -f "$INSTALL_DIR/lib/jbct.jar" ]; then
     echo "The installation is incomplete or corrupted. Run install.sh again." >&2
     exit 1
 fi
-exec java -XX:+UseCompactObjectHeaders -jar "$INSTALL_DIR/lib/jbct.jar" "\$@"
+exec java -XX:+UseCompactObjectHeaders -Xmx1g \$JBCT_OPTS -jar "$INSTALL_DIR/lib/jbct.jar" "\$@"
 WRAPPER
 
     chmod +x "$INSTALL_DIR/bin/jbct"
