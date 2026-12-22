@@ -236,8 +236,9 @@ class Fsm2DeployE01Test {
                           HEARTBEAT_PERIOD_MS,
                           allowed);
         assertThat(periods).as("heartbeat window, in periods").isGreaterThanOrEqualTo(2);
-        assertThat(heartbeatsInWindow).as("MEMBERSHIP transactions in a " + heartbeatWindowMs + " ms window, at most one per "
-                                          + HEARTBEAT_PERIOD_MS + " ms + 1" + ledger.render())
+        assertThat(heartbeatsInWindow).as("MEMBERSHIP transactions in a " + heartbeatWindowMs
+                                         + " ms window, at most one per " + HEARTBEAT_PERIOD_MS
+                                         + " ms + 1" + ledger.render())
                   .isBetween(1.0, allowed);
     }
 
@@ -247,7 +248,10 @@ class Fsm2DeployE01Test {
 
         byKind.remove(HEARTBEAT_KIND);
 
-        return byKind.values().stream().mapToDouble(Double::doubleValue).sum();
+        return byKind.values()
+                     .stream()
+                     .mapToDouble(Double::doubleValue)
+                     .sum();
     }
 
     private double heartbeats() {
