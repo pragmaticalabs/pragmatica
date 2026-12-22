@@ -85,6 +85,9 @@ public class AetherCli implements Runnable {
     /// endpoint's source, never the other way round).
     private boolean endpointFromContext;
 
+    /// True when neither `--connect` nor `--config` pinned the endpoint, so a REPL session moves with the context.
+    private boolean sessionFollowsContext;
+
     @CommandLine.Option(names = {"--config"}, description = "Path to aether.toml config file")
     private Path configPath;
 
@@ -129,11 +132,7 @@ public class AetherCli implements Runnable {
         cli.lookupConnection(args);
         cli.tlsSkipVerify = containsTlsSkipVerify(args);
         cli.httpOps = cli.buildHttpOperations();
-        if (cli.endpointFromContext) {
-            org.pragmatica.aether.cli.cluster.ClusterHttpClient.setContextEndpoint(cli.resolveEndpointUrl());
-        } else {
-            org.pragmatica.aether.cli.cluster.ClusterHttpClient.setEndpointOverride(cli.resolveEndpointUrl());
-        }
+        cli.installSessionEndpoint();
 
         extractApiKeyArg(args).orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
                         .onPresent(org.pragmatica.aether.cli.cluster.ClusterHttpClient::setExplicitApiKey);
@@ -324,6 +323,7 @@ public class AetherCli implements Runnable {
     private void setAddressFromContextOrDefault() {
         var context = activeContext();
 
+        sessionFollowsContext = true;
         endpointFromContext = context.isPresent();
         nodeAddress = context.map(ClusterRegistry.ClusterEntry::endpoint).or(DEFAULT_ADDRESS);
     }
@@ -470,20 +470,46 @@ public class AetherCli implements Runnable {
         String[] replArgs = input.split("\\s+");
 
         if (replArgs.length > 0) {
-            extractApiKeyArg(replArgs).onPresent(key -> runLineWithOwnKey(cmd, replArgs, key))
-                            .onEmpty(() -> runReplLine(cmd, replArgs));
+            followActiveContext();
+            runIsolatedLine(cmd, replArgs);
         }
     }
 
-    /// A line's `--api-key` is that line's alone, on both request paths: [#apiKey], which the next line's arguments are
-    /// assembled from, and `ClusterHttpClient`'s whole connection state — the endpoint a `--cluster` on that line chose
-    /// included — are put back afterwards.
+    /// A session started without `--connect`/`--config` is on the active cluster context, which `cluster use` and
+    /// `cluster bootstrap` switch: its endpoint is read again before each line, as its key is.
     @Contract
-    private void runLineWithOwnKey(CommandLine cmd, String[] replArgs, String key) {
-        var sessionKey = apiKey;
+    private void followActiveContext() {
+        if (sessionFollowsContext) {
+            setAddressFromContextOrDefault();
+            installSessionEndpoint();
+        }
+    }
 
-        ClusterHttpClient.withExplicitApiKey(key, () -> runReplLine(cmd, replArgs));
+    /// Whatever a line installs is that line's alone, on both request paths: [#apiKey] and [#tlsSkipVerify], which the
+    /// next line's arguments are assembled from, and `ClusterHttpClient`'s whole connection state (#2745).
+    @Contract
+    private void runIsolatedLine(CommandLine cmd, String[] replArgs) {
+        var sessionKey = apiKey;
+        var sessionTlsSkipVerify = tlsSkipVerify;
+
+        ClusterHttpClient.restoringConnectionState(() -> runWithLineKey(cmd, replArgs));
         apiKey = sessionKey;
+        tlsSkipVerify = sessionTlsSkipVerify;
+    }
+
+    @Contract
+    private void runWithLineKey(CommandLine cmd, String[] replArgs) {
+        extractApiKeyArg(replArgs).onPresent(ClusterHttpClient::setExplicitApiKey);
+        runReplLine(cmd, replArgs);
+    }
+
+    @Contract
+    private void installSessionEndpoint() {
+        if (endpointFromContext) {
+            ClusterHttpClient.setContextEndpoint(resolveEndpointUrl());
+        } else {
+            ClusterHttpClient.setEndpointOverride(resolveEndpointUrl());
+        }
     }
 
     @Contract

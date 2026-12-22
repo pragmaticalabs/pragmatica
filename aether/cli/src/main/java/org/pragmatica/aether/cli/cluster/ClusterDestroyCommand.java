@@ -269,9 +269,8 @@ class ClusterDestroyCommand implements Callable<Integer> {
     ///   own key is installed here, file first (the same `~/.aether/clusters/<name>/api-key` path
     ///   [ClusterTargetMixin] installs) then its recorded `api_key_env`.
     ///
-    /// Residual, stated rather than hidden: when the target has neither a key file nor an `api_key_env`,
-    /// no override is installed and `resolveApiKey()` still falls back to the active cluster's key. That
-    /// now surfaces as an enumeration failure and a refusal instead of a silently undrained destroy.
+    /// A target with neither a key file nor an `api_key_env` gets no key but the one the operator typed: the endpoint
+    /// installed here is not the context's, so the active cluster's key is not looked up for it (#584).
     private static Result<String> installTargetEndpoint(ClusterRegistry.ClusterEntry entry) {
         return targetEndpoint(entry).onSuccess(ClusterHttpClient::setEndpointOverride);
     }

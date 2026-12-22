@@ -1097,6 +1097,11 @@ aether> nodes
 aether> exit
 ```
 
+Each line stands on its own: its `--api-key` and the cluster its `--cluster` names end with the line. A session
+started without `--connect`/`--config` follows the active cluster context, so the lines after `cluster use <name>`
+or `cluster bootstrap` target that cluster with its key. A session started with `--connect` or `--config` stays
+on that endpoint.
+
 ### Examples
 
 ```bash

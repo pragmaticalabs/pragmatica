@@ -112,7 +112,7 @@ public sealed interface ClusterHttpClient {
 
     /// What decides where a request goes, where that address came from, which key travels and which server
     /// certificate is trusted, taken and put back as ONE value. A new static of that kind belongs here: left out,
-    /// a REPL line with its own key leaves it behind for the next line, which can send one cluster's key to
+    /// a REPL line leaves it behind for the next line, which can send one cluster's key to
     /// another (#2745). [#REQUEST_TIMEOUT] decides none of these.
     record ConnectionState(HttpOperations transport,
                            String endpoint,
@@ -165,14 +165,13 @@ public sealed interface ClusterHttpClient {
         return EXPLICIT_API_KEY.get();
     }
 
-    /// Runs `action` with `apiKey` standing as the operator's typed key (a REPL line's `--api-key`), then puts the
-    /// whole [ConnectionState] back, whatever `action` changed in it and also when it throws.
+    /// Runs `action`, then puts the whole [ConnectionState] back, whatever `action` changed in it and also when it
+    /// throws. The REPL runs every line in here: what one line installs for its cluster is not there for the next (#2745).
     @Contract
-    static void withExplicitApiKey(String apiKey, Runnable action) {
+    static void restoringConnectionState(Runnable action) {
         var before = ConnectionState.connectionState();
 
         try {
-            setExplicitApiKey(apiKey);
             action.run();
         } finally {
             before.reinstate();

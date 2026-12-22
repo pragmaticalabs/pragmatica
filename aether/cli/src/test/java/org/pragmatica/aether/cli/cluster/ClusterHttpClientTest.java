@@ -32,9 +32,9 @@ class ClusterHttpClientTest {
         ClusterHttpClient.setRequestTimeout(ClusterHttpClient.DEFAULT_REQUEST_TIMEOUT);
     }
 
-    /// #2745 — a REPL line's own key changes nothing for later lines, also when the line throws.
+    /// #2745 — what a REPL line installs changes nothing for later lines, also when the line throws.
     @Test
-    void withExplicitApiKey_lineThrows_theWholeConnectionStateIsPutBack() {
+    void restoringConnectionState_lineThrows_theWholeConnectionStateIsPutBack() {
         var transport = ClusterHttpClient.HTTP_OPS_REF.get();
         var endpoint = ClusterHttpClient.ENDPOINT_OVERRIDE.get();
         var fromContext = ClusterHttpClient.ENDPOINT_FROM_CONTEXT.get();
@@ -46,7 +46,7 @@ class ClusterHttpClientTest {
             ClusterHttpClient.setApiKeyOverride("first-key");
 
             assertThrows(IllegalStateException.class,
-                         () -> ClusterHttpClient.withExplicitApiKey("typed-key", ClusterHttpClientTest::moveElsewhereAndThrow));
+                         () -> ClusterHttpClient.restoringConnectionState(ClusterHttpClientTest::moveElsewhereAndThrow));
 
             assertSame(transport, ClusterHttpClient.HTTP_OPS_REF.get());
             assertEquals("http://first.invalid:1", ClusterHttpClient.ENDPOINT_OVERRIDE.get());
@@ -65,6 +65,7 @@ class ClusterHttpClientTest {
     private static void moveElsewhereAndThrow() {
         ClusterHttpClient.HTTP_OPS_REF.set(JdkHttpOperations.jdkHttpOperations());
         ClusterHttpClient.setEndpointOverride("http://second.invalid:2");
+        ClusterHttpClient.setExplicitApiKey("typed-key");
         throw new IllegalStateException("the line failed");
     }
 
