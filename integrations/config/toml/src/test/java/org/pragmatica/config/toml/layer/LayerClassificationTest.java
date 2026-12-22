@@ -49,6 +49,11 @@ class LayerClassificationTest {
     private static final LayerBuilder LIMITS = ConfigLayer.builder("limits");
     private static final ConfigLayer LIMITS_LAYER = limits().build();
 
+    private static final LayerBuilder DOTTED = ConfigLayer.builder("dotted");
+    private static final KeyScope ENDPOINTS = DOTTED.openSection("endpoints.**");
+    private static final ConfigKey<String> ENDPOINT_HOST = ENDPOINTS.string("host");
+    private static final ConfigLayer DOTTED_LAYER = DOTTED.build();
+
     private static LayerBuilder limits() {
         var section = LIMITS.section("limits");
 
@@ -432,5 +437,20 @@ class LayerClassificationTest {
         assertThat(failure(doc.freeMap(SOURCE_CREDENTIALS))).contains("cloud.sources.*.credentials")
                                                             .contains("takes 1 name(s), got 0");
         assertThat(SOURCE_PROVIDER.layer()).isEqualTo("instanced");
+    }
+
+    @Test
+    void restWildcard_takesOneOrMoreSegments_andKeysStayStrict() {
+        var doc = open(DOTTED_LAYER, """
+            [endpoints.db]
+            host = "a"
+            [endpoints.db.replica]
+            host = "b"
+            """);
+
+        assertThat(ok(doc.instances(ENDPOINTS.handle()))).hasSize(2);
+        assertThat(refusal(DOTTED_LAYER, "[endpoints.db.replica]\nhots = \"b\"\n")).contains(
+            "[endpoints.db.replica] unknown key(s) hots");
+        assertThat(refusal(DOTTED_LAYER, "[endpoints]\nhost = \"a\"\n")).contains("[endpoints]");
     }
 }

@@ -61,7 +61,8 @@ public final class LayerBuilder {
         return this;
     }
 
-    /// Register an open section by name pattern (`*` matches one segment, e.g. `storage.*`): every
+    /// Register an open section by name pattern (`*` matches one segment, e.g. `storage.*`;
+    /// a last segment `**` matches one or more, e.g. `endpoints.**`): every
     /// instance accepts exactly the keys registered on the returned scope.
     public KeyScope openSection(String pattern) {
         return patterns.computeIfAbsent(pattern, key -> KeyScope.keyScope(layerName, key, key, Kind.OPEN_SECTION, ""));

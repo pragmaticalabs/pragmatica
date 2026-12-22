@@ -135,6 +135,9 @@ final class NodeLayerModel {
         app-http.tls|{cert_path,key_path}|LIVE|STRING|
         management|security_mode|LIVE|STRING|
         cloud|provider|LIVE|STRING|
+        storage|{chunk_size_bytes,write_window,read_ahead}|LIVE|INT|
+        storage|compression|LIVE|TOKEN|"none"
+        storage|namespace|LIVE|STRING|
         storage.encryption|active_key_id|LIVE|STRING|
         storage.encryption|streams_encrypted|LIVE|BOOL|
         alerts|enabled|LIVE|BOOL|
@@ -213,8 +216,8 @@ final class NodeLayerModel {
         # GUESS: note text. A sub-table or dotted key under a shared tier would carry a nested secret; the registry judges sections, so the whole nested section is refused with the same credential sources.
         storage.*.shared.*||REMOVED|NONE|no table or dotted key is accepted under [storage.<name>.shared]; inline secrets are rejected, set credentials to 'env', 'file:<path>' or 'instance'
         # [endpoints.<name>]: ConfigLoader.endpointFromSection.
-        endpoints.*|{host,username,password}|LIVE|STRING|
-        endpoints.*|port|LIVE|INT|
+        endpoints.**|{host,username,password}|LIVE|STRING|
+        endpoints.**|port|LIVE|INT|
         # --- belongs in another place (facts-tl66-a batch 6; [timeouts.worker] twins are dead, so heartbeat_* and metrics_aggregation carry no key row) ---
         worker|cluster_port|BELONGS_IN|NONE|[cluster.ports] cluster
         worker|zone|BELONGS_IN|NONE|the AETHER_ZONE environment variable

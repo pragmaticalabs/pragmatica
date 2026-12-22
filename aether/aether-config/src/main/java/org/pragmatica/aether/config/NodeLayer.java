@@ -32,8 +32,8 @@ import org.pragmatica.lang.parse.TimeSpan;
 /// [#tableHandle(String)]); until they migrate (S1b3), the readers still read the raw document.
 ///
 /// The table lists the scopes that carry rows. Their ancestors that carry none (`[timeouts]` above
-/// `[timeouts.swim]`, `[storage]` above `[storage.*]`) are registered as sections with no keys, because TOML
-/// implies them; they are not rows.
+/// `[timeouts.swim]`) are registered as sections with no keys, because TOML implies them; they are not rows.
+/// `[storage]` itself has rows: a slice's content store resource binds it, next to the `[storage.*]` tiers.
 public sealed interface NodeLayer {
     /// The layer name a handle or a refusal carries.
     String NAME = "node";
@@ -165,6 +165,9 @@ public sealed interface NodeLayer {
                                 live("app-http.tls", Kind.STRING, "cert_path", "key_path"),
                                 live("management", Kind.STRING, "security_mode"),
                                 live("cloud", Kind.STRING, "provider"),
+                                live("storage", Kind.INT, "chunk_size_bytes", "write_window", "read_ahead"),
+                                live("storage", Kind.TOKEN, "compression"),
+                                live("storage", Kind.STRING, "namespace"),
                                 live("storage.encryption", Kind.STRING, "active_key_id"),
                                 live("storage.encryption", Kind.BOOL, "streams_encrypted"),
                                 live("alerts", Kind.BOOL, "enabled"),
@@ -254,8 +257,8 @@ public sealed interface NodeLayer {
                                 live("storage.*.shared", Kind.INT, "max_inflight"),
                                 live("storage.*.shared", Kind.TIME_SPAN, "request_timeout"),
                                 live("cloud.sources.*", Kind.STRING, "provider"),
-                                live("endpoints.*", Kind.STRING, "host", "username", "password"),
-                                live("endpoints.*", Kind.INT, "port"),
+                                live("endpoints.**", Kind.STRING, "host", "username", "password"),
+                                live("endpoints.**", Kind.INT, "port"),
                                 live("app-http.api-keys.*", Kind.STRING, "name", "authorization_role"),
                                 live("app-http.api-keys.*", Kind.STRING_LIST, "roles"),
                                 freeMap("cloud.credentials",

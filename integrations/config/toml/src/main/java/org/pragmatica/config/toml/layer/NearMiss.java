@@ -42,15 +42,11 @@ sealed interface NearMiss {
     private static boolean isSingleNameNearMiss(String section, String[] candidate) {
         return candidate.length == 1
                ? isFirstSegmentNear(section, candidate[0])
-               : !isWildcard(candidate[0]) && candidate[0].equals(section);
+               : !SectionPattern.isWildcard(candidate[0]) && candidate[0].equals(section);
     }
 
     private static boolean isFirstSegmentNear(String segment, String registered) {
-        return ! isWildcard(registered) && distance(segment, registered) <= MAX_DISTANCE;
-    }
-
-    private static boolean isWildcard(String segment) {
-        return SectionPattern.WILDCARD.equals(segment);
+        return ! SectionPattern.isWildcard(registered) && distance(segment, registered) <= MAX_DISTANCE;
     }
 
     private static String[] segments(String name) {

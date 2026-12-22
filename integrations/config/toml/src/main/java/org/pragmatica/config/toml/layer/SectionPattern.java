@@ -14,10 +14,12 @@ import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 
 
-/// Section name patterns: dot-separated segments where `*` matches exactly one non-empty segment.
-/// `storage.*` matches `storage.main` but neither `storage` nor `storage.a.b`.
+/// Section name patterns: dot-separated segments where `*` matches exactly one non-empty segment and `**`, as
+/// the last segment, matches one or more of them. `storage.*` matches `storage.main` but neither `storage` nor
+/// `storage.a.b`; `endpoints.**` matches `endpoints.db` and `endpoints.db.replica` but not `endpoints`.
 sealed interface SectionPattern {
     String WILDCARD = "*";
+    String REST = "**";
 
     record unused() implements SectionPattern {}
 
@@ -26,10 +28,10 @@ sealed interface SectionPattern {
         var patternSegments = pattern.split("\\.", -1);
         var nameSegments = name.split("\\.", -1);
 
-        return patternSegments.length == nameSegments.length && matches(patternSegments, nameSegments)
+        return matches(patternSegments, nameSegments)
                ? some(IntStream.range(0, patternSegments.length)
                                .filter(i -> isWildcard(patternSegments[i]))
-                               .mapToObj(i -> nameSegments[i])
+                               .mapToObj(i -> boundName(patternSegments[i], nameSegments, i))
                                .toList())
                : none();
     }
@@ -52,9 +54,29 @@ sealed interface SectionPattern {
                            .count();
     }
 
+    static boolean isWildcard(String segment) {
+        return WILDCARD.equals(segment) || REST.equals(segment);
+    }
+
     private static boolean matches(String[] patternSegments, String[] nameSegments) {
-        return IntStream.range(0, patternSegments.length).allMatch(i -> segmentMatches(patternSegments[i],
-                                                                                       nameSegments[i]));
+        var last = patternSegments.length - 1;
+
+        return lengthFits(patternSegments, nameSegments)
+               && IntStream.range(0, nameSegments.length)
+                           .allMatch(i -> segmentMatches(patternSegments[Math.min(i, last)], nameSegments[i]));
+    }
+
+    private static boolean lengthFits(String[] patternSegments, String[] nameSegments) {
+        return REST.equals(patternSegments[patternSegments.length - 1])
+               ? nameSegments.length >= patternSegments.length
+               : nameSegments.length == patternSegments.length;
+    }
+
+    /// The part of `name` the wildcard at `index` took: one segment, or all that is left for `**`.
+    private static String boundName(String patternSegment, String[] nameSegments, int index) {
+        return REST.equals(patternSegment)
+               ? String.join(".", Arrays.copyOfRange(nameSegments, index, nameSegments.length))
+               : nameSegments[index];
     }
 
     private static boolean segmentMatches(String patternSegment, String nameSegment) {
@@ -67,9 +89,5 @@ sealed interface SectionPattern {
         return isWildcard(segment)
                ? names.next()
                : segment;
-    }
-
-    private static boolean isWildcard(String segment) {
-        return WILDCARD.equals(segment);
     }
 }
