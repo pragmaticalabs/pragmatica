@@ -14,9 +14,11 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.TxDraft;
 import org.pragmatica.aether.deployment.cluster.fsm2.TimerId.Kind;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
@@ -370,8 +372,9 @@ public sealed interface Joins {
 
     // -- the admission write (J0, J2, J3, J8 core) -----------------------------------------------------------------
     /// `Put(ADMITTED(e⁺, process))` expecting `expected`, the value the departure write expected or the record observed, with
-    /// `e⁺ = epochOf(expected) + 1`: the epoch is leader-assigned and read from the committed record, never from membership (MQ-4,
-    /// R-4.3.0). The join is remembered so a refusal re-runs the table (6.2).
+    /// `e⁺ = max(highWater, epochOf(expected)) + 1`: the epoch is leader-assigned, read from the committed record and the cluster's admission
+    /// epoch high-water, never from membership (MQ-4, R-4.3.0), and never reused across retires or NodeIds (#4226 I-EPOCH). The join is
+    /// remembered so a refusal re-runs the table (6.2).
     private static ClusterModel write(ClusterModel m,
                                       Ctx ctx,
                                       NodeId node,
@@ -384,7 +387,7 @@ public sealed interface Joins {
         // is re-evaluated when the first one lands (C11c), so no input is lost by not writing again.
         return DepartureFlow.admissionInFlight(m, node)
                ? m
-               : Outbox.direct(m, admissionDraft(ctx, node, join.admission(), expected, guards));
+               : Outbox.direct(m, admissionDraft(m, ctx, node, join.admission(), expected, guards));
     }
 
     static ClusterModel writeAdmission(ClusterModel m,
@@ -392,29 +395,41 @@ public sealed interface Joins {
                                        NodeId node,
                                        Admission admission,
                                        Option<NodeDepartureValue> expected) {
-        return Outbox.direct(m, admissionDraft(ctx, node, admission, expected, List.of()));
+        return Outbox.direct(m, admissionDraft(m, ctx, node, admission, expected, List.of()));
     }
 
-    private static TxDraft admissionDraft(Ctx ctx,
+    /// #4226 I-EPOCH: the admission and the advanced high-water in ONE leader transaction, the high-water expecting the value the model mirrors
+    /// (absent reads 0). Two admissions drafted from one read: one commits, the other is refused and redrafted against the winner's value.
+    private static TxDraft admissionDraft(ClusterModel m,
+                                          Ctx ctx,
                                           NodeId node,
                                           Admission admission,
                                           Option<NodeDepartureValue> expected,
                                           List<KVCommand.ReadWitness<AetherKey>> guards) {
         var key = new NodeDepartureKey(node);
+        var epoch = Math.max(highWaterOf(m), Departures.epochOf(expected)) + 1L;
         var value = new NodeDepartureValue(DepartureState.ADMITTED,
-                                           Departures.epochOf(expected) + 1L,
+                                           epoch,
                                            admission.process(),
                                            Option.none(),
                                            ctx.nowMs());
         var mutation = new KVCommand.Mutation<AetherKey, AetherValue>(key,
                                                                       expected.map(v -> (AetherValue) v),
                                                                       Option.some((AetherValue) value));
+        var highWater = new KVCommand.Mutation<AetherKey, AetherValue>(AdmissionEpochKey.INSTANCE,
+                                                                       m.highWater.map(v -> (AetherValue) v),
+                                                                       Option.some((AetherValue) AdmissionEpochValue.admissionEpochValue(epoch)));
 
         return TxDraft.draft(SubmitKind.ADMISSION,
                              key,
-                             List.of(mutation))
+                             List.of(mutation, highWater))
                       .withGuards(guards)
                       .withNode(node);
+    }
+
+    private static long highWaterOf(ClusterModel m) {
+        return m.highWater.map(AdmissionEpochValue::highWater)
+                          .or(0L);
     }
 
     // -- re-evaluation ---------------------------------------------------------------------------------------------

@@ -161,7 +161,8 @@ class Fsm2RoutesTest {
         void put(AetherKey key, AetherValue value) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey
+                || key instanceof AetherKey.AdmissionEpochKey) {
                 plantEffect(new KVCommand.Put(key, value));
                 return;
             }
@@ -247,7 +248,8 @@ class Fsm2RoutesTest {
         void remove(AetherKey key) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey
+                || key instanceof AetherKey.AdmissionEpochKey) {
                 plantEffect(new KVCommand.Remove(key, raw.get(key).map(v -> (Object) v)));
                 return;
             }
@@ -279,6 +281,7 @@ class Fsm2RoutesTest {
                              Map.entry("NodeRecordKey", AetherKey.NodeRecordKey.nodeRecordKey(PEER)),
                              Map.entry("RingStateKey", AetherKey.RingStateKey.ringStateKey(RingId.Global.global())),
                              Map.entry("QuorumHeartbeatKey", AetherKey.QuorumHeartbeatKey.INSTANCE),
+                             Map.entry("AdmissionEpochKey", AetherKey.AdmissionEpochKey.INSTANCE),
                              Map.entry("DirectiveReceiptKey", AetherKey.DirectiveReceiptKey.directiveReceiptKey(PEER)),
                              Map.entry("ArtifactJudgmentKey", AetherKey.ArtifactJudgmentKey.artifactJudgmentKey(ORDERS)),
                              Map.entry("DeploymentApplyKey", AetherKey.DeploymentApplyKey.deploymentApplyKey(BLUEPRINT)),
@@ -359,6 +362,24 @@ class Fsm2RoutesTest {
             var rig = new Rig();
             var key = AetherKey.DirectiveReceiptKey.directiveReceiptKey(PEER);
             var value = AetherValue.DirectiveReceiptValue.directiveReceiptValue("WORKER");
+
+            rig.putLeader(new LeaderValue(SELF, 1L));
+            rig.cluster.clear();
+            rig.leaderPut(key, value);
+            rig.leaderRemove(key);
+
+            assertThat(rig.cluster).extracting(Delivered::input).containsExactly(new ClusterInput.KvPut(key, value), new ClusterInput.KvRemove(key));
+            assertThat(rig.node).isEmpty();
+        }
+
+        /// #4226 I-EPOCH: the admission epoch high-water reaches the cluster FSM on a put and on a remove, and not the node FSM. Red when: the family
+        /// is missing from the cluster routes, so the leader's mirror never sees a committed high-water and every next admission draft expects a
+        /// stale value until a refusal re-reads it.
+        @Test
+        void anAdmissionEpochHighWater_isDeliveredToTheClusterFsm_onPutAndOnRemove() {
+            var rig = new Rig();
+            var key = AetherKey.AdmissionEpochKey.INSTANCE;
+            var value = AetherValue.AdmissionEpochValue.admissionEpochValue(4L);
 
             rig.putLeader(new LeaderValue(SELF, 1L));
             rig.cluster.clear();
