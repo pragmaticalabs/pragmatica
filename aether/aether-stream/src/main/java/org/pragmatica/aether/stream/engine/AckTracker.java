@@ -89,7 +89,13 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
                : others(view);
     }
 
-    /// Replica `peer` holds every record up to `durableOffset`. The caller has matched the ack to this owner's stream life and epoch.
+    /// Replica `peer` holds every record of the owner's log up to `alignedOffset`. The caller has matched the ack to this owner's stream life
+    /// and epoch.
+    ///
+    /// **Aligned** means: `alignedOffset` is no further than the replica's log follows the owner's epoch starts, as the replica acknowledged in
+    /// the current epoch after aligning its log against an owner history that includes the start of that epoch. The replica's bare log length
+    /// is never an aligned offset, and an equal epoch number alone does not make it one. This class cannot check alignment: passing an aligned
+    /// offset is the caller's duty.
     ///
     /// This is the `pend` part of the step. The guard on role, stream life and epoch is PENDING-CODE Wave 2: a later step puts it in the caller.
     ///
@@ -108,15 +114,16 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     ///                  leaseAnc, floor, nodeFloor, msgs, acked, readSnap, servedReads,
     ///                  servedAfterCut, crashes>>
     /// ```
-    public AckTracker acked(StorageId peer, long durableOffset) {
-        return withWaiters(waiters.stream().map(waiter -> waiter.acked(peer, durableOffset)));
+    public AckTracker acked(StorageId peer, long alignedOffset) {
+        return withWaiters(waiters.stream().map(waiter -> waiter.acked(peer, alignedOffset)));
     }
 
     /// First phase of an ISR expand: from now on every append also waits for `candidate`. The records up to `highOffset`, the owner's high
     /// offset now, do not, which is why [#mayFinishExpand] asks for them.
     ///
     /// The keys of `pendingFrom` are the model's `pendingIsr`. The guard `durable[cand] >= hw[o]` and the role, life and epoch guards are
-    /// PENDING-CODE Wave 2: a later step puts them in the caller.
+    /// PENDING-CODE Wave 2: a later step puts them in the caller. The offset that guard compares is the candidate's aligned one, as [#acked]
+    /// defines it.
     ///
     /// ```tla StreamPartition:BeginIsrExpand
     /// \* Phase 1 enters pendingIsr once durable[cand] >= hw[o] and records
@@ -143,8 +150,11 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
         return ackTracker(waiters, pending);
     }
 
-    /// Whether `candidate`, durable up to `candidateDurable`, holds every record that could already have been published without it: it is
-    /// being added, and has reached both the high watermark and the high offset its expand began at.
+    /// Whether `candidate`, aligned and durable up to `candidateAlignedOffset`, holds every record that could already have been published
+    /// without it: it is being added, and has reached both the high watermark and the high offset its expand began at.
+    ///
+    /// `candidateAlignedOffset` is aligned as [#acked] defines it. The candidate's bare log length must not be passed: a log as long as the
+    /// owner's may end in records of an older epoch. This class cannot tell the two apart.
     ///
     /// This is the `pendingIsr` and `durable` guard of the step. The committed step is admitted by the expand row of `PartitionMetaTransitions`;
     /// the proposal that joins the two is PENDING-CODE Wave 2.
@@ -170,8 +180,8 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     ///                  pend, msgs, acked, readSnap, servedReads, servedAfterCut,
     ///                  crashes>>
     /// ```
-    public boolean mayFinishExpand(StorageId candidate, long candidateDurable, long highWatermark) {
-        return option(pendingFrom.get(candidate)).filter(from -> candidateDurable >= Math.max(highWatermark, from))
+    public boolean mayFinishExpand(StorageId candidate, long candidateAlignedOffset, long highWatermark) {
+        return option(pendingFrom.get(candidate)).filter(from -> candidateAlignedOffset >= Math.max(highWatermark, from))
                      .isPresent();
     }
 

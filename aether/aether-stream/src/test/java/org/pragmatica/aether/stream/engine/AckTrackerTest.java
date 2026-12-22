@@ -154,6 +154,17 @@ class AckTrackerTest {
             assertThat(tracker.mayFinishExpand(ADDED, 4, 4)).isTrue();
         }
 
+        /// An old-epoch tail of equal length: the candidate's log is as long as the owner's (3), but its last record is of an older epoch, so
+        /// it is aligned only up to 2. This pins what the tracker does with the aligned offset it is given. It cannot detect a caller that
+        /// passes the bare length.
+        @Test
+        void mayFinishExpand_refusesAnAlignedOffsetShortOfTheOwners_forAnOldEpochTailOfEqualLength() {
+            var tracker = AckTracker.ackTracker().beginExpand(ADDED, 3);
+
+            assertThat(tracker.mayFinishExpand(ADDED, 2, 3)).isFalse();
+            assertThat(tracker.mayFinishExpand(ADDED, 3, 3)).isTrue();
+        }
+
         @Test
         void mayFinishExpand_refusesAReplicaThatNeverBegan() {
             assertThat(AckTracker.ackTracker().mayFinishExpand(ADDED, 100, 0)).isFalse();

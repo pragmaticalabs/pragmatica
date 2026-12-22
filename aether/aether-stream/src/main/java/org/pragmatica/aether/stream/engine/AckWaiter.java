@@ -21,9 +21,9 @@ public record AckWaiter(long offset, long deadlineMs, Set<StorageId> requiredPee
         return new AckWaiter(offset, deadlineMs, requiredPeers);
     }
 
-    /// `peer` holds every record up to `durableOffset`.
-    AckWaiter acked(StorageId peer, long durableOffset) {
-        return offset <= durableOffset
+    /// `peer` holds every record up to `alignedOffset`, aligned as [AckTracker#acked] defines it.
+    AckWaiter acked(StorageId peer, long alignedOffset) {
+        return offset <= alignedOffset
                ? without(peer)
                : this;
     }
