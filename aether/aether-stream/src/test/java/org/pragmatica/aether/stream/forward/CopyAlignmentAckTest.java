@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EpochStart;
 import org.pragmatica.aether.stream.CommittedStreamOwnerSource;
 import org.pragmatica.aether.stream.CommittedStreamOwnerSource.CommittedOwner;
+import org.pragmatica.aether.stream.LastSealedOffsetSource;
 import org.pragmatica.aether.stream.OffHeapRingBuffer.RawEvent;
 import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.forward.StreamForwardMessage.ReadForward;
@@ -36,6 +37,7 @@ import org.pragmatica.aether.stream.replication.ReplicationTransport;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 
@@ -54,6 +56,7 @@ import static org.pragmatica.aether.stream.replication.ReplicaRegistry.replicaRe
 import static org.pragmatica.aether.stream.replication.ReplicationManager.replicationManager;
 import static org.pragmatica.aether.stream.replication.ReplicationMessage.ReplicateEvents.replicateEvents;
 import static org.pragmatica.aether.stream.replication.ReplicationReceiveHandler.replicationReceiveHandler;
+import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
@@ -97,6 +100,7 @@ class CopyAlignmentAckTest {
     private final AtomicReference<List<EpochStart>> starts = new AtomicReference<>(List.of(START_1));
     private final ConcurrentLinkedQueue<SentAck> acks = new ConcurrentLinkedQueue<>();
     private final ReplicaRegistry copyRegistry = replicaRegistry();
+    private final ReplicaRegistry oldOwnerRegistry = replicaRegistry();
     private final ReplicaRegistry ownerRegistry = replicaRegistry();
     private final ReplicationManager ownerReplication = replicationManager(NEW_OWNER, ownerRegistry);
     private StreamPartitionManager oldOwner;
@@ -111,9 +115,10 @@ class CopyAlignmentAckTest {
     void setUp() {
         List.of(OLD_OWNER, COPY, NEW_OWNER).forEach(node -> copyRegistry.registerReplica(STREAM, PARTITION, node));
         List.of(NEW_OWNER, COPY).forEach(node -> ownerRegistry.registerReplica(STREAM, PARTITION, node));
+        List.of(OLD_OWNER, COPY).forEach(node -> oldOwnerRegistry.registerReplica(STREAM, PARTITION, node));
+        oldOwner = sourceLog(oldOwnerWal, replicationManager(OLD_OWNER, oldOwnerRegistry));
+        newOwner = sourceLog(newOwnerWal, ownerReplication);
         ownerReplication.ownerEpochs((_, _) -> E2);
-        oldOwner = log(oldOwnerWal);
-        newOwner = log(newOwnerWal);
         append(oldOwner, "shared", 0, E2_START, E1);
         append(newOwner, "shared", 0, E2_START, E1);
         fromOldOwner = catchupFrom(OLD_OWNER, oldOwner);
@@ -301,7 +306,7 @@ class CopyAlignmentAckTest {
                                             .ownerEpoch());
         copy.epochStarts((_, _) -> starts.get());
         copy.placementRoleSupplier((_, _) -> Role.REPLICA);
-        CommittedStreamOwnerSource committed = (_, _) -> Option.some(view.get());
+        CommittedStreamOwnerSource committed = (_, _) -> some(view.get());
         ReplicationTransport toOwner = AcceptingReplicationTransport.accepting(this::ackSent);
 
         handler = replicationReceiveHandler(COPY,
@@ -327,7 +332,7 @@ class CopyAlignmentAckTest {
                                      committed,
                                      copy::syncReplicated,
                                      copy.quarantineView());
-        backfill.ownerResolver((_, _) -> Option.some(view.get().owner()));
+        backfill.ownerResolver((_, _) -> some(view.get().owner()));
         backfill.backfillAckSink(handler::ackBackfill);
     }
 
@@ -383,8 +388,20 @@ class CopyAlignmentAckTest {
     }
 
     private static StreamPartitionManager log(Path wal) {
-        var log = streamPartitionManager(Long.MAX_VALUE, Option.some(wal));
+        return withStream(streamPartitionManager(Long.MAX_VALUE, some(wal)));
+    }
 
+    /// The log of a node that serves catch-up. Its replication manager lists the copy: a source that does not list the asking
+    /// node answers its catch-up as a consumer read, and no compare runs.
+    private static StreamPartitionManager sourceLog(Path wal, ReplicationManager replication) {
+        return withStream(streamPartitionManager(Long.MAX_VALUE,
+                                                 (_, _, _) -> Result.unitResult(),
+                                                 replication,
+                                                 some(wal),
+                                                 LastSealedOffsetSource.none()));
+    }
+
+    private static StreamPartitionManager withStream(StreamPartitionManager log) {
         log.createStream(StreamConfig.streamConfig(STREAM)).unwrap();
 
         return log;
