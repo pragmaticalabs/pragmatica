@@ -160,14 +160,14 @@ public class ClusterTargetMixin {
     }
 
     private static Cause readFailed(Path path, Throwable failure) {
-        var reason = switch (failure) {
-            case AccessDeniedException _ -> "permission denied";
-            case NoSuchFileException _ -> "the link target does not exist";
-            case CharacterCodingException _ -> "it is not UTF-8 text";
-            default -> failure.getMessage();
-        };
+        var file = path.toString();
 
-        return new ClusterTargetError.ApiKeyReadFailed(path.toString(), reason);
+        return switch (failure) {
+            case AccessDeniedException _ -> new ClusterTargetError.ApiKeyReadFailed(file, "permission denied");
+            case NoSuchFileException _ -> new ClusterTargetError.ApiKeyReadFailed(file, "the link target does not exist");
+            case CharacterCodingException _ -> new ClusterTargetError.ApiKeyReadFailed(file, "it is not UTF-8 text");
+            default -> new ClusterTargetError.ApiKeyReadFailed(file, failure.getMessage());
+        };
     }
 
     /// The JDK refuses a header value holding a control character or a character above U+00FF, and quotes the
