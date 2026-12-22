@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
@@ -282,9 +283,14 @@ class RoutesClaimantTest {
     /// Red when (#3864): the put of an attempt that a refusal reindex brought into the mirror classifies as a restore: it reopens the row that a
     /// fatal failure of that attempt left `Failed`, and the row ends `Published`. Only a put of an attempt the mirror held before the reindex is a
     /// restore, so the second put of the same attempt is one and opens the row.
+    /// BEST_EFFORT, so that no rollback writes the blueprint: under ALL_OR_NOTHING the late apply record of the failed attempt rolls it back, and
+    /// that restore opens the row by right.
     @Test
     void put_aFirstTimePutBehindARefusalReindexKeepsAFailedRowFailed() {
-        var h = settledLeader();
+        var h = leader(DeploymentAtomicity.BEST_EFFORT, 0.5, CORE_1);
+
+        h.activate();
+        h.advance(h.settings.timing().postActivation() + 1);
 
         publish(h, blueprintOf("attempt-1", LIST));
         h.holdKinds = Set.of(SubmitKind.ROUTES);
