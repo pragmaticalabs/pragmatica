@@ -2553,9 +2553,8 @@ public sealed interface AetherValue {
         /// #930 — carries the same explicit `unrecognised` disposition as
         /// [SliceNodeValue#failedSliceNodeValue(Cause, Unrecognised)], for the same reason.
         ///
-        /// **No production caller reaches this factory.** Both production sites that build a FAILED
-        /// `NodeArtifactValue` — `NodeDeploymentState.updateSliceStateWithRetry` and
-        /// `updateSliceStateWithExtraCommandsAndRetry` — construct the record directly, copying
+        /// **No production caller reaches this factory.** The one production site that builds a FAILED
+        /// `NodeArtifactValue`, `NodeDeploymentState.nodeArtifactValueFor`, constructs the record directly, copying
         /// `fatal` across from the already-classified `SliceNodeValue` rather than re-classifying.
         /// So the `fatal` flag is decided exactly once per failure, at `failedSliceNodeValue`. Kept
         /// with the explicit parameter rather than deleted so that a future caller cannot reach a
