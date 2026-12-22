@@ -3254,4 +3254,36 @@
 /// PROPERTY Live1
 /// PROPERTY Live2
 /// ```
+///
+/// ```tlacfg DirectiveReceipt:epochreset
+/// SPECIFICATION Spec
+/// CONSTANT FACT = "receipt"
+/// CONSTANT ADMIT_EPOCH = "committed"
+/// CONSTANT MUT = "none"
+/// CONSTANT Roles = {"WORKER"}
+/// CONSTANT Leaders = {1}
+/// CONSTANT MaxTerm = 2
+/// CONSTANT MaxToken = 2
+/// CONSTANT MaxRet = 2
+/// CONSTANT E_max = 2
+/// CONSTANT H_max = 7
+/// CONSTANT Off = {"partition", "reconnect", "stop", "halt", "leaderChange", "lose", "externalConfirm", "forcedClear", "infer", "join", "joinInput", "retire", "operatorRemoval", "foreignPut"}
+/// INVARIANT TrRemovesOnlyDecided
+/// ```
+///
+/// ```tlacfg DirectiveReceipt:epochhw
+/// SPECIFICATION Spec
+/// CONSTANT FACT = "receipt"
+/// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT MUT = "none"
+/// CONSTANT Roles = {"WORKER"}
+/// CONSTANT Leaders = {1}
+/// CONSTANT MaxTerm = 2
+/// CONSTANT MaxToken = 2
+/// CONSTANT MaxRet = 2
+/// CONSTANT E_max = 2
+/// CONSTANT H_max = 7
+/// CONSTANT Off = {"partition", "reconnect", "stop", "halt", "leaderChange", "lose", "externalConfirm", "forcedClear", "infer", "join", "joinInput", "retire", "operatorRemoval", "foreignPut"}
+/// INVARIANT TrRemovesOnlyDecided
+/// ```
 package org.pragmatica.aether.deployment.cluster.fsm2;

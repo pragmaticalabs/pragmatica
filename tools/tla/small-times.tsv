@@ -160,6 +160,8 @@ DirectiveReceipt	e7_infer	133	-	CI run 50001094739 / 50004357017 / 50010121689 (
 DirectiveReceipt	e7_admit	40	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
 DirectiveReceipt	e7_terminate	312	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
 DirectiveReceipt	e7_retire	58	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
+DirectiveReceipt	epochreset	5	-	estimate (#4226 P2b), re-measure from the first green small run
+DirectiveReceipt	epochhw	10	-	estimate (#4226 P2b), re-measure from the first green small run
 CommittedMembership	code_cancel	72	a	max of 6 hosted-runner "TLA+ models" runs on rc6 (d1eff9a07f 8df04a63dd 5141f97502 9020c9df42 ffadbce735 edec50f6d8), min 40 median 66 s; host 17 s, factor 3.9x (#4141)
 CommittedMembership	code_crash	282	a	max of 6 hosted-runner "TLA+ models" runs on rc6 (d1eff9a07f 8df04a63dd 5141f97502 9020c9df42 ffadbce735 edec50f6d8), min 150 median 249 s; host 56 s, factor 4.5x (#4141)
 CommittedMembership	code_fences	329	a	max of 6 hosted-runner "TLA+ models" runs on rc6 (d1eff9a07f 8df04a63dd 5141f97502 9020c9df42 ffadbce735 edec50f6d8), min 176 median 296 s; host 63 s, factor 4.7x (#4141)
