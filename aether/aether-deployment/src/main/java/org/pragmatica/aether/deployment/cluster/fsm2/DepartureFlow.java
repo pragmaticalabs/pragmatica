@@ -45,7 +45,7 @@ import org.pragmatica.lang.Option;
 /// - A DEPARTED record of a node that is **joined** (R-2.11) with the same process is **superseded on read** (R-4.3.0): the node
 ///   counts, no C17b is built for it, and the ADMITTED rewrite (`ADMITTED(e_d + 1)`, expecting the DEPARTED value) replaces it. The
 ///   `Rebuild` seed never supersedes (D-4 (ii)).
-/// - The epoch is leader-assigned (MQ-4): a departure keeps `epochOf(n)`, an admission writes `epochOf(n) + 1`.
+/// - The epoch is leader-assigned (MQ-4): a departure keeps `epochOf(n)`, an admission writes `max(highWater, epochOf(n)) + 1`.
 public sealed interface DepartureFlow {
     // -- C17 / C17s: the fenced record -----------------------------------------------------------------------------
     /// C17: a membership departure input for `node`. The removal clears `joined[n]` whether or not a departure is recorded (R-2.11), and takes the

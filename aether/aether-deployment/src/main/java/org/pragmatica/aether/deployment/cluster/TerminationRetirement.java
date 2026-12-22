@@ -54,7 +54,7 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.RetirementUnit.retir
 /// [#retire(NodeId, IncarnationPair)] or else the first read's pair, at every read (#4226 I-ID): an empty unit is done, a record that is not
 /// the reference's incarnation (`Incarnations.sameIncarnation`) ends the retirement `Readmitted` and leaves whatever of the unit is present,
 /// an ADMITTED record of that incarnation is waited on
-/// (`AwaitingDeparture`, not terminal, so the retry asks again), and a DEPARTED or absent record at that epoch is removed with the unit it was
+/// (`AwaitingDeparture`, not terminal, so the retry asks again), and a DEPARTED record of that incarnation, or an absent one, is removed with the unit it was
 /// read in, in ONE leader transaction guarded by the unit's witnesses. The compare-and-set refusal protects the unit read, and a retry must not
 /// turn it into a delayed removal of a new state. The retry also ends when it commits and when the node stops. Nothing else deletes the unit
 /// under FSM2, so a transient refusal (leadership moved) dropped after one attempt would leave it in place until the next termination.
@@ -88,10 +88,10 @@ public interface TerminationRetirement {
                                                                        Refused::new);
     }
 
-    /// The unit is no longer the one the retirement first read (a re-admitted process, or a directive that moved): the retirement ends, and
+    /// The unit is no longer the reference incarnation (a re-admitted process, a different known process at the same epoch, or a directive that moved): the retirement ends, and
     /// whatever of the record, the directive and the receipt is present stays.
     record Readmitted(NodeId node, String message) implements Cause.Terminal {
-        static final Fn1<Readmitted, NodeId> FACTORY = Causes.forOneValue("Retirement of the directive and departure record of %s ended: the unit is no longer the one first read, so what is present stays",
+        static final Fn1<Readmitted, NodeId> FACTORY = Causes.forOneValue("Retirement of the directive and departure record of %s ended: the unit is no longer the reference incarnation, so what is present stays",
                                                                           Readmitted::new);
     }
 
@@ -101,7 +101,7 @@ public interface TerminationRetirement {
                                                                        Stopped::new);
     }
 
-    /// The record is ADMITTED at the epoch first read: its departure has not committed yet, so nothing is removed and the retry asks again.
+    /// The record is ADMITTED of the reference incarnation: its departure has not committed yet, so nothing is removed and the retry asks again.
     record AwaitingDeparture(NodeId node, String message) implements Cause {
         static final Fn1<AwaitingDeparture, NodeId> FACTORY = Causes.forOneValue("Retirement of the directive, departure record and receipt of %s waits for the departure of its record to commit",
                                                                                  AwaitingDeparture::new);
@@ -163,8 +163,8 @@ public interface TerminationRetirement {
                                   Overdue.overdue(OperatorWarningSink.logOnly(), System::nanoTime, OVERDUE_AFTER));
     }
 
-    /// Reads both keys and the committed leader from `store`, submits through `applier`, and retries under `retry` while the identity is the
-    /// one first read and `stopped` is false, until the transaction commits or the node holds neither key. A node holding neither key writes
+    /// Reads both keys and the committed leader from `store`, submits through `applier`, and retries under `retry` while the record is the
+    /// reference pair's incarnation and `stopped` is false, until the transaction commits or the node holds neither key. A node holding neither key writes
     /// nothing. Refused past `overdue`'s bound, it raises one overdue event, and one resolved event when it ends. The retirement runs on the
     /// one node whose authority started it (the leader's reap, or the node the operator's clear reached), so these events have one emitter.
     static TerminationRetirement directiveAndRecord(KVStore<AetherKey, AetherValue> store,

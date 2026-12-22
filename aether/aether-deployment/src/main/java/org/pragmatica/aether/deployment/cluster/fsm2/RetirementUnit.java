@@ -28,7 +28,7 @@ import org.pragmatica.lang.Option;
 /// read. The members are kept as read and asked of nobody; a caller asks only the questions below, and never chooses members.
 ///
 /// The unit read first answers `decide` about the unit read at an attempt (design 3.4, TR's one rule): the eight rows, 0 to 7, are one
-/// comparison of epochs and the directive clause, and no other condition exists. Its caller is `TerminationRetirement`.
+/// `Incarnations.sameIncarnation(reference, now)` comparison and the directive clause, and no other condition exists. Its caller is `TerminationRetirement`.
 ///
 /// **Bound (ABA at an equal value, #3837).** "If any member moved" is a comparison by VALUE, never by instance: the removal expects the exact
 /// value read and an "absent" witness expects absence. A member removed and re-issued at an EQUAL value between the read and the commit passes
@@ -75,8 +75,8 @@ public record RetirementUnit(NodeId node,
     }
 
     /// What a retirement does at an attempt (design 3.4, the table of TR's one rule): DONE, the unit is empty, so nothing is left to retire;
-    /// END, the unit is no longer the one first read, so what is present stays; REMOVE, the unit read now is retired; WAIT, the record is
-    /// ADMITTED at the epoch first read, so the departure is still to commit.
+    /// END, the unit is no longer the reference incarnation (the decided pair `d`, or else the first read's pair), so what is present stays; REMOVE, the unit read now is retired; WAIT, the record is
+    /// ADMITTED of the reference incarnation, so the departure is still to commit.
     public enum Decision {
         DONE,
         END,
@@ -120,7 +120,7 @@ public record RetirementUnit(NodeId node,
         return now.isEmpty()
                ? Decision.DONE
                : Incarnations.sameIncarnation(reference, now.pair())
-                 ? decideAtTheEpochFirstRead(now)
+                 ? decideOnTheSameIncarnation(now)
                  : Decision.END;
     }
 
@@ -130,7 +130,7 @@ public record RetirementUnit(NodeId node,
                                          .map(NodeDepartureValue.class::cast));
     }
 
-    private Decision decideAtTheEpochFirstRead(RetirementUnit now) {
+    private Decision decideOnTheSameIncarnation(RetirementUnit now) {
         return now.record.filter(NodeDepartureValue.class::isInstance)
                          .map(NodeDepartureValue.class::cast)
                          .fold(() -> removeWhenTheDirectiveHolds(now),
