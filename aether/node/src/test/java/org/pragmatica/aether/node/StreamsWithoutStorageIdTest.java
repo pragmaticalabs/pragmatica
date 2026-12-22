@@ -11,11 +11,15 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
@@ -30,22 +34,30 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.io.FileOps;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.net.tcp.TlsConfig;
+import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.BlockEncryptor;
 import org.pragmatica.storage.EncryptionKeyring;
 import org.pragmatica.storage.TierLevel;
+import org.pragmatica.storage.WriterGate;
 import org.pragmatica.testing.PollUntil;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 
 /// #3923: a node without a storage id keeps no stream data on disk: no stream directory, no WAL (an explicit `wal_path` is off
 /// too), no segment, no snapshot, no marker. Every volume here is writable, so what keeps the files away is the missing id and
 /// not a failing disk; the first test is the control that the same calls do write when the node has one.
+///
+/// A node with a storage id writes only while it holds the volume: every stream writer the node assembles takes its permits from
+/// the gate of the lock on that volume, so releasing the lock refuses each of them.
 class StreamsWithoutStorageIdTest {
     private static final String NODE = "node-without-id";
     private static final String STATE_DIR_PROPERTY = "aether.state.dir";
@@ -56,6 +68,23 @@ class StreamsWithoutStorageIdTest {
 
     private final Map<String, StorageSetup> setups = new HashMap<>();
     private String previousStateDir;
+
+    /// One row per stream writer that is handed the gate on its own. A row whose writer has another gate still writes after the
+    /// lock is released.
+    enum VolumeWrite {
+        BLOCK_PUT(false, streams -> streams.instance().put("a block".getBytes()).await()),
+        ENCRYPTED_BLOCK_PUT(true, streams -> streams.instance().put("a block".getBytes()).await()),
+        LOG_OPEN(false, streams -> streams.instance().openLog("orders/0").onSuccess(AppendLog::close)),
+        SNAPSHOT(false, streams -> streams.snapshotManager().snapshotNow());
+
+        private final boolean encrypted;
+        private final Function<StorageSetup, Result<?>> call;
+
+        VolumeWrite(boolean encrypted, Function<StorageSetup, Result<?>> call) {
+            this.encrypted = encrypted;
+            this.call = call;
+        }
+    }
 
     @BeforeEach
     void useAStateDirOfThisTest() {
@@ -108,10 +137,7 @@ class StreamsWithoutStorageIdTest {
 
     @Test
     void nodeWithoutAStorageId_writesNoEncryptionMarker_whenStreamsAreEncrypted() {
-        var encrypted = config(Map.of()).withStorageEncryption(Option.some(StorageEncryptionConfig.storageEncryptionConfig(Map.of(),
-                                                                                                                           "k1",
-                                                                                                                           true)));
-        var streams = streams(encrypted, Option.some(keyring()), withoutId());
+        var streams = streams(encrypted(config(Map.of())), Option.some(keyring()), withoutId());
 
         useTheStorage(streams);
 
@@ -145,6 +171,48 @@ class StreamsWithoutStorageIdTest {
                   .doesNotContain("WAL keeps every record");
     }
 
+    @ParameterizedTest
+    @EnumSource(VolumeWrite.class)
+    void volumeWrite_afterTheLockIsReleased_isRefusedAndChangesNoFile(VolumeWrite write) {
+        var lock = lock();
+        var streams = streamsFor(write, lock);
+
+        lock.release();
+        var before = streamPaths();
+
+        write.call.apply(streams)
+                  .onSuccess(_ -> fail(write + " ran on a volume that was given up"))
+                  .onFailure(cause -> assertThat(cause).isInstanceOf(WriterGate.Closed.class));
+        assertThat(streamPaths()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @EnumSource(VolumeWrite.class)
+    void volumeWrite_whileTheLockIsHeld_writesAFile(VolumeWrite write) {
+        var lock = lock();
+        var streams = streamsFor(write, lock);
+        var before = streamPaths();
+
+        write.call.apply(streams).onFailure(cause -> fail(write + " failed: " + cause.message()));
+        assertThat(streamPaths()).isNotEqualTo(before);
+        lock.release();
+    }
+
+    private StorageSetup streamsFor(VolumeWrite write, StorageIdentityLock lock) {
+        var identified = Outcome.Identified.identified(lock);
+
+        return write.encrypted
+               ? streams(encrypted(config(explicitWal())), Option.some(keyring()), identified)
+               : streams(config(explicitWal()), Option.none(), identified);
+    }
+
+    private List<Path> streamPaths() {
+        return Stream.of(volume().resolve(NODE), walRoot())
+                     .flatMap(root -> FileOps.walk(root).unwrap().stream())
+                     .sorted()
+                     .toList();
+    }
+
     private void assertNoStreamFile(StorageSetup streams) {
         assertThat(volume()).doesNotExist();
         assertThat(sentinel()).doesNotExist();
@@ -171,7 +239,11 @@ class StreamsWithoutStorageIdTest {
     }
 
     private Outcome withId() {
-        return Outcome.Identified.identified(StorageIdentityLock.acquire(volume(), NODE).unwrap());
+        return Outcome.Identified.identified(lock());
+    }
+
+    private StorageIdentityLock lock() {
+        return StorageIdentityLock.acquire(volume(), NODE).unwrap();
     }
 
     private static Outcome withoutId() {
@@ -231,6 +303,10 @@ class StreamsWithoutStorageIdTest {
                                .managementHttpProtocol(HttpProtocol.H1)
                                .storageConfig(storage)
                                .build();
+    }
+
+    private static AetherNodeConfig encrypted(AetherNodeConfig config) {
+        return config.withStorageEncryption(Option.some(StorageEncryptionConfig.storageEncryptionConfig(Map.of(), "k1", true)));
     }
 
     private static EncryptionKeyring keyring() {
