@@ -17,6 +17,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
@@ -175,6 +176,32 @@ class IncarnationGateTest {
         gate.bump(NODE);
 
         assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isEqualTo(1.0);
+    }
+
+    /// C-4305-P1B Q2: the metric counts every terminate that answered, success or failure: a call that answered with a timeout still raced the
+    /// join, and the provider may have stopped the instance.
+    @Test
+    void joinAfterATerminateThatAnsweredWithATimeout_isCountedOnce() {
+        var timeout = new CoreError.Timeout("provider terminate timed out");
+        var result = gate.decide(NODE, Option.none()).issue(timeout::promise).await(BOUND);
+
+        assertThat(result.isFailure()).as("control: the terminate answered with a failure").isTrue();
+        gate.bump(NODE);
+
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isEqualTo(1.0);
+    }
+
+    /// C-4305-P1B Q2, the exclusion: a call the gate refused never reached the provider, so a later join is no join after issue.
+    @Test
+    void joinAfterARefusedTerminate_isNotCounted() {
+        var ticket = gate.decide(NODE, Option.none());
+
+        gate.bump(NODE);
+        assertThat(ticket.issue(this::answered).await(BOUND).isFailure()).as("control: the gate refused the call").isTrue();
+        gate.bump(NODE);
+
+        assertThat(calls.get()).isZero();
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isZero();
     }
 
     /// 3.6 "join after issue", second case: N's departure was learned (forget) before the join: no count.

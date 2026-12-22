@@ -154,6 +154,14 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.DRAIN_ATTESTED.closesAcrossNodes()).isFalse();
     }
 
+    /// #4284 (C-4305-P1B Q1): with auto-heal off the slot stays empty until an operator acts, so the event is a WARNING.
+    @Test
+    void terminateInFlightRejoin_isAWarningOfTheDeploymentSubsystem() {
+        assertThat(OperatorWarningCode.TERMINATE_IN_FLIGHT_REJOIN.code()).isEqualTo("terminate-in-flight-rejoin");
+        assertThat(OperatorWarningCode.TERMINATE_IN_FLIGHT_REJOIN.subsystem()).isEqualTo("deployment");
+        assertThat(OperatorWarningCode.TERMINATE_IN_FLIGHT_REJOIN.level()).isEqualTo(WarningLevel.WARNING);
+    }
+
     /// N-5 (deployment FSM design 3.1): the mailbox backlog alarm and its recovery, a WARNING and an INFO of the `deployment` subsystem.
     @Test
     void deploymentFsmBacklog_isAWarning_withAnInfoRecoveryOfTheSameSubsystem() {
@@ -515,6 +523,10 @@ class OperatorWarningCodeTest {
         OperatorWarningCode.NODE_NEVER_JOINED,
         OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE,
         OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED,
+        // #4284 (C-4305-P1B Q1), added on purpose: a past event about one terminate, with no runtime step that could publish a recovery. With
+        // auto-heal on, a lost core slot refills by itself; otherwise the operator acts: check that the node is still a member and, if it
+        // is gone, enable auto-heal (`aether cluster topology auto-heal enable`) or, for a worker, provision a replacement.
+        OperatorWarningCode.TERMINATE_IN_FLIGHT_REJOIN,
         OperatorWarningCode.NODE_RETIRED_IDENTITY_REJOINED,
         OperatorWarningCode.EXTERNAL_REJOIN_UNRECONCILED,
         OperatorWarningCode.STREAM_DIVERGENT_TAIL_TRUNCATED,
