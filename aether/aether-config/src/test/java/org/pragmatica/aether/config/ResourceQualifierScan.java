@@ -24,8 +24,8 @@ import java.util.stream.Stream;
 
 /// The sections the repository's resource qualifiers bind, read from the main sources: every
 /// `@ResourceQualifier(type = T.class, config = "name")`, a `Topic` constant name resolved to its topic, together with
-/// the keys of the config records the factories of `T` bind. A type no factory serves gets [#PROBE_KEY] alone, which
-/// only an open section accepts.
+/// the keys of the config records the factories of `T` bind. With no key to name (no factory serves `T`, or its
+/// record is empty) the section gets [#PROBE_KEY] alone, which only an open section accepts.
 final class ResourceQualifierScan {
     /// A key no node section registers.
     static final String PROBE_KEY = "resource_probe_key";
@@ -130,6 +130,7 @@ final class ResourceQualifierScan {
         }
 
         return components(source, header.end()).stream()
+                                               .filter(name -> !name.isEmpty())
                                                .map(ResourceQualifierScan::snakeCase);
     }
 
