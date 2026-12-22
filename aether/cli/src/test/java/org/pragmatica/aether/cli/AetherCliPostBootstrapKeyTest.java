@@ -13,12 +13,13 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import org.pragmatica.portbind.HeldPort;
+
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -48,23 +49,29 @@ class AetherCliPostBootstrapKeyTest {
         cluster = HeldPort.httpServer();
         cluster.createContext("/",
                               exchange -> {
-                                  requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath()
-                                              + " key=" + exchange.getRequestHeaders().getFirst("X-API-Key"));
+                                  requests.add(exchange.getRequestMethod()
+                                              + " " + exchange.getRequestURI()
+                                                              .getPath()
+                                              + " key=" + exchange.getRequestHeaders()
+                                                                  .getFirst("X-API-Key"));
                                   var body = "{}".getBytes(StandardCharsets.UTF_8);
 
                                   exchange.sendResponseHeaders(200, body.length);
-                                  exchange.getResponseBody().write(body);
+                                  exchange.getResponseBody()
+                                          .write(body);
                                   exchange.close();
                               });
         cluster.start();
         var dir = home.resolve(".aether");
 
         Files.createDirectories(dir.resolve("clusters").resolve("fresh"));
-        Files.writeString(dir.resolve("clusters").resolve("fresh").resolve("api-key"), BOOTSTRAP_KEY);
+        Files.writeString(dir.resolve("clusters").resolve("fresh").resolve("api-key"),
+                          BOOTSTRAP_KEY);
         // `AETHER_FRESH_API_KEY` is what ClusterBootstrapOrchestrator.deriveApiKeyEnvName derives for "fresh".
         Files.writeString(dir.resolve("clusters.toml"),
-                          "[current]\ncontext = \"fresh\"\n\n[clusters.fresh]\nendpoint = \"http://127.0.0.1:"
-                         + cluster.getAddress().getPort() + "\"\napi_key_env = \"AETHER_FRESH_API_KEY\"\n");
+                          "[current]\ncontext = \"fresh\"\n\n[clusters.fresh]\nendpoint = \"http://127.0.0.1:" + cluster.getAddress()
+                                                                                                                        .getPort()
+                         + "\"\napi_key_env = \"AETHER_FRESH_API_KEY\"\n");
     }
 
     @AfterEach
@@ -72,12 +79,14 @@ class AetherCliPostBootstrapKeyTest {
         cluster.stop(0);
     }
 
-    private void runCli(String... args) throws IOException, InterruptedException {
-        runCliWithContextEnv(null, args);
+    private record CliRun(int exit, String output) {}
+
+    private CliRun runCli(String... args) throws IOException, InterruptedException {
+        return runCliWithContextEnv(null, args);
     }
 
     /// `contextEnvKey` non-null exports `AETHER_FRESH_API_KEY` into the child (an operator who set it by hand).
-    private void runCliWithContextEnv(String contextEnvKey, String... args) throws IOException, InterruptedException {
+    private CliRun runCliWithContextEnv(String contextEnvKey, String... args) throws IOException, InterruptedException {
         var command = new ArrayList<String>();
 
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -91,22 +100,136 @@ class AetherCliPostBootstrapKeyTest {
         var builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile());
 
         builder.environment().remove("AETHER_API_KEY");
+        builder.environment().remove("HCLOUD_TOKEN");
         builder.environment().remove("AETHER_FRESH_API_KEY");
         if (contextEnvKey != null) {
             builder.environment().put("AETHER_FRESH_API_KEY", contextEnvKey);
         }
+
         var process = builder.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null"))).start();
 
         if (!process.waitFor(60, TimeUnit.SECONDS)) {
             process.destroyForcibly();
             fail("CLI did not exit within 60 s; output so far:\n" + Files.readString(output));
         }
+
+        return new CliRun(process.exitValue(), Files.readString(output));
+    }
+
+    private Path savedKeyFile() {
+        return home.resolve(".aether")
+                   .resolve("clusters")
+                   .resolve("fresh")
+                   .resolve("api-key");
+    }
+
+    /// #2745 — the file is what overrides a stale exported key, so a broken one must stop the command.
+    private void assertStoppedBeforeAnyRequest(CliRun run) {
+        assertThat(requests).as("no request leaves with a key other than the saved one; output:\n%s",
+                                run.output())
+                  .isEmpty();
+        assertThat(run.output()).as("the error names the file and the reason")
+                  .contains(savedKeyFile().toString())
+                  .contains("is empty")
+                  .doesNotContain("stale-exported-key");
+        assertThat(run.exit()).as("output:\n%s", run.output()).isNotZero();
+    }
+
+    private CliRun runWithEmptyKeyFile(String... args) throws IOException, InterruptedException {
+        Files.writeString(savedKeyFile(), "");
+
+        return runCliWithContextEnv("stale-exported-key", args);
+    }
+
+    @Test
+    void status_emptyKeyFile_stopsBeforeAnyRequest() throws Exception {
+        assertStoppedBeforeAnyRequest(runWithEmptyKeyFile("status"));
+    }
+
+    @Test
+    void clusterStatus_emptyKeyFileOfTheActiveContext_stopsBeforeAnyRequest() throws Exception {
+        assertStoppedBeforeAnyRequest(runWithEmptyKeyFile("cluster", "status"));
+    }
+
+    @Test
+    void clusterStatus_emptyKeyFileOfTheNamedCluster_stopsBeforeAnyRequest() throws Exception {
+        assertStoppedBeforeAnyRequest(runWithEmptyKeyFile("cluster", "status", "--cluster", "fresh"));
+    }
+
+    @Test
+    void clusterDestroy_emptyKeyFile_stopsBeforeAnyRequest() throws Exception {
+        assertStoppedBeforeAnyRequest(runWithEmptyKeyFile("cluster",
+                                                          "destroy",
+                                                          "--cluster",
+                                                          "fresh",
+                                                          "--yes",
+                                                          "--keep-resources"));
+    }
+
+    @Test
+    void clusterDestroy_emptyKeyFileForceUndrained_stopsBeforeAnyRequest() throws Exception {
+        assertStoppedBeforeAnyRequest(runWithEmptyKeyFile("cluster",
+                                                          "destroy",
+                                                          "--cluster",
+                                                          "fresh",
+                                                          "--yes",
+                                                          "--keep-resources",
+                                                          "--force-undrained"));
+    }
+
+    /// A key file holding two lines is readable, and the JDK's header check quotes the whole rejected value.
+    @Test
+    void status_multiLineKeyFile_stopsWithoutPrintingItsContent() throws Exception {
+        Files.writeString(savedKeyFile(), "first-secret-2745\nsecond-secret-2745\n");
+        var run = runCli("status");
+
+        assertThat(requests).isEmpty();
+        assertThat(run.output()).contains(savedKeyFile().toString()).doesNotContain("secret-2745");
+    }
+
+    @Test
+    void namedClusterStatus_explicitKeyAndEmptyKeyFile_theExplicitKeyTravels() throws Exception {
+        runWithEmptyKeyFile("--api-key", "explicit-key", "cluster", "status", "--cluster", "fresh");
+        assertThat(requests).as("an explicit --api-key still works beside a broken file").isNotEmpty();
+        assertThat(requests.getFirst()).endsWith("key=explicit-key");
+    }
+
+    @Test
+    void clusterDestroy_explicitKeyAndEmptyKeyFile_theExplicitKeyTravels() throws Exception {
+        runWithEmptyKeyFile("--api-key",
+                            "explicit-key",
+                            "cluster",
+                            "destroy",
+                            "--cluster",
+                            "fresh",
+                            "--yes",
+                            "--keep-resources");
+        assertThat(requests).isNotEmpty();
+        assertThat(requests.getFirst()).endsWith("key=explicit-key");
+    }
+
+    @Test
+    void status_explicitKeyAndEmptyKeyFile_theExplicitKeyTravels() throws Exception {
+        runWithEmptyKeyFile("--api-key", "explicit-key", "status");
+        assertThat(requests).isNotEmpty();
+        assertThat(requests.getFirst()).endsWith("key=explicit-key");
+    }
+
+    @Test
+    void connectElsewhere_emptyKeyFileOfTheContext_isNotReadAndDoesNotFail() throws Exception {
+        var run = runWithEmptyKeyFile("--connect",
+                                      "127.0.0.1:" + cluster.getAddress().getPort(),
+                                      "cluster",
+                                      "status");
+
+        assertThat(requests).isNotEmpty();
+        assertThat(requests.getFirst()).endsWith("key=null");
+        assertThat(run.output()).doesNotContain("API key file");
     }
 
     @Test
     void status_afterBootstrap_freshShell_dialsTheActiveClusterWithItsSavedKey() throws Exception {
         runCli("status");
-
         assertThat(requests).as("the active context is dialled").isNotEmpty();
         assertThat(requests.getFirst()).as("the saved key travels, or the operator gets a bare 401 (#2133)")
                   .endsWith("key=" + BOOTSTRAP_KEY);
@@ -115,7 +238,6 @@ class AetherCliPostBootstrapKeyTest {
     @Test
     void clusterTopology_afterBootstrap_freshShell_dialsTheActiveClusterWithItsSavedKey() throws Exception {
         runCli("cluster", "topology");
-
         assertThat(requests).as("the active context is dialled").isNotEmpty();
         assertThat(requests.getFirst()).as("the saved key travels, or the operator gets a bare 401 (#2133)")
                   .endsWith("key=" + BOOTSTRAP_KEY);
@@ -126,7 +248,6 @@ class AetherCliPostBootstrapKeyTest {
     @Test
     void status_savedKeyAndExportedEnvVarDisagree_theSavedKeyTravels() throws Exception {
         runCliWithContextEnv("stale-exported-key", "status");
-
         assertThat(requests).as("the active context is dialled").isNotEmpty();
         assertThat(requests.getFirst()).endsWith("key=" + BOOTSTRAP_KEY);
     }
