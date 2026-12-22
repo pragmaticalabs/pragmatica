@@ -17,7 +17,6 @@ import java.util.function.BooleanSupplier;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.ember.EmberCluster;
-import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
@@ -38,9 +37,9 @@ import static org.pragmatica.http.JdkHttpOperations.jdkHttpOperations;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// E-15 (phase-3 design 9.3; FSM replacement plan 3.3, F4; #2763), FSM2 only: a core halted on quorum loss, then relaunched. Default harness,
-/// self-fence active: the precondition is the core's own QUORUM_LOSS drain (exit 2, `AetherNode.EXIT_DRAINED`, design 5.3.5 arm A) after it is
-/// silenced. Five FSM2 cores, one slice x 3; auto-heal provisioning is blocked, so every newcomer is the test's.
+/// E-15 (phase-3 design 9.3; FSM replacement plan 3.3, F4; #2763), FSM2 only: a core cut off, departed and stopped, then relaunched. An armed
+/// FSM2 core gates on quorum loss and does not exit (#4271), so once the majority has committed its departure the test stops the process, as an
+/// operator or the provider does. Five FSM2 cores, one slice x 3; auto-heal provisioning is blocked, so every newcomer is the test's.
 ///
 /// - (a) relaunch as a REPLACEMENT (fresh NodeId): C's departure record stays DEPARTED with its (epoch, process) for the whole arm (never
 ///   ADMITTED); C17b removes C's slice rows; 3 ACTIVE again.
@@ -53,7 +52,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @EnabledIfSystemProperty(named = "f4.fsm2only", matches = "E15")
 class Fsm2E15RelaunchTest {
     private static final Duration WAIT = Duration.ofSeconds(240);
-    private static final Duration FENCE_BOUND = Duration.ofSeconds(Long.getLong("f4.fence.bound.s", 180L));
+    private static final Duration DEPARTURE_BOUND = Duration.ofSeconds(Long.getLong("f4.departure.bound.s", 180L));
     private static final Duration OBSERVE = Duration.ofSeconds(Long.getLong("f4.observe.s", 90L));
     private static final String BLUEPRINT_ID = "forge.test:f4-e15:1.0.0";
 
@@ -69,7 +68,7 @@ class Fsm2E15RelaunchTest {
 
     @Test
     void haltedCore_relaunchedAsAReplacement_staysDeparted_andPlacementIsRestored() {
-        var victim = haltOnQuorumLoss("f4ra", 34000);
+        var victim = cutOffAndStop("f4ra", 34000);
         var departed = departure(victim).unwrap();
         var violations = new CopyOnWriteArrayList<String>();
 
@@ -82,21 +81,16 @@ class Fsm2E15RelaunchTest {
 
     @Test
     void haltedCore_relaunchedUnderItsOldNodeId_isNeverAdmitted_andItsRowsStayGone() {
-        var victim = haltOnQuorumLoss("f4rb", 34400);
+        var victim = cutOffAndStop("f4rb", 34400);
         var departed = departure(victim).unwrap();
         var violations = new CopyOnWriteArrayList<String>();
 
         awaitTrue("C17b removed C's slice rows before the relaunch", WAIT, () -> rowsOf(victim).isEmpty());
-        // The drain exit is recorded after the victim's stop resolved (#3173/#3174); snapshotting before that would leave `drained`
-        // empty and let the drain code pass as the relaunched process's refusal below.
-        awaitTrue("the drain exit is recorded",
-                  WAIT,
-                  () -> cluster.exitCodeOf(victim.id())
-                               .isPresent());
-        var drained = cluster.exitCodeOf(victim.id());
+        // The first process was stopped from outside, so any exit code recorded from here on is the relaunched process's own.
+        assertThat(cluster.exitCodeOf(victim.id())).as("the cut-off core did not exit by itself").isEqualTo(Option.none());
         // The start promise of a refused process never resolves (the node stops during its start; EmberSameIdentityRelaunchTest), so awaiting it
         // only times out (dev11: the test's 10 min bound). The arm observes from the launch; the refusal's evidence is the relaunched process's
-        // own exit (a code other than the drain's) and a start that never completed.
+        // own exit and a start that never completed.
         var launch = cluster.relaunchNode(victim.id(), true);
 
         observe(victim, departed, violations);
@@ -105,20 +99,16 @@ class Fsm2E15RelaunchTest {
         awaitTrue("the relaunched old-NodeId process exits (refused)",
                   WAIT,
                   () -> cluster.exitCodeOf(victim.id())
-                               .filter(code -> drained.filter(code::equals)
-                                                      .isEmpty())
                                .isPresent());
         log("relaunched " + victim.id()
-           + " exit code=" + cluster.exitCodeOf(victim.id())
-           + " (drain exit " + drained
-           + ")");
+           + " exit code=" + cluster.exitCodeOf(victim.id()));
         assertThat(launch.await(TimeSpan.timeSpan(1).seconds()).fold(Cause::message, _ -> "launched")).as("the relaunched old-NodeId process never completes a start")
                   .isNotEqualTo("launched");
         awaitTrue("3 ACTIVE on the others", WAIT, () -> active() == 3);
     }
 
-    /// Five FSM2 cores, echo x 3 placed, then a non-leader core hosting an instance silenced until it drains itself (exit 2).
-    private NodeId haltOnQuorumLoss(String prefix, int basePort) {
+    /// Five FSM2 cores, echo x 3 placed, then a non-leader core hosting an instance silenced until its departure is committed, then stopped.
+    private NodeId cutOffAndStop(String prefix, int basePort) {
         cluster = emberCluster(5, basePort, basePort + 100, basePort + 200, prefix);
         cluster.withDeploymentEngine(DeploymentEngine.FSM2);
         cluster.withComputeProviderDecorator(Fsm2EngineMarkerMixedClusterTest.BlockedProvisioning::new);
@@ -133,14 +123,9 @@ class Fsm2E15RelaunchTest {
 
         log("silencing " + victim.id());
         cluster.getNode(victim.id()).onPresent(node -> node.blackhole(true));
-        awaitTrue("the silenced core drains itself on quorum loss",
-                  FENCE_BOUND,
-                  () -> cluster.exitCodeOf(victim.id())
-                               .isPresent());
-        assertThat(cluster.exitCodeOf(victim.id())).as("PRECONDITION (design 5.3.5 arm A): exit 2 on the QUORUM_LOSS self-fence")
-                  .isEqualTo(Option.some(AetherNode.EXIT_DRAINED));
-        awaitTrue("C's departure is committed", WAIT, () -> departure(victim).isPresent());
+        awaitTrue("C's departure is committed", DEPARTURE_BOUND, () -> departure(victim).isPresent());
         log("C departed: " + departure(victim));
+        LifecycleAwait.settled("E15 stop of the departed core", cluster, cluster.killNode(victim.id()));
 
         return victim;
     }

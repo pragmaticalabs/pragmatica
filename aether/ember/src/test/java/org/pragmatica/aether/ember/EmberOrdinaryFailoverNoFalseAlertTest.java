@@ -39,8 +39,8 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// committed ISR sampled every 250 ms.
 ///
 /// What this does NOT show, and why: a divergent tail is never constructed here. A CF2 acknowledgement needs every in-sync member,
-/// so an owner cannot hold records nobody acknowledged unless its replication is cut; isolating the owner makes it self-fence and
-/// exit, and a killed process cannot rejoin under the same identity (#1558, EmberSameIdentityRelaunchTest). The truncation itself is
+/// so an owner cannot hold records nobody acknowledged unless its replication is cut; an isolated owner closes
+/// its serving gate and is departed by the majority (#4271), and a killed process cannot rejoin under the same identity (#1558, EmberSameIdentityRelaunchTest). The truncation itself is
 /// pinned by `ReplicaDivergentTailRepairTest` and `StreamPartitionManagerDivergentTailTest` (real backfill, real WAL).
 /// [unverified: no multi-node Ember restart-to-repair of a divergent tail].
 @PortBudget

@@ -4,18 +4,38 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossSnapshot;
+import org.pragmatica.aether.environment.ComputeProvider;
+import org.pragmatica.aether.environment.InstanceId;
+import org.pragmatica.aether.environment.InstanceInfo;
+import org.pragmatica.aether.environment.ProviderDefaults;
+import org.pragmatica.aether.environment.ProvisionRequest;
+import org.pragmatica.aether.invoke.InvocationAdmission;
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.slice.SliceBridge;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,14 +43,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 import static org.pragmatica.lang.Option.some;
 
-/// #1560 — a single black-holed core of a five-core cluster must fence itself (self-drain and leave the
-/// cluster) within a bounded interval, whether or not it is the leader. Before #1390 it self-drained about
-/// 18 s after isolation; after #1390 a black-holed non-leader stayed registered and unfenced indefinitely,
-/// so on heal it reclaimed stream ownership or served a stale view.
+/// #1560, #4271: a single black-holed core of a five-core cluster must fence itself within a bounded interval, whether or not
+/// it is the leader. These are armed FSM2 cores, so the fence is the serving gate: the core refuses slice execution and stays
+/// up. It does not drain or exit; LEGACY cores, workers and never-armed cores still do.
 ///
-/// The black-hole starts only after the cold-boot convergence window has elapsed on every node, because a
-/// quorum-loss self-drain is deliberately deferred during that window (A6); the property under test is the
-/// steady-state fence, not the boot deferral.
+/// The gate is read where it acts: a probe slice registered on the node's own invocation handler, called through the admission
+/// every local slice call passes. The compute provider refuses to terminate instances, so the majority cannot reap the
+/// core first and only the core itself could leave the cluster.
+///
+/// The black-hole starts only after the cold-boot convergence window has elapsed on every node, because a quorum-loss
+/// self-drain is deliberately deferred during that window (A6): a drain that is merely deferred must not read as no drain.
 @PortBudget
 class EmberPartitionedCoreSelfFenceTest {
     private static final Logger log = LoggerFactory.getLogger(EmberPartitionedCoreSelfFenceTest.class);
@@ -53,9 +75,13 @@ class EmberPartitionedCoreSelfFenceTest {
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     /// Past AetherNode.COLD_BOOT_CONVERGENCE_WINDOW_MS (75 s), measured from cluster start.
     private static final long COLD_BOOT_CLEARANCE_MS = 80_000L;
-    /// The pre-#1390 measurement was ~18 s; the bound leaves room for a loaded CI host.
+    /// The gate closes one quorum timeout (15 s) after the last applied heartbeat; the bound leaves room for a loaded CI host.
     private static final long FENCE_BOUND_MS = 30_000L;
+    /// Past the point where a draining core was gone: it left about 19 s after the black-hole when quorum loss still drained it (#1560).
     private static final long OBSERVE_MS = 60_000L;
+    private static final TimeSpan PROBE_BOUND = TimeSpan.timeSpan(5).seconds();
+    private static final long PROBE_EVERY_MS = 250L;
+    private static final Artifact PROBE = Artifact.artifact("org.example:serving-gate-probe:1.0.0").unwrap();
     /// How long one flap may stay black-holed while it arms. A flap is armed when a survivor sees the flapper
     /// SUSPECT AND the flapper's own quorum-loss detector has gone below threshold (it sees its peers SUSPECT
     /// too) — the path the #1560 re-check guards. It is healed the moment both hold, so it never reaches
@@ -101,7 +127,7 @@ class EmberPartitionedCoreSelfFenceTest {
 
     @Test
     @Timeout(660)
-    void blackholedNonLeaderCore_selfFences_withinBound() {
+    void blackholedNonLeaderCore_closesItsServingGate_withinBound_andDoesNotDrain() {
         startCluster();
         assertPingInterval(DEFAULT_PING_INTERVAL);
         var leader = cluster.currentLeader().unwrap();
@@ -112,20 +138,21 @@ class EmberPartitionedCoreSelfFenceTest {
                             .findFirst()
                             .orElseThrow();
 
-        assertFences(target);
+        assertGatesWithoutDraining(target);
     }
 
     @Test
     @Timeout(660)
-    void blackholedLeaderCore_selfFences_withinBound() {
+    void blackholedLeaderCore_closesItsServingGate_withinBound_andDoesNotDrain() {
         startCluster();
 
-        assertFences(cluster.currentLeader().unwrap());
+        assertGatesWithoutDraining(cluster.currentLeader().unwrap());
     }
 
     /// The false-fence guard for the #1560 re-check: a healthy five-core cluster in which ONE non-leader
     /// flaps — black-holed until it is armed (bounded by [#SUSPECT_BOUND_MS]), then healed until every survivor sees it Member (bounded by [#REFUTE_BOUND_MS]) and for [#PONG_RESET_WAIT_MS] more,
-    /// [#FLAP_CYCLES] times — must never fence any node. Armed on every cycle, and at the end by every
+    /// [#FLAP_CYCLES] times — must never fence any node: none leaves, and no node's serving gate ever closes (sampled on every node for the whole test,
+    /// [#PROBE_EVERY_MS] apart). Armed on every cycle, and at the end by every
     /// survivor seeing it MEMBER again, so the test cannot pass by never disturbing the cluster. (Which survivor suspects it varies:
     /// SWIM probes a random member per interval, and the leader alone missed every flap in one run.) Partition mechanism: Ember `blackhole` (#1563: it still lets a
     /// QUIC Hello through, which is irrelevant here). A flap CAN reach DEAD at the default ping period: the leader's
@@ -145,6 +172,7 @@ class EmberPartitionedCoreSelfFenceTest {
                                .stream()
                                .filter(node -> node != flapper)
                                .toList();
+        var gates = GateSampler.gateSampler(cluster.allNodes());
 
         for (int cycle = 0; cycle < FLAP_CYCLES; cycle++) {
             flapper.blackhole(true);
@@ -179,6 +207,9 @@ class EmberPartitionedCoreSelfFenceTest {
                                       .isEqualTo("Member"));
         assertThat(cluster.nodeCount()).as("no node of a healthy cluster with one flapping peer fences")
                                        .isEqualTo(CLUSTER_SIZE);
+        assertThat(gates.stopped()).as("control: the gate sampler ran until the end of the test").isTrue();
+        assertThat(gates.refusals()).as("no node of a healthy cluster with one flapping peer closes its serving gate").isEmpty();
+        assertThat(gates.admitted()).as("control: every node admitted the probe slice while it was sampled").hasSize(CLUSTER_SIZE);
     }
 
     private static boolean awaitRefuted(List<AetherNode> observers, AetherNode flapper, long boundMs) {
@@ -225,7 +256,11 @@ class EmberPartitionedCoreSelfFenceTest {
     }
 
     private static EmberCluster defaultCluster(int basePort) {
-        return emberCluster(CLUSTER_SIZE, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "psf");
+        var defaultCluster = emberCluster(CLUSTER_SIZE, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "psf");
+
+        defaultCluster.withComputeProviderDecorator(BlockedTermination::new);
+
+        return defaultCluster;
     }
 
     /// #4251: the default cluster with [#FLAP_PING_INTERVAL] as its ClusterSync ping period.
@@ -261,34 +296,190 @@ class EmberPartitionedCoreSelfFenceTest {
                       .map(timeouts -> timeouts.cluster().pingInterval());
     }
 
-    private void assertFences(String target) {
+    private void assertGatesWithoutDraining(String target) {
         var node = cluster.getNode(target).unwrap();
+
+        registerProbe(node);
+        assertThat(probe(node).isSuccess()).as("control: %s executes the probe slice before the black-hole", target).isTrue();
         var blackholedAt = System.currentTimeMillis();
 
         cluster.blackhole(target).await(STOP_BOUND);
-        var fencedAfter = awaitFence(target, node, blackholedAt);
+        var closedAfter = awaitGateClosed(target, node, blackholedAt);
 
-        log.info("#1560 probe: {} fenced after {} ms", target, fencedAfter);
-        assertThat(fencedAfter).as("black-holed core %s self-fences within %d ms", target, FENCE_BOUND_MS)
+        log.info("#4271 probe: {} closed its serving gate after {} ms", target, closedAfter);
+        assertThat(closedAfter).as("black-holed core %s refuses slice execution within %d ms", target, FENCE_BOUND_MS)
                                .isBetween(0L, FENCE_BOUND_MS);
+        assertStaysGated(target, node, blackholedAt);
     }
 
-    private long awaitFence(String target, AetherNode node, long blackholedAt) {
+    private long awaitGateClosed(String target, AetherNode node, long blackholedAt) {
         var deadline = blackholedAt + OBSERVE_MS;
 
         while (System.currentTimeMillis() < deadline) {
-            if (cluster.getNode(target).isEmpty()) {
+            if (refusedByGate(probe(node))) {
                 return System.currentTimeMillis() - blackholedAt;
             }
-            log.info("#1560 probe t+{}ms {}: quorumLoss={} fsm={}",
-                     System.currentTimeMillis() - blackholedAt,
-                     target,
-                     node.quorumLossSnapshot(),
-                     node.membershipFsm().memberStates());
-            sleep(1_000);
+            logProbe(target, node, blackholedAt);
+            sleep(PROBE_EVERY_MS);
         }
 
         return -1L;
+    }
+
+    /// For the rest of the window the core is up, refuses with the gate's own reason, and has not exited, while its quorum-loss
+    /// detector stays armed and below threshold: the condition that drains a core with no gate.
+    private void assertStaysGated(String target, AetherNode node, long blackholedAt) {
+        while (System.currentTimeMillis() < blackholedAt + OBSERVE_MS) {
+            assertThat(cluster.getNode(target).isPresent()).as("%s gates instead of draining: still running %d ms after the black-hole",
+                                                               target,
+                                                               System.currentTimeMillis() - blackholedAt)
+                                                           .isTrue();
+            assertThat(refusedByGate(probe(node))).as("%s keeps its serving gate closed", target).isTrue();
+            sleep(1_000);
+        }
+        logProbe(target, node, blackholedAt);
+        assertThat(cluster.exitCodeOf(target)).as("%s did not exit", target).isEqualTo(Option.none());
+        assertThat(node.quorumLossSnapshot().filter(QuorumLossSnapshot::belowThreshold).filter(QuorumLossSnapshot::armed).isPresent())
+            .as("%s's quorum-loss detector is armed and below threshold, so only the gate kept it from draining", target)
+            .isTrue();
+    }
+
+    private static void logProbe(String target, AetherNode node, long blackholedAt) {
+        log.info("#4271 probe t+{}ms {}: quorumLoss={} fsm={}",
+                 System.currentTimeMillis() - blackholedAt,
+                 target,
+                 node.quorumLossSnapshot(),
+                 node.membershipFsm().memberStates());
+    }
+
+    private static void registerProbe(AetherNode node) {
+        node.invocationHandler().registerSlice(PROBE, new ProbeSlice());
+    }
+
+    /// One call of the probe slice through the admission every slice call on `node` passes.
+    private static Result<byte[]> probe(AetherNode node) {
+        return node.invocationHandler()
+                   .localSlice(PROBE)
+                   .unwrap()
+                   .invoke("probe", new byte[0])
+                   .await(PROBE_BOUND);
+    }
+
+    private static boolean refusedByGate(Result<byte[]> outcome) {
+        return outcome.fold(InvocationAdmission.Error.QUORUM_UNAVAILABLE::equals, _ -> false);
+    }
+
+    private static final class ProbeSlice implements SliceBridge {
+        @Override
+        public Promise<byte[]> invoke(String methodName, byte[] input) {
+            return Promise.success("ok".getBytes(StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public Promise<Unit> start() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Unit> stop() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public ClassLoader classLoader() {
+            return EmberPartitionedCoreSelfFenceTest.class.getClassLoader();
+        }
+
+        @Override
+        public List<String> methodNames() {
+            return List.of("probe");
+        }
+    }
+
+    /// Calls the probe slice on every node each [#PROBE_EVERY_MS] until stopped, and keeps which nodes admitted it and every
+    /// refusal by the serving gate.
+    private static final class GateSampler {
+        private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+        private final ConcurrentHashMap<String, AtomicInteger> admitted = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<String, AtomicInteger> refusals = new ConcurrentHashMap<>();
+        private ScheduledFuture<?> sampling;
+
+        static GateSampler gateSampler(List<AetherNode> nodes) {
+            var sampler = new GateSampler();
+
+            nodes.forEach(EmberPartitionedCoreSelfFenceTest::registerProbe);
+            sampler.sampling = sampler.timer.scheduleWithFixedDelay(() -> nodes.forEach(sampler::sample),
+                                                                    0L,
+                                                                    PROBE_EVERY_MS,
+                                                                    TimeUnit.MILLISECONDS);
+            return sampler;
+        }
+
+        private void sample(AetherNode node) {
+            var outcome = probe(node);
+
+            if (outcome.isSuccess()) {
+                count(admitted, node);
+            } else if (refusedByGate(outcome)) {
+                count(refusals, node);
+            }
+        }
+
+        private static void count(ConcurrentHashMap<String, AtomicInteger> counts, AetherNode node) {
+            counts.computeIfAbsent(node.self().id(), _ -> new AtomicInteger()).incrementAndGet();
+        }
+
+        /// Stops the sampler; false when a sample had already ended it by throwing.
+        boolean stopped() {
+            var running = !sampling.isDone();
+
+            timer.shutdownNow();
+            return running;
+        }
+
+        Map<String, AtomicInteger> admitted() {
+            return admitted;
+        }
+
+        Map<String, AtomicInteger> refusals() {
+            return refusals;
+        }
+    }
+
+    /// Refuses to terminate instances and delegates the rest, so no reap by the majority removes the core under test.
+    private static final class BlockedTermination implements ComputeProvider {
+        private static final Cause BLOCKED = Causes.cause("termination blocked by the test");
+
+        private final ComputeProvider delegate;
+
+        BlockedTermination(ComputeProvider delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public ProviderDefaults providerDefaults() {
+            return delegate.providerDefaults();
+        }
+
+        @Override
+        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
+            return delegate.createFrom(request);
+        }
+
+        @Override
+        public Promise<Unit> terminate(InstanceId instanceId) {
+            return BLOCKED.promise();
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> listInstances() {
+            return delegate.listInstances();
+        }
+
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
+            return delegate.instanceStatus(instanceId);
+        }
     }
 
     private static void awaitCondition(String what, long boundMs, java.util.function.BooleanSupplier condition) {
