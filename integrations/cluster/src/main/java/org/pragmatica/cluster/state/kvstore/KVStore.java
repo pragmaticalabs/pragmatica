@@ -514,10 +514,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private <R> Result<List<R>> processCommands(Batch<KVCommand<K>> batch) {
-        return Result.success(batch.commands()
-                                   .stream()
-                                   .map(command -> (R) processCommand(command))
-                                   .toList());
+        return Result.success(batch.commands().stream().map(command -> (R) processCommand(command)).toList());
     }
 
     /// What a refused batch returns through the untyped [StateMachine] signature: per command, what a write refused by an arm returns, never
@@ -530,7 +527,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
         return batch.commands()
                     .stream()
-                    .map(command -> (R) refusedResult(command, KVCommand.Refusal.refusal(KVCommand.RefusalKind.ARM, key)))
+                    .map(command -> (R) refusedResult(command,
+                                                      KVCommand.Refusal.refusal(KVCommand.RefusalKind.ARM, key)))
                     .toList();
     }
 
@@ -540,7 +538,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                                                                     Option.some(refusal));
             case KVCommand.LeaderTransaction<K, ?> transaction -> KVCommand.TransactionResult.transactionResult(transaction.transactionId(),
                                                                                                                 Option.some(refusal));
-            case Noop<K> _ -> Option.none();
+            case Noop<K> ignored -> Option.none();
             case Get<K> get -> Option.option(storage.get(get.key()));
             case Put<K, ?> put -> Option.option(storage.get(put.key()));
             case Remove<K> remove -> Option.option(storage.get(remove.key()));
