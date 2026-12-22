@@ -1788,6 +1788,7 @@
 ///
 /// CONSTANTS FACT, MUT,
 ///           ADMIT_EPOCH, \* the admission epoch (#4226): "highwater" (the target code) or "committed" (the code at the pin)
+///           TOKENS,      \* the tokens (#4226): "off" (p = 0 and gt = 0 everywhere), "ghost" (gt tracked, p = 0), "known" (gt tracked, p = the process's token)
 ///           Roles,       \* the roles Init may choose from: {"WORKER"}, {"CORE"} or both (the role is then free)
 ///           Leaders,     \* the leaders (numbers); any of them may act, a deposed one too
 ///           MaxTerm,     \* leader terms
@@ -1824,25 +1825,32 @@
 /// \* The record's domain (fact 1): absent, ADMITTED(e), DEPARTED(e, stale). An absent record counts as epoch 0. #4226
 /// \* (design 3.5): each carries p, the admitted token the record names (0: unknown, C8), and gt, a ghost: the true token of
 /// \* the admitted process. No action reads gt, and the applier compares records without it (RecEq).
+/// \* The token gate (TOKENS). No action chooses p: an admission writes (P, G), a departure keeps the record's p or, when it
+/// \* is 0, writes P. "off": p = 0 and gt = 0 everywhere. "ghost": gt tracked, p = 0. "known": gt tracked, p = the process's token.
+/// G == IF TOKENS = "off" THEN 0 ELSE token            \* the ghost an admission writes
+/// P == IF TOKENS = "known" THEN token ELSE 0          \* the token an admission writes
+/// Gts == IF TOKENS = "off" THEN {0} ELSE 1..MaxToken
+/// Ps  == IF TOKENS = "known" THEN 0..MaxToken ELSE {0}
 /// NoRec == [st |-> "none", e |-> 0, stale |-> FALSE, p |-> 0, gt |-> 0]
 /// Adm(e, p, gt) == [st |-> "A", e |-> e, stale |-> FALSE, p |-> p, gt |-> gt]
 /// Dep(e, s, p, gt) == [st |-> "D", e |-> e, stale |-> s, p |-> p, gt |-> gt]
 /// \* (A bound of a set constructor cannot name another of its bound variables, so the dependent bounds are filters.)
-/// RecDom == {NoRec} \cup {a \in {Adm(e, p, gt) : e \in 1..E_max, gt \in 1..MaxToken, p \in 0..MaxToken} : a.p \in {0, a.gt}}
-///           \cup {Dep(e, s, p, gt) : e \in 1..E_max, s \in BOOLEAN, p \in 0..MaxToken, gt \in 1..MaxToken}
-///           \cup {Dep(0, s, p, 0) : s \in BOOLEAN, p \in 0..MaxToken}
+/// RecDom == {NoRec} \cup {a \in {Adm(e, p, gt) : e \in 1..E_max, gt \in Gts, p \in Ps} : a.p \in {0, a.gt}}
+///           \cup {Dep(e, s, p, gt) : e \in 1..E_max, s \in BOOLEAN, p \in Ps, gt \in Gts}
+///           \cup {Dep(0, s, p, 0) : s \in BOOLEAN, p \in Ps}
 /// RecEq(a, b) == [a EXCEPT !.gt = 0] = [b EXCEPT !.gt = 0]
 /// \* A receipt is 0 (absent) or 1; under FACT "arm2" it is the token it names.
 /// RcptDom == IF FACT = "arm2" THEN 0..MaxToken ELSE IF Receipts THEN {0, 1} ELSE {0}
 /// \* An entry's ghost: the token a termination retirement decided, on the entry its removal committed (0: any other entry).
-/// EntryDom == [rec : RecDom, dir : BOOLEAN, rcpt : RcptDom, ghost : 0..MaxToken]
+/// EntryDom == [rec : RecDom, dir : BOOLEAN, rcpt : RcptDom, ghost : {0} \cup Gts]
 /// NoRet == [on |-> FALSE, e |-> 0, p |-> 0, gt |-> 0, dir |-> FALSE]
 ///
 /// \* I-EPOCH (#4226, C-4226-R10(1)): the admission epoch over the expected record x. "highwater": max(HW, epochOf(x)) + 1,
-/// \* HW the cluster-wide high-water, the largest epoch ever committed (history holds every committed state); "committed":
+/// \* HW the high-water as READ: the largest epoch in the first i entries of the history (a leader reads its mirror; the
+/// \* committed one is HWat(Len(history))), "committed":
 /// \* epochOf(x) + 1, the code at the pin (Joins:405).
-/// HW == LET es == {history[i].rec.e : i \in 1..Len(history)} IN CHOOSE m \in es : \A x \in es : x <= m
-/// NextEpoch(x) == IF ADMIT_EPOCH = "highwater" THEN (IF HW > x.e THEN HW ELSE x.e) + 1 ELSE x.e + 1
+/// HWat(i) == LET es == {history[j].rec.e : j \in 1..i} IN CHOOSE m \in es : \A x \in es : x <= m
+/// NextEpoch(i, x) == IF ADMIT_EPOCH = "highwater" THEN (IF HWat(i) > x.e THEN HWat(i) ELSE x.e) + 1 ELSE x.e + 1
 /// \* The admission epochs a transaction over x may carry (TxSpace).
 /// AdmEpochs(x) == IF ADMIT_EPOCH = "highwater" THEN (x.e + 1)..E_max ELSE {n \in {x.e + 1} : n <= E_max}
 ///
@@ -1859,10 +1867,9 @@
 ///             cDir |-> FALSE, eDir |-> FALSE, wDir |-> "keep",
 ///             cRcpt |-> FALSE, eRcpt |-> 0, wRcpt |-> "keep", nRcpt |-> 0, issue |-> FALSE, gh |-> 0]
 /// RecTx(k, x, n) == [NoOp(k) EXCEPT !.cRec = TRUE, !.eRec = x, !.wRec = "put", !.nRec = n]
-/// \* The departure keeps e and gt, and writes p: the record's, or the late token when the record's p is 0 (Joins:108-116).
-/// DepP(x) == IF x.p = 0 THEN {0, token} ELSE {x.p}
-/// DepartTx(L, x, s, p) == RecTx(<<IF s THEN "infer" ELSE "depart", L>>, x, Dep(x.e, s, p, x.gt))
-/// \* An admission writes ADMITTED(n, p) for the process of token g, p the token the admitter knows (0 or g).
+/// \* The departure keeps e and gt, and writes p: the record's, or the late token (P) when the record's p is 0 (Joins:108-116).
+/// DepartTx(L, x, s) == RecTx(<<IF s THEN "infer" ELSE "depart", L>>, x, Dep(x.e, s, IF x.p = 0 THEN P ELSE x.p, x.gt))
+/// \* An admission writes ADMITTED(n, p) for the process of token g, p the token the admitter knows (P, g is G).
 /// J1Tx(L, x, w, n, p, g) == [RecTx(<<"join", L>>, x, Adm(n, p, g)) EXCEPT !.cDir = w, !.eDir = w]
 /// AdmitTx(L, x, n, p, g) == RecTx(<<"admit", L>>, x, Adm(n, p, g))
 /// \* The issue: directive and receipt, each expecting absent. The rejected designs differ here and in MayIssue only.
@@ -1885,16 +1892,15 @@
 /// \* Every transaction an action can build: the set P1 quantifies over (TypeOK holds inflight inside it).
 /// AdmOk(t) == t.nRec.e \in AdmEpochs(t.eRec) /\ t.nRec.p \in {0, t.nRec.gt}
 /// TxSpace ==
-///        {t \in {DepartTx(L, x, s, p) : L \in Leaders, x \in RecDom, s \in BOOLEAN, p \in 0..MaxToken} :
-///           t.eRec.p \in {0, t.nRec.p}}
+///        {DepartTx(L, x, s) : L \in Leaders, x \in RecDom, s \in BOOLEAN}
 ///   \cup {t \in {J1Tx(L, x, w, n, p, g) : L \in Leaders, x \in {y \in RecDom : y.st = "D"}, w \in BOOLEAN, n \in 1..E_max,
-///                                        g \in 1..MaxToken, p \in 0..MaxToken} : AdmOk(t)}
-///   \cup {t \in {AdmitTx(L, x, n, p, g) : L \in Leaders, x \in RecDom, n \in 1..E_max, g \in 1..MaxToken, p \in 0..MaxToken} :
+///                                        g \in Gts, p \in Ps} : AdmOk(t)}
+///   \cup {t \in {AdmitTx(L, x, n, p, g) : L \in Leaders, x \in RecDom, n \in 1..E_max, g \in Gts, p \in Ps} :
 ///           AdmOk(t)}
 ///   \cup {IssueTx(L, er, nr) : L \in Leaders, er \in IF FACT = "arm2" THEN RcptDom ELSE {0},
 ///                               nr \in IF FACT = "arm2" THEN 1..MaxToken ELSE IF Receipts THEN {1} ELSE {0}}
 ///   \cup {UnitTx(<<n, L>>, en) : n \in {"retire", "retireP"}, L \in Leaders, en \in {y \in EntryDom : y.rec.st = "D"}}
-///   \cup {AttemptTx(r, en, g) : r \in RetIds, en \in {y \in EntryDom : y.rec.st # "A"}, g \in 0..MaxToken}
+///   \cup {AttemptTx(r, en, g) : r \in RetIds, en \in {y \in EntryDom : y.rec.st # "A"}, g \in {0} \cup Gts}
 ///   \cup {OpRemTx, FputTx}
 ///
 /// \* The bag rule: a submit takes the place of its own instance's earlier transaction.
@@ -1920,25 +1926,25 @@
 /// \* W1, W3 (read: mirror): DEPARTED(e, stale = FALSE) at the epoch of the record read, expecting that record. Not fair.
 /// Depart(L) ==
 ///   /\ On("depart")
-///   /\ \E p \in DepP(M(L).rec) : Submit(DepartTx(L, M(L).rec, FALSE, p))
+///   /\ Submit(DepartTx(L, M(L).rec, FALSE))
 ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
 ///
 /// \* W2, W3 (read: mirror): the same with stale = TRUE. Not fair.
 /// Infer(L) ==
 ///   /\ On("infer")
-///   /\ \E p \in DepP(M(L).rec) : Submit(DepartTx(L, M(L).rec, TRUE, p))
+///   /\ Submit(DepartTx(L, M(L).rec, TRUE))
 ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
 ///
 /// \* W4: arm J-1 of `join` (read: mirror): ADMITTED(e + 1) over a DEPARTED record that is stale, or of a CORE, or of a
 /// \* WORKER with a directive; it witnesses a present directive. The epoch's bound is its conjunct (Dom 7); the epoch is
-/// \* NextEpoch (#4226), the token the admitter knows 0 or the process's.
+/// \* NextEpoch at the leader's mirror (#4226), the token the admitter knows P and the ghost G.
 /// ArmJ1(L) ==
 ///   /\ On("join") /\ MUT # "noJ1"
 ///   /\ pending[L]
 ///   /\ M(L).rec.st = "D"
 ///   /\ (M(L).rec.stale \/ role = "CORE" \/ M(L).dir)
-///   /\ NextEpoch(M(L).rec) <= E_max
-///   /\ \E p \in {0, token} : Submit(J1Tx(L, M(L).rec, M(L).dir, NextEpoch(M(L).rec), p, token))
+///   /\ NextEpoch(mirror[L], M(L).rec) <= E_max
+///   /\ Submit(J1Tx(L, M(L).rec, M(L).dir, NextEpoch(mirror[L], M(L).rec), P, G))
 ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
 ///
 /// \* W10 (read: prefix): placement COMPLETE beside a DEPARTED record removes the unit. Not fair.
@@ -2019,7 +2025,7 @@
 /// Accepts(t) == /\ t.cRec => RecEq(record, t.eRec)
 ///               /\ t.cDir => directive = t.eDir
 ///               /\ t.cRcpt => receipt = t.eRcpt
-///               /\ (ADMIT_EPOCH = "highwater" /\ t.wRec = "put" /\ t.nRec.st = "A") => HW < t.nRec.e
+///               /\ (ADMIT_EPOCH = "highwater" /\ t.wRec = "put" /\ t.nRec.st = "A") => HWat(Len(history)) < t.nRec.e
 /// \* A departure keeps the committed record's ghost.
 /// After(t) ==
 ///   IF Accepts(t)
@@ -2193,7 +2199,7 @@
 ///                         /\ view[L] \in 0..MaxToken /\ mark[L] \in BOOLEAN
 ///   /\ token \in 1..MaxToken
 ///   /\ runs \in BOOLEAN /\ live \in BOOLEAN /\ directed \in BOOLEAN /\ (live => runs)
-///   /\ \A r \in RetIds : retirements[r] \in [on : BOOLEAN, e : 0..E_max, p : 0..MaxToken, gt : 0..MaxToken, dir : BOOLEAN]
+///   /\ \A r \in RetIds : retirements[r] \in [on : BOOLEAN, e : 0..E_max, p : Ps, gt : {0} \cup Gts, dir : BOOLEAN]
 ///   /\ sticky \in {"clear", "issued", "removed"} /\ ranSince \in BOOLEAN
 ///   /\ (~Marks => \A L \in Leaders : ~mark[L])
 ///
@@ -2231,7 +2237,7 @@
 /// \* are the memo's parts table; they are parts of the two sentences and never fairness of the specification.
 /// Held == role = "WORKER" /\ record.st = "D" /\ ~record.stale /\ ~directive /\ receipt = 0
 /// Unreleased == receipt # 0 /\ ~directive
-/// TopEpoch == record.st = "D" /\ NextEpoch(record) > E_max /\ (record.stale \/ role = "CORE")
+/// TopEpoch == record.st = "D" /\ NextEpoch(Len(history), record) > E_max /\ (record.stale \/ role = "CORE")
 /// TopHistory == Len(history) = H_max
 /// Goal == directive
 ///
@@ -2283,6 +2289,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "none"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2299,6 +2306,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "local"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2315,6 +2323,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "local"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2331,6 +2340,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "record"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2347,6 +2357,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "record"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2363,6 +2374,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "unguarded"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2379,6 +2391,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "unguarded"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2395,6 +2408,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "arm2"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2411,6 +2425,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "arm2"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2427,6 +2442,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "nowitness"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2443,6 +2459,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2459,6 +2476,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2483,6 +2501,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2507,6 +2526,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2531,6 +2551,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2555,6 +2576,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2579,6 +2601,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2595,6 +2618,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1}
@@ -2619,6 +2643,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2643,6 +2668,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2667,6 +2693,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2683,6 +2710,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "noJ4"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2699,6 +2727,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "noJ4"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2715,6 +2744,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "noJ4ret"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2731,6 +2761,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "noJ4ret"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2747,6 +2778,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "noJ1"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2763,6 +2795,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "noJ1"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2779,6 +2812,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "noJ1"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2795,6 +2829,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "noJ1"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2811,6 +2846,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2827,6 +2863,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2843,6 +2880,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2859,6 +2897,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2875,6 +2914,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2891,6 +2931,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2907,6 +2948,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2923,6 +2965,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2939,6 +2982,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2955,6 +2999,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -2971,6 +3016,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -2987,6 +3033,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1, 2}
@@ -3003,6 +3050,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3019,6 +3067,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3035,6 +3084,7 @@
 /// SPECIFICATION SpecStep
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3054,6 +3104,7 @@
 /// SPECIFICATION SpecStep
 /// CONSTANT FACT = "unguarded"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3070,6 +3121,7 @@
 /// SPECIFICATION SpecStep
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "nowitness"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3086,6 +3138,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3103,6 +3156,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3120,6 +3174,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3137,6 +3192,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3154,6 +3210,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3171,6 +3228,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1}
@@ -3188,6 +3246,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1, 2}
@@ -3205,6 +3264,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER", "CORE"}
 /// CONSTANT Leaders = {1}
@@ -3229,6 +3289,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1}
@@ -3246,6 +3307,7 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "off"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"CORE"}
 /// CONSTANT Leaders = {1}
@@ -3263,12 +3325,13 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "committed"
+/// CONSTANT TOKENS = "ghost"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1}
 /// CONSTANT MaxTerm = 2
 /// CONSTANT MaxToken = 2
-/// CONSTANT MaxRet = 2
+/// CONSTANT MaxRet = 1
 /// CONSTANT E_max = 2
 /// CONSTANT H_max = 7
 /// CONSTANT Off = {"partition", "reconnect", "stop", "halt", "leaderChange", "lose", "externalConfirm", "forcedClear", "infer", "join", "joinInput", "retire", "operatorRemoval", "foreignPut"}
@@ -3279,12 +3342,30 @@
 /// SPECIFICATION Spec
 /// CONSTANT FACT = "receipt"
 /// CONSTANT ADMIT_EPOCH = "highwater"
+/// CONSTANT TOKENS = "ghost"
 /// CONSTANT MUT = "none"
 /// CONSTANT Roles = {"WORKER"}
 /// CONSTANT Leaders = {1}
 /// CONSTANT MaxTerm = 2
 /// CONSTANT MaxToken = 2
-/// CONSTANT MaxRet = 2
+/// CONSTANT MaxRet = 1
+/// CONSTANT E_max = 2
+/// CONSTANT H_max = 7
+/// CONSTANT Off = {"partition", "reconnect", "stop", "halt", "leaderChange", "lose", "externalConfirm", "forcedClear", "infer", "join", "joinInput", "retire", "operatorRemoval", "foreignPut"}
+/// INVARIANT TrRemovesOnlyDecided
+/// ```
+///
+/// ```tlacfg DirectiveReceipt:epochtoken
+/// SPECIFICATION Spec
+/// CONSTANT FACT = "receipt"
+/// CONSTANT ADMIT_EPOCH = "committed"
+/// CONSTANT TOKENS = "known"
+/// CONSTANT MUT = "none"
+/// CONSTANT Roles = {"WORKER"}
+/// CONSTANT Leaders = {1}
+/// CONSTANT MaxTerm = 2
+/// CONSTANT MaxToken = 2
+/// CONSTANT MaxRet = 1
 /// CONSTANT E_max = 2
 /// CONSTANT H_max = 7
 /// CONSTANT Off = {"partition", "reconnect", "stop", "halt", "leaderChange", "lose", "externalConfirm", "forcedClear", "infer", "join", "joinInput", "retire", "operatorRemoval", "foreignPut"}

@@ -154,7 +154,7 @@ class WritersCheck(unittest.TestCase):
         self.red("`MaxTerm` is in the enabling of no step", self.edited("  /\\ term.n < MaxTerm\n", ''))
 
     def test_inputBoundInAFairStep_red(self):
-        old = "  /\\ NextEpoch(M(L).rec) <= E_max\n"
+        old = "  /\\ NextEpoch(mirror[L], M(L).rec) <= E_max\n"
         self.red("the input bound `MaxToken` is in the enabling of the fair step(s) ['ArmJ1']",
                  self.edited(old, old + "  /\\ token < MaxToken\n"))
 
