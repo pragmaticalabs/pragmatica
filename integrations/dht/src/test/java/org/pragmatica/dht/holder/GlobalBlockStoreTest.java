@@ -59,10 +59,13 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// refuses every tier but three; the seam taking any one tier is package-private and exists for these tests.
 class GlobalBlockStoreTest {
     private static final Partition P7 = Partition.partition(7).unwrap();
-    /// Only where the tier is a fake that never resolves: the timeout is the point, and it must be short.
-    private static final TimeSpan CALL_TIMEOUT = timeSpan(300).millis();
-    /// Over a real disk with `force(true)`: a slow fsync on a loaded host must not turn into an unknown outcome.
-    private static final TimeSpan DISK_TIMEOUT = timeSpan(10).seconds();
+
+    /// 10 s because a real forced journal write has taken over 300 ms on a loaded runner. The late-unlink and quiesce tests
+    /// wait it out: their journal write and the wait meant to time out use one store, so the bound cannot differ.
+    private static final TimeSpan CALL_TIMEOUT = timeSpan(10).seconds();
+
+    /// Only for a tier put that answers late: the journal is never reached, so nothing is forced under this bound.
+    private static final TimeSpan LATE_PUT_TIMEOUT = timeSpan(300).millis();
     private static final BlockId X = block("x");
     private static final long GUARD_BLOCK = 1_000;
     private static final long GUARD_ANCHOR = 100;
@@ -83,32 +86,32 @@ class GlobalBlockStoreTest {
         return storeOver(tier, StampJournal.forcing());
     }
 
-    private GlobalBlockStore onDisk(StorageTier tier) {
-        return onDisk(tier, StampJournal.forcing());
-    }
-
-    private GlobalBlockStore onDisk(StorageTier tier, StampJournal.Forcer forcer) {
-        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tier, DISK_TIMEOUT, forcer).unwrap();
-    }
-
     private GlobalBlockStore storeOver(StorageTier tier, StampJournal.Forcer forcer) {
-        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tier, CALL_TIMEOUT, forcer).unwrap();
+        return storeOver(tier, forcer, CALL_TIMEOUT);
+    }
+
+    private GlobalBlockStore latePutStoreOver(StorageTier tier) {
+        return storeOver(tier, StampJournal.forcing(), LATE_PUT_TIMEOUT);
+    }
+
+    private GlobalBlockStore storeOver(StorageTier tier, StampJournal.Forcer forcer, TimeSpan bound) {
+        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tier, bound, forcer).unwrap();
     }
 
     private Result<GlobalBlockStore> built(List<StorageTier> tiers) {
-        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tiers, DISK_TIMEOUT);
+        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tiers, CALL_TIMEOUT);
     }
 
     // --- plan D9: the AlreadyPresent bump is durable before the ack
 
     @Test
     void bump_survivesReopen_whenAcknowledged() {
-        var store = onDisk(disk());
+        var store = storeOver(disk());
 
         succeeded(store.put(X, bytes("x"), gs(1)));
         succeeded(store.bump(X, gs(2)));
 
-        var reopened = onDisk(disk());
+        var reopened = storeOver(disk());
 
         assertThat(reopened.stampOf(X)).isEqualTo(some(gs(2)));
         assertThat(succeeded(reopened.read(X))).isEqualTo(bytes("x"));
@@ -117,7 +120,7 @@ class GlobalBlockStoreTest {
     @Test
     void bump_forcesTheJournal_beforeItReturns() {
         var forces = new AtomicInteger();
-        var store = onDisk(disk(), countingForcer(forces));
+        var store = storeOver(disk(), countingForcer(forces));
 
         succeeded(store.put(X, bytes("x"), gs(1)));
 
@@ -130,7 +133,7 @@ class GlobalBlockStoreTest {
 
     @Test
     void bump_isRefusedAsBlockMissing_whenTheBlockIsNotStored() {
-        var store = onDisk(disk());
+        var store = storeOver(disk());
 
         assertThat(refusal(store.bump(X, gs(2)))).isInstanceOf(BlockMissing.class);
     }
@@ -153,7 +156,7 @@ class GlobalBlockStoreTest {
 
         try {
             Locale.setDefault(Locale.forLanguageTag("ar-EG"));
-            succeeded(onDisk(disk()).put(X, bytes("x"), gs(1)));
+            succeeded(storeOver(disk()).put(X, bytes("x"), gs(1)));
         } finally {
             Locale.setDefault(saved);
         }
@@ -185,7 +188,7 @@ class GlobalBlockStoreTest {
     @Test
     void putsAndBumps_writeNoAnchors() {
         var anchors = new AtomicInteger();
-        var store = onDisk(new AnchorCountingTier(disk(), anchors));
+        var store = storeOver(new AnchorCountingTier(disk(), anchors));
 
         succeeded(store.put(X, bytes("x"), gs(1)));
         succeeded(store.bump(X, gs(2)));
@@ -261,7 +264,7 @@ class GlobalBlockStoreTest {
     void put_isOutcomeUnknown_whenTheTierAnswersAfterTheTimeout() {
         var late = Promise.<Unit> promise();
         var tier = fakeTier().whenPut((_, _) -> late);
-        var store = storeOver(tier);
+        var store = latePutStoreOver(tier);
 
         assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(OutcomeUnknown.class);
 
@@ -376,7 +379,7 @@ class GlobalBlockStoreTest {
         var tier = LocalDiskTier.localDiskTier(dir.resolve("guarded"), 1 << 24, guard)
                                 .flatMap(LocalDiskTier::open)
                                 .unwrap();
-        var store = onDisk(tier);
+        var store = storeOver(tier);
 
         assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(StoreFailed.class);
         assertThat(store.stampOf(X)).isEqualTo(Option.none());
@@ -423,7 +426,7 @@ class GlobalBlockStoreTest {
     @Test
     void drop_onTheRealDiskTier_whoseUnlinkIsRefused_succeedsAndLeavesAnOrphan() throws Exception {
         var disk = disk();
-        var store = onDisk(disk);
+        var store = storeOver(disk);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
         var parent = blockDirectoryUnder(dir.resolve("disk"), X);
@@ -538,7 +541,7 @@ class GlobalBlockStoreTest {
 
     @Test
     void read_isBlockMissing_whenTheBlockWasNeverStored() {
-        assertThat(refusal(onDisk(disk()).read(X))).isInstanceOf(BlockMissing.class);
+        assertThat(refusal(storeOver(disk()).read(X))).isInstanceOf(BlockMissing.class);
     }
 
     // --- C-D9-PORT-1 am.1 deadlock guard: the await is refused only on a thread whose blocking stops the result or its timeout
@@ -568,7 +571,7 @@ class GlobalBlockStoreTest {
     @Test
     void storeCall_isOutcomeUnknownAfterTheTimeout_whenIssuedFromAVirtualThreadOverALateTier() {
         var late = Promise.<Unit> promise();
-        var store = storeOver(fakeTier().whenPut((_, _) -> late));
+        var store = latePutStoreOver(fakeTier().whenPut((_, _) -> late));
 
         var outcome = onVirtualThread(() -> store.put(X, bytes("x"), gs(1)));
         late.resolve(Result.success(unit()));
