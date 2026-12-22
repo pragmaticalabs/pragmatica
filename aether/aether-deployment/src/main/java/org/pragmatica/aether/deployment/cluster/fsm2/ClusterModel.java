@@ -577,6 +577,11 @@ public final class ClusterModel {
         public long epoch() {
             return Math.max(Departures.epochOf(expected), inFlightEpoch);
         }
+
+        /// The same departure once a removal input with `cause` arrived for the node: it is no longer an inference.
+        PendingDeparture asRemoval(DepartureCause cause) {
+            return new PendingDeparture(admission, expected, Option.some(cause), false, sinceMono, inFlightEpoch);
+        }
     }
 
     /// A join the join table could not place (J7, J9): re-evaluated on the next membership input for the node, on a
