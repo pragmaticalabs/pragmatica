@@ -327,6 +327,85 @@ class RoutesClaimantTest {
                                       .isEqualTo(Option.some(published("attempt-2")));
     }
 
+    /// The rows attempt-2 (LIST and GET_ONE, over attempt-1's LIST) was failed at, under ALL_OR_NOTHING: the mirror learned attempt-2 from a refusal
+    /// reindex, its fatal failure failed both rows, then its notifications arrived in commit order. The rollback is submitted and held.
+    private static FsmHarness failedAttemptWithItsRollbackHeld() {
+        var h = leader(DeploymentAtomicity.ALL_OR_NOTHING, 0.5, CORE_1);
+
+        h.activate();
+        h.advance(h.settings.timing().postActivation() + 1);
+
+        publish(h, blueprintOf("attempt-1", LIST));
+        h.holdKinds = Set.of(SubmitKind.ROUTES);
+        publishRoutes(h, CORE_1);
+        var flip = heldRoutes(h);
+        var value = blueprintOf("attempt-2", LIST, GET_ONE);
+        var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
+        var apply = new DeploymentApplyValue("attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+
+        h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
+        h.seedQuietly(new DeploymentApplyKey(APP_ID), apply);
+        h.seedQuietly(new AppBlueprintKey(APP_ID), value);
+        var refused = h.applyHeld(flip.getFirst().correlationId());
+
+        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        h.settle(flip.getFirst(), refused);
+        h.drain();
+        h.holdKinds = Set.of();
+        ticks(h, 1);
+        node(h, CORE_1, 11).writes(ORDERS, SliceObservedState.LOADING).fails(ORDERS, true);
+        h.drain();
+        assertThat(committed(h, LIST)).as("control: the fatal failure failed LIST at attempt-2")
+                                      .isEqualTo(Option.some(failed("attempt-2", "boom")));
+        assertThat(committed(h, GET_ONE)).as("control: the fatal failure failed GET_ONE at attempt-2")
+                                         .isEqualTo(Option.some(failed("attempt-2", "boom")));
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
+        h.deliver(new ClusterInput.KvPut(new DeploymentApplyKey(APP_ID), apply));
+        h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
+        ticks(h, 2);
+        assertThat(heldRollbacks(h)).as("control: the rollback of attempt-2 is submitted and has not committed").hasSize(1);
+        return h;
+    }
+
+    private static List<ClusterEffect.Submit> heldRollbacks(FsmHarness h) {
+        return h.held.values().stream().filter(s -> s.kind() == SubmitKind.ROLLBACK).toList();
+    }
+
+    /// Red when (#3864): under ALL_OR_NOTHING the late first put of the failed attempt classifies as a restore and reopens its `Failed` rows before
+    /// any rollback has committed.
+    @Test
+    void put_aFirstTimePutBeforeTheRollbackCommitsKeepsTheFailedRowsFailed() {
+        var h = failedAttemptWithItsRollbackHeld();
+
+        assertThat(committed(h, LIST)).as("the late first put leaves LIST Failed")
+                                      .isEqualTo(Option.some(failed("attempt-2", "boom")));
+        assertThat(committed(h, GET_ONE)).as("the late first put leaves GET_ONE Failed")
+                                         .isEqualTo(Option.some(failed("attempt-2", "boom")));
+    }
+
+    /// Red when (#972): a committed rollback leaves the previous blueprint's row `Failed`, or publishes the failed attempt's content (GET_ONE,
+    /// which only attempt-2 declares). The restore carries the rolled-back attemptId, so the reopened row is at attempt-2.
+    @Test
+    void restore_aCommittedRollbackPublishesThePreviousBlueprintNotTheFailedOne() {
+        var h = failedAttemptWithItsRollbackHeld();
+        var rollback = heldRollbacks(h).getFirst();
+
+        h.holdKinds = Set.of();
+        var committedRollback = h.applyHeld(rollback.correlationId());
+
+        assertThat(committedRollback).as("control: the rollback commits").isInstanceOf(Settlement.Accepted.class);
+        h.settle(rollback, committedRollback);
+        h.drain();
+        ticks(h, 2);
+        assertThat(committed(h, LIST)).as("the previous blueprint's row is Published")
+                                      .isEqualTo(Option.some(published("attempt-2")));
+        assertThat(committed(h, GET_ONE)).as("the route only the failed attempt declared has no row").isEqualTo(Option.none());
+        assertThat(h.store.get(new AppBlueprintKey(APP_ID))
+                          .map(stored -> ((AppBlueprintValue) stored).declaredRoutes())).as("the committed blueprint declares the previous routes")
+                  .isEqualTo(Option.some(blueprintOf("attempt-1", LIST).declaredRoutes()));
+    }
+
     /// Red when: two live versions of one base that declare LIST, 1.0.0 published by a node and 2.0.0 the upgrade, do not settle: over 3 sweeps
     /// after settling there is a ROUTES write, the row has no single claimant (the target owner 2.0.0) or the gate stays closed.
     @Test
