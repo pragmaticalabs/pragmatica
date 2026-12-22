@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.environment.ClusterName.maybeClusterName;
 import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 
-/// #1027: `CloudProviderSupport.provisionVia` (the docker path of `WaveExecutor`) named each node `<source>-<role>-<index>` for its caller while the
+/// #1027: `CloudProviderSupport.provisionVia` (then the docker path of the client-side wave rollout, deleted by #3925) named each node `<source>-<role>-<index>` for its caller while the
 /// provider, handed no node id, minted a different one for the container. The same node then carried two identities, and the caller's label repeated
 /// across calls (index restarts at 0) so two containers shared it. The identity the caller gets back must be the container's name, and unique.
 class DockerProvisionViaIdentityTest {
