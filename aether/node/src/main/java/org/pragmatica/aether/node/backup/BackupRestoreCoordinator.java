@@ -672,8 +672,7 @@ public final class BackupRestoreCoordinator {
                                   .stream()
                                   .filter(entry -> !(entry.getKey() instanceof ClusterIncarnationKey))
                                   .flatMap(entry -> normalised(entry,
-                                                               loaded.document()
-                                                                     .entries()).stream())
+                                                               loaded.document().entries()).stream())
                                   .filter(preCheck)
                                   .filter(entry -> !kvStore.get(entry.getKey())
                                                            .equals(Option.some(entry.getValue())))
@@ -723,9 +722,9 @@ public final class BackupRestoreCoordinator {
             case EntityFoldCheckpointValue _ -> Option.none();
             case Streams.ConsumerGroupValue group -> Option.some(Map.entry(entry.getKey(), installed(group)));
             case Streams.CursorValue cursor when entry.getKey() instanceof AetherKey.Streams.CursorKey key -> Option.some(Map.entry(key,
-                                                                                                                              underInstalledGroup(key,
-                                                                                                                                                  cursor,
-                                                                                                                                                  document)));
+                                                                                                                                    underInstalledGroup(key,
+                                                                                                                                                        cursor,
+                                                                                                                                                        document)));
             default -> Option.some(entry);
         };
     }
@@ -774,8 +773,10 @@ public final class BackupRestoreCoordinator {
                              .collect(Collectors.partitioningBy(sized -> sized.entry()
                                                                               .getKey() instanceof AssignmentGuarded));
 
-        return Stream.concat(split(byPhase.get(false), limit).stream(),
-                             split(byPhase.get(true), limit).stream())
+        return Stream.concat(split(byPhase.get(false),
+                                   limit).stream(),
+                             split(byPhase.get(true),
+                                   limit).stream())
                      .toList();
     }
 
