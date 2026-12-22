@@ -11,6 +11,7 @@ import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
@@ -77,9 +78,7 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
             return;
         }
 
-        response.error()
-                .onPresent(errorMessage -> promise.fail(Causes.cause(errorMessage)))
-                .onEmpty(() -> promise.succeed(response.results()));
+        promise.resolve(response.answer());
     }
 
     @Override
@@ -107,6 +106,12 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
 
     @Override
     public <R> Promise<List<R>> apply(List<C> commands) {
+        return apply(CorrelationId.randomCorrelationId(), commands);
+    }
+
+    /// The id travels with the commands (#4333): a retry normally reaches another core, which recognises the submission by it.
+    @Override
+    public <R> Promise<List<R>> apply(CorrelationId submissionId, List<C> commands) {
         var peers = peerArray;
 
         if (peers.length == 0) {
@@ -119,7 +124,9 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
 
         pendingRequests.put(correlationId, promise);
         // The caller stops waiting at FORWARD_APPLY_TIMEOUT, so the frame must not outlive it in an offline buffer (#1996).
-        network.send(target, new ForwardApplyRequest<>(self(), correlationId, commands), FORWARD_APPLY_TIMEOUT);
+        network.send(target,
+                     ForwardApplyRequest.forwardApplyRequest(self(), correlationId, submissionId, commands),
+                     FORWARD_APPLY_TIMEOUT);
 
         return promise.timeout(FORWARD_APPLY_TIMEOUT)
                       .onResultRun(() -> pendingRequests.remove(correlationId));
