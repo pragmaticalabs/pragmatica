@@ -254,7 +254,6 @@ record NodeLifecycleManagerRecord(Option<ComputeProvider> computeProvider,
     public Promise<ActionResult> executeAction(NodeAction action) {
         return switch (action) {
             case NodeAction.StartNode startNode -> provisionNode(startNode.spec()).map(ActionResult.NodeStarted::new);
-            case NodeAction.StopNode stopNode -> terminateNode(stopNode.nodeId()).map(_ -> new ActionResult.NodeStopped(stopNode.nodeId()));
             case NodeAction.MigrateSlices _ -> EnvironmentError.operationNotSupported("migrateSlices").promise();
         };
     }
@@ -507,7 +506,6 @@ record SourceNodeLifecycleManager(SourceComputeRegistry registry,
     public Promise<ActionResult> executeAction(NodeAction action) {
         return switch (action) {
             case NodeAction.StartNode start -> provisionNode(start.spec()).map(ActionResult.NodeStarted::new);
-            case NodeAction.StopNode stop -> terminateNode(stop.nodeId()).map(_ -> new ActionResult.NodeStopped(stop.nodeId()));
             case NodeAction.MigrateSlices _ -> EnvironmentError.operationNotSupported("migrateSlices").promise();
         };
     }
