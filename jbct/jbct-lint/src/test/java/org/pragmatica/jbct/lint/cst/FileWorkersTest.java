@@ -5,6 +5,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
@@ -63,6 +64,46 @@ class FileWorkersTest {
             await(laterThrew);
 
             throw first;
+        }
+
+        return item;
+    }
+
+    /// The failure interrupts the items still running: what they then throw is not what the caller gets.
+    @Test
+    void inOrder_throwsTheFirstFailureInListOrder_notWhatAnInterruptedItemThrows() {
+        var running = new CountDownLatch(1);
+        var interrupted = new AtomicBoolean();
+        var first = new IllegalArgumentException("item 0");
+        var thrown = assertThrows(IllegalArgumentException.class,
+                                  () -> FileWorkers.inOrder(List.of(0, 1),
+                                                            2,
+                                                            item -> failingOrInterrupted(item,
+                                                                                         running,
+                                                                                         interrupted,
+                                                                                         first)));
+
+        assertSame(first, thrown);
+        assertTrue(interrupted.get(), "the running item was not interrupted");
+    }
+
+    private static int failingOrInterrupted(int item,
+                                            CountDownLatch running,
+                                            AtomicBoolean interrupted,
+                                            RuntimeException first) {
+        if (item == 0) {
+            await(running);
+
+            throw first;
+        }
+
+        running.countDown();
+        try {
+            Thread.sleep(30_000);
+        } catch (InterruptedException e) {
+            interrupted.set(true);
+
+            throw new IllegalStateException("interrupted", e);
         }
 
         return item;
