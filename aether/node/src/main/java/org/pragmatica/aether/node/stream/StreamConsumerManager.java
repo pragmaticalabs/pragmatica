@@ -191,9 +191,10 @@ public interface StreamConsumerManager {
     @Contract
     void setOperatorWarningSink(OperatorWarningSink sink);
 
-    /// #4271: the node's serving gate, read by every consumer fence: while it reads false no subscription delivers, so a
-    /// subscription a reconcile pass re-attaches from the committed mirror reads nothing until the gate opens. Late-bound;
-    /// open until the node wires its gate.
+    /// #4271: the node's serving gate. While it reads false no reconcile pass attaches a subscription and no attached one
+    /// delivers (every consumer fence reads it). A subscription attached while it was closed would read nothing and then
+    /// idle until the next append, so attaching waits for the gate: whoever opens it runs [#reconcile]. Late-bound; open
+    /// until the node wires its gate.
     @Contract
     void setServingGate(BooleanSupplier open);
 
@@ -1252,7 +1253,13 @@ public interface StreamConsumerManager {
         /// #1271: admission — attach only while the committed record names this node, and under the
         /// record's epoch. Re-read here rather than trusted from the desired set, which was computed a moment
         /// earlier in the same pass.
+        ///
+        /// #4271: attaches nothing while the serving gate is closed; the pass that follows the reopening attaches.
         private void attach(SubscriptionKey key, ConsumerDeclaration declaration) {
+            if (!servingGate.getAsBoolean()) {
+                return;
+            }
+
             committedToSelf(key).onPresent(record -> attachAdmitted(key, declaration, record.epoch()));
         }
 

@@ -27,7 +27,7 @@ import org.slf4j.LoggerFactory;
 /// slice execution and stream delivery, and serves again on the next majority heartbeat, without draining or exiting.
 ///
 /// Refused: slice execution, through the node's one shared admission ([#admission], used by both `InvocationAdmission.gated`
-/// sites), and stream delivery (the consumer fence reads [#open], and each closing edge runs the [#onClosing] actions).
+/// sites), and stream delivery ([#fence]: no consumer attaches or reads while the gate is closed).
 /// Not gated: management, DHT (including repair) and stream forwards; stream replica apply is never gated.
 ///
 /// Each node has exactly one fence. Before [#bind] (LEGACY, a worker, or an FSM2 core before its wiring exists) the gate is
@@ -42,6 +42,7 @@ public final class ServingGate {
     private final AtomicReference<Option<QuorumServingMonitor>> monitor = new AtomicReference<>(Option.none());
 
     private final List<Runnable> closingActions = new CopyOnWriteArrayList<>();
+    private final List<Runnable> reopeningActions = new CopyOnWriteArrayList<>();
     private volatile OperatorWarningSink warnings = OperatorWarningSink.logOnly();
 
     private ServingGate(NodeId self) {
@@ -54,7 +55,8 @@ public final class ServingGate {
     }
 
     /// Binds the FSM2 core's quorum monitor, and the sink that carries the gate's warning and its resolved pair. Every closing
-    /// edge of the armed gate raises one warning and runs the [#onClosing] actions; every reopening edge raises the resolved event.
+    /// edge of the armed gate raises one warning and runs the [#onClosing] actions; every reopening edge raises the resolved event
+    /// and runs the [#onReopening] actions.
     public Unit bind(QuorumServingMonitor quorumMonitor, OperatorWarningSink sink) {
         warnings = sink;
         monitor.set(Option.some(quorumMonitor));
@@ -85,21 +87,41 @@ public final class ServingGate {
                                          InvocationAdmission.Error.QUORUM_UNAVAILABLE);
     }
 
-    /// Fences `manager`'s stream delivery with this gate. Every consumer fence reads [#open], so a subscription a reconcile pass
-    /// re-attaches from the committed mirror reads nothing while the gate is closed; each closing edge abandons the batch in
-    /// flight and its retries without moving the cursor, so an event refused at the edge is redelivered from the committed
-    /// cursor after the gate reopens instead of reaching the error strategy. Resume needs nothing more: the reconcile pass
-    /// re-attaches and the fence opens with the gate.
+    /// Fences `manager`'s stream delivery with this gate. While the gate is closed no consumer attaches, and the consumer fence
+    /// covers the time between the close and the abandon. Each closing edge abandons the batch in flight and its retries
+    /// without moving the cursor, so an event refused at the edge is redelivered from the committed cursor instead of reaching
+    /// the error strategy.
+    ///
+    /// Resume needs a pass: a consumer drains on its own only when it attaches, otherwise on the next append. So each
+    /// reopening edge reconciles, and every consumer it attaches starts from its committed cursor. The closing edge
+    /// reconciles too, after the abandon: the two edges run on unordered threads, and a closing action that runs after the
+    /// reopening one re-attaches what it abandoned.
     public Unit fence(StreamConsumerManager manager) {
         manager.setServingGate(this::open);
+        onClosing(() -> abandonThenReconcile(manager));
 
-        return onClosing(manager::abandonAll);
+        return onReopening(manager::reconcile);
+    }
+
+    private static Unit abandonThenReconcile(StreamConsumerManager manager) {
+        manager.abandonAll();
+        manager.reconcile();
+
+        return Unit.unit();
     }
 
     /// Runs `action` on each closing edge, on its own virtual thread: never on the stepping thread (the quorum tick or the
     /// heartbeat apply), since an action such as the consumer abandon waits for a reconcile pass in flight.
     public Unit onClosing(Runnable action) {
         closingActions.add(action);
+
+        return Unit.unit();
+    }
+
+    /// Runs `action` on each reopening edge, on its own virtual thread, for the same reason as [#onClosing]. Nothing orders it
+    /// against the closing actions of the edge before it.
+    public Unit onReopening(Runnable action) {
+        reopeningActions.add(action);
 
         return Unit.unit();
     }
@@ -117,19 +139,26 @@ public final class ServingGate {
                                self.id(),
                                "Node {} saw no majority quorum heartbeat within the quorum timeout and refuses slice execution and stream delivery. If the majority removed it, stop it or let the provider reap it; otherwise it resumes on the next majority heartbeat",
                                self.id());
-        closingActions.forEach(action -> Thread.ofVirtual()
-                                               .name("serving-gate-closed-" + self.id())
-                                               .start(action));
 
-        return Unit.unit();
+        return runAll(closingActions, "serving-gate-closed-");
     }
 
     private Unit reopened() {
-        return OperatorWarnings.raise(log,
-                                      warnings,
-                                      OperatorWarningCode.QUORUM_SERVING_GATE_REOPENED,
-                                      self.id(),
-                                      "Node {} received a majority quorum heartbeat and executes slices and delivers streams again",
-                                      self.id());
+        OperatorWarnings.raise(log,
+                               warnings,
+                               OperatorWarningCode.QUORUM_SERVING_GATE_REOPENED,
+                               self.id(),
+                               "Node {} received a majority quorum heartbeat and executes slices and delivers streams again",
+                               self.id());
+
+        return runAll(reopeningActions, "serving-gate-reopened-");
+    }
+
+    private Unit runAll(List<Runnable> actions, String threadPrefix) {
+        actions.forEach(action -> Thread.ofVirtual()
+                                        .name(threadPrefix + self.id())
+                                        .start(action));
+
+        return Unit.unit();
     }
 }

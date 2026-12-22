@@ -5,4 +5,4 @@
   reopening edge raises `quorum-serving-gate-reopened`). Management, DHT and stream reads keep answering during the cut.
   LEGACY cores, workers and an FSM2 core that has not yet served keep the QUORUM_LOSS drain. A core the majority removed
   stays refusing and does not exit by itself: stop it, or let the provider reap it.
-  `[mechanism: the shared admission and the consumer fence read the gate; the quorum-loss chain skips the drain once the monitor has armed]`
+  `[mechanism: the shared admission and the consumer fence read the gate; no stream consumer attaches while it is closed, and each gate edge reconciles, so delivery resumes from the committed cursor without a new publish; the quorum-loss chain skips the drain once the monitor has armed]`

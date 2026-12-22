@@ -7,10 +7,12 @@ package org.pragmatica.aether.node.stream;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 
@@ -83,12 +85,16 @@ import org.junit.jupiter.params.provider.EnumSource;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
-/// #4271 must-fail tests f and g: no stream delivery while the serving gate is closed, and a refusal is not a handler failure.
+/// #4271 must-fail tests f, g and i: no stream delivery while the serving gate is closed, and a refusal is not a handler failure.
 /// A real consumer runtime and manager deliver a durable-topic group through a real invocation handler whose admission refuses
 /// with the gate's constant while the gate is closed, as the node's shared admission does. The manager is fenced with the
-/// production `ServingGate.fence`. Red without the fence conjunct (f) and without the abandon on the closing edge (g).
+/// production `ServingGate.fence`. No test reconciles or publishes after a reopening: the gate's edges must resume delivery.
+/// Red without the attach check (f), without the reopening reconcile (f and g), without the abandon on the closing edge (g),
+/// and without the closing edge's reconcile (i).
 class ServingGateStreamDeliveryTest {
     record AppEvent(String id) {}
 
@@ -117,6 +123,10 @@ class ServingGateStreamDeliveryTest {
     private final List<AppEvent> seen = new CopyOnWriteArrayList<>();
     private volatile CountDownLatch holdFirst = new CountDownLatch(0);
     private volatile CountDownLatch firstEntered = new CountDownLatch(0);
+    private volatile CountDownLatch abandonEntered = new CountDownLatch(0);
+    private volatile CountDownLatch releaseAbandon = new CountDownLatch(0);
+    private final AtomicInteger abandoned = new AtomicInteger();
+    private final AtomicInteger reconciled = new AtomicInteger();
     private StreamPartitionManager partitions;
     private DeadLetterHandler deadLetters;
     private StreamConsumerRuntime runtime;
@@ -142,15 +152,16 @@ class ServingGateStreamDeliveryTest {
     @AfterEach
     void tearDown() throws Exception {
         holdFirst.countDown();
+        releaseAbandon.countDown();
         runtime.close();
         partitions.close();
     }
 
-    /// f: gate closed, the closing edge abandons, the next reconcile re-attaches from the frozen mirror: nothing is attempted
-    /// and nothing dead-letters. The gate opens: the event published before the cut reaches the handler from the committed
+    /// f: gate closed, the closing edge abandons, the next reconcile attaches nothing from the frozen mirror: nothing is
+    /// attempted and nothing dead-letters. The gate opens: the event published before the cut reaches the handler from the committed
     /// cursor with no new publish.
     @Test
-    void closedGate_abandonThenReconcile_deliversNothing_andReopeningResumesFromTheCommittedCursor() throws InterruptedException {
+    void closedGate_abandonThenReconcile_deliversNothing_andReopeningResumesFromTheCommittedCursor() {
         wire(ErrorStrategy.RETRY);
         publish(new AppEvent("before-cut"));
         await("the open gate delivers before the cut").atMost(10, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("before-cut")));
@@ -159,13 +170,11 @@ class ServingGateStreamDeliveryTest {
         await("the closing edge abandons every consumer").atMost(5, TimeUnit.SECONDS).until(() -> manager.activeSubscriptionCount() == 0);
         publish(new AppEvent("during-cut"));
         manager.reconcile();
-        TimeUnit.MILLISECONDS.sleep(CLOSED_WINDOW_MS);
-
-        assertThat(seen).as("nothing is delivered while the gate is closed").doesNotContain(new AppEvent("during-cut"));
-        assertThat(deadLetters.read(TOPIC_STREAM, 100).await().unwrap()).as("a refusal never reaches the error strategy").isEmpty();
+        assertThat(manager.activeSubscriptionCount()).as("no consumer attaches while the gate is closed").isZero();
+        holdsWhileClosed("nothing is delivered and no refusal reaches the error strategy",
+                         () -> !seen.contains(new AppEvent("during-cut")) && nothingDiverted());
 
         openGate();
-        manager.reconcile();
         await("reopening resumes from the committed cursor").atMost(15, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("during-cut")));
 
         assertThat(deadLetters.read(TOPIC_STREAM, 100).await().unwrap()).isEmpty();
@@ -186,17 +195,78 @@ class ServingGateStreamDeliveryTest {
         events.forEach(this::publish);
         assertThat(firstEntered.await(10, TimeUnit.SECONDS)).as("the first event of the batch is in the handler").isTrue();
         closeGate();
-        TimeUnit.MILLISECONDS.sleep(200);
+        await("the closing edge abandons the batch in flight").atMost(5, TimeUnit.SECONDS).until(() -> manager.activeSubscriptionCount() == 0);
         holdFirst.countDown();
         manager.reconcile();
-        TimeUnit.MILLISECONDS.sleep(CLOSED_WINDOW_MS);
+        holdsWhileClosed(strategy + ": no refused event is dead-lettered and no consumer stalls", this::nothingDiverted);
 
         openGate();
-        manager.reconcile();
         await(strategy + ": every event reaches the handler after reopening").atMost(20, TimeUnit.SECONDS).until(() -> seen.containsAll(events));
 
         assertThat(deadLetters.read(TOPIC_STREAM, 100).await().unwrap()).as("%s: no refused event is dead-lettered", strategy).isEmpty();
         assertThat(stalled()).as("%s: no consumer is stalled", strategy).isEmpty();
+    }
+
+    /// i: the gate closes and reopens, and the closing action runs last: it is held until the reopening action has finished. The
+    /// consumer attached before the close then missed the append made during it, and the late abandon drops that consumer, so
+    /// only the closing action's own reconcile resumes delivery.
+    @Test
+    void closingActionRunsAfterTheReopeningOne_deliveryResumesWithoutATickOrAPublish() throws InterruptedException {
+        abandonEntered = new CountDownLatch(1);
+        releaseAbandon = new CountDownLatch(1);
+        wire(ErrorStrategy.RETRY);
+        publish(new AppEvent("before-cut"));
+        await("the open gate delivers before the cut").atMost(10, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("before-cut")));
+
+        closeGate();
+        assertThat(abandonEntered.await(5, TimeUnit.SECONDS)).as("the closing action has started").isTrue();
+        publish(new AppEvent("during-cut"));
+        var beforeReopening = reconciled.get();
+
+        openGate();
+        await("the reopening action finishes first").atMost(5, TimeUnit.SECONDS).until(() -> reconciled.get() > beforeReopening);
+        assertThat(abandoned.get()).as("the closing action has not abandoned yet").isZero();
+        releaseAbandon.countDown();
+
+        await("the late closing action resumes delivery").atMost(15, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("during-cut")));
+
+        assertThat(abandoned.get()).as("the closing action did abandon").isEqualTo(1);
+        assertThat(deadLetters.read(TOPIC_STREAM, 100).await().unwrap()).isEmpty();
+        assertThat(stalled()).isEmpty();
+    }
+
+    /// The manager as the gate's edge actions see it: `abandonAll` waits for [#releaseAbandon], and both calls are counted once
+    /// they return. Everything else is the real manager.
+    private StreamConsumerManager observed(StreamConsumerManager real) {
+        var observed = mock(StreamConsumerManager.class, delegatesTo(real));
+
+        doAnswer(_ -> abandonWhenReleased(real)).when(observed).abandonAll();
+        doAnswer(_ -> countedReconcile(real)).when(observed).reconcile();
+        return observed;
+    }
+
+    private Object abandonWhenReleased(StreamConsumerManager real) throws InterruptedException {
+        abandonEntered.countDown();
+        releaseAbandon.await(30, TimeUnit.SECONDS);
+        real.abandonAll();
+        abandoned.incrementAndGet();
+        return null;
+    }
+
+    private Object countedReconcile(StreamConsumerManager real) {
+        real.reconcile();
+        reconciled.incrementAndGet();
+        return null;
+    }
+
+    /// `condition` must hold for the whole closed window. Deliveries and dead letters only accumulate, so once either breaks the
+    /// condition it stays broken and the wait runs out.
+    private static void holdsWhileClosed(String what, Callable<Boolean> condition) {
+        await(what).during(CLOSED_WINDOW_MS, TimeUnit.MILLISECONDS).atMost(3 * CLOSED_WINDOW_MS, TimeUnit.MILLISECONDS).until(condition);
+    }
+
+    private boolean nothingDiverted() {
+        return deadLetters.read(TOPIC_STREAM, 100).await().unwrap().isEmpty() && stalled().isEmpty();
     }
 
     private void closeGate() {
@@ -252,7 +322,7 @@ class ServingGateStreamDeliveryTest {
                                                               SELF,
                                                               TopicGroupDeclarationSource.topicGroupDeclarationSource(topics, _ -> true),
                                                               leaderAuthority());
-        gate.fence(manager);
+        gate.fence(observed(manager));
         manager.reconcile();
     }
 
