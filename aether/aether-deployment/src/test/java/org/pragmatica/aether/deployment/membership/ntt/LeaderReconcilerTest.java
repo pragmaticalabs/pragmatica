@@ -5802,7 +5802,7 @@ class LeaderReconcilerTest {
             var plain = org.pragmatica.aether.deployment.cluster.NodeLifecycleManager.nodeLifecycleManager(Option.some(new CreatingProvider()));
             var lifecycle = namesASource
                             ? new SourcedLifecycle(plain)
-                            : plain;
+                            : org.pragmatica.aether.deployment.cluster.TicketedLifecycle.ticketed(plain);
             var manager = ClusterTopologyManager.clusterTopologyManager(observer,
                                                                         lifecycle,
                                                                         autoHeal,

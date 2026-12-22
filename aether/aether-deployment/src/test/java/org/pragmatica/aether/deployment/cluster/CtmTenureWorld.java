@@ -768,6 +768,7 @@ final class CtmTenureWorld implements AutoCloseable {
     void sourcelessReapRetires(NodeId node) {
         swimAlive.set(Set.of());
         sourcelessNodes.set(Set.of(node));
+        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
         ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
         await().atMost(Duration.ofSeconds(10)).until(() -> countOf(retirements, node) > 0);
     }
@@ -781,6 +782,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var termination = Promise.<Unit> promise();
 
         scriptedTerminations.put(node, termination);
+        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
         replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                   () -> countOf(terminations, node) >= 1);
         var dropsBefore = dropsOf(node);

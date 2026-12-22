@@ -689,6 +689,8 @@ class ClusterTopologyManagerDrainJoinTest {
     }
 
     private static final class RecordingLifecycle implements NodeLifecycleManager {
+        private final ReapInventory reapInventory = new ReapInventory();
+
         private final CopyOnWriteArrayList<NodeId> terminated = new CopyOnWriteArrayList<>();
         final AtomicReference<Supplier<Promise<Unit>>> readmission = new AtomicReference<>(Promise::unitPromise);
 
@@ -712,8 +714,13 @@ class ClusterTopologyManagerDrainJoinTest {
         }
 
         @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId node, SourceName source) {
+            return reapInventory.listing(node);
+        }
+
+        @Override
         public Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
-            return ticket.issue(() -> terminateNode(ticket.node(), source));
+            return ticket.issue(() -> reapInventory.terminating(ticket.node(), terminateNode(ticket.node(), source)));
         }
 
         @Override

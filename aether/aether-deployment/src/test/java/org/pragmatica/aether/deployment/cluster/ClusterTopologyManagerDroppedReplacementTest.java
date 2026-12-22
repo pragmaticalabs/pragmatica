@@ -193,7 +193,7 @@ class ClusterTopologyManagerDroppedReplacementTest {
     @Test
     void droppedReplacement_withNoKnownSource_isStillTerminatedByNodeId() {
         ctm.deactivate();
-        ctm = ctmOver(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider())));
+        ctm = ctmOver(TicketedLifecycle.ticketed(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider()))));
         ctm.setRetirementRefusal(_ -> Option.none());
         ctm.activate();
         providerLists(instance("i-nosource-2", InstanceStatus.RUNNING));

@@ -10,7 +10,7 @@ import java.lang.reflect.Proxy;
 
 /// A provider-side [NodeLifecycleManager] record as the CTM sees it in production, where the capacity boundary serves the gated terminate
 /// (#4284): the ticket's terminate runs the delegate's terminate only inside [ReapTicket#issue]; every other call is the delegate's own.
-interface TicketedLifecycle {
+public interface TicketedLifecycle {
     static NodeLifecycleManager ticketed(NodeLifecycleManager delegate) {
         return (NodeLifecycleManager) Proxy.newProxyInstance(NodeLifecycleManager.class.getClassLoader(),
                                                              new Class<?>[]{NodeLifecycleManager.class},
