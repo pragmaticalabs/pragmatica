@@ -1889,6 +1889,23 @@ class KvBackupServiceTest {
             assertThat(attested).isEmpty();
         }
 
+        /// C-ENC-B-CENSUS Q4: a non-leader's graceful-stop flush also attests, because its push is real and holds the capture.
+        @Test
+        void nonLeaderStopFlush_pushingAMarkerTrueCapture_attestsItsNamespace() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var service = attestingLeaderService(Option.some(remote));
+
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            service.onLeaderChange(leaderChange(false));
+
+            var stopped = settle(service.stopFlushed(DEADLINE));
+
+            assertThat(stopped.isSuccess()).isTrue();
+            assertThat(remoteDocument(remote).entries()).as("control: the stop flush pushed the marker")
+                                                        .containsEntry(marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            assertThat(attested).containsExactly(NAMESPACE);
+        }
+
         /// C-ENCB-REATTEST: a failed attestation write does not wait for the next push (on a quiet cluster that can be never): the
         /// existing tick retries it until it commits, and counts each retry.
         @Test
