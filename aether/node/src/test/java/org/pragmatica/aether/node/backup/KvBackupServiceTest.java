@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.Level;
@@ -51,6 +52,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
@@ -1887,6 +1889,38 @@ class KvBackupServiceTest {
             assertThat(attested).isEmpty();
         }
 
+        /// C-ENCB-REATTEST: a failed attestation write does not wait for the next push (on a quiet cluster that can be never): the
+        /// existing tick retries it until it commits, and counts each retry.
+        @Test
+        void failedAttestation_withNoFurtherPush_commitsOnARetryTick() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var failures = new AtomicInteger(1);
+            var service = attestingLeaderService(Option.some(remote), namespace -> failFirstThenCommit(failures, namespace));
+
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            scheduler.advance(TIMING.quietMillis());
+
+            assertThat(failures.get()).as("control: the first attestation write failed").isZero();
+            assertThat(kvStore.get(covered())).as("control: nothing committed yet").isEqualTo(Option.none());
+
+            scheduler.runUntilIdle(10);
+
+            assertThat(commitCount(remote)).as("no further push followed").isEqualTo(2);
+            assertThat(kvStore.get(covered())).as("the retry committed the attestation")
+                                              .isEqualTo(Option.some(EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue()));
+            assertThat(service.attestationRetries()).isEqualTo(1);
+        }
+
+        private Promise<Unit> failFirstThenCommit(AtomicInteger failures, String namespace) {
+            if (failures.getAndDecrement() > 0) {
+                return Causes.cause("attestation write lost").promise();
+            }
+
+            applyOnly(EncryptionMarkerCoveredKey.forNamespace(namespace).unwrap(), EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue());
+
+            return Promise.unitPromise();
+        }
+
         @Test
         void containment_namesEachMarkedNamespaceWithoutItsAttestation_inOrder() {
             var entries = Map.<AetherKey, AetherValue>of(EncryptionMarkerKey.forNamespace("b-ns").unwrap(),
@@ -1938,6 +1972,10 @@ class KvBackupServiceTest {
 
     /// A leader service whose marker-coverage seam records each attested namespace; the leadership flush has run.
     private KvBackupService attestingLeaderService(Option<String> remote) {
+        return attestingLeaderService(remote, this::recordAttestation);
+    }
+
+    private KvBackupService attestingLeaderService(Option<String> remote, KvBackupService.MarkerCoverageAttestor attestor) {
         var repository = GitBackupRepository.gitBackupRepository(temp.resolve("local"), remote, "backup", TimeSpan.timeSpan(30).seconds());
         var service = KvBackupService.kvBackupService(kvStore,
                                                       CODEC,
@@ -1947,7 +1985,7 @@ class KvBackupServiceTest {
                                                       warnings::add,
                                                       TIMING,
                                                       KvBackupServiceTest::nothingToRelease,
-                                                      this::recordAttestation);
+                                                      attestor);
 
         incarnation(1);
         service.onLeaderChange(leaderChange(true));
