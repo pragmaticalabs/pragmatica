@@ -19,19 +19,20 @@ import org.pragmatica.testlogging.SourceWalk;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// Lane L7a, beside `MembershipStepUnarmedTripwireTest`: the node's committed record state lives in one place, and
-/// nothing in production reads it yet.
+/// Lane L7a, beside `MembershipStepUnarmedTripwireTest`: the node's committed record state lives in one place, and the
+/// only production reader is the NodeReady sender (lane L7c).
 class NodeSideHolderTripwireTest {
     /// A field or local holding a `NodeSide` in an `AtomicReference`, simple or qualified.
     private static final Pattern ATOMIC_NODE_SIDE = Pattern.compile("AtomicReference\\s*<\\s*(?:[\\w$]+\\s*\\.\\s*)*NodeSide\\s*>");
 
     /// The holder, the monitor that steps and reads it (lane L7h: constructed only by the wiring, MSUT
-    /// `productionSources_constructTheQuorumServingMonitorOnlyInTheWiring`), and the core's wiring site: the route that writes it
-    /// and the wiring that constructs it and the monitor over it.
+    /// `productionSources_constructTheQuorumServingMonitorOnlyInTheWiring`), the core's wiring site (the route that writes it and
+    /// the wiring that constructs it and the monitor over it), and its second reader, the NodeReady sender (lane L7c, C-L5A-1).
     private static final Set<String> HOLDER_AND_WIRING = Set.of("NodeSideHolder.java",
                                                                "QuorumServingMonitor.java",
                                                                "Fsm2Routes.java",
-                                                               "DeploymentWiring.java");
+                                                               "DeploymentWiring.java",
+                                                               "NodeReadySender.java");
 
     /// The enforcer pattern sees every spelling of the type argument: the three forms below were once missed.
     @Test
@@ -55,12 +56,12 @@ class NodeSideHolderTripwireTest {
                   .containsExactly("NodeSideHolder.java");
     }
 
-    /// ENABLED tripwire: no production file outside the holder, the monitor and the wiring site names the holder. Since L7h
-    /// the monitor (`QuorumServingMonitor`, already in the set) is the holder's one production reader. When it fails, another
-    /// production reader consumes the holder's side: flip in L7c (NodeReady sender).
+    /// ENABLED tripwire: no production file outside the holder, the monitor, the wiring site and the NodeReady sender names the
+    /// holder. Its production readers are the monitor (`QuorumServingMonitor`, lane L7h) and the NodeReady sender (lane L7c). When
+    /// it fails, another production reader consumes the holder's side: add it to the set with the lane that owns it.
     @Test
     void productionSources_readNoNodeSideHolder() {
-        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).as("flip in L7c")
+        assertThat(productionFiles(code -> code.toLowerCase().contains("nodesideholder"))).as("a new NodeSideHolder reader: name it and its lane")
                   .isSubsetOf(HOLDER_AND_WIRING);
     }
 
