@@ -15,6 +15,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.AdditionalAnswers;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
 import org.pragmatica.aether.deployment.cluster.CapacityControlledLifecycle;
@@ -128,6 +131,10 @@ class NodeReplacementRealRegistryReapTest {
     private final java.util.List<NodeId> requestedDrains = new java.util.concurrent.CopyOnWriteArrayList<>();
     /// When set, the NEXT KV commit through the manager's writer is held until this promise resolves (one commit in flight).
     private final AtomicReference<Promise<Unit>> processGate = new AtomicReference<>();
+    /// When set, every C1 witness (a single leader transaction that changes nothing) is held behind this promise; every other commit applies at once.
+    private final AtomicReference<Promise<Unit>> witnessGate = new AtomicReference<>();
+    /// The first witness [#witnessGate] held.
+    private final AtomicReference<List<KVCommand<AetherKey>>> heldWitness = new AtomicReference<>();
     /// The DRAIN commands the managers cleared.
     private final java.util.List<NodeId> clearedDrains = new java.util.concurrent.CopyOnWriteArrayList<>();
     /// Every KV batch the manager's writer submitted, in submission order (NT-98 / NT-103 read what each retirement submitted).
@@ -189,6 +196,14 @@ class NodeReplacementRealRegistryReapTest {
     @SuppressWarnings({"rawtypes", "unchecked"})
     private Promise<List<Object>> process(List<KVCommand<AetherKey>> commands) {
         submitted.add(commands);
+
+        var witness = witnessGate.get();
+
+        if (witness != null && isWitness(commands)) {
+            heldWitness.compareAndSet(null, commands);
+
+            return witness.flatMap(_ -> Promise.success(store.process(store.createBatch(commands))));
+        }
 
         var fifo = fifoGate.get();
 
@@ -1690,6 +1705,105 @@ class NodeReplacementRealRegistryReapTest {
 
         assertThat(again.isSuccess()).isTrue();
         assertThat(terminates.get()).as("the new incarnation's instance is terminated, not skipped as already confirmed").isEqualTo(2);
+    }
+
+    /// Every way the topology manager decides a reap (#4284, design-4226 2.2): an operator drain and a join-grace reap, both at the drain-grace timer; the
+    /// departure event; the re-check of an unconfirmed mark; and the direct entry a replacement uses.
+    private enum ReapTrigger {
+        OPERATOR_DRAIN {
+            @Override void decide(NodeReplacementRealRegistryReapTest test) { test.retire(OLD); }
+        },
+        NODE_REMOVED {
+            @Override void decide(NodeReplacementRealRegistryReapTest test) {
+                test.ctmUnderTest.onMembershipDecision(MembershipDecision.nodeRemoved(OLD, List.of(CORE)));
+            }
+        },
+        DRAIN_GRACE {
+            @Override void decide(NodeReplacementRealRegistryReapTest test) {
+                test.ctmUnderTest.drainNode(OLD, org.pragmatica.aether.deployment.cluster.DrainReason.JOIN_GRACE_REAP).await();
+            }
+        },
+        MARK_RECHECK {
+            @Override void decide(NodeReplacementRealRegistryReapTest test) { test.ctmUnderTest.markUnconfirmed(OLD, "the listing failed"); }
+        },
+        DIRECT {
+            @Override void decide(NodeReplacementRealRegistryReapTest test) { test.ctmUnderTest.reapRetired(OLD, WEST, false); }
+        };
+
+        abstract void decide(NodeReplacementRealRegistryReapTest test);
+    }
+
+    private enum JoinRoute {
+        CORE_JOIN {
+            @Override void deliver(NodeReplacementRealRegistryReapTest test) { test.joins(OLD); }
+        },
+        WORKER_JOIN {
+            @Override void deliver(NodeReplacementRealRegistryReapTest test) {
+                test.ctmUnderTest.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(OLD, "worker", HlcTimestamp.ZERO));
+            }
+        };
+
+        abstract void deliver(NodeReplacementRealRegistryReapTest test);
+    }
+
+    private static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> triggersAndJoins() {
+        return java.util.Arrays.stream(ReapTrigger.values())
+                               .flatMap(trigger -> java.util.Arrays.stream(JoinRoute.values())
+                                                                   .map(join -> org.junit.jupiter.params.provider.Arguments.of(trigger, join)));
+    }
+
+    private static boolean isWitness(List<KVCommand<AetherKey>> commands) {
+        return commands.size() == 1
+               && commands.getFirst() instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               && transaction.mutations().isEmpty();
+    }
+
+    /// Runs the reap `trigger` decides up to its C1 witness, the last step before the provider call, and holds it there. The reservation is OBSERVED and the
+    /// inventory complete, so the witness is the first commit of the chain; what is held is asserted to be the witness of OLD's reservation.
+    private Promise<Unit> reapHeldAtItsWitness(ReapTrigger trigger) {
+        put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
+        put(new AetherKey.CapacityReservationKey(OLD), new CapacityReservationValue("west", realBinding, "core", CapacityReservationPhase.OBSERVED));
+        identityOf(OLD);
+        ctmUnderTest.setTerminationRetirements(production(), NO_RETIREMENT);
+        listing.set(Promise.success(List.of(instance(OLD, "i-1", InstanceStatus.RUNNING))));
+        var gate = Promise.<Unit> promise();
+
+        witnessGate.set(gate);
+        trigger.decide(this);
+        within(10, () -> assertThat(heldWitness.get()).as("the chain is held at its witness").isNotNull());
+        assertThat(((KVCommand.LeaderTransaction<?, ?>) (KVCommand<?>) heldWitness.get().getFirst()).guards()).as("the held commit is the witness of OLD's reservation")
+            .anyMatch(guard -> guard.key().equals(new AetherKey.CapacityReservationKey(OLD)));
+        assertThat(terminates.get()).as("the provider has not been asked yet").isZero();
+
+        return gate;
+    }
+
+    /// #4284, I-T: a join of the node learned after the reap was decided, however late, means no provider terminate of it. Red when: the ticket is minted, or
+    /// the incarnation read, at any step after the decision (M-P1-2), or no step after the listing reads it.
+    @ParameterizedTest
+    @MethodSource("triggersAndJoins")
+    void aJoinWhileTheReapIsHeldAtItsWitness_meansNoProviderTerminate(ReapTrigger trigger, JoinRoute join) throws Exception {
+        var gate = reapHeldAtItsWitness(trigger);
+
+        states.put(OLD, "Member");
+        join.deliver(this);
+        gate.succeed(Unit.unit());
+        Thread.sleep(2_000);
+
+        assertThat(terminates.get()).as("the incarnation that joined is not terminated").isZero();
+        assertIdentityKept("the reap of the previous incarnation confirms nothing");
+    }
+
+    /// The positive control of the row above: the same held chain, with no join, terminates the instance once its witness is accepted.
+    @ParameterizedTest
+    @EnumSource(ReapTrigger.class)
+    void aReapHeldAtItsWitness_withNoJoin_terminatesTheInstance(ReapTrigger trigger) {
+        var gate = reapHeldAtItsWitness(trigger);
+
+        gate.succeed(Unit.unit());
+
+        within(10, () -> assertThat(terminates.get()).as("terminated at the provider").isEqualTo(1));
+        within(10, () -> assertThat(reservation(OLD).isEmpty()).as("and confirmed").isTrue());
     }
 
     /// The LAST attempt of a zombie chain is in flight when the node joins again. Its failure ends the chain with the operator event for the
