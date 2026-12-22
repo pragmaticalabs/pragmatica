@@ -561,6 +561,11 @@ class StorageFactoryKvMarkerGateTest {
         assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).as("G1: the gate holds on coverage, not on the marker")
                                                                              .isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(true)));
         assertNotBackedUp(kv, check);
+        PollUntil.pollUntil(() -> StorageFactory.pendingReason(check)
+                                                .or(""),
+                            reason -> reason.contains("not yet in a remote backup"),
+                            Duration.ofSeconds(10))
+                 .assertMet("Q3: from the first failed attempt the dht-admission detail says the namespace waits for a remote backup");
         assertThat(check.degrade()
                         .isDegraded(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED)).as("Q3: inside the INFO window a not-yet-backed-up namespace raises no degrade")
                                                                                      .isFalse();

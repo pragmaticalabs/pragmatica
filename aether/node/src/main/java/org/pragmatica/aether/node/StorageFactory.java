@@ -25,6 +25,7 @@ import org.pragmatica.aether.node.backup.KvBackupService;
 import org.pragmatica.aether.stream.segment.SegmentProvenance;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
+import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StreamingConfig;
@@ -36,6 +37,7 @@ import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify.Is;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.parse.TimeSpan;
@@ -376,11 +378,23 @@ public final class StorageFactory {
     /// (`config.encrypted() ? keyring : empty`), the DHT namespace prefix, and the `readGate` that
     /// blocks `DhtStorageTier.get()` for this namespace until [#verifyKvMarker] resolves it. Present
     /// only for instances that actually carry a DHT tier -- see [#maybeEncryptDht].
+    ///
+    /// C-ENC-B-CENSUS Q3: `lastPendingCause` is the cause of the latest failed attempt, so the `dht-admission` detail
+    /// ([#pendingDhtAdmissions]) says WHY the instance waits (for example, not yet in a remote backup) from attempt 1.
     record EncryptionMarkerCheck(String instanceName,
                                  String dhtKeyPrefix,
                                  Option<EncryptionKeyring> effectiveKeyring,
                                  Promise<Unit> readGate,
-                                 DegradeReporter degrade) {}
+                                 DegradeReporter degrade,
+                                 AtomicReference<Option<Cause>> lastPendingCause) {
+        EncryptionMarkerCheck(String instanceName,
+                              String dhtKeyPrefix,
+                              Option<EncryptionKeyring> effectiveKeyring,
+                              Promise<Unit> readGate,
+                              DegradeReporter degrade) {
+            this(instanceName, dhtKeyPrefix, effectiveKeyring, readGate, degrade, new AtomicReference<>(Option.none()));
+        }
+    }
 
     /// #858: the tier list plus the (possibly absent) DHT marker check that goes with it -- threaded
     /// from [#maybeEncryptDht] up through [#buildTierList]/[#handleDiskTierUnavailable]/[#buildTiers]
@@ -660,7 +674,8 @@ public final class StorageFactory {
                                    defaults,
                                    List.of(),
                                    0,
-                                   Runtime.getRuntime().maxMemory()));
+                                   Runtime.getRuntime().maxMemory(),
+                                   true));
     }
 
     /// #852 round 2: the boot decision `AetherNode` actually makes -- the config-map instances AND
@@ -675,18 +690,45 @@ public final class StorageFactory {
     /// a dedicated top-level flag), which is why it arrives as a [StreamSetupRequest] rather than as
     /// another entry in `configs`; the returned map still keys it under `streams` like any other
     /// instance.
+    ///
+    /// O-1219-ENC-B.am1/am2: `backupWithRemote` is [#backupWithRemote] of the node's `[backup]`. An encrypted instance with
+    /// a DHT tier, and `streams` when encrypted over a DHT client, is refused with
+    /// [EncryptionError.EncryptedDhtRequiresBackup] when it is false: that namespace's marker lives only in Core KV, and
+    /// only a remote backup keeps it outside the cluster's own failure domain.
     public static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
                                                               String nodeId,
                                                               Option<DHTClient> dhtClient,
                                                               Option<EncryptionKeyring> keyring,
-                                                              StreamSetupRequest streams) {
+                                                              StreamSetupRequest streams,
+                                                              boolean backupWithRemote) {
         return createAll(configs,
                          nodeId,
                          dhtClient,
                          keyring,
                          streams,
                          StorageConfig.storageConfig(),
-                         () -> Runtime.getRuntime().maxMemory());
+                         () -> Runtime.getRuntime().maxMemory(),
+                         backupWithRemote);
+    }
+
+    /// C-ENC-B-CENSUS Q6: the boot decision above for tests that do not exercise the backup requirement --
+    /// `backupWithRemote` defaults to true, so only the refusal tests state it. Production never calls it: the boot-level
+    /// enforcer `AetherNodeEncryptedDhtBackupRefusalBootTest` fails if `StorageAssembly` drops the decision.
+    static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
+                                                       String nodeId,
+                                                       Option<DHTClient> dhtClient,
+                                                       Option<EncryptionKeyring> keyring,
+                                                       StreamSetupRequest streams) {
+        return createAll(configs, nodeId, dhtClient, keyring, streams, true);
+    }
+
+    /// O-1219-ENC-B.am1/am2: `[backup]` enabled with a path ([BackupAgreement#enabled]) AND a non-blank `remote`. A
+    /// local-only backup shares the node's failure domain and only the leader holds it, so it is not a kept backup.
+    public static boolean backupWithRemote(Option<BackupConfig> backup) {
+        return BackupAgreement.enabled(backup)
+                              .map(BackupConfig::remote)
+                              .filter(Is::notBlank)
+                              .isPresent();
     }
 
     /// A0b: the body of the boot decision above, with the `defaults` the synthesized instances derive from and the maximum heap
@@ -700,6 +742,19 @@ public final class StorageFactory {
                                                        StreamSetupRequest streams,
                                                        StorageConfig defaults,
                                                        LongSupplier maxHeapBytes) {
+        return createAll(configs, nodeId, dhtClient, keyring, streams, defaults, maxHeapBytes, true);
+    }
+
+    /// O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): the body of the boot decision, with `backupWithRemote` stated. The
+    /// production overload passes [#backupWithRemote] of the node's `[backup]`; the refusal tests pass it explicitly.
+    static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
+                                                       String nodeId,
+                                                       Option<DHTClient> dhtClient,
+                                                       Option<EncryptionKeyring> keyring,
+                                                       StreamSetupRequest streams,
+                                                       StorageConfig defaults,
+                                                       LongSupplier maxHeapBytes,
+                                                       boolean backupWithRemote) {
         var results = pendingSetups(withoutStreamsSection(configs),
                                     nodeId,
                                     dhtClient,
@@ -707,9 +762,10 @@ public final class StorageFactory {
                                     defaults,
                                     StoragePathsOverlap.streamsClaims(streams),
                                     STREAM_MEMORY_BYTES,
-                                    maxHeapBytes.getAsLong());
+                                    maxHeapBytes.getAsLong(),
+                                    backupWithRemote);
 
-        results.add(armStreamStorage(streams));
+        results.add(armStreamStorage(streams, backupWithRemote));
 
         return admit(results);
     }
@@ -732,7 +788,8 @@ public final class StorageFactory {
                                                             StorageConfig defaults,
                                                             List<StoragePathsOverlap.Claim> reserved,
                                                             long reservedMemoryBytes,
-                                                            long heapBytes) {
+                                                            long heapBytes,
+                                                            boolean backupWithRemote) {
         var results = new ArrayList<Result<PendingSetup>>();
         var underived = UnderivedStoragePaths.find(configs);
         // #249: `configs` is the derived map ([#derivedStorage]); a shared-only instance still in it was never
@@ -754,7 +811,13 @@ public final class StorageFactory {
 
         var clamps = memoryClamps(effective, reservedMemoryBytes, heapBytes);
 
-        configs.forEach((name, config) -> results.add(createOne(name, config, nodeId, dhtClient, keyring, clamps)));
+        configs.forEach((name, config) -> results.add(createOne(name,
+                                                                config,
+                                                                nodeId,
+                                                                dhtClient,
+                                                                keyring,
+                                                                clamps,
+                                                                backupWithRemote)));
         // Every node carries an `artifacts` storage instance — operators expect it without
         // having to opt-in via `[storage.artifacts]` in aether.toml. If explicit config wasn't
         // provided, synthesize one using `StorageConfig.storageConfig()` defaults; explicit
@@ -772,7 +835,8 @@ public final class StorageFactory {
                                   nodeId,
                                   dhtClient,
                                   keyring,
-                                  clamps));
+                                  clamps,
+                                  backupWithRemote));
         }
         // #783 ruling (2026-09-04): `content` -- the shared per-node StorageInstance ContentStore
         // resources provision through (registered as an SPI extension in AetherNode) -- used to be
@@ -789,7 +853,8 @@ public final class StorageFactory {
                                   nodeId,
                                   dhtClient,
                                   keyring,
-                                  clamps));
+                                  clamps,
+                                  backupWithRemote));
         }
 
         return results;
@@ -1207,8 +1272,8 @@ public final class StorageFactory {
                                                      Path streamDataDir,
                                                      String nodeId,
                                                      Option<EncryptionKeyring> keyring) {
-        return armStreamStorage(new StreamSetupRequest(dhtClient, streamDataDir, nodeId, keyring)).flatMap(pending -> pending.commitMarkers()
-                                                                                                                             .map(_ -> pending.setup()));
+        return armStreamStorage(new StreamSetupRequest(dhtClient, streamDataDir, nodeId, keyring), true).flatMap(pending -> pending.commitMarkers()
+                                                                                                                                   .map(_ -> pending.setup()));
     }
 
     /// #852: everything [#defaultStreamStorage] does except the marker write -- the `streams`
@@ -1216,7 +1281,16 @@ public final class StorageFactory {
     /// has been admitted. Both guard directions live here unchanged: `refuseIfEncryptedWithoutKeyring`
     /// when `streams_encrypted` is off over a marked segments dir, `armLocalDisk` when it is on over
     /// a segments dir that already holds plaintext.
-    private static Result<PendingSetup> armStreamStorage(StreamSetupRequest request) {
+    ///
+    /// O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): `streams_encrypted` over a DHT client keeps its `stream-segments` marker
+    /// in Core KV only, so without a backup remote it is refused before any tier is armed, like [#createOne].
+    private static Result<PendingSetup> armStreamStorage(StreamSetupRequest request, boolean backupWithRemote) {
+        if (requiresBackupRemote(request.keyring(),
+                                 request.dhtClient().isPresent(),
+                                 backupWithRemote)) {
+            return new EncryptionError.EncryptedDhtRequiresBackup(STREAMS_NAME).result();
+        }
+
         var segmentsDir = request.streamDataDir().resolve("segments");
         var snapshotDir = request.streamDataDir().resolve("snapshots");
         var degrade = DegradeReporter.degradeReporter(STREAMS_NAME);
@@ -1544,7 +1618,8 @@ public final class StorageFactory {
                                                   String nodeId,
                                                   Option<DHTClient> dhtClient,
                                                   Option<EncryptionKeyring> keyring,
-                                                  Map<String, MemoryClamp> clamps) {
+                                                  Map<String, MemoryClamp> clamps,
+                                                  boolean backupWithRemote) {
         var clamp = option(clamps.get(name));
         var degrade = DegradeReporter.degradeReporter(name);
 
@@ -1555,7 +1630,8 @@ public final class StorageFactory {
                          nodeId,
                          dhtClient,
                          keyring,
-                         degrade);
+                         degrade,
+                         backupWithRemote);
     }
 
     private static Result<PendingSetup> createOne(String name,
@@ -1563,13 +1639,19 @@ public final class StorageFactory {
                                                   String nodeId,
                                                   Option<DHTClient> dhtClient,
                                                   Option<EncryptionKeyring> keyring,
-                                                  DegradeReporter degrade) {
+                                                  DegradeReporter degrade,
+                                                  boolean backupWithRemote) {
         // #253 — the per-instance `[storage.<name>] encrypted` flag (not the presence of `keyring`
         // itself) decides whether THIS instance gets wrapped; other instances may share the same
         // node-wide keyring while staying plaintext.
         var effectiveKeyring = config.encrypted()
                                ? keyring
                                : Option.<EncryptionKeyring> empty();
+        // O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): refused before any tier is built, so the refusal arms no disk and
+        // claims no mount; the cause names the instance itself.
+        if (requiresBackupRemote(effectiveKeyring, hasDhtTier(config, dhtClient), backupWithRemote)) {
+            return new EncryptionError.EncryptedDhtRequiresBackup(name).result();
+        }
         // #253 BLOCKING #1: name the failing instance in the cause itself (not just in a log line)
         // so `createAll`'s aggregate failure -- and whatever aborts boot on it -- can report which
         // instance failed and why without re-deriving it from call-site context.
@@ -1585,6 +1667,23 @@ public final class StorageFactory {
                                                         .map(setup -> new PendingSetup(setup,
                                                                                        build.armedDisk(),
                                                                                        build.sharedMarker())));
+    }
+
+    /// O-1219-ENC-B.am1/am2: the refusal condition shared by [#createOne] and [#armStreamStorage]. Only an encrypted
+    /// namespace on a DHT tier is refused: a plaintext one has no keyring to lose (R6), and a LOCAL_DISK or S3 tier keeps its
+    /// marker beside its own blocks (R4).
+    private static boolean requiresBackupRemote(Option<EncryptionKeyring> effectiveKeyring,
+                                                boolean dhtTier,
+                                                boolean backupWithRemote) {
+        return effectiveKeyring.isPresent()
+               && dhtTier
+               && !backupWithRemote;
+    }
+
+    /// The instance gets a DHT tier exactly when [#sharedTier] takes its `Dht` arm AND [#maybeEncryptDht] has a client --
+    /// the same two conditions that give [TierBuild] its `dhtMarkerCheck`.
+    private static boolean hasDhtTier(StorageConfig config, Option<DHTClient> dhtClient) {
+        return config.shared() instanceof SharedTierConfig.Dht && dhtClient.isPresent();
     }
 
     /// #249: the shared tier is built first -- for S3 that includes its boot probe -- so a tier that refuses
@@ -1836,6 +1935,7 @@ public final class StorageFactory {
                                                   int attempt,
                                                   BooleanSupplier withinInfoWindow,
                                                   Cause cause) {
+        check.lastPendingCause().set(Option.some(cause));
         if (cause instanceof EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp && withinInfoWindow.getAsBoolean()) {
             reportNotYetBackedUp(check, attempt, cause);
         } else {
@@ -2157,16 +2257,28 @@ public final class StorageFactory {
                      .async();
     }
 
-    /// #1052: names, sorted, of the instances in `setups` whose DHT marker check is still pending --
-    /// the `dht-admission` readiness component's detail (`StatusRoutes`).
+    /// #1052: the instances in `setups` whose DHT marker check is still pending, sorted -- the `dht-admission` readiness
+    /// component's detail (`StatusRoutes`). C-ENC-B-CENSUS Q3: each entry is the instance name, followed by the cause of
+    /// its latest failed attempt once there is one, so an instance waiting for a remote backup says so from attempt 1.
     public static List<String> pendingDhtAdmissions(Map<String, StorageSetup> setups) {
         return setups.entrySet()
                      .stream()
                      .filter(entry -> entry.getValue()
                                            .dhtAdmissionPending())
-                     .map(Map.Entry::getKey)
+                     .map(entry -> entry.getKey() + entry.getValue()
+                                                         .dhtMarkerCheck()
+                                                         .flatMap(StorageFactory::pendingReason)
+                                                         .or(""))
                      .sorted()
                      .toList();
+    }
+
+    /// C-ENC-B-CENSUS Q3: the suffix [#pendingDhtAdmissions] appends to a pending instance's name -- the cause of its
+    /// latest failed attempt, empty before the first attempt fails.
+    static Option<String> pendingReason(EncryptionMarkerCheck check) {
+        return check.lastPendingCause()
+                    .get()
+                    .map(cause -> " (waiting: " + cause.message() + ")");
     }
 
     /// #858 C2: `.timeout()` is safe on these chains because each attempt builds a fresh, single-use, non-shared promise;
