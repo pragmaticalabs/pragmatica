@@ -94,6 +94,11 @@ class NodeLayerRegistryTest {
                                                                                               .isTrue();
     }
 
+    @Test
+    void endpointsSection_withMistypedKey_isRefused() {
+        assertThat(refusal("[endpoints.db]\nhots = \"db.internal\"\n")).contains("[endpoints.db] unknown key(s) hots");
+    }
+
     @TestFactory
     Stream<DynamicTest> removedSection_isRefusedNamingTheSectionAndTheReason() {
         return Stream.of("enabled = true", "max_group_size = 3")

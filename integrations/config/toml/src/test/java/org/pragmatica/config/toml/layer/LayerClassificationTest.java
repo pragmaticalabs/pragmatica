@@ -230,18 +230,33 @@ class LayerClassificationTest {
     }
 
     @Test
-    void typoInAnySegmentOfSameDepth_refuses_sameSegmentAloneDoesNot() {
+    void dottedName_withTypoInFirstSegment_refuses_atAnyDepthOfTheRegisteredName() {
         assertThat(refusal("""
             [clouds.credentials]
             a = 1
             """)).contains("[clouds.credentials]: did you mean [cloud.credentials]");
+        assertThat(refusal("""
+            [timeoxts.bogus]
+            a = 1
+            """)).contains("[timeoxts.bogus]: did you mean [timeouts]");
+    }
 
+    @Test
+    void dottedName_matchingOnlyInALaterSegment_isAdmitted() {
         var doc = open(NODE_LAYER, """
+            [database.compute]
+            a = 1
+
             [database.credentials]
+            a = 1
+
+            [database.credntials]
             a = 1
             """);
 
-        assertThat(doc.resourceBoundSections()).containsExactly("database.credentials");
+        assertThat(doc.resourceBoundSections()).containsExactly("database.compute",
+                                                               "database.credentials",
+                                                               "database.credntials");
     }
 
     @Test
@@ -336,6 +351,14 @@ class LayerClassificationTest {
             [timexxxs]
             a = 1
             """).resourceBoundSections()).containsExactly("timexxxs");
+        assertThat(refusal("""
+            [timeoxxs.pool]
+            a = 1
+            """)).contains("[timeoxxs.pool]: did you mean [timeouts]");
+        assertThat(open(NODE_LAYER, """
+            [timexxxs.pool]
+            a = 1
+            """).resourceBoundSections()).containsExactly("timexxxs.pool");
     }
 
     @Test
