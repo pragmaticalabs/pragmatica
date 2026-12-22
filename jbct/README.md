@@ -62,6 +62,12 @@ A `lint` run that found no Java files exits `2`: examining nothing is a coverage
 `shape-census` and `obligations` are reports rather than gates: they still exit 0 over a partial run,
 but each states the gap rather than omitting it silently.
 
+**Files are processed in parallel.** `check`, `lint`, `score`, `format --check` and `format --dry-run`
+work on several files at the same time: 4, or the number of processors when that is lower. `--threads <n>`
+changes it (`--threads 1` processes one file at a time); a value below 1 is refused with exit code 2.
+The output does not depend on the count, and files are reported in path order. `format` without
+`--check` or `--dry-run` writes files and always processes one at a time.
+
 ### `jbct skeleton`
 
 Prints the types and members of Java files with the exact range each occupies, so that a reader (a person, a
@@ -124,6 +130,11 @@ class Docs 6:1-29:1 doc@3
 ```
 
 Code-quality goals: `jbct:format`, `jbct:format-check`, `jbct:lint`, `jbct:check`, `jbct:score`.
+
+`jbct:check`, `jbct:lint`, `jbct:score` and `jbct:format-check` process files in parallel; `-Djbct.threads=<n>`
+(or `<threads>` in the plugin configuration) sets how many, with the same default as the CLI, and a value below 1
+fails the build. The count applies to each module's goal execution, so a parallel Maven build (`-T`) multiplies it.
+`jbct:format` and `jbct:process` write files, always process one at a time and ignore the value.
 
 Slice and blueprint goals: `jbct:process`, `jbct:collect-slice-deps`, `jbct:verify-slice`,
 `jbct:package-slices`, `jbct:install-slices`, `jbct:deploy-slices`, `jbct:generate-blueprint`,
