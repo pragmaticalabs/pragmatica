@@ -93,6 +93,7 @@ public sealed interface Handlers {
                                                                               Input.AdmitStatic.admitStatic(offer.node(),
                                                                                                             offer.boot(),
                                                                                                             offer.ring()));
+            case ClusterInput.SuspicionReported report -> Suspicions.onReport(m, ctx, report);
             case ClusterInput.Reconcile _ -> Reconcile.run(m, ctx);
             case ClusterInput.Flush _ -> Outbox.flush(m, ctx, Lifecycle.isSuspended(m, ctx));
             case ClusterInput.Timer timer -> Lifecycle.onTimer(m, ctx, timer.timer());

@@ -266,6 +266,7 @@ public sealed interface Outbox {
 
         m.goalIntents.keys().forEach(pair -> Indexer.clearPending(m, pair));
         m.outbox.forEach(draft -> Blueprints.releaseUnsent(m, draft));
+        m.outbox.forEach(draft -> Suspicions.release(m, draft));
         m.artifactIntents.values()
                          .forEach(intent -> intent.goals()
                                                   .forEach(write -> Indexer.clearPending(m,
@@ -754,6 +755,7 @@ public sealed interface Outbox {
         if (!namesSelf(ctx, refused.leader())) {
             metric(ctx, submission, "refused_deposed");
             submission.drafts().forEach(draft -> dropPending(m, draft));
+            submission.drafts().forEach(draft -> Suspicions.release(m, draft));
 
             return m;
         }
@@ -869,7 +871,8 @@ public sealed interface Outbox {
             case DIRECTIVE -> rederiveAssignment(m, ctx, draft);
             // Lane L5a: a refused record CAS is not resubmitted. The record moved; its put re-projected the slice, and the step's next input
             // derives the write again from what the KV now holds (an expected value is never re-derived from the refused draft).
-            case MEMBERSHIP -> m;
+            // A refused unplanned departure gives its slot back.
+            case MEMBERSHIP -> Suspicions.release(m, draft);
             default -> rederiveByPair(m, ctx, draft);
         };
     }
@@ -1166,6 +1169,7 @@ public sealed interface Outbox {
             dropPending(m, draft);
             Blueprints.releaseUnsent(m, draft);
             DepartureFlow.failed(m, ctx, draft);
+            Suspicions.release(m, draft);
             awaitEvents(m, draft);
         }
 

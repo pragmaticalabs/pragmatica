@@ -268,6 +268,19 @@ public record MembershipSlice(MembershipState state,
         return m;
     }
 
+    /// [#onInput] for the unplanned departure of `node`: its transaction names the node, so that its outcome releases the
+    /// one in-flight slot it takes ([Suspicions]). A step that writes nothing takes no slot.
+    static ClusterModel onUnplannedDeparture(ClusterModel m, Ctx ctx, NodeId node, Input input) {
+        var stepped = m.membership.step(input,
+                                        ctx.nowMs(),
+                                        ctx.settings().timing());
+
+        m.membership = stepped.slice();
+        stepped.drafts().forEach(draft -> Suspicions.submit(m, node, draft.withNode(node)));
+
+        return m;
+    }
+
     /// One step of [NodeLifecycle] over `state`. An input naming an unprojectable node changes nothing. The next slice
     /// keeps `state.records` the projection of `committed` and the per-ring state the projection of `committedRings`: a
     /// record or ring state the step wrote is in the slice only once it commits and its put comes back, so the next CAS

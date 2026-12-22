@@ -500,6 +500,7 @@ public sealed interface Indexer {
     /// Lane L5a: the committed membership record of `node`, kept verbatim in the slice (see [MembershipSlice]).
     static ClusterModel indexNodeRecord(ClusterModel m, NodeId node, AetherValue.NodeRecordValue value) {
         m.membership = m.membership.withCommitted(node, value);
+        Suspicions.recordCommitted(m, node, value);
 
         return m;
     }

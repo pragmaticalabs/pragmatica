@@ -79,6 +79,18 @@ public sealed interface ClusterInput {
     /// membership step's `AdmitStatic` input. Nothing in production constructs it until lane L7 (ruling C-L5A-1).
     record AdmitBootOffer(NodeId node, long boot, RingId ring) implements ClusterInput {}
 
+    /// One suspicion report as it reached the leader: `voter`'s whole set of cores it holds failed, empty when it holds none; `seq` orders the
+    /// reports of one voter. `voter` is the message's authenticated sender. Nothing in production delivers it yet.
+    record SuspicionReported(NodeId voter, long seq, Set<NodeId> suspected) implements ClusterInput {
+        public SuspicionReported {
+            suspected = Set.copyOf(suspected);
+        }
+
+        public static SuspicionReported suspicionReported(NodeId voter, long seq, Set<NodeId> suspected) {
+            return new SuspicionReported(voter, seq, suspected);
+        }
+    }
+
     /// CI-15, CI-15c: a fresh sample of the read seams; delivered on every tick and whenever a seam changes.
     record SeamsRefreshed(Seams seams) implements ClusterInput {}
 
