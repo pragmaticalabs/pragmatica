@@ -124,6 +124,20 @@ class JsonbListOperandTest {
         DELETE FROM loose_docs WHERE id = :id AND doc @> (:doc)
         DELETE FROM loose_docs WHERE id = :id AND doc @> :doc::jsonb
         DELETE FROM loose_docs WHERE id = :id AND doc @> CAST(:doc AS jsonb)
+        DELETE FROM loose_docs WHERE id = :id AND doc <> (:doc)
+        DELETE FROM loose_docs WHERE id = :id AND doc != CAST(:doc AS jsonb)
+        DELETE FROM loose_docs WHERE id = :id AND doc < CAST(:doc AS jsonb)
+        DELETE FROM loose_docs WHERE id = :id AND doc > (:doc)
+        DELETE FROM loose_docs WHERE id = :id AND doc <= :doc::jsonb
+        DELETE FROM loose_docs WHERE id = :id AND doc >= (:doc::jsonb)
+        DELETE FROM loose_docs WHERE id = :id AND doc BETWEEN (:doc) AND CAST(:doc AS jsonb)
+        DELETE FROM loose_docs WHERE id = :id AND doc NOT BETWEEN :doc::jsonb AND (:doc)
+        DELETE FROM loose_docs WHERE id = :id AND doc <@ (:doc)
+        DELETE FROM loose_docs WHERE id = :id AND doc <@ CAST(:doc AS jsonb)
+        DELETE FROM loose_docs WHERE id = :id AND doc IS DISTINCT FROM (:doc)
+        DELETE FROM loose_docs WHERE id = :id AND doc IS DISTINCT FROM CAST(:doc AS jsonb)
+        DELETE FROM loose_docs WHERE id = :id AND ((:doc) IS NULL OR doc = :doc)
+        DELETE FROM loose_docs WHERE id = :id AND (CAST(:doc AS jsonb) IS NOT NULL AND doc = :doc::json)
         DELETE FROM loose_docs WHERE id = :id AND doc IS DISTINCT FROM :doc
         DELETE FROM loose_docs WHERE id = :id AND :doc IS NOT DISTINCT FROM doc
         DELETE FROM loose_docs WHERE id = :id AND (:doc IS NULL OR doc = :doc)
