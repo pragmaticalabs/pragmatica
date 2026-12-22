@@ -120,6 +120,9 @@ final class ComponentLifecycle {
     }
 
     /// The starter's finish step: a stop that came while the component was starting is carried out here, and the start then fails.
+    /// FER: the teardown's own outcome is absorbed into that refusal. Guarantee earned: the start reports the stop that refused it and settles
+    /// only after the teardown settled. Not earned: a failed teardown is reported nowhere but the component's own logging (the stop step that
+    /// deferred it already succeeded). Mechanism: the refusal is chained on the teardown's settlement (`fold`), whatever its result.
     private Promise<Unit> finished(Supplier<Promise<Unit>> teardown) {
         return switch (state.getAndUpdate(ComponentLifecycle::afterStart)) {
             case STOP_REQUESTED -> teardown.get().fold(_ -> refusal.<Unit> promise());
