@@ -1,5 +1,6 @@
 package org.pragmatica.jbct.lint.cst;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -202,8 +203,17 @@ class FileWorkersTest {
     private void assertAllEnded() {
         assertFalse(used.isEmpty());
         assertFalse(used.contains(Thread.currentThread()));
-        assertEquals(List.of(),
-                     used.stream().filter(Thread::isAlive).toList());
+        assertTrue(used.stream().allMatch(FileWorkersTest::ends),
+                   "a thread of the pool is still alive: " + used);
+    }
+
+    /// A terminated pool runs nothing more, yet its last thread may be a moment away from having exited.
+    private static boolean ends(Thread thread) {
+        try {
+            return thread.join(Duration.ofSeconds(5));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static void await(CountDownLatch latch) {

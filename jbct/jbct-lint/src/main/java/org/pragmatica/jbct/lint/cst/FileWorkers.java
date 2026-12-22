@@ -15,8 +15,9 @@ import java.util.function.Function;
 /// - An exception of the action reaches the caller as thrown, with its original type and message. When several items
 ///   throw, it is the exception of the first of them in list order: an item is started only after every item before it
 ///   was started, and the results are awaited in list order.
-/// - The threads belong to the call: when it returns or throws, they have ended. After an exception no further item is
-///   started, and the items already started are awaited.
+/// - The pool belongs to the call: when it returns or throws, the pool has terminated, so no item is still running (a
+///   thread may take a moment longer to exit). After an exception no further item is started, and the items already
+///   started are interrupted and awaited.
 /// - One thread means the caller's own: no pool is made, and an exception leaves every later item untouched.
 sealed interface FileWorkers {
     record unused() implements FileWorkers {}
