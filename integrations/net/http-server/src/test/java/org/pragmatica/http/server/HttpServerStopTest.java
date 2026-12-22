@@ -21,9 +21,11 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
@@ -225,6 +227,14 @@ class HttpServerStopTest {
                 .onFailure(cause -> assertThat(cause.message()).contains(CloseRefusingHandler.REFUSAL));
         }
 
+        /// RED at base (#4356): the close completed at once, but nobody was listening. The listener was attached from a
+        /// virtual thread, and with no free carrier thread it never was, so the bound expired and a clean stop reported
+        /// "Promise timed out after 2000ms".
+        @Test
+        void stop_withNoFreeCarrierThread_reportsTheCompletedClose() throws InterruptedException {
+            assertCleanStopWithoutACarrier(startH1(0)::stop);
+        }
+
         private static NettyHttpServer startH1(int port) {
             return (NettyHttpServer) NettyHttpServer.create(HttpServerConfig.httpServerConfig("stop-h1", port), NO_HANDLER)
                                                     .await(timeSpan(10).seconds())
@@ -322,6 +332,14 @@ class HttpServerStopTest {
                 .onFailure(cause -> assertThat(cause.message()).contains(CloseRefusingHandler.REFUSAL));
         }
 
+        /// RED at base (#4356): the close completed at once, but nobody was listening. The listener was attached from a
+        /// virtual thread, and with no free carrier thread it never was, so the bound expired and a clean stop reported
+        /// "Promise timed out after 2000ms".
+        @Test
+        void stop_withNoFreeCarrierThread_reportsTheCompletedClose() throws InterruptedException {
+            assertCleanStopWithoutACarrier(startH3(0)::stop);
+        }
+
         private static Http3Server startH3(int port) {
             return Http3Server.create(HttpServerConfig.httpServerConfig("stop-h3", port), quicSsl(), NO_HANDLER)
                               .await(timeSpan(10).seconds())
@@ -348,6 +366,32 @@ class HttpServerStopTest {
                                                                   .isEqualTo(first);
 
         return first;
+    }
+
+    /// Occupies every carrier of the virtual thread scheduler with a thread that never yields, then stops the server. The
+    /// event loops are platform threads and stay free, so the stop has all it needs.
+    private static void assertCleanStopWithoutACarrier(Supplier<Promise<Unit>> stop) throws InterruptedException {
+        var carriers = Integer.getInteger("jdk.virtualThreadScheduler.parallelism", Runtime.getRuntime().availableProcessors());
+        var occupied = new CountDownLatch(carriers);
+        var release = new AtomicBoolean();
+
+        try {
+            IntStream.range(0, carriers).forEach(_ -> Thread.startVirtualThread(() -> spin(occupied, release)));
+            assertThat(occupied.await(10, TimeUnit.SECONDS)).as("control: every carrier is occupied").isTrue();
+
+            var outcome = stop.get().await(timeSpan(STOP_BOUND_MS).millis());
+
+            assertThat(outcome).as("the outcome of a stop whose event loops are free").isEqualTo(Result.unitResult());
+        } finally {
+            release.set(true);
+        }
+    }
+
+    private static void spin(CountDownLatch occupied, AtomicBoolean release) {
+        occupied.countDown();
+        while (!release.get()) {
+            Thread.onSpinWait();
+        }
     }
 
     private static void assertStopBoundedWhileWedged(Supplier<Promise<Unit>> stop,
