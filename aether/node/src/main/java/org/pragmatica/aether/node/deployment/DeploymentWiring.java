@@ -65,6 +65,8 @@ import org.pragmatica.messaging.MessageRouter;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.Promise.promise;
 
@@ -91,6 +93,7 @@ import static org.pragmatica.lang.Promise.promise;
 /// hook (B5), the self-ready signal (B6) and the stop drain (B13). Every cluster-side hook (B1.cluster, B7, B8, B9, B12, B14, B16) stays
 /// unbound or a counted drop on a worker: a worker never leads.
 public final class DeploymentWiring {
+    private static final Logger log = LoggerFactory.getLogger(DeploymentWiring.class);
     private static final String LEGACY_TARGET = "legacy";
     private static final String DROPPED_TARGET = "dropped";
     /// The drop point of a config change applied before the FSM2 system is attached (#2757).
@@ -778,6 +781,7 @@ public final class DeploymentWiring {
         system.onPresent(Fsm2System::start);
         nodeReady.onPresent(NodeReadySender::start);
         quorumTicks = quorumMonitor.filter(_ -> isFsm2()).map(DeploymentWiring::quorumTicking);
+        log.info("Deployment wiring started ({})", engine);
     }
 
     /// The node is stopping: the FSM2 interpreters close (`Close` only, design 7), and under LEGACY the legacy node FSM is stopped (#3754: its
@@ -789,6 +793,7 @@ public final class DeploymentWiring {
         quorumTicks.onPresent(ticks -> ticks.cancel(false));
         system.onPresent(Fsm2System::stop);
         legacyNodeStop.onPresent(Runnable::run);
+        log.info("Deployment wiring stopped");
     }
 
     /// #3754: ends the schema orchestrator's lifetime, from the node's component stops (after the quiesce and the FSM2 close). The orchestrator
