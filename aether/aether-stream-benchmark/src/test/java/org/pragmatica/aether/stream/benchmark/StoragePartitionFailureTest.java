@@ -72,7 +72,7 @@ class StoragePartitionFailureTest {
 
         @Override
         public Result<List<AppendResult>> appendBatch(OwnerEpoch epoch, List<RawRecord> records) {
-            return appended.map(List::of);
+            return appended.map(result -> List.of(result));
         }
 
         @Override
