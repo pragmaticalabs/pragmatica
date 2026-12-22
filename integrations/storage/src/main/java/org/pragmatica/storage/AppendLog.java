@@ -924,7 +924,12 @@ public final class AppendLog implements AutoCloseable {
     /// Delete the log's files -- the log, its epoch history, its acked marker, its tail index, any stale temp and its fail-stop mark -- after
     /// [#close], when the log itself is being discarded (a deleted stream). The mark goes too, so a log later created at the same
     /// path does not report the recovery of a fail-stop it never had. Best effort per file; the first failure is returned.
+    /// Fails with [WriterGate.Closed], deleting nothing, once the gate the log was opened through is closed.
     public Result<Unit> deleteFiles() {
+        return whilePermitted("delete of " + file, this::deleteEveryFile);
+    }
+
+    private Result<Unit> deleteEveryFile() {
         var sidecar = EpochHistory.sidecarOf(file);
         var marker = acked.sidecar();
 
@@ -1072,6 +1077,14 @@ public final class AppendLog implements AutoCloseable {
         } finally {
             permit.onPresent(WriterGate.Permit::giveBack);
         }
+    }
+
+    /// Runs `operation`, a change to a file that belongs to this log but is not written through it, under a permit of its own at the
+    /// gate the log was opened through ([WriterGate#whilePermitted]). The log's own permit does not cover such a file: the log
+    /// may be closed already. A log opened without a gate has nothing to ask and runs it.
+    public <T> Result<T> whilePermitted(String writer, Supplier<Result<T>> operation) {
+        return permit.map(held -> held.whilePermitted(writer, operation))
+                     .or(operation);
     }
 
     /// Ties `held` to this log, which returns it when it closes. Called once, by [WriterGate], before the log is handed out.

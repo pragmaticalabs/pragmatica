@@ -79,6 +79,11 @@ public final class WriterGate {
             this.writer = writer;
         }
 
+        /// [WriterGate#whilePermitted] at the gate this permit is of.
+        <T> Result<T> whilePermitted(String writer, Supplier<Result<T>> operation) {
+            return gate.whilePermitted(writer, operation);
+        }
+
         /// Ends the write. Giving a permit back again changes nothing.
         public Unit giveBack() {
             return gate.takeBack(this);
@@ -94,12 +99,26 @@ public final class WriterGate {
         }
     }
 
+    /// Runs `operation` under a permit that ends with it, however it ends; [Closed], and `operation` never runs, once the gate is
+    /// closed. The permit covers what `operation` does before it returns: work it starts on another thread needs its own.
+    public <T> Result<T> whilePermitted(String writer, Supplier<Result<T>> operation) {
+        return permit(writer).flatMap(permit -> endingWith(permit, operation));
+    }
+
     /// Refuses every later [#permit] and closes the logs that hold one, each on its own thread: a log whose close blocks delays
     /// neither the caller nor the other logs. Closing again changes nothing.
     public Unit close() {
         shut().forEach(WriterGate::closeOffThread);
 
         return settle();
+    }
+
+    private static <T> Result<T> endingWith(Permit permit, Supplier<Result<T>> operation) {
+        try {
+            return operation.get();
+        } finally {
+            permit.giveBack();
+        }
     }
 
     /// Opens the log at `file` with `opener` under a permit that the log returns when it closes. The permit is taken first, so a

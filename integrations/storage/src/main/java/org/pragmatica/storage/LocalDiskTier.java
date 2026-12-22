@@ -10,6 +10,7 @@ import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -93,6 +94,8 @@ public final class LocalDiskTier implements StorageTier {
     private final Fn1<Unit, Path> listingObserver;
     /// Admits each block and anchor write before any byte or file of it exists (#4197); [AhseDiskGuard#unguarded] unless built with one.
     private final AhseDiskGuard diskGuard;
+    /// Every change to the volume holds a permit of this gate while it runs; [WriterGate#unguarded] unless built with one.
+    private final WriterGate writerGate;
     private final AtomicReference<Option<MountClaim>> claim = new AtomicReference<>(none());
     /// The smallest put refused for want of space in the current full episode; [#NO_REFUSAL] when none is open.
     private final AtomicLong smallestRefused = new AtomicLong(NO_REFUSAL);
@@ -106,7 +109,8 @@ public final class LocalDiskTier implements StorageTier {
                           Option<Fn2<Result<Unit>, Path, byte[]>> writerOverride,
                           Option<Fn1<Result<Unit>, Path>> directoryForcerOverride,
                           Fn1<Unit, Path> listingObserver,
-                          AhseDiskGuard diskGuard) {
+                          AhseDiskGuard diskGuard,
+                          WriterGate writerGate) {
         this.basePath = basePath;
         this.maxBytes = maxBytes;
         this.readTimeout = readTimeout;
@@ -115,6 +119,7 @@ public final class LocalDiskTier implements StorageTier {
         this.directoryForcer = directoryForcerOverride.or(FileOps::forceDirectory);
         this.listingObserver = listingObserver;
         this.diskGuard = diskGuard;
+        this.writerGate = writerGate;
     }
 
     public static Result<LocalDiskTier> localDiskTier(Path basePath, long maxBytes) {
@@ -196,6 +201,41 @@ public final class LocalDiskTier implements StorageTier {
                                                Option<Fn1<Result<Unit>, Path>> directoryForcerOverride,
                                                Fn1<Unit, Path> listingObserver,
                                                AhseDiskGuard diskGuard) {
+        return localDiskTier(basePath,
+                             maxBytes,
+                             readTimeout,
+                             readerOverride,
+                             writerOverride,
+                             directoryForcerOverride,
+                             listingObserver,
+                             diskGuard,
+                             WriterGate.unguarded());
+    }
+
+    /// A tier on a volume that `writerGate` gives up: every put, delete, touch, anchor write or prune and the [#open] hold a
+    /// permit while they change the volume, and fail with [WriterGate.Closed], changing nothing, once the gate is closed.
+    public static Result<LocalDiskTier> localDiskTier(Path basePath, long maxBytes, WriterGate writerGate) {
+        return localDiskTier(basePath,
+                             maxBytes,
+                             DEFAULT_READ_TIMEOUT,
+                             none(),
+                             none(),
+                             none(),
+                             _ -> unit(),
+                             AhseDiskGuard.unguarded(),
+                             writerGate);
+    }
+
+    /// Variant that also takes the writer gate, for tests that pair a gate with an injected write.
+    static Result<LocalDiskTier> localDiskTier(Path basePath,
+                                               long maxBytes,
+                                               TimeSpan readTimeout,
+                                               Option<Fn1<Result<Option<byte[]>>, BlockId>> readerOverride,
+                                               Option<Fn2<Result<Unit>, Path, byte[]>> writerOverride,
+                                               Option<Fn1<Result<Unit>, Path>> directoryForcerOverride,
+                                               Fn1<Unit, Path> listingObserver,
+                                               AhseDiskGuard diskGuard,
+                                               WriterGate writerGate) {
         return Result.success(new LocalDiskTier(basePath,
                                                 maxBytes,
                                                 readTimeout,
@@ -203,7 +243,8 @@ public final class LocalDiskTier implements StorageTier {
                                                 writerOverride,
                                                 directoryForcerOverride,
                                                 listingObserver,
-                                                diskGuard)).onSuccess(LocalDiskTier::countUsedBytes);
+                                                diskGuard,
+                                                writerGate)).onSuccess(LocalDiskTier::countUsedBytes);
     }
 
     /// Take the tier's directory into use: create the base directory durably if it is missing, remove the
@@ -214,6 +255,16 @@ public final class LocalDiskTier implements StorageTier {
     /// node that owns the volume opens the tier before using it. A put creates the directories it needs on
     /// its own, so an unopened tier still writes correctly; it only keeps any stale partials.
     public Result<LocalDiskTier> open() {
+        return whilePermitted("open", this::openPermitted);
+    }
+
+    /// Runs `change`, a change to this tier's directory, under a permit. Inside the lifted body of an operation, never around its
+    /// promise: a promise can be resolved from outside while the write it stands for is still running.
+    <T> Result<T> whilePermitted(String operation, Supplier<Result<T>> change) {
+        return writerGate.whilePermitted(operation + " in " + basePath, change);
+    }
+
+    private Result<LocalDiskTier> openPermitted() {
         return FileOps.createDirectoriesDurable(basePath)
                       .flatMap(_ -> FileOps.walk(basePath, FileOps::isRegularFile))
                       .onSuccess(LocalDiskTier::removeLeftoverPartials)
@@ -285,7 +336,8 @@ public final class LocalDiskTier implements StorageTier {
         // `onFailure` handler it ran on an executor thread after the caller's `await` returned,
         // and `usedBytes` over-reported by the block for that window (#1144).
         return Promise.lift(WRITE_ERROR,
-                            () -> writeBlock(id, content))
+                            () -> whilePermitted("block put",
+                                                 () -> writeBlock(id, content)))
                       .flatMap(Promise::resolved)
                       .withFailure(_ -> usedBytes.addAndGet(-content.length));
     }
@@ -336,7 +388,7 @@ public final class LocalDiskTier implements StorageTier {
 
     @Override
     public Promise<Unit> delete(BlockId id) {
-        return Promise.lift(WRITE_ERROR, () -> deleteBlock(id)).flatMap(Promise::resolved);
+        return Promise.lift(WRITE_ERROR, () -> whilePermitted("block delete", () -> deleteBlock(id))).flatMap(Promise::resolved);
     }
 
     @Override
@@ -363,7 +415,7 @@ public final class LocalDiskTier implements StorageTier {
     /// power loss as a [#put] does. The bytes are not rewritten.
     @Override
     public Promise<Boolean> touch(BlockId id) {
-        return Promise.lift(WRITE_ERROR, () -> touchFile(blockPath(id))).flatMap(Promise::resolved);
+        return Promise.lift(WRITE_ERROR, () -> whilePermitted("block touch", () -> touchFile(blockPath(id)))).flatMap(Promise::resolved);
     }
 
     private Result<Page<BlockStat>> scanShard(KeyShard shard, Option<Cursor> after, int limit) {
@@ -551,7 +603,7 @@ public final class LocalDiskTier implements StorageTier {
     }
 
     private Promise<Unit> writeAnchorAsync(AnchorName name, long version, byte[] value) {
-        return Promise.lift(WRITE_ERROR, () -> writeAnchor(name, version, value)).flatMap(Promise::resolved);
+        return Promise.lift(WRITE_ERROR, () -> whilePermitted("anchor put", () -> writeAnchor(name, version, value))).flatMap(Promise::resolved);
     }
 
     @Override
@@ -565,7 +617,7 @@ public final class LocalDiskTier implements StorageTier {
     /// Lists every version of the anchor, so `scanLimit` does not apply.
     @Override
     public Promise<Unit> pruneAnchors(AnchorName name, long below, int scanLimit) {
-        return Promise.lift(WRITE_ERROR, () -> deleteAnchorsBelow(name, below)).flatMap(Promise::resolved);
+        return Promise.lift(WRITE_ERROR, () -> whilePermitted("anchor prune", () -> deleteAnchorsBelow(name, below))).flatMap(Promise::resolved);
     }
 
     private Result<Unit> writeAnchor(AnchorName name, long version, byte[] value) {

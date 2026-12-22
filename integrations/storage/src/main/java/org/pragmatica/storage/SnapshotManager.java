@@ -46,6 +46,14 @@ public interface SnapshotManager {
         return new DefaultSnapshotManager(metadataStore, config, degrade);
     }
 
+    /// As above, on a volume that `writerGate` gives up: no snapshot file is written or deleted once the gate is closed.
+    static SnapshotManager snapshotManager(MetadataStore metadataStore,
+                                           SnapshotConfig config,
+                                           DegradeReporter degrade,
+                                           WriterGate writerGate) {
+        return new DefaultSnapshotManager(metadataStore, config, degrade, writerGate);
+    }
+
     /// Inert implementation for an instance that keeps nothing on disk (#3923): it writes no snapshot, a restore finds none, and
     /// [#snapshotNow] fails, because its callers act on "this state is now on disk".
     SnapshotManager NOOP = new NoOpSnapshotManager();
