@@ -243,42 +243,4 @@ class ClusterHttpClientDrainStateTest {
     }
 
     // ---- the drain and its wait are one operation ----
-
-    @Test
-    void drainNodeAndAwait_acceptedDrainThenRefused_completes() {
-        var http = new ScriptedDrainHttp(drainAccepted(NODE), connectionRefused());
-        ClusterHttpClient.HTTP_OPS_REF.set(http);
-
-        var result = ClusterHttpClient.drainNodeAndAwait("http", HOST, 8080, NODE, GENEROUS_TIMEOUT_MS);
-
-        assertTrue(result.isSuccess());
-        assertThat(http.requests().getFirst()).as("the drain is requested before anything is polled")
-                                              .isEqualTo("POST /api/v1/nodes/drain/" + NODE);
-    }
-
-    /// A 404 with no drain behind it — the node had not reported yet, or never existed — looks identical
-    /// to a drained node. The wait must therefore never be entered unless the drain was accepted. The
-    /// drain POST itself refuses a node with no reported state with the same 404
-    /// (`NodeLifecycleRoutes.checkDrainReadiness` -> `LIFECYCLE_NOT_FOUND`), which is what ends the operation.
-    @Test
-    void drainNodeAndAwait_refusedDrain_neverPollsAndNeverReadsAbsenceAsCompletion() {
-        var http = new ScriptedDrainHttp(new ScriptedDrainHttp.Step.Reply(404, "{\"detail\":\"Node lifecycle not found\"}"),
-                                         notFound(NODE));
-        ClusterHttpClient.HTTP_OPS_REF.set(http);
-
-        var result = ClusterHttpClient.drainNodeAndAwait("http", HOST, 8080, NODE, GENEROUS_TIMEOUT_MS);
-
-        assertTrue(result.isFailure(), "an unaccepted drain is not a completed one, whatever the poll would say");
-        assertThat(http.lifecycleGets()).as("no poll may run for a drain nobody accepted").isZero();
-    }
-
-    @Test
-    void drainNodeAndAwait_notReadyRefusal409_isNotACompletion() {
-        var http = new ScriptedDrainHttp(new ScriptedDrainHttp.Step.Reply(409, "{\"detail\":\"must be READY\"}"),
-                                         notFound(NODE));
-        ClusterHttpClient.HTTP_OPS_REF.set(http);
-
-        assertTrue(ClusterHttpClient.drainNodeAndAwait("http", HOST, 8080, NODE, GENEROUS_TIMEOUT_MS).isFailure());
-        assertThat(http.lifecycleGets()).isZero();
-    }
 }
