@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -31,6 +32,7 @@ import org.pragmatica.aether.deployment.cluster.CommunityPlacementReconciler;
 import org.pragmatica.aether.deployment.cluster.CommunityRetirementIndex;
 import org.pragmatica.aether.deployment.cluster.CoreVoterReconciler;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
+import org.pragmatica.aether.deployment.cluster.IncarnationGate;
 import org.pragmatica.aether.deployment.cluster.MembershipLiveness;
 import org.pragmatica.aether.deployment.cluster.NodeLifecycleManager;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
@@ -100,6 +102,8 @@ import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.lang.utils.TimeSource;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.utility.warning.OperatorWarningSink;
+
+import io.micrometer.core.instrument.MeterRegistry;
 
 import static org.pragmatica.aether.node.AetherNode.CONFIG_PATH_PROPERTY;
 import static org.pragmatica.aether.node.AetherNode.GENESIS_RETRY_INTERVAL;
@@ -212,7 +216,8 @@ public sealed interface TopologyAssembly {
                                  Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier,
                                  GenerationSnapshotSource leaderAwareSnapshotSource,
                                  AtomicReference<SliceRowSource> sliceRowsRef,
-                                 Consumer<Supplier<ScheduledFuture<?>>> defer) {}
+                                 Consumer<Supplier<ScheduledFuture<?>>> defer,
+                                 MeterRegistry meters) {}
 
     /// What `topologyManager` hands back for the rest of the assembly.
     record TopologyManagerOutputs(Supplier<AetherValue.ClusterPhase> effectivePhaseSupplier,
@@ -285,6 +290,13 @@ public sealed interface TopologyAssembly {
                                                                                    kvStore,
                                                                                    () -> Option.option(in.sliceRowsRef()
                                                                                                          .get())));
+        // The gate raises through the manager's own warning sink, which is bound late; until the manager exists it only logs.
+        var managerRef = new AtomicReference<ClusterTopologyManager>();
+        var gate = IncarnationGate.incarnationGate(System::nanoTime,
+                                                   (name, value) -> recordGateMetric(in.meters(), name, value),
+                                                   () -> Option.option(managerRef.get())
+                                                               .map(ClusterTopologyManager::operatorWarningSink)
+                                                               .or(OperatorWarningSink.logOnly()));
         var clusterTopologyManager = ClusterTopologyManager.clusterTopologyManager((TopologyObserver) clusterNode.topologyManager(),
                                                                                    lifecycleManager,
                                                                                    config.autoHeal(),
@@ -298,8 +310,10 @@ public sealed interface TopologyAssembly {
                                                                                    resolvedLocalConfig::get,
                                                                                    () -> kvStore.getTyped(AetherKey.AutoHealStateKey.SINGLETON,
                                                                                                           AutoHealStateValue.class),
-                                                                                   ctmLiveness);
+                                                                                   ctmLiveness,
+                                                                                   gate);
 
+        managerRef.set(clusterTopologyManager);
         clusterTopologyManager.setHierarchyStateWriter(org.pragmatica.aether.deployment.cluster.HierarchyStateWriter.hierarchyStateWriter(() -> kvStore.getTyped(LeaderKey.INSTANCE,
                                                                                                                                                                  LeaderValue.class)
                                                                                                                                                        .filter(value -> value.leader()
@@ -739,6 +753,18 @@ public sealed interface TopologyAssembly {
                                                                TimeSpan.timeSpan(1).seconds()));
 
         return new LeaderReconcilerOutputs(leaderReconciler, replacementWiring, upgradeWiring);
+    }
+
+    /// The gate's two series: the hold is a timer, the join after issue a counter.
+    @Contract
+    private static void recordGateMetric(MeterRegistry meters, String name, double value) {
+        if (IncarnationGate.GATE_HOLD_SECONDS.equals(name)) {
+            meters.timer(name).record((long)(value * TimeUnit.SECONDS.toNanos(1)), TimeUnit.NANOSECONDS);
+
+            return;
+        }
+
+        meters.counter(name).increment(value);
     }
 
     /// Post-E.8 phase-change publisher. Polls `phaseSupplier` at `PHASE_WATCH_INTERVAL` and

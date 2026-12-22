@@ -176,7 +176,8 @@ class CoreRetirementCallSiteTest {
                                                                                                   _ -> org.pragmatica.lang.Promise.success(List.of()),
                                                                                                   mock(GenerationSnapshotSource.class, ABSENT_OPTIONS),
                                                                                                   sliceRows,
-                                                                                                  deferred::add));
+                                                                                                  deferred::add,
+                                                                                                  new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
         var reconciler = mock(LeaderReconciler.class);
 
         when(reconciler.pastDrainSafetyGrace(YOUNG)).thenReturn(false);

@@ -100,6 +100,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
 
 import org.slf4j.Logger;
@@ -159,7 +160,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     ConcurrentHashMap<NodeId, Set<String>> knownInstanceIds,
                                     Set<NodeId> drainGraceChains,
                                     Set<NodeId> reuseEvidence,
-                                    ConcurrentHashMap<NodeId, Long> incarnations,
+                                    IncarnationGate gate,
                                     ConcurrentHashMap<NodeId, Long> failedReaps,
                                     org.pragmatica.lang.concurrent.CancellableTask unconfirmedRecheck,
                                     AtomicReference<Supplier<Map<NodeId, AetherValue.UnconfirmedTerminationValue>>> persistedMarks,
@@ -317,6 +318,44 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                      Supplier<Option<AutoHealStateValue>> autoHealStateReader,
                                                                      MembershipLiveness liveness,
                                                                      ActivationTenure tenure) {
+        return clusterTopologyManagerRecord(observer,
+                                            lifecycleManager,
+                                            config,
+                                            deploymentMap,
+                                            snapshotSource,
+                                            clusterConfigReader,
+                                            commandApplier,
+                                            phaseSupplier,
+                                            clock,
+                                            drainSink,
+                                            drainCommandClear,
+                                            resolvedLocalConfig,
+                                            autoHealStateReader,
+                                            liveness,
+                                            tenure,
+                                            IncarnationGate.incarnationGate(System::nanoTime,
+                                                                            (_, _) -> {},
+                                                                            OperatorWarningSink::logOnly));
+    }
+
+    /// The canonical factory with the incarnation gate supplied (#4284): production passes the one the assembly bound to its metrics and warnings;
+    /// the overloads above build one that records nothing and only logs.
+    static ClusterTopologyManagerRecord clusterTopologyManagerRecord(TopologyObserver observer,
+                                                                     NodeLifecycleManager lifecycleManager,
+                                                                     AutoHealConfig config,
+                                                                     DeploymentMap deploymentMap,
+                                                                     GenerationSnapshotSource snapshotSource,
+                                                                     Supplier<Option<ClusterConfigValue>> clusterConfigReader,
+                                                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> commandApplier,
+                                                                     Supplier<ClusterPhase> phaseSupplier,
+                                                                     LongSupplier clock,
+                                                                     DrainSink drainSink,
+                                                                     Consumer<NodeId> drainCommandClear,
+                                                                     Supplier<Option<TomlDocument>> resolvedLocalConfig,
+                                                                     Supplier<Option<AutoHealStateValue>> autoHealStateReader,
+                                                                     MembershipLiveness liveness,
+                                                                     ActivationTenure tenure,
+                                                                     IncarnationGate gate) {
         return new ClusterTopologyManagerRecord(observer,
                                                 lifecycleManager,
                                                 config,
@@ -367,7 +406,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new ConcurrentHashMap<>(),
                                                 ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
-                                                new ConcurrentHashMap<>(),
+                                                gate,
                                                 new ConcurrentHashMap<>(),
                                                 org.pragmatica.lang.concurrent.CancellableTask.cancellableTask(),
                                                 new AtomicReference<>(Map::of),
@@ -825,6 +864,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         log.info("CTM: Node {} removed — reaping container to prevent phantom resurrection", removed.nodeId());
         // #689: intent and ledger entry deliberately survive removal — a restart in place rejoins under the
         // SAME id and is re-compared by `handleNodeJoined`; only decommissioning forgets the id.
+        gate.forget(removed.nodeId());
         reapDepartedNode(removed.nodeId(), e);
     }
 
@@ -837,7 +877,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // good, so its provisioning intent and any mismatch entry go with it.
         provisionedRoleIntents.remove(decommissioned.nodeId());
         recordedPlacements.remove(decommissioned.nodeId());
-        incarnations.remove(decommissioned.nodeId());
+        gate.forget(decommissioned.nodeId());
         forgetAdmission(decommissioned.nodeId());
         roleMismatchLedger.remove(decommissioned.nodeId());
         reapDepartedNode(decommissioned.nodeId(), e);
@@ -2569,7 +2609,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// the leader's outbound cluster-sync ping carries the target in its global `drainNodes` set,
     /// which self-drains (finishes in-flight requests) via its `DrainProcedure`. A grace-terminate
     /// backstop is scheduled after `autoHealConfig.provisioningTimeout()`: it calls
-    /// `lifecycleManager.terminateNode(target)` to reap the container (prevents Docker
+    /// the confirmed reap ([#confirmedReap]) to reap the container (prevents Docker
     /// restart-loop / cloud lingering when the target never self-exits) — for a surplus-trim `reason`
     /// only when [#graceReapVerdict] still allows it (#1050) — AND clears the target from the registry
     /// (`drainCommandClear`). Returns on the enqueue (the drain itself proceeds asynchronously via the
@@ -2789,12 +2829,18 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Override
     public Promise<Unit> reapRetired(NodeId node, SourceName source, boolean seenBefore) {
-        return reapRetiredIn(tenure.current(), node, source, seenBefore);
+        return reapRetiredIn(tenure.current(),
+                             gate.decide(node, Option.none()),
+                             source,
+                             seenBefore);
     }
 
     /// [#reapRetired] on the tenure `e` its decision captured: a chain that already checked a tenure ([#reapOf], [#recheckMarked]) carries it
-    /// here instead of reading again. `e == 0` is the manager not being active.
-    private Promise<Unit> reapRetiredIn(long e, NodeId node, SourceName source, boolean seenBefore) {
+    /// here instead of reading again. `e == 0` is the manager not being active. `ticket` carries the incarnation of the same decision (I-T, #4284):
+    /// no step below mints a newer one, and the terminate is issued only while the ticket still holds.
+    private Promise<Unit> reapRetiredIn(long e, ReapTicket ticket, SourceName source, boolean seenBefore) {
+        var node = ticket.node();
+
         if (!tenure.holds(e)) {
             log.debug("CTM: continuation of the reap listing of {} dropped — the tenure was replaced before the listing",
                       node);
@@ -2807,8 +2853,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         if (refusal.isPresent()) {
             return Causes.cause("reap of " + node.id() + " refused: " + refusal.unwrap()).promise();
         }
-
-        var generation = incarnation(node);
 
         if (lifecycleManager.externalNode(node)) {
             // An operator started this node: there is no provider instance of ours to list or terminate, on ANY path. It is confirmed by its
@@ -2829,16 +2873,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                .flatMap(listed -> whileCurrent(e,
                                                                REAP_CHAIN,
                                                                node,
-                                                               () -> reapListed(e,
-                                                                                node,
-                                                                                generation,
-                                                                                source,
-                                                                                listed,
-                                                                                seen)))
+                                                               () -> reapListed(e, ticket, source, listed, seen)))
                                .flatMap(_ -> whileCurrent(e,
                                                           REAP_CHAIN,
                                                           node,
-                                                          () -> confirmedIfSameIncarnation(node, generation)))
+                                                          () -> confirmedIfSameIncarnation(ticket)))
                                .mapError(cause -> Causes.cause("instance of " + node.id() + ": " + cause.message()));
     }
 
@@ -2858,12 +2897,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// The first listing of [#reapRetiredIn] answered under the tenure the chain began under: a node that joined again meanwhile is left alone;
     /// otherwise what the listing showed is remembered, and an instance still to delete is terminated.
     private Promise<Unit> reapListed(long e,
-                                     NodeId node,
-                                     long generation,
+                                     ReapTicket ticket,
                                      SourceName source,
                                      List<InstanceInfo> listed,
                                      boolean seen) {
-        if (!sameIncarnation(node, generation)) {
+        var node = ticket.node();
+
+        if (!sameIncarnation(node, ticket.incarnation())) {
             return Causes.cause("reap of " + node.id() + " abandoned: the node joined again while it was listing").promise();
         }
 
@@ -2876,12 +2916,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         return allTerminated(listed)
                ? confirmedAbsent(node, listed, seen)
-               : terminateThenConfirm(e, node, source);
+               : terminateThenConfirm(e, ticket, source);
     }
 
-    private Promise<Unit> confirmedIfSameIncarnation(NodeId node, long generation) {
+    private Promise<Unit> confirmedIfSameIncarnation(ReapTicket ticket) {
+        var node = ticket.node();
         // residual: identity retire left to #4226 (C-CTM4138-1.am3): a drop around this confirmation (row 7) leaves the retire to a retry of the reap's caller, which may not come.
-        return sameIncarnation(node, generation)
+        return sameIncarnation(node, ticket.incarnation())
                ? confirmedByIncarnation(node)
                : Causes.cause("reap of " + node.id() + " abandoned: the node joined again while it was terminating").promise();
     }
@@ -2959,10 +3000,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// The incarnation of `node` the manager is on: bumped by every join ([#forgetIncarnation]). A chain, an attempt or a retry that began under an
     /// earlier one does nothing to a later one, exactly as a chain of an earlier activation ([#tenure]) does nothing to a later activation:
-    /// not terminate it, not confirm it, not re-arm against it, not mark it. The map is bounded by a leader tenure: it is emptied on activation,
-    /// when every chain of the earlier activation is dropped anyway, and a decommissioned id is removed.
+    /// not terminate it, not confirm it, not re-arm against it, not mark it. A chain that terminates carries the incarnation in the [ReapTicket] minted
+    /// at its decision, and the gate compares it again at the provider call. The gate empties its map on activation, when every chain of the earlier
+    /// activation is dropped anyway; a decommissioned id keeps its incarnation until then.
     private long incarnation(NodeId node) {
-        return Option.option(incarnations.get(node)).or(0L);
+        return gate.incarnationOf(node);
     }
 
     private boolean sameIncarnation(NodeId node, long generation) {
@@ -3254,10 +3296,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// A listed instance that is not already TERMINATED (running, booting, or merely STOPPED: a stopped VM still bills and holds its slot)
     /// is terminated and the listing taken again. The terminate having been accepted, an empty or terminated listing is now gone; an
     /// instance still listed (a provider whose listing lags its delete) is a failure the caller retries, and the memory kept in
-    /// [#seenInstances] lets the retry call an empty listing gone.
-    private Promise<Unit> terminateThenConfirm(long e, NodeId node, SourceName source) {
+    /// [#seenInstances] lets the retry call an empty listing gone. The provider call is made only while `ticket` holds at the gate: a join learned
+    /// since the decision answers a refusal instead ([IncarnationGate.Refusal.Rejoined]), which the chain drops at its incarnation check.
+    private Promise<Unit> terminateThenConfirm(long e, ReapTicket ticket, SourceName source) {
+        var node = ticket.node();
         // residual: identity retire left to #4226 (C-CTM4138-1.am3): a drop after the terminate was accepted (row 10) retires nothing; retire-before-terminate violates the nt98 ordering.
-        return lifecycleManager.terminateNode(node, source)
+        return lifecycleManager.terminateNode(ticket, source)
                                .flatMap(_ -> whileCurrent(e,
                                                           REAP_CHAIN,
                                                           node,
@@ -3355,7 +3399,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void terminateDrained(NodeId targetNodeId, long e) {
         log.info("CTM v2: drain grace expired for {} — reaping container + clearing DRAIN command", targetNodeId);
         drainGraceChains.add(targetNodeId);
-        confirmedReap(targetNodeId, e, incarnation(targetNodeId), FAILED_REAP_RETRIES);
+        confirmedReap(targetNodeId,
+                      e,
+                      gate.decide(targetNodeId, Option.none()),
+                      FAILED_REAP_RETRIES);
     }
 
     /// #1038: a retirement an operator or the replacement protocol asked for is a directed reap, not the cluster acting on its own, and is the
@@ -3648,7 +3695,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         refusedReaps.remove(nodeId);
         failedReaps.remove(nodeId);
         drainGraceChains.remove(nodeId);
-        confirmedReap(nodeId, e, incarnation(nodeId), FAILED_REAP_RETRIES);
+        confirmedReap(nodeId,
+                      e,
+                      gate.decide(nodeId, Option.none()),
+                      FAILED_REAP_RETRIES);
     }
 
     /// #2062: every retirement reap is a CONFIRMED reap ([#reapRetired]): list (which commits a bootstrap node's missing reservation),
@@ -3658,13 +3708,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// A node that shows life while the chain runs is never terminated by it: the chain stops and parks the reap for the next SWIM FAULTY,
     /// exactly as [#reapUnlessLive] abandons (the first attempt was checked by it; the retries, up to two minutes later, are checked here).
     ///
-    /// `generation` is the incarnation the chain began under: [#reapRetired] drops its effects, and [#reapUnconfirmed] and [#retryConfirmedReap] drop the
-    /// chain, once the node has joined again. (The `terminateNode(nodeId)` branch below has no inner guard; see the next paragraph.)
-    ///
-    /// The `terminateNode(nodeId)` branch is unreachable with the production lifecycle, whose [NodeLifecycleManager#sourceOf] is total; it serves a
-    /// lifecycle on the interface default (a test double), which cannot name a source.
+    /// `ticket` carries the incarnation the chain was decided under, minted where the chain starts and never again: [#reapRetiredIn] drops its effects,
+    /// the gate refuses its terminate, and [#reapUnconfirmed] and [#retryConfirmedReap] drop the chain, once the node has joined again.
     @Contract
-    private void confirmedReap(NodeId nodeId, long epoch, long generation, int retriesLeft) {
+    private void confirmedReap(NodeId nodeId, long epoch, ReapTicket ticket, int retriesLeft) {
         if (!tenure.holds(epoch)) {
             log.debug("CTM: confirmed reap of {} dropped — deactivated or re-activated since; the current activation's replay owns the instance",
                       nodeId);
@@ -3683,45 +3730,44 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // confirmation can be read here, so a join needs no clearing of its own) and by the activation's end ([#deactivate]); one a chain leaves
         // behind (its bound spent unconfirmed) costs a later reap one read-only listing.
         if (confirmedReaps.contains(nodeId) && (!isAutoHealEnabled() || reuseEvidence.contains(nodeId))) {
-            recheckConfirmedReap(nodeId, epoch, generation, retriesLeft);
+            recheckConfirmedReap(nodeId, epoch, ticket, retriesLeft);
 
             return;
         }
 
-        gatedReap(nodeId, epoch, generation, retriesLeft);
+        gatedReap(nodeId, epoch, ticket, retriesLeft);
     }
 
     /// #1038: the one place the gate is enforced. Every chain that deletes an instance passes here, first attempt and every retry, so a
     /// disable that lands between two attempts holds the next one. Only a directed reap ([#markDirected]) is exempt.
     @Contract
-    private void gatedReap(NodeId nodeId, long epoch, long generation, int retriesLeft) {
+    private void gatedReap(NodeId nodeId, long epoch, ReapTicket ticket, int retriesLeft) {
         if (!directedReaps.contains(nodeId) && !reapMayProceed(nodeId, reapPath(nodeId))) {
             return;
         }
 
-        reapOf(nodeId, epoch, generation, retriesLeft);
+        reapOf(nodeId, epoch, ticket, retriesLeft);
     }
 
     @Contract
-    private void reapOf(NodeId nodeId, long epoch, long generation, int retriesLeft) {
-        var source = lifecycleManager.sourceOf(nodeId);
+    private void reapOf(NodeId nodeId, long epoch, ReapTicket ticket, int retriesLeft) {
+        var source = lifecycleManager.sourceOf(nodeId).or(SourceName.DEFAULT);
 
-        source.fold(() -> lifecycleManager.terminateNode(nodeId),
-                    named -> reapRetiredIn(epoch, nodeId, named, false))
-              // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two answers are
-              // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
-              // the activation replay read the state they leave. Both answers pass the fence of [#whileCurrent] (#4138).
-              .onResult(_ -> e4AfterReap(nodeId))
-              .fold(result -> result.fold(cause -> reapUnconfirmed(nodeId, epoch, generation, retriesLeft, cause),
-                                          _ -> whileCurrent(epoch,
-                                                            REAP_CHAIN,
-                                                            nodeId,
-                                                            () -> reapAnswered(nodeId))));
+        reapRetiredIn(epoch, ticket, source, false)
+                     // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two answers are
+                     // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
+                     // the activation replay read the state they leave. Both answers pass the fence of [#whileCurrent] (#4138).
+                     .onResult(_ -> e4AfterReap(nodeId))
+                     .fold(result -> result.fold(cause -> reapUnconfirmed(nodeId, epoch, ticket, retriesLeft, cause),
+                                                 _ -> whileCurrent(epoch,
+                                                                   REAP_CHAIN,
+                                                                   nodeId,
+                                                                   () -> reapAnswered(nodeId))));
     }
 
     /// The answer of `reapOf`'s chain: the confirmation, with the identity retirement of [#reapConfirmed], after the E4 hook.
     private Promise<Unit> reapAnswered(NodeId nodeId) {
-        // residual: identity retire left to #4226 (C-CTM4138-1.am3): a sourceless reap answered under a replaced tenure (row 11) never reaches this retire.
+        // residual: identity retire left to #4226 (C-CTM4138-1.am3): a reap answered under a replaced tenure (row 11) never reaches this retire.
         reapConfirmed(nodeId);
 
         return Promise.unitPromise();
@@ -3754,33 +3800,37 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// while auto-heal is disabled, deleting when enabled); otherwise nothing is left to delete and the confirmed branch of [#reapRetired] answers
     /// without a hold. A listing that fails is a failed attempt, retried and bounded like any other.
     @Contract
-    private void recheckConfirmedReap(NodeId nodeId, long epoch, long generation, int retriesLeft) {
+    private void recheckConfirmedReap(NodeId nodeId, long epoch, ReapTicket ticket, int retriesLeft) {
         lifecycleManager.sourceOf(nodeId)
                         .filter(_ -> !lifecycleManager.externalNode(nodeId))
                         .fold(() -> Promise.success(false),
                               source -> lifecycleManager.readInstancesForNode(nodeId, source)
                                                         .map(listed -> hasUnreapedInstance(nodeId, listed)))
                         // Detached on purpose, as in [#reapOf]: the chain is discarded and the two handlers are its terminal effects.
-                        .onSuccess(unreaped -> afterConfirmedListing(nodeId, epoch, generation, retriesLeft, unreaped))
-                        .onFailure(cause -> reapUnconfirmed(nodeId, epoch, generation, retriesLeft, cause));
+                        .onSuccess(unreaped -> afterConfirmedListing(nodeId, epoch, ticket, retriesLeft, unreaped))
+                        .onFailure(cause -> reapUnconfirmed(nodeId, epoch, ticket, retriesLeft, cause));
     }
 
     @Contract
-    private void afterConfirmedListing(NodeId nodeId, long epoch, long generation, int retriesLeft, boolean unreaped) {
-        if (!tenure.holds(epoch) || !sameIncarnation(nodeId, generation)) {
+    private void afterConfirmedListing(NodeId nodeId,
+                                       long epoch,
+                                       ReapTicket ticket,
+                                       int retriesLeft,
+                                       boolean unreaped) {
+        if (!tenure.holds(epoch) || !sameIncarnation(nodeId, ticket.incarnation())) {
             return;
         }
 
         if (unreaped) {
             confirmedReaps.remove(nodeId);
-            gatedReap(nodeId, epoch, generation, retriesLeft);
+            gatedReap(nodeId, epoch, ticket, retriesLeft);
 
             return;
         }
         // Nothing new under the id: the answer is the confirmed no-op, reached WITHOUT [#reapOf]/[#reapRetired]. Going through them would re-read
         // [#confirmedReaps] later, and a concurrent chain that saw a new instance may have dropped the confirmation in between: this chain would then
         // list and terminate without ever having passed the gate. Here a terminate is unreachable, so the decision and the action cannot be split.
-        reapedAgain(nodeId).onFailure(cause -> reapUnconfirmed(nodeId, epoch, generation, retriesLeft, cause));
+        reapedAgain(nodeId).onFailure(cause -> reapUnconfirmed(nodeId, epoch, ticket, retriesLeft, cause));
     }
 
     private boolean hasUnreapedInstance(NodeId nodeId, List<InstanceInfo> listed) {
@@ -4522,9 +4572,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // delivered ([#onUnconfirmedMarkRemove]) after the copy, before the C-4186-F1 filter or after it, or a confirmation, a clear, a rejoin ([#forgetIncarnation])
         // or an adoption (the retainAll of [#adoptPersistedMarks]) closed it. It is no longer unconfirmed, so it is neither listed nor terminated. A node known only
         // from the read (not in the copy) is re-checked as before. One window remains, from this check to the end of the reap chain this tick starts: no later step
-        // of that chain reads the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] only the tenure), so a removal
+        // of that chain reads the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] the tenure and, through its ticket, the incarnation), so a removal
         // inside it is not seen: the chain's listing if not yet issued, its terminate and its re-list still run. Only [#operatorWarned] reads the set again, so no
-        // mark is re-created. A rejoin is caught only by the incarnation check of [#reapListed], before the terminate is issued.
+        // mark is re-created. A rejoin is caught by the incarnation check of [#reapListed] and, up to the provider call, by the ticket at the gate.
         if (trackedAtTheCopy && !unconfirmedReaps.contains(nodeId)) {
             log.debug("CTM: unconfirmed mark of {} not re-checked — it was removed during this re-check", nodeId);
 
@@ -4543,12 +4593,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return;
         }
 
-        var generation = incarnation(nodeId);
+        var ticket = gate.decide(nodeId, Option.none());
 
         reapRetiredIn(epoch,
-                      nodeId,
+                      ticket,
                       lifecycleManager.sourceOf(nodeId).or(SourceName.DEFAULT),
-                      seen).onFailure(_ -> operatorOnlyOnceAbsent(epoch, nodeId, persisted, generation));
+                      seen).onFailure(_ -> operatorOnlyOnceAbsent(epoch, nodeId, persisted, ticket.incarnation()));
     }
 
     /// A mark that met only failed listings is re-checked; the first re-check whose listing SUCCEEDS and shows no instance turns it into the operator
@@ -4609,7 +4659,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// (C-4186-F1, [#recheckUnconfirmed]). A delete delivered here during a re-check tick, after its copy of the unconfirmed set and before its filter, or after
     /// the filter and before the per-node act, removes a node the tick copied, and [#recheckMarked] skips such a node after its liveness check (R4-1). One window
     /// remains, from that check to the end of the reap chain that tick starts: a delete delivered inside it is not seen, because no later step of the chain reads
-    /// the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] only the tenure); the chain's listing if not yet issued,
+    /// the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] the tenure and, through its ticket, the incarnation); the chain's listing if not yet issued,
     /// its terminate and its re-list still run for the cleared node (no mark is re-created: [#operatorWarned] returns once the node is no longer unconfirmed, and
     /// [#reapClosed] only deletes). Only an ADOPTED entry drops: an entry this tenure RAISED has its own mark write still in flight, and the
     /// delete does not describe it. A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
@@ -4774,7 +4824,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// confirmed, that its instance was seen, that its termination was unconfirmed - does not describe it, and is dropped. Without this a reused
     /// id would be "confirmed gone" while it is a member, and its instance and slot would leak.
     private void forgetIncarnation(NodeId nodeId) {
-        incarnations.merge(nodeId, 1L, Long::sum);
+        gate.bump(nodeId);
         cancelPendingDrain(nodeId);
         // Detached on purpose: the join handler discards the chain; the drain command and the operator event are its
         // terminal effects, and nothing in this process is sequenced after the readmission.
@@ -4859,14 +4909,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// [#failedReaps], nor re-arms.
     private Promise<Unit> reapUnconfirmed(NodeId nodeId,
                                           long epoch,
-                                          long generation,
+                                          ReapTicket ticket,
                                           int retriesLeft,
                                           org.pragmatica.lang.Cause cause) {
-        return sameIncarnation(nodeId, generation)
-               ? whileCurrent(epoch,
-                              REAP_CHAIN,
-                              nodeId,
-                              () -> attemptFailed(nodeId, epoch, generation, retriesLeft, cause))
+        return sameIncarnation(nodeId, ticket.incarnation())
+               ? whileCurrent(epoch, REAP_CHAIN, nodeId, () -> attemptFailed(nodeId, epoch, ticket, retriesLeft, cause))
                : joinedAgain(nodeId);
     }
 
@@ -4878,7 +4925,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     private Promise<Unit> attemptFailed(NodeId nodeId,
                                         long epoch,
-                                        long generation,
+                                        ReapTicket ticket,
                                         int retriesLeft,
                                         org.pragmatica.lang.Cause cause) {
         if (retriesLeft <= 0) {
@@ -4892,15 +4939,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                  cause.message(),
                  retriesLeft);
         failedReaps.put(nodeId, epoch);
-        SharedScheduler.schedule(() -> retryConfirmedReap(nodeId, epoch, generation, retriesLeft - 1),
-                                 failedReapInterval());
+        SharedScheduler.schedule(() -> retryConfirmedReap(nodeId, epoch, ticket, retriesLeft - 1), failedReapInterval());
 
         return Promise.unitPromise();
     }
 
-    private void retryConfirmedReap(NodeId nodeId, long epoch, long generation, int retriesLeft) {
+    private void retryConfirmedReap(NodeId nodeId, long epoch, ReapTicket ticket, int retriesLeft) {
         // The incarnation is asked FIRST: a retry of an earlier incarnation must not consume the entry of the chain that replaced it.
-        if (!sameIncarnation(nodeId, generation) || !failedReaps.remove(nodeId, epoch)) {
+        if (!sameIncarnation(nodeId, ticket.incarnation()) || !failedReaps.remove(nodeId, epoch)) {
             return;
         }
 
@@ -4910,7 +4956,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return;
         }
 
-        confirmedReap(nodeId, epoch, generation, retriesLeft);
+        confirmedReap(nodeId, epoch, ticket, retriesLeft);
     }
 
     /// (The drain-grace mark is cleared only where a chain STARTS ([#terminateRetired]): every gated chain starts there, and a retry consults the mark
@@ -5186,6 +5232,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // read of the earlier tenure still in flight completes against a map that no longer holds its issue, which makes it a no-op (M5).
         e4Sightings.clear();
         e4Issues.clear();
+        // The gate's tenure starts BEFORE this one is published: a ticket minted between the two would be refused for its whole chain (#4284).
+        gate.clear();
         // The tenure is published by ONE write (begin), under this monitor: every deferred reap and replay read started under this
         // activation carries its epoch, and a re-check or resolution that finds another tenure drops out.
         var e = tenure.begin();
@@ -5193,7 +5241,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var stamp = drainSink.activating();
 
         adoptManagerEntries(e);
-        incarnations.clear();
         workerReconcileInFlight.set(false);
         workerReconcilePending.set(false);
         recordedPlacements.clear();
@@ -5308,6 +5355,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return;
         }
 
+        gate.endTenure();
         transitionTo(new NodeReconcilerState.Inactive("deactivated (not leader)"));
         // A deposed view never reaps: parked (abandoned) reaps die with the activation. The next activation's
         // replay re-parks any such instance its own SWIM still reports alive (SF-1) and reaps the rest.

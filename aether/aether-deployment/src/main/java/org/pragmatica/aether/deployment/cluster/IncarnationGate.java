@@ -196,7 +196,8 @@ public final class IncarnationGate {
                                       node.id());
     }
 
-    private long incarnationOf(NodeId node) {
+    /// The incarnation of `node` this tenure is on: `0` until a join of it was learned.
+    synchronized long incarnationOf(NodeId node) {
         return Option.option(incarnations.get(node)).or(0L);
     }
 }

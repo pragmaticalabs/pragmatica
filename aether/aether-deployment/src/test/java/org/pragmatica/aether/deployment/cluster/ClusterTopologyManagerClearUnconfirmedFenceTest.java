@@ -31,6 +31,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import java.util.List;
 import java.util.Map;
@@ -108,7 +109,8 @@ class ClusterTopologyManagerClearUnconfirmedFenceTest {
                                                                     _ -> {},
                                                                     Option::none,
                                                                     Option::none,
-                                                                    MembershipLiveness.UNWIRED);
+                                                                    MembershipLiveness.UNWIRED,
+                                                                    IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly));
 
         manager.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF, 1)),
                                                                                   kvStore::get,

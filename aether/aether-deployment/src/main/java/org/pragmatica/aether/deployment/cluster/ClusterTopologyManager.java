@@ -716,6 +716,8 @@ public interface ClusterTopologyManager extends TopologyManager {
     /// `liveness` (#1050 / #1062) is the membership and liveness evidence consulted before every irreversible
     /// reap — the drain-grace backstop, the departed-node reap and the activation replay
     /// ([MembershipLiveness]). REQUIRED for the same fail-open reason as `autoHealStateReader`.
+    ///
+    /// `gate` (#4284) mints and admits the ticket of every terminate this manager issues. REQUIRED, so the assembly binds its metrics and warnings.
     static ClusterTopologyManager clusterTopologyManager(TopologyObserver observer,
                                                          NodeLifecycleManager lifecycleManager,
                                                          AutoHealConfig config,
@@ -728,7 +730,8 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                          Consumer<NodeId> drainCommandClear,
                                                          Supplier<Option<TomlDocument>> resolvedLocalConfig,
                                                          Supplier<Option<AutoHealStateValue>> autoHealStateReader,
-                                                         MembershipLiveness liveness) {
+                                                         MembershipLiveness liveness,
+                                                         IncarnationGate gate) {
         return ClusterTopologyManagerRecord.clusterTopologyManagerRecord(observer,
                                                                          lifecycleManager,
                                                                          config,
@@ -742,6 +745,8 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          drainCommandClear,
                                                                          resolvedLocalConfig,
                                                                          autoHealStateReader,
-                                                                         liveness);
+                                                                         liveness,
+                                                                         ActivationTenure.activationTenure(),
+                                                                         gate);
     }
 }

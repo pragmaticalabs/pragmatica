@@ -3154,6 +3154,8 @@ public interface AetherNode extends ManageableNode {
                                                                     drainCommandRegistry,
                                                                     () -> Option.option(membershipFsmRef.get()),
                                                                     clusterNode.leaderManager()::leadershipGeneration);
+        // The node's meters: created ahead of the topology manager, whose terminate gate records into them (#4284).
+        var deploymentMeters = new CompositeMeterRegistry();
         // The slice rows come from the deployment wiring, built after the topology manager the drain ledger's floor reads them for.
         var sliceRowsRef = new AtomicReference<SliceRowSource>();
         var topologyManagerOut = TopologyAssembly.topologyManager(new TopologyAssembly.TopologyManagerInputs(config,
@@ -3171,7 +3173,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                              clusterCommandApplier,
                                                                                                              leaderAwareSnapshotSource,
                                                                                                              sliceRowsRef,
-                                                                                                             periodicTasks::defer));
+                                                                                                             periodicTasks::defer,
+                                                                                                             deploymentMeters));
         var effectivePhaseSupplier = topologyManagerOut.effectivePhaseSupplier();
         var swimHealthDetectorHolder = topologyManagerOut.swimHealthDetectorHolder();
         var leaderReconcilerRef = topologyManagerOut.leaderReconcilerRef();
@@ -3237,7 +3240,6 @@ public interface AetherNode extends ManageableNode {
         topologyManagerOut.stuckSyncingVoters().operatorWarnings(operatorWarningSink);
         // Phase-3 design 8: the deployment engine this node runs. ONE boot-token registry per process (shared below by SWIM and the QUIC
         // transport), read by the FSM2 routes at delivery; the engine marker guard; and the one place every engine-dependent hook is bound.
-        var deploymentMeters = new CompositeMeterRegistry();
         // Delta 7: ONE admission seam, the deployment engine's only reader of the boot-token registry and of membership's incarnations.
         // Membership is assembled later, so its incarnations are bound through the holder; nothing reads them before it is set
         // (`AdmissionSeam.unboundReads` stays 0, DeploymentWiringBootTest).

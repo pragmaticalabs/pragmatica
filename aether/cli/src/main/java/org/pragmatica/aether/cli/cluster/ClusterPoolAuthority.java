@@ -30,8 +30,9 @@ import static org.pragmatica.lang.Result.success;
 /// - CORE: `LeaderReconciler` provisions a sustained deficit against the committed core count, but only while auto-heal is ENABLED
 ///   (the operator's kill switch gates it). So a core pool is the leader's with the switch on and apply's with it off.
 /// - WORKER and SPOT: `reconcileWorkerTopology` fills every non-core committed `(source, role)` entry from the provider's label inventory,
-///   and the switch does NOT gate it (it holds only automatic DELETIONS). An explicit-community worker pool is filled by the community
-///   placement reconciler instead; either way the leader. So a non-core pool is the leader's whatever the switch says.
+///   and with the switch off it holds an entry, deficit or surplus, while its committed count is the one recorded at the disable
+///   (`scalingHeld`, #3358); a count committed after the disable is acted on. An explicit-community worker pool is filled by the community
+///   placement reconciler instead. This class counts a non-core pool as the leader's whatever the switch says.
 /// - Only a pool whose entry is COMMITTED at the wanted count is the leader's to fill: an entry it has not been given (apply has not
 ///   committed the config, or committed a smaller one) is never filled, so waiting on it would wait forever. That is a refusal.
 final class ClusterPoolAuthority implements PoolAuthority {

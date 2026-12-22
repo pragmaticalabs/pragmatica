@@ -32,6 +32,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import java.util.List;
 import java.util.Set;
@@ -242,7 +243,8 @@ class ClusterTopologyManagerRenderUserDataTest {
                                                                         ignored -> {},
                                                                         () -> Option.some(leaderResolved),
                                                                         Option::none,
-                                                                        MembershipLiveness.UNWIRED);
+                                                                        MembershipLiveness.UNWIRED,
+                                                                        IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly));
         ctmWithKeys.activate();
 
         var result = ctmWithKeys.provisionReplacement(nodeId("node-r3").unwrap(),

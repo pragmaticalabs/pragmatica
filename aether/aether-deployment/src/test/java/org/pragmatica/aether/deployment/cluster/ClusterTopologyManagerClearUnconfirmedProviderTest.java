@@ -41,6 +41,7 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
@@ -167,7 +168,8 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
                                                                     _ -> {},
                                                                     Option::none,
                                                                     Option::none,
-                                                                    liveness);
+                                                                    liveness,
+                                                                    IncarnationGate.incarnationGate(System::nanoTime, (_, _) -> {}, OperatorWarningSink::logOnly));
 
         manager.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF,
                                                                                                                     1)),
