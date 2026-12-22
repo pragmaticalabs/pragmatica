@@ -8,6 +8,7 @@ import java.util.List;
 import java.nio.file.Files;
 import java.util.Set;
 
+import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -18,14 +19,20 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.worker.governor.GovernorAnnouncer;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Retry;
+import org.pragmatica.lang.utils.Retry.BackoffStrategy;
 
 import org.junit.jupiter.api.Test;
 
@@ -38,6 +45,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// applier.
 class DepartureTest {
     private static final long TOKEN_2 = 0x2222L;
+    private static final long OTHER_TOKEN = 0x9999L;
+    private static final Retry ONE_ATTEMPT = Retry.retry()
+                                                 .attempts(1)
+                                                 .strategy(BackoffStrategy.fixed()
+                                                                          .interval(TimeSpan.timeSpan(1).millis()));
 
     /// core-2 holds an ACTIVE instance of ORDERS (goal and row at gen 1), and routes for it.
     private MbWorld world() {
@@ -374,6 +386,75 @@ class DepartureTest {
                   .isGreaterThan(1);
         assertThat(stateEpochToken(w, CORE_2)).as("the resubmission keeps the record's known token")
                   .isEqualTo(Option.some("DEPARTED:1:" + TOKEN_2));
+    }
+
+    // C-4226-DEPTOKEN (PR #4299, v4316a F1)
+    // Red when: the departure of a worker writes the token of a process J8 refused (the leader's admissions hold it since the join input) over
+    // the known token of the admitted process, so the retirement decided on that process reads another one and ends: a lost removal.
+    @Test
+    void worker_departedAfterARefusedOtherProcess_keepsTheAdmittedToken_andItsDecidedRetirementRemoves() {
+        var worker = Fixtures.node("deptoken-worker");
+        var w = workerAdmittedThenRefusedAsAnotherProcess(worker);
+
+        w.h.deliver(new ClusterInput.WorkerLeave(worker));
+        w.h.drain();
+        assertThat(stateEpochToken(w, worker)).as("the departure ends the admitted process, not the refused one")
+                  .isEqualTo(Option.some("DEPARTED:1:" + TOKEN_2));
+        retirementOver(w.h).retire(worker, IncarnationPair.incarnationPair(1L, process(TOKEN_2))).await();
+        w.h.drain();
+        assertThat(w.recordOf(worker)).as("the retirement decided on (1, X) removes the record")
+                  .isEqualTo(Option.none());
+        assertThat(w.present(new ActivationDirectiveKey(worker))).as("and its directive")
+                  .isFalse();
+    }
+
+    // C-4226-DEPTOKEN (PR #4299), the refusal survives the departure
+    // Red when: the departure names the refused process, so its next join is no longer a different process and J3 readmits it.
+    @Test
+    void worker_refusedAsAnotherProcess_isStillRefusedAfterTheAdmittedOneDeparted() {
+        var worker = Fixtures.node("deptoken-worker");
+        var w = workerAdmittedThenRefusedAsAnotherProcess(worker);
+
+        w.h.deliver(new ClusterInput.WorkerLeave(worker));
+        w.h.drain();
+        w.h.deliver(new ClusterInput.WorkerJoin(worker, w.admissionOf(worker)));
+        w.h.drain();
+        assertThat(w.h.warns("join-refused-process").size()).as("refused again, the record: " + w.recordOf(worker))
+                  .isEqualTo(2);
+        assertThat(stateEpochToken(w, worker)).as("nothing readmitted it")
+                  .isEqualTo(Option.some("DEPARTED:1:" + TOKEN_2));
+    }
+
+    /// `worker` is ADMITTED(1, TOKEN_2) with its directive, and a join of another process (OTHER_TOKEN) under its id was refused by J8. C17b is
+    /// lost, so the record and the directive stand after a departure.
+    private static MbWorld workerAdmittedThenRefusedAsAnotherProcess(NodeId worker) {
+        var w = MbWorld.world(CORE_1, CORE_2);
+
+        w.admit(CORE_1, 0x1111L);
+        w.admit(CORE_2, 0x3333L);
+        w.admit(worker, TOKEN_2);
+        w.community("deptoken", 5, CommunityState.ACTIVE);
+        w.directive(worker, Fixtures.worker("deptoken"));
+        w.record(worker, DepartureState.ADMITTED, 1L, TOKEN_2, null);
+        w.c17bLost().activate();
+        w.h.deliver(new ClusterInput.WorkerJoin(worker, w.admit(worker, OTHER_TOKEN)));
+        w.h.drain();
+        assertThat(w.h.warns("join-refused-process").size()).as("precondition: J8 refused the other process")
+                  .isEqualTo(1);
+        assertThat(stateEpochToken(w, worker)).as("precondition: the refusal wrote nothing")
+                  .isEqualTo(Option.some("ADMITTED:1:" + TOKEN_2));
+
+        return w;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static TerminationRetirement retirementOver(FsmHarness h) {
+        return TerminationRetirement.directiveAndRecord(h.store,
+                                                        commands -> Promise.success(commands.stream()
+                                                                                            .map(command -> h.applyCommand((KVCommand) command))
+                                                                                            .toList()),
+                                                        ONE_ATTEMPT,
+                                                        () -> false);
     }
 
     /// The race of v4299d F1: the join's admission is in flight when the node leaves, and it commits before the departure, which is
