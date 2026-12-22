@@ -1,8 +1,13 @@
-### Added (2026-12-22 — #4291: cold-restore stale group assignments, red-first, and a node-scope tripwire)
-- **A cursor commit under a restored consumer group's backed-up generation is pinned as refused** when the restored
-  assignment names a node the restoring cluster does not have. The test is red by design until the Wave 3 consumer
-  group service lands: today nothing reads a restored group, so the old generation is committed as backed up and the
-  stale commit is admitted. [verified: aether/node/src/test/java/org/pragmatica/aether/node/backup/BackupRestoreCoordinatorTest.java]
+### Fixed (2026-12-22 — #4246, #4255: a cold restore committed a consumer group at its backed-up generation)
+- **A client of the cluster that wrote a backup could still commit a cursor after a cold restore**, under the restored
+  group's backed-up generation, while the restored assignment named a node the restoring cluster does not have. The
+  restore now installs each consumer group one generation above the backed-up one with every assignment removed, so the
+  old generation is never committed and the applier's token-equality arm refuses such a commit on every replica; the
+  leader assigns the partitions again at the next generation. Recovery: none needed; consumers rejoin and the leader
+  reassigns. [mechanism: `BackupRestoreCoordinator.normalised` installs the group at G+1; `KVStore.heldAssignment` admits a cursor put only at the committed group's token]
+- **A restored cursor no longer stops the restore.** The guard arm checks a restore chunk's cursor put against the
+  committed group, so each restored cursor is installed under its group's installed generation, in a chunk applied
+  after every group's. [mechanism: `BackupRestoreCoordinator.phased` and `normalised`]
 - **Every key class a worker index files under a node scope is now classified**: handled by the worker's own-scope
   selection or reviewed as node-only; a key class that gains a node scope unreviewed fails the tripwire.
   [verified: aether/node/src/test/java/org/pragmatica/aether/worker/metadata/WorkerMetadataIndexTest.java]

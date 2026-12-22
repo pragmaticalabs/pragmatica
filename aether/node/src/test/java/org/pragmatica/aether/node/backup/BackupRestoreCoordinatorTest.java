@@ -1708,6 +1708,37 @@ class BackupRestoreCoordinatorTest {
                                                .isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
         }
 
+        /// The two arms of the restore normalisation this obligation adds: the group one generation above G with no assignment, its cursor
+        /// under that generation, and a cursor whose group the document does not hold kept as it was backed up.
+        @Test
+        void normalised_installsTheGroupAboveItsGeneration_withoutAssignments_andItsCursorUnderIt() {
+            var document = Map.<AetherKey, AetherValue> of(GROUP_KEY, group(RESTORED_GENERATION, STALE), CURSOR_KEY, cursor(RESTORED_GENERATION));
+
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(GROUP_KEY, group(RESTORED_GENERATION, STALE)), document)
+                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(AetherValue.Streams.ConsumerGroupValue.consumerGroupValue(RESTORED_GENERATION + 1,
+                                                                                                                                                         Map.of(),
+                                                                                                                                                         AetherValue.Streams.GroupKind.DECLARATIVE)));
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION)), document)
+                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION)),
+                                                           Map.of(CURSOR_KEY, cursor(RESTORED_GENERATION)))
+                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(cursor(RESTORED_GENERATION)));
+        }
+
+        /// The guard arm reads committed storage only, so a cursor is admitted only after its group committed in an EARLIER chunk: in either
+        /// document order, and even when both fit one chunk, the cursor travels in a chunk after the group's.
+        @Test
+        void phased_appliesTheCursorInAChunkAfterItsGroup_inEitherDocumentOrder() {
+            var groupEntry = new BackupRestoreCoordinator.Sized(Map.entry(GROUP_KEY, group(RESTORED_GENERATION + 1, LIVE)), 10);
+            var cursorEntry = new BackupRestoreCoordinator.Sized(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION + 1)), 10);
+            var expected = List.of(List.of(groupEntry.entry()), List.of(cursorEntry.entry()));
+
+            assertThat(BackupRestoreCoordinator.phased(List.of(cursorEntry, groupEntry), BackupRestoreCoordinator.CHUNK_BYTES)).as("cursor before group")
+                                                                                                                              .isEqualTo(expected);
+            assertThat(BackupRestoreCoordinator.phased(List.of(groupEntry, cursorEntry), BackupRestoreCoordinator.CHUNK_BYTES)).as("cursor after group")
+                                                                                                                              .isEqualTo(expected);
+        }
+
         private void restoreGroupAssignedTo(NodeId consumer) {
             var remote = bareRemote(temp.resolve("remote.git"));
 
@@ -1936,7 +1967,7 @@ class BackupRestoreCoordinatorTest {
     }
 
     private static Option<AetherValue> normalise(AetherKey key, AetherValue value) {
-        return BackupRestoreCoordinator.normalised(Map.entry(key, value))
+        return BackupRestoreCoordinator.normalised(Map.entry(key, value), Map.of(key, value))
                                        .map(Map.Entry::getValue);
     }
 
