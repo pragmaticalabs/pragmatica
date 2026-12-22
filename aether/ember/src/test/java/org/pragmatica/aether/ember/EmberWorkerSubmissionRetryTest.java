@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -29,6 +30,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// #4333 through the production entry point: 3 cores and a real worker, whose `apply` is forwarded to the cores in turn.
 ///
@@ -45,7 +47,8 @@ class EmberWorkerSubmissionRetryTest {
     private static final int REPEATS = 2 * CORES;
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
-    private static final long READY_BOUND_MS = 120_000L;
+    private static final Duration READY_BOUND = Duration.ofSeconds(120);
+    private static final Duration POLL_INTERVAL = Duration.ofMillis(50);
     private static final ConfigKey KEY = ConfigKey.forKey("worker-submission-retry");
 
     private EmberCluster cluster;
@@ -57,7 +60,7 @@ class EmberWorkerSubmissionRetryTest {
 
     @Test
     @Timeout(420)
-    void repeatedSubmission_afterItsCommit_isAnsweredTypedByEveryCore_andTheLaterWriteStands() throws InterruptedException {
+    void repeatedSubmission_afterItsCommit_isAnsweredTypedByEveryCore_andTheLaterWriteStands() {
         cluster = EmberTestPorts.startedCluster(new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
                                                                           EmberTestPorts.POOL_LAST,
                                                                           EmberTestPorts.POOL_STEP,
@@ -102,7 +105,7 @@ class EmberWorkerSubmissionRetryTest {
         return Causes.cause("answered with results " + results);
     }
 
-    private AetherNode directedWorker() throws InterruptedException {
+    private AetherNode directedWorker() {
         var added = cluster.addWorkerNode().await(START_BOUND);
 
         assertThat(added.isSuccess()).as("the worker process starts").isTrue();
@@ -129,12 +132,7 @@ class EmberWorkerSubmissionRetryTest {
                    .isPresent();
     }
 
-    private static void awaitCondition(String what, BooleanSupplier condition) throws InterruptedException {
-        var deadline = System.nanoTime() + READY_BOUND_MS * 1_000_000L;
-
-        while (!condition.getAsBoolean()) {
-            assertThat(System.nanoTime()).as("%s within %d ms", what, READY_BOUND_MS).isLessThan(deadline);
-            Thread.sleep(50);
-        }
+    private static void awaitCondition(String what, BooleanSupplier condition) {
+        pollUntil(condition::getAsBoolean, met -> met, READY_BOUND, POLL_INTERVAL).assertMet(what);
     }
 }
