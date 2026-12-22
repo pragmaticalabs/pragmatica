@@ -4,14 +4,33 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.storage;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordingFile;
+
+import org.pragmatica.aether.node.storage.StorageIdentityError.ConfiguredPathMissing;
 import org.pragmatica.aether.node.storage.StorageIdentityError.DataWithoutIdentity;
 import org.pragmatica.aether.node.storage.StorageIdentityError.Malformed;
+import org.pragmatica.aether.node.storage.StorageIdentityError.Unavailable;
+import org.pragmatica.aether.node.storage.StorageIdentityError.Unreadable;
+import org.pragmatica.aether.node.storage.StorageIdentityError.VolumeMissing;
+import org.pragmatica.aether.node.storage.StorageIdentityError.WalDirectoryMissing;
+import org.pragmatica.aether.node.storage.StorageIdentityLock.Mode;
+import org.pragmatica.aether.node.storage.StorageIdentityLock.Request;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileOps;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.MountClaim;
 
 import org.junit.jupiter.api.Test;
@@ -19,6 +38,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /// I-2, one stable id per volume (streams W1 S): the enforcer is [StorageIdentityLock#acquire].
 ///
@@ -31,7 +51,11 @@ class StorageIdentityLockTest {
     @TempDir
     Path volume;
 
-    private static Cause failureOf(Result<StorageIdentityLock> result) {
+    /// Holds a volume (`stream-segments`) and a WAL disk (`wal`) for the rows that need the volume itself to be absent or a link.
+    @TempDir
+    Path root;
+
+    private static Cause failureOf(Result<?> result) {
         return result.fold(cause -> cause,
                            _ -> fail("expected a refusal but the lock was acquired"));
     }
@@ -231,5 +255,248 @@ class StorageIdentityLockTest {
         assertThat(MountClaim.claim(volume, "node-2").isFailure()).as("the lock must not have closed the tier's claim").isTrue();
         tier.release();
         lock.release();
+    }
+
+    // --- booting without an id: only when nothing shows earlier stream data ---
+    @Test
+    void unclaimableEmptyVolume_givesNoneToAnEmbeddedOrNonDurableNode_andRefusesARequiredOne() throws Exception {
+        plantUnclaimable();
+
+        assertThat(StorageIdentityLock.acquire(embedded(Option.none())).unwrap().isPresent()).as("embedded: no id").isFalse();
+        assertThat(StorageIdentityLock.acquire(request(Option.none(), Mode.REQUIRED, true)).unwrap().isPresent())
+            .as("non-durable streams allowed: no id")
+            .isFalse();
+        assertThat(failureOf(StorageIdentityLock.acquire(request(Option.none(), Mode.REQUIRED, false)))).isInstanceOf(Unavailable.class);
+    }
+
+    @Test
+    void heldVolume_isRefusedForAnEmbeddedNodeToo() {
+        var other = StorageIdentityLock.acquire(rootVolume(), "node-2").unwrap();
+
+        assertThat(failureOf(StorageIdentityLock.acquire(embedded(Option.none())))).isInstanceOf(MountClaim.Held.class);
+        other.release();
+    }
+
+    @Test
+    void unclaimableVolumeHoldingData_isRefused_neverNone() throws Exception {
+        plantUnclaimable();
+        Files.createDirectories(rootVolume().resolve("node-1"));
+
+        assertThat(failureOf(StorageIdentityLock.acquire(embedded(Option.none())))).isInstanceOf(DataWithoutIdentity.class);
+    }
+
+    @Test
+    void unclaimableVolumeWithAnIdFile_isRefused_neverNone() throws Exception {
+        plantUnclaimable();
+        Files.writeString(rootVolume().resolve(ID_FILE), UUID.randomUUID().toString());
+
+        assertThat(failureOf(StorageIdentityLock.acquire(embedded(Option.none())))).isInstanceOf(Unavailable.class);
+    }
+
+    @Test
+    void unclaimableVolumeAndOwnWalHoldingAFile_isRefused_neverNone() throws Exception {
+        plantUnclaimable();
+        Files.writeString(Files.createDirectories(walDisk().resolve("node-1")).resolve("records"), "payload");
+
+        assertThat(failureOf(StorageIdentityLock.acquire(embedded(Option.some(walDisk()))))).isInstanceOf(DataWithoutIdentity.class);
+    }
+
+    @Test
+    void unclaimableVolumeWithASentinel_isRefused_neverNone() throws Exception {
+        plantUnclaimable();
+        var sentinel = Files.writeString(root.resolve("sentinel"), "");
+        var request = Request.request(rootVolume(), "node-1", Option.none(), Option.none(), Option.some(sentinel), Mode.BEST_EFFORT, false);
+
+        assertThat(failureOf(StorageIdentityLock.acquire(request))).isInstanceOf(VolumeMissing.class);
+    }
+
+    @Test
+    void volumeThatIsADanglingLink_isRefused_neverNone() throws Exception {
+        Files.createSymbolicLink(rootVolume(), root.resolve("unmounted"));
+
+        assertThat(failureOf(StorageIdentityLock.acquire(embedded(Option.none())))).isInstanceOf(Unreadable.class);
+    }
+
+    @Test
+    void ownWalThatIsADanglingLink_isRefused_neverNone() throws Exception {
+        plantUnclaimable();
+        Files.createSymbolicLink(Files.createDirectories(walDisk()).resolve("node-1"), root.resolve("unmounted"));
+
+        assertThat(failureOf(StorageIdentityLock.acquire(embedded(Option.some(walDisk()))))).isInstanceOf(Unreadable.class);
+    }
+
+    /// Without search permission the volume can be listed, and is empty, but whether it has an id file cannot be told.
+    @Test
+    void volumeWithoutSearchPermission_isRefused_neverNone() throws Exception {
+        Files.createDirectories(rootVolume());
+        Files.setPosixFilePermissions(rootVolume(), PosixFilePermissions.fromString("r--------"));
+
+        try {
+            assumeFalse(Files.isExecutable(rootVolume()), "running as a user that ignores permissions");
+
+            assertThat(StorageIdentityLock.acquire(embedded(Option.none())).isFailure()).as("cannot tell is not absent").isTrue();
+        } finally {
+            Files.setPosixFilePermissions(rootVolume(), PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    // --- explicit paths must exist ---
+    @Test
+    void missingExplicitDiskPath_isRefused_andNothingIsCreated() {
+        var parent = root.resolve("unmounted");
+        var request = Request.request(parent.resolve("stream-segments"),
+                                      "node-1",
+                                      Option.some(parent.resolve("artifacts")),
+                                      Option.none(),
+                                      Option.none(),
+                                      Mode.BEST_EFFORT,
+                                      false);
+
+        assertThat(failureOf(StorageIdentityLock.acquire(request))).isInstanceOf(ConfiguredPathMissing.class);
+        assertThat(parent).as("an operator-set path is never created").doesNotExist();
+    }
+
+    @Test
+    void missingExplicitWalPath_isRefused_andNothingIsCreated() {
+        assertThat(failureOf(StorageIdentityLock.acquire(embedded(Option.some(walDisk()))))).isInstanceOf(ConfiguredPathMissing.class);
+        assertThat(walDisk()).as("an operator-set path is never created").doesNotExist();
+        assertThat(rootVolume()).as("no id is minted, no volume created").doesNotExist();
+    }
+
+    // --- the mint and the WAL directory ---
+    @Test
+    void emptyVolume_butOwnWalHoldsAFile_isRefused_neverMinted() throws Exception {
+        Files.writeString(Files.createDirectories(walDisk().resolve("node-1")).resolve("records"), "payload");
+
+        assertThat(failureOf(StorageIdentityLock.acquire(required(walDisk())))).isInstanceOf(DataWithoutIdentity.class);
+        assertThat(rootVolume().resolve(ID_FILE)).as("nothing is minted").doesNotExist();
+    }
+
+    @Test
+    void idWriteThatFailsHalfway_leavesNoFile_andTheNextAcquireMints() {
+        var request = request(Option.none(), Mode.REQUIRED, false);
+
+        assertThat(failureOf(StorageIdentityLock.acquire(request, StorageIdentityLockTest::writeHalfThenFail))).isInstanceOf(Unavailable.class);
+        assertThat(rootVolume().resolve(ID_FILE)).as("the partial id file is deleted").doesNotExist();
+        assertThat(StorageIdentityLock.acquire(request).isSuccess()).as("the next acquire mints").isTrue();
+    }
+
+    @Test
+    void walDirectoryThatCannotBeCreated_leavesNoId_andTheRepairedWalPathIsMintedOnce() throws Exception {
+        Files.createDirectories(walDisk());
+        Files.setPosixFilePermissions(walDisk(), PosixFilePermissions.fromString("r-x------"));
+
+        try {
+            assumeFalse(Files.isWritable(walDisk()), "running as a user that ignores permissions");
+
+            assertThat(failureOf(StorageIdentityLock.acquire(required(walDisk())))).isInstanceOf(Unavailable.class);
+            assertThat(rootVolume().resolve(ID_FILE)).as("no id without its WAL directory").doesNotExist();
+        } finally {
+            Files.setPosixFilePermissions(walDisk(), PosixFilePermissions.fromString("rwx------"));
+        }
+
+        var minted = StorageIdentityLock.acquire(required(walDisk())).unwrap().unwrap();
+
+        assertThat(walDisk().resolve(minted.storageId().value())).isDirectory();
+        assertThat(idOn(rootVolume())).isEqualTo(minted.storageId().value());
+    }
+
+    @Test
+    void idWithoutItsWalDirectory_isRefused_namingBothCausesAndTheCommand() throws Exception {
+        Files.createDirectories(walDisk());
+        var lock = StorageIdentityLock.acquire(rootVolume(), "node-1").unwrap();
+        var directory = walDisk().resolve(lock.storageId().value());
+        lock.release();
+
+        var refused = failureOf(StorageIdentityLock.acquire(embedded(Option.some(walDisk()))));
+
+        assertThat(refused).isInstanceOf(WalDirectoryMissing.class);
+        assertThat(refused.message()).contains("is not mounted",
+                                               "for the first time",
+                                               "mkdir \"" + directory + "\"",
+                                               rootVolume().resolve("node-1").resolve("wal").toString());
+        Files.createDirectory(directory);
+        assertThat(StorageIdentityLock.acquire(embedded(Option.some(walDisk()))).isSuccess()).as("the command repairs it").isTrue();
+    }
+
+    /// Proves the force calls and their order, not survival of a power loss.
+    @Test
+    void walPath_isForcedBeforeTheIdFile() throws Exception {
+        Files.createDirectories(walDisk());
+
+        var forced = forcedPathsDuring(() -> StorageIdentityLock.acquire(required(walDisk())).unwrap());
+
+        assertThat(forced).contains(walDisk().toAbsolutePath(), rootVolume().resolve(ID_FILE).toAbsolutePath());
+        assertThat(forced.indexOf(walDisk().toAbsolutePath())).isLessThan(forced.indexOf(rootVolume().resolve(ID_FILE).toAbsolutePath()));
+    }
+
+    // --- what a refusal tells the operator ---
+    @Test
+    void dataWithoutAnId_printsTheMintCommandInProduction_andTheDirectoryToDeleteElsewhere() throws Exception {
+        var ownWal = Files.createDirectories(walDisk().resolve("node-1"));
+        Files.writeString(ownWal.resolve("records"), "payload");
+
+        assertThat(failureOf(StorageIdentityLock.acquire(required(walDisk()))).message())
+            .contains("sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && mkdir \"" + walDisk() + "/$id\" && sync \"" + walDisk()
+                      + "\" && printf %s \"$id\" > \"" + rootVolume() + "/storage-id\" && sync \"" + rootVolume()
+                      + "/storage-id\" && sync \"" + rootVolume() + "\"'")
+            .doesNotContain("delete");
+        assertThat(failureOf(StorageIdentityLock.acquire(embedded(Option.some(walDisk())))).message()).contains("delete " + ownWal)
+                                                                                                    .doesNotContain("sh -c");
+    }
+
+    private Path rootVolume() {
+        return root.resolve("stream-segments");
+    }
+
+    private Path walDisk() {
+        return root.resolve("wal");
+    }
+
+    private Request embedded(Option<Path> walPath) {
+        return request(walPath, Mode.BEST_EFFORT, false);
+    }
+
+    private Request required(Path walPath) {
+        return request(Option.some(walPath), Mode.REQUIRED, false);
+    }
+
+    private Request request(Option<Path> walPath, Mode mode, boolean nonDurableAllowed) {
+        return Request.request(rootVolume(), "node-1", Option.none(), walPath, Option.none(), mode, nonDurableAllowed);
+    }
+
+    /// A file where the claim directory belongs: the claim fails for every user, root too, and the volume still counts as empty.
+    private void plantUnclaimable() throws IOException {
+        Files.writeString(Files.createDirectories(rootVolume()).resolve(StorageIdentityLock.CLAIM_DIR), "not a directory");
+        Files.createDirectories(walDisk());
+    }
+
+    private static Result<Unit> writeHalfThenFail(Path file, byte[] content) {
+        return FileOps.writeBytes(file, Arrays.copyOf(content, content.length / 2))
+                      .flatMap(_ -> Causes.cause("disk full").<Unit> result());
+    }
+
+    private static List<Path> forcedPathsDuring(Runnable action) throws IOException {
+        try (var recording = new Recording()) {
+            recording.enable("jdk.FileForce").withThreshold(Duration.ZERO);
+            recording.start();
+            action.run();
+            recording.stop();
+
+            var dump = Files.createTempFile("file-force", ".jfr");
+
+            try {
+                recording.dump(dump);
+
+                return RecordingFile.readAllEvents(dump)
+                                    .stream()
+                                    .filter(event -> event.getEventType().getName().equals("jdk.FileForce"))
+                                    .sorted((a, b) -> a.getStartTime().compareTo(b.getStartTime()))
+                                    .map(event -> Path.of(event.getString("path")).toAbsolutePath())
+                                    .toList();
+            } finally {
+                Files.deleteIfExists(dump);
+            }
+        }
     }
 }
