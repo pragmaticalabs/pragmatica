@@ -109,6 +109,9 @@ public sealed interface Indexer {
             case AetherKey.QuorumHeartbeatKey _ -> value instanceof AetherValue.QuorumHeartbeatValue v
                                                    ? indexHeartbeat(m, v)
                                                    : m;
+            case AetherKey.AdmissionEpochKey _ -> value instanceof AetherValue.AdmissionEpochValue v
+                                                  ? indexHighWater(m, v)
+                                                  : m;
             case ArtifactJudgmentKey k -> value instanceof ArtifactJudgmentValue v
                                           ? indexJudgment(m, ctx, k.artifact(), v)
                                           : m;
@@ -168,6 +171,7 @@ public sealed interface Indexer {
             case AetherKey.NodeRecordKey k -> removeNodeRecord(m, k.nodeId());
             case AetherKey.RingStateKey k -> removeRingState(m, k);
             case AetherKey.QuorumHeartbeatKey _ -> removeHeartbeat(m);
+            case AetherKey.AdmissionEpochKey _ -> removeHighWater(m);
             case ArtifactJudgmentKey k -> removeJudgment(m, ctx, k.artifact());
             case DeploymentApplyKey k -> removeApply(m, k.blueprintId());
             case DeploymentOutcomeKey k -> removeOutcome(m, k.blueprintId());
@@ -527,6 +531,19 @@ public sealed interface Indexer {
 
     static ClusterModel removeHeartbeat(ClusterModel m) {
         m.membership = m.membership.withoutCommittedHeartbeat();
+
+        return m;
+    }
+
+    /// #4226 I-EPOCH: the committed admission epoch high-water, mirrored so the next admission draft expects it.
+    static ClusterModel indexHighWater(ClusterModel m, AetherValue.AdmissionEpochValue value) {
+        m.highWater = Option.some(value);
+
+        return m;
+    }
+
+    static ClusterModel removeHighWater(ClusterModel m) {
+        m.highWater = Option.none();
 
         return m;
     }
