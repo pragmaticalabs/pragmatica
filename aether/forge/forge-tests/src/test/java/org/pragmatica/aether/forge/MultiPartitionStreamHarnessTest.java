@@ -5,9 +5,11 @@
 package org.pragmatica.aether.forge;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,14 +27,17 @@ import static org.awaitility.Awaitility.await;
 
 
 /// #1553: the publisher harness of [AbstractMultiPartitionStream] holds a bounded number of connections
-/// however long publishes stay unanswered. No cluster: a loopback server that accepts and never answers
-/// stands in for ownership that never settles. Every loop here is capped, so a regression fails on a
-/// count instead of exhausting the host's ports.
+/// however long publishes stay unanswered, ends every exchange at its deadline, and leaves none behind
+/// after `tearDown()`. No cluster: a loopback server that accepts and stalls stands in for ownership that
+/// never settles. Every loop here is capped, so a regression fails on a count instead of exhausting the
+/// host's ports.
 class MultiPartitionStreamHarnessTest {
     private static final int SEND_CAP = 200;
     private static final int CONNECTION_BOUND = 16;
     private static final Duration PUBLISH_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration JOIN_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration BODY_STALL_TIMEOUT = Duration.ofSeconds(2);
+    private static final String PARTIAL_RESPONSE = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nx";
 
     @Test
     void publishSustained_interruptedPublisher_stops() throws IOException, InterruptedException {
@@ -40,7 +45,7 @@ class MultiPartitionStreamHarnessTest {
         var calls = new AtomicInteger();
         var stop = new AtomicBoolean(false);
 
-        try (var server = SilentServer.silentServer()) {
+        try (var server = StallingServer.silentServer()) {
             LongPredicate publish = seq -> {
                 stop.compareAndSet(false, calls.incrementAndGet() >= SEND_CAP);
 
@@ -61,7 +66,7 @@ class MultiPartitionStreamHarnessTest {
     void publish_callerAbandonsEveryRequest_holdsBoundedConnections() throws IOException {
         var harness = harness();
 
-        try (var server = SilentServer.silentServer()) {
+        try (var server = StallingServer.silentServer()) {
             // Interrupted, every await() returns at once while the request itself stays in flight.
             Thread.currentThread().interrupt();
             for (var seq = 0; seq < SEND_CAP; seq++) {
@@ -93,6 +98,37 @@ class MultiPartitionStreamHarnessTest {
         abandon.set(true);
         assertThat(returned).describedAs("a failed body returns instead of waiting on a publisher nobody stops")
                   .isTrue();
+    }
+
+    @Test
+    void publish_bodyStalls_failsAtTheDeadlineAndClosesTheConnection() throws IOException, InterruptedException {
+        var harness = harness();
+        var published = new AtomicBoolean(true);
+
+        try (var server = StallingServer.partialBodyServer()) {
+            var publisher = Thread.ofVirtual()
+                                  .start(() -> published.set(harness.publish(server.port(), 0, BODY_STALL_TIMEOUT)));
+
+            assertThat(publisher.join(JOIN_TIMEOUT)).describedAs("a stalled body is bounded by the publish timeout")
+                      .isTrue();
+            assertThat(published).isFalse();
+            await().atMost(JOIN_TIMEOUT).until(() -> server.closedByClient() >= 1);
+        }
+    }
+
+    @Test
+    void tearDown_abandonedRequest_closesItsConnection() throws IOException {
+        var harness = harness();
+
+        try (var server = StallingServer.silentServer()) {
+            // The deadline is far off, so only tearDown() can end the exchange.
+            Thread.currentThread().interrupt();
+            harness.publish(server.port(), 0, Duration.ofMinutes(5));
+            Thread.interrupted();
+            await().atMost(JOIN_TIMEOUT).until(() -> server.accepted() >= 1);
+            harness.tearDown();
+            await().atMost(JOIN_TIMEOUT).until(() -> server.closedByClient() >= 1);
+        }
     }
 
     /// Ends a publisher that outlived its test.
@@ -133,11 +169,24 @@ class MultiPartitionStreamHarnessTest {
         };
     }
 
-    /// Accepts and holds every connection without answering.
-    private record SilentServer(ServerSocket socket, List<Socket> connections) implements AutoCloseable {
-        static SilentServer silentServer() throws IOException {
+    /// Accepts every connection, sends `response` once the request starts arriving, then stalls. Counts the
+    /// connections the client closed.
+    private record StallingServer(ServerSocket socket,
+                                  String response,
+                                  List<Socket> connections,
+                                  AtomicInteger closed) implements AutoCloseable {
+        static StallingServer silentServer() throws IOException {
+            return stallingServer("");
+        }
+
+        /// Sends the status, the headers and one byte of the body.
+        static StallingServer partialBodyServer() throws IOException {
+            return stallingServer(PARTIAL_RESPONSE);
+        }
+
+        private static StallingServer stallingServer(String response) throws IOException {
             var listener = HeldPort.tcp(SEND_CAP * 2, InetAddress.getByName("localhost"));
-            var server = new SilentServer(listener, new CopyOnWriteArrayList<>());
+            var server = new StallingServer(listener, response, new CopyOnWriteArrayList<>(), new AtomicInteger());
 
             Thread.ofVirtual().start(server::acceptAll);
 
@@ -152,14 +201,40 @@ class MultiPartitionStreamHarnessTest {
             return connections.size();
         }
 
+        int closedByClient() {
+            return closed.get();
+        }
+
         private void acceptAll() {
             try {
                 while (!socket.isClosed()) {
-                    connections.add(socket.accept());
+                    var connection = socket.accept();
+
+                    connections.add(connection);
+                    Thread.ofVirtual().start(() -> serve(connection));
                 }
             } catch (IOException _) {
             // close() ends the accept
             }
+        }
+
+        private void serve(Socket connection) {
+            try {
+                var input = connection.getInputStream();
+
+                input.read(new byte[4096]);
+                reply(connection.getOutputStream());
+                input.transferTo(OutputStream.nullOutputStream());
+                closed.incrementAndGet();
+            } catch (IOException _) {
+                // a reset is the client closing too; after close() the count is no longer read
+                closed.incrementAndGet();
+            }
+        }
+
+        private void reply(OutputStream output) throws IOException {
+            output.write(response.getBytes(StandardCharsets.US_ASCII));
+            output.flush();
         }
 
         @Override

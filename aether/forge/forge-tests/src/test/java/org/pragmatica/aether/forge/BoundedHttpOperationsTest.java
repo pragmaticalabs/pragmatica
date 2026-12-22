@@ -12,10 +12,14 @@ import java.util.List;
 
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.http.JdkHttpOperations.jdkHttpOperations;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
@@ -23,6 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// a request resolves.
 class BoundedHttpOperationsTest {
     private static final HttpRequest REQUEST = HttpRequest.newBuilder(URI.create("http://localhost:1/")).build();
+    private static final TimeSpan ANSWER_BOUND = timeSpan(5).seconds();
 
     @Test
     void send_allSlotsUnresolved_refusesUntilOneResolves() {
@@ -41,6 +46,18 @@ class BoundedHttpOperationsTest {
 
         assertThat(issued).hasSize(3);
         assertThat(admitted.isResolved()).isFalse();
+    }
+
+    @Test
+    void send_clientThrowsSynchronously_failsAndReleasesTheSlot() {
+        var bounded = BoundedHttpOperations.boundedHttpOperations(jdkHttpOperations(), 1);
+
+        // The JDK client rejects a missing body handler by throwing from sendAsync itself.
+        var first = bounded.<String>send(REQUEST, null).await(ANSWER_BOUND);
+        var second = bounded.<String>send(REQUEST, null).await(ANSWER_BOUND);
+
+        assertThat(List.of(first, second)).allSatisfy(result -> assertThat(result.fold(Cause::message, _ -> "sent"))
+                                                              .contains("NullPointerException"));
     }
 
     /// Records every request handed to the client and answers none of them.
