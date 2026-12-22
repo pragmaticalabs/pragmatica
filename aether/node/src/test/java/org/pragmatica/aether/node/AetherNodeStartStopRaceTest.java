@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node;
+
+import java.io.IOException;
+import java.net.DatagramSocket;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import org.pragmatica.aether.config.AppHttpConfig;
+import org.pragmatica.aether.config.HttpProtocol;
+import org.pragmatica.aether.config.SliceConfig;
+import org.pragmatica.aether.metrics.ComprehensiveSnapshotCollector;
+import org.pragmatica.aether.node.AetherNode.StartStage;
+import org.pragmatica.aether.resource.ResourceProvider;
+import org.pragmatica.aether.slice.SliceRuntime;
+import org.pragmatica.aether.worker.metrics.WorkerMetricsAggregator;
+import org.pragmatica.config.ConfigService;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.dht.DHTConfig;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.net.tcp.TlsConfig;
+import org.pragmatica.testlogging.LogCapture;
+
+import org.apache.logging.log4j.Level;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.fail;
+import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+
+/// #4273 (C-4273-STICKY): a `stop()` racing `start()` leaves nothing running once the start settles, and the stop never waits on the
+/// start. One test per interleaving: the stop claimed after the start passed its stop-claim gate but before any component started; the
+/// stop claimed while a component is starting (the snapshot collector, held inside its start window); the stop after the start resolved.
+///
+/// "Running" per component, each through an existing observation: the management and app HTTP listeners (a TCP connect to their
+/// port), the cluster node's transport (its UDP port cannot be bound by another socket), the snapshot collector and the worker metrics
+/// aggregator (the last of their own started/stopped log lines), the slice invoker (`SliceRuntime.trySliceInvoker`) and the periodic
+/// tasks (`PeriodicTasks.armedCount`).
+class AetherNodeStartStopRaceTest {
+    private static final long STOP_RETURN_BOUND_MS = AetherNode.STOP_BUDGET.millis() + 10_000L;
+    private static final long START_SETTLE_BOUND_MS = 20_000L;
+    private static final Duration LOGGED_BOUND = Duration.ofSeconds(30);
+    private static final String NODE_STARTING = "Starting Aether node ";
+    private static final String COLLECTOR_STARTED = "Comprehensive snapshot collection started";
+    private static final String COLLECTOR_STOPPED = "Comprehensive snapshot collection stopped";
+    private static final String AGGREGATOR_STARTED = "Started per-slice metrics broadcaster";
+    private static final String AGGREGATOR_STOPPED = "Stopped per-slice metrics broadcaster";
+
+    @TempDir
+    Path tempDir;
+
+    private AetherNode node;
+    private int managementPort;
+    private int appHttpPort;
+    private int clusterPort;
+    private final List<CountDownLatch> holds = new ArrayList<>();
+    private final List<LogCapture> captures = new ArrayList<>();
+    private LogCapture nodeLog;
+    private LogCapture collectorLog;
+    private LogCapture aggregatorLog;
+
+    @AfterEach
+    void tearDown() {
+        holds.forEach(CountDownLatch::countDown);
+        Option.option(node).onPresent(built -> built.stop()
+                                                    .await(timeSpan(STOP_RETURN_BOUND_MS).millis()));
+        captures.forEach(LogCapture::close);
+        ConfigService.clear();
+        ResourceProvider.clear();
+    }
+
+    /// Stop claimed after `start()` read the stop claim (the gate), before any component started: the start fails with
+    /// `StartAfterStop` and starts nothing. (A stop before the `start()` call itself is `AetherNodeStopJoinTest#start_afterStop_failsNamingTheNode`.)
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_beforeAnyComponentStarted_startFailsAndNothingRuns() {
+        boot();
+        var release = hold(StartStage.COMPONENTS);
+        var start = startAsync();
+
+        awaitLogged(nodeLog, NODE_STARTING);
+
+        var stopped = stopWithinBound();
+
+        release.countDown();
+
+        var started = settled(start);
+
+        assertThat(stopped.isSuccess()).as("control: the stop succeeds").isTrue();
+        assertNothingRuns();
+        assertThat(started.isFailure()).as("a start whose components a stop claimed first fails").isTrue();
+        started.onFailure(cause -> assertThat(cause).as("the start fails as a start after stop")
+                                                    .isInstanceOf(AetherNode.StartAfterStop.class));
+    }
+
+    /// Stop claimed while the snapshot collector is starting (its start has run, its start step has not finished): `stop()` returns
+    /// within its bound while the start is still held, and once the start is released and settles no component is left running.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_whileAComponentIsStarting_returnsWithoutWaitingAndNothingRunsAfterTheStart() {
+        boot();
+        var release = hold(StartStage.SNAPSHOT_COLLECTOR);
+        var start = startAsync();
+
+        awaitLogged(collectorLog, COLLECTOR_STARTED);
+
+        var stopped = stopWithinBound();
+
+        assertThat(release.getCount()).as("the stop returned while the start was still held").isEqualTo(1L);
+        release.countDown();
+        settled(start);
+
+        assertThat(stopped.isSuccess()).as("control: the stop succeeds").isTrue();
+        assertNothingRuns();
+    }
+
+    /// Stop after the start resolved: everything the start started is stopped (today's path).
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_afterStarted_stopsEverything() {
+        boot();
+        node.start()
+            .await(timeSpan(30).seconds())
+            .onFailure(cause -> fail("start must succeed: " + cause.message()));
+
+        assertThat(accepts(managementPort)).as("control: the management server listens").isTrue();
+        assertThat(accepts(appHttpPort)).as("control: the app HTTP server listens").isTrue();
+        assertThat(udpBound(clusterPort)).as("control: the cluster transport holds its port").isTrue();
+        assertThat(lastLifecycle(collectorLog, COLLECTOR_STARTED, COLLECTOR_STOPPED)).as("control: the snapshot collector runs")
+                                                                                     .isEqualTo(COLLECTOR_STARTED);
+
+        assertThat(node.stop().await(timeSpan(STOP_RETURN_BOUND_MS).millis()).isSuccess()).as("control: the stop succeeds").isTrue();
+
+        assertNothingRuns();
+    }
+
+    private void assertNothingRuns() {
+        assertThat(accepts(managementPort)).as("the management server does not listen on %d", managementPort).isFalse();
+        assertThat(accepts(appHttpPort)).as("the app HTTP server does not listen on %d", appHttpPort).isFalse();
+        assertThat(udpBound(clusterPort)).as("the cluster transport does not hold port %d", clusterPort).isFalse();
+        assertThat(lastLifecycle(collectorLog, COLLECTOR_STARTED, COLLECTOR_STOPPED)).as("the snapshot collector does not run")
+                                                                                     .isNotEqualTo(COLLECTOR_STARTED);
+        assertThat(lastLifecycle(aggregatorLog, AGGREGATOR_STARTED, AGGREGATOR_STOPPED)).as("the worker metrics aggregator does not run")
+                                                                                        .isNotEqualTo(AGGREGATOR_STARTED);
+        assertThat(SliceRuntime.trySliceInvoker().isPresent()).as("no slice invoker is installed").isFalse();
+        assertThat(node.periodicTasks().armedCount()).as("no periodic task is armed").isZero();
+    }
+
+    private CountDownLatch hold(StartStage stage) {
+        var release = new CountDownLatch(1);
+
+        holds.add(release);
+        node.holdStart(stage, release);
+
+        return release;
+    }
+
+    private CompletableFuture<Result<Unit>> startAsync() {
+        return CompletableFuture.supplyAsync(() -> node.start().await(timeSpan(START_SETTLE_BOUND_MS).millis()));
+    }
+
+    /// The stop runs on its own thread, so a stop that waits on the held start fails this bound instead of blocking the test.
+    private Result<StopReport> stopWithinBound() {
+        var stop = CompletableFuture.supplyAsync(() -> node.stop().await(timeSpan(STOP_RETURN_BOUND_MS).millis()));
+
+        try {
+            return stop.get(STOP_RETURN_BOUND_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception notReturned) {
+            return fail("stop() did not return within " + STOP_RETURN_BOUND_MS + " ms while the start was held: " + notReturned);
+        }
+    }
+
+    private static Result<Unit> settled(CompletableFuture<Result<Unit>> start) {
+        try {
+            return start.get(START_SETTLE_BOUND_MS + 5_000L, TimeUnit.MILLISECONDS);
+        } catch (Exception notSettled) {
+            return fail("start() did not settle: " + notSettled);
+        }
+    }
+
+    private static void awaitLogged(LogCapture capture, String prefix) {
+        await().atMost(LOGGED_BOUND)
+               .until(() -> capture.messages()
+                                   .stream()
+                                   .anyMatch(message -> message.startsWith(prefix)));
+    }
+
+    private static String lastLifecycle(LogCapture capture, String started, String stopped) {
+        return capture.messages()
+                      .stream()
+                      .filter(message -> message.startsWith(started) || message.startsWith(stopped))
+                      .reduce((_, later) -> later)
+                      .map(message -> message.startsWith(started)
+                                      ? started
+                                      : stopped)
+                      .orElse(stopped);
+    }
+
+    private static boolean accepts(int port) {
+        try (var socket = new Socket()) {
+            socket.connect(new InetSocketAddress("localhost", port), 500);
+
+            return true;
+        } catch (IOException refused) {
+            return false;
+        }
+    }
+
+    private static boolean udpBound(int port) {
+        try (var socket = new DatagramSocket(new InetSocketAddress("localhost", port))) {
+            return false;
+        } catch (IOException inUse) {
+            return true;
+        }
+    }
+
+    private void boot() {
+        var self = NodeId.nodeId("start-stop-race-" + UUID.randomUUID()).unwrap();
+
+        managementPort = ClusterTestPorts.freeTcpAndUdpPort();
+        appHttpPort = ClusterTestPorts.freeTcpAndUdpPort();
+        clusterPort = ClusterTestPorts.freeClusterPort();
+        node = AetherNode.aetherNode(config(self), () -> {})
+                         .onFailure(cause -> fail("boot must succeed: " + cause.message()))
+                         .unwrap();
+        nodeLog = capture(LogCapture.capture(node.getClass(), Level.INFO, true));
+        collectorLog = capture(LogCapture.capture(ComprehensiveSnapshotCollector.class, Level.INFO, true));
+        aggregatorLog = capture(LogCapture.capture(WorkerMetricsAggregator.class, Level.DEBUG, true));
+    }
+
+    private LogCapture capture(LogCapture capture) {
+        captures.add(capture);
+
+        return capture;
+    }
+
+    private AetherNodeConfig config(NodeId self) {
+        var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", clusterPort).unwrap());
+
+        return AetherNodeConfig.builder()
+                               .self(self)
+                               .coreNodes(List.of(selfInfo))
+                               .managementPort(managementPort)
+                               .sliceConfig(SliceConfig.sliceConfig())
+                               .artifactRepo(DHTConfig.FULL)
+                               .coreMax(1)
+                               .appHttp(AppHttpConfig.appHttpConfig(appHttpPort))
+                               .tls(Option.none())
+                               .quicTls(TlsConfig.selfSignedMutual())
+                               .certificateProvider(Option.none())
+                               .configProvider(Option.none())
+                               .environment(Option.none())
+                               .managementHttpProtocol(HttpProtocol.H1)
+                               .storageConfig(HermeticStorage.nodeStorageIn(tempDir, false))
+                               .build();
+    }
+}

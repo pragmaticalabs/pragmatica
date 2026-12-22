@@ -406,6 +406,20 @@ public interface AetherNode extends ManageableNode {
         return Unit.unit();
     }
 
+    /// The start stages a test can hold (#4273), see [#holdStart(StartStage, CountDownLatch)].
+    enum StartStage {
+        /// After `start()` read the stop claim, before any component starts.
+        COMPONENTS,
+        /// The snapshot collector's start has run and its start step has not finished: the component is starting.
+        SNAPSHOT_COLLECTOR
+    }
+
+    /// Test-only fault injection (#4273): the start does not go past `stage` until `release` is counted down, which opens the window in
+    /// which a `stop()` races the start. Not for production use; no hold is the default.
+    default Unit holdStart(StartStage stage, CountDownLatch release) {
+        return Unit.unit();
+    }
+
     /// Test-only per-peer network partition (#1730): drop QUIC messages from, and SWIM datagrams to and from,
     /// `unreachable`. Applied on both sides of a cut it is a symmetric partition; an empty set heals. Unlike
     /// [#blackhole(boolean)] it cuts only the named peers, so a minority keeps talking among itself.
@@ -1915,6 +1929,8 @@ public interface AetherNode extends ManageableNode {
                           Promise<StopReport> stopCompletion,
                           // #4232: the holds a test put on stop stages ([AetherNode#holdStop]); empty in production.
                           Map<StopStage, CountDownLatch> stopHolds,
+                          // #4273: the holds a test put on start stages ([AetherNode#holdStart]); empty in production.
+                          Map<StartStage, CountDownLatch> startHolds,
                           // #4216, C-D6-1.am2: the post-formation marker check's outcome, launched by start(), not awaited by it.
                           Promise<Unit> dhtMarkerCheck) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
@@ -1970,7 +1986,9 @@ public interface AetherNode extends ManageableNode {
                 // COLD_BOOT_CONVERGENCE_WINDOW_MS after construction began with the window already
                 // expired and no cold-boot FAULTY-suppression at all.
                 swimBootAt.set(System.currentTimeMillis());
+                awaitStartHold(StartStage.COMPONENTS);
                 snapshotCollector.start();
+                awaitStartHold(StartStage.SNAPSHOT_COLLECTOR);
                 workerMetricsAggregator.start();
                 SliceRuntime.setSliceInvoker(sliceInvoker);
                 certRenewalScheduler.onPresent(CertificateRenewalScheduler::start);
@@ -2310,6 +2328,19 @@ public interface AetherNode extends ManageableNode {
                 stopHolds.put(stage, release);
 
                 return Unit.unit();
+            }
+
+            @Override
+            public Unit holdStart(StartStage stage, CountDownLatch release) {
+                startHolds.put(stage, release);
+
+                return Unit.unit();
+            }
+
+            /// #4273: blocks the calling thread while a test holds `stage` ([AetherNode#holdStart]); returns at once when none does.
+            @Contract
+            private void awaitStartHold(StartStage stage) {
+                Option.option(startHolds.get(stage)).onPresent(this::awaitRelease);
             }
 
             /// #4232: blocks the calling thread while a test holds `stage` ([AetherNode#holdStop]); returns at once when none does.
@@ -4031,6 +4062,7 @@ public interface AetherNode extends ManageableNode {
                                   leaderDeactivation,
                                   new AtomicBoolean(),
                                   Promise.promise(),
+                                  new ConcurrentHashMap<>(),
                                   new ConcurrentHashMap<>(),
                                   dhtMarkerCheck);
 
