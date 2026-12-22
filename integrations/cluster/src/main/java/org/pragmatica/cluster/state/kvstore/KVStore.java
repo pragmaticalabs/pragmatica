@@ -223,22 +223,32 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     @Override
     public <R> List<R> processCommitted(Batch<KVCommand<K>> batch, long nextSlot) {
-        return mutate(() -> {
-            var before = readTag();
-            var effects = new ArrayList<KVCommand<?>>();
+        return mutate(() -> this.<R> commit(batch, nextSlot)
+                                .fold(refusal -> refusedResults(batch, refusal),
+                                      results -> results));
+    }
 
-            batchEffects = effects;
-            List<R> results = processCommands(batch);
-            // Advance-only, like the phase hook: a batch below the published revision never moves it back (never regress, I-W4).
-            committedRevision = Math.max(committedRevision, nextSlot);
-            recordBatch(before,
-                        batch.id().id(),
-                        nextSlot - 1,
-                        nextSlot,
-                        effects);
+    /// [#processCommitted] with the typed outcome (#4334): the results of the applied batch, or the [StaleSubmission] that refused all of it.
+    /// The slot is consumed either way, so the revision and the ring advance alike on every replica.
+    public <R> Result<List<R>> applyCommitted(Batch<KVCommand<K>> batch, long nextSlot) {
+        return mutate(() -> commit(batch, nextSlot));
+    }
 
-            return results;
-        });
+    private <R> Result<List<R>> commit(Batch<KVCommand<K>> batch, long nextSlot) {
+        var before = readTag();
+        var effects = new ArrayList<KVCommand<?>>();
+
+        batchEffects = effects;
+        Result<List<R>> outcome = processCommands(batch);
+        // Advance-only, like the phase hook: a batch below the published revision never moves it back (never regress, I-W4).
+        committedRevision = Math.max(committedRevision, nextSlot);
+        recordBatch(before,
+                    batch.id().id(),
+                    nextSlot - 1,
+                    nextSlot,
+                    effects);
+
+        return outcome;
     }
 
     /// The engine's phase frontier moved: every slot below `nextSlot` is complete, including a V0 or empty slot that never reached
@@ -494,20 +504,47 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     public <R> List<R> process(Batch<KVCommand<K>> batch) {
         return mutate(() -> {
             batchEffects = null;
-            List<R> results = processCommands(batch);
+            Result<List<R>> outcome = processCommands(batch);
 
             ring.invalidate(readTag(), committedRevision);
 
-            return results;
+            return outcome.fold(refusal -> refusedResults(batch, refusal), results -> results);
         });
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private <R> List<R> processCommands(Batch<KVCommand<K>> batch) {
+    private <R> Result<List<R>> processCommands(Batch<KVCommand<K>> batch) {
+        return Result.success(batch.commands()
+                                   .stream()
+                                   .map(command -> (R) processCommand(command))
+                                   .toList());
+    }
+
+    /// What a refused batch returns through the untyped [StateMachine] signature: per command, what a write refused by an arm returns, never
+    /// an accepted transaction. [#applyCommitted] carries the cause itself.
+    @SuppressWarnings("unchecked")
+    private <R> List<R> refusedResults(Batch<KVCommand<K>> batch, Cause refusal) {
+        var key = refusal instanceof StaleSubmission stale
+                  ? Option.<Object> some(stale.key())
+                  : Option.<Object> none();
+
         return batch.commands()
                     .stream()
-                    .map(command -> (R) processCommand(command))
+                    .map(command -> (R) refusedResult(command, KVCommand.Refusal.refusal(KVCommand.RefusalKind.ARM, key)))
                     .toList();
+    }
+
+    private Object refusedResult(KVCommand<K> command, KVCommand.Refusal refusal) {
+        return switch (command) {
+            case KVCommand.FencedWrite<K, ?> write -> KVCommand.TransactionResult.transactionResult(write.transactionId(),
+                                                                                                    Option.some(refusal));
+            case KVCommand.LeaderTransaction<K, ?> transaction -> KVCommand.TransactionResult.transactionResult(transaction.transactionId(),
+                                                                                                                Option.some(refusal));
+            case Noop<K> _ -> Option.none();
+            case Get<K> get -> Option.option(storage.get(get.key()));
+            case Put<K, ?> put -> Option.option(storage.get(put.key()));
+            case Remove<K> remove -> Option.option(storage.get(remove.key()));
+        };
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
