@@ -16,6 +16,7 @@ import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.PgSqlConnector;
 import org.pragmatica.aether.resource.db.async.PgSqlConnectorFactory;
+import org.pragmatica.testing.DockerRequirement;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
