@@ -63,12 +63,16 @@ public sealed interface Routes {
         }
     }
 
-    /// Classify a put from the values alone: `previous` is the mirror's value before [Indexer#indexBlueprint] replaces it.
-    static Put classify(Option<AppBlueprintValue> previous, AppBlueprintValue value) {
-        return previous.filter(before -> before.attemptId()
-                                               .equals(value.attemptId()))
-                       .fold(() -> Put.NEW_ATTEMPT,
-                             _ -> Put.RESTORED);
+    /// Classify a put against the mirror before [Indexer#indexBlueprint] replaces its value. An attempt the mirror learned from a refusal reindex
+    /// was not there before it, so its first put notification is a `NEW_ATTEMPT` although the mirror already holds it (#3864).
+    static Put classify(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        var mirrored = m.blueprints.get(id).filter(before -> before.attemptId()
+                                                                   .equals(value.attemptId()));
+        var unnotified = m.unnotifiedAttempts.get(id).filter(value.attemptId()::equals);
+
+        return mirrored.isPresent() && unnotified.isEmpty()
+               ? Put.RESTORED
+               : Put.NEW_ATTEMPT;
     }
 
     /// Where a committed row stands against the blueprint that claims its key. `STALE` is a row of another owner or of an earlier attempt, whatever its

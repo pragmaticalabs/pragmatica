@@ -92,6 +92,8 @@ public final class ClusterModel {
     long orphanTargetScanTick = -1L;
     PMap<Artifact, AwaitedTarget> awaitedTargets = PMap.empty(scans);
     PMap<BlueprintId, Long> redriveAt = PMap.empty(scans);
+    /// #3864: the attempt a refusal reindex brought into [#blueprints] that no put notification of the blueprint has delivered yet.
+    PMap<BlueprintId, String> unnotifiedAttempts = PMap.empty(scans);
     /// R-4.1.7: the apply deadline clock of each open apply, this leader's monotonic readings.
     PMap<BlueprintId, Deadlines.ApplyClock> applyClocks = PMap.empty(scans);
     /// R-4.1.7: blueprints reported `apply-deadline-exceeded` whose episode is open, with the attempt it ended.
@@ -272,6 +274,7 @@ public final class ClusterModel {
         c.membership = membership;
         c.timers = timers.rebound(meter);
         c.blueprints = blueprints.rebound(meter);
+        c.unnotifiedAttempts = unnotifiedAttempts.rebound(meter);
         c.blueprintsByArtifact = blueprintsByArtifact.rebound(meter);
         c.ownerByBase = ownerByBase.rebound(meter);
         c.targets = targets.rebound(meter);

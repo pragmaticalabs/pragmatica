@@ -21,6 +21,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,8 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.GET_ON
 import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.LIST;
 import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.blueprintOf;
 import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.committed;
+import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.failed;
+import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.published;
 import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.publishRoutes;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -194,10 +197,8 @@ class RoutesClaimantTest {
         assertThat(gate(h)).as("and the gate opens").isTrue();
     }
 
-    /// Red when (ruling R2, one ROUTES draft in flight per blueprint): the put whose notification lags behind a refusal reindex is classified
-    /// `RESTORED` (the reindex put the new value in the mirror without `onBlueprintPut`) and the restore's bypass of `Routes.inFlight` submits a
-    /// second ROUTES draft beside the sweep's, which is derived over that very value and carries its witness. A draft in flight that is still
-    /// current (its blueprint witness is the value the mirror holds) is never repeated.
+    /// Red when (ruling R2, one ROUTES draft in flight per blueprint): the first put of an attempt, lagging behind a refusal reindex, is classified
+    /// `RESTORED` (#3864), or submits a second ROUTES draft beside the sweep's, which is derived over that very value and carries its witness.
     @Test
     void put_aNewAttemptReindexedByARefusalAddsNoSecondRoutesDraft() {
         var h = settledLeader();
@@ -224,7 +225,7 @@ class RoutesClaimantTest {
                                                                                        .isEqualTo(Option.some("attempt-2"));
         ticks(h, 1);
         assertThat(heldRoutes(h)).as("control: the sweep's redeclare at attempt-2 is in flight").hasSize(1);
-        assertThat(Routes.classify(h.model().blueprints.get(APP_ID), value)).as("the late put classifies").isEqualTo(Routes.Put.RESTORED);
+        assertThat(Routes.classify(h.model(), APP_ID, value)).as("the late put classifies").isEqualTo(Routes.Put.NEW_ATTEMPT);
         var before = h.submits(SubmitKind.ROUTES).size();
 
         h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
@@ -248,6 +249,76 @@ class RoutesClaimantTest {
         assertThat(h.submits(SubmitKind.ROUTES).size() - after).as("converged: no ROUTES write over 3 ticks (row %s)", settledRow).isZero();
         assertThat(ownerOf(h, LIST)).as("row owner").isEqualTo(Option.some(APP));
         assertThat(extra).as("ROUTES drafts submitted by the late put (in flight now %s; row after %s)", inFlight, settledRow).isZero();
+    }
+
+    /// Red when: a refusal reindex that reads another value of the attempt the mirror already holds (a restore) makes its put read as a first-time
+    /// put (#3864), or the restore repeats a ROUTES draft in flight that is still current (ruling R2: its blueprint witness is the value the mirror
+    /// holds).
+    @Test
+    void put_aRestoreReindexedByARefusalStaysARestoreAndAddsNoSecondRoutesDraft() {
+        var h = settledLeader();
+
+        publish(h, blueprintOf("attempt-1", LIST));
+        h.holdKinds = Set.of(SubmitKind.ROUTES);
+        publishRoutes(h, CORE_1);
+        var flip = heldRoutes(h);
+        var restored = blueprintOf("attempt-1", LIST, GET_ONE);
+
+        h.seedQuietly(new AppBlueprintKey(APP_ID), restored);
+        var refused = h.applyHeld(flip.getFirst().correlationId());
+
+        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        h.settle(flip.getFirst(), refused);
+        h.drain();
+        ticks(h, 1);
+        assertThat(heldRoutes(h)).as("control: the sweep's draft over the restored value is in flight").hasSize(1);
+        assertThat(Routes.classify(h.model(), APP_ID, restored)).as("the restore's put classifies").isEqualTo(Routes.Put.RESTORED);
+        var before = h.submits(SubmitKind.ROUTES).size();
+
+        h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), restored));
+        assertThat(h.submits(SubmitKind.ROUTES).size() - before).as("ROUTES drafts submitted by the restore's put").isZero();
+    }
+
+    /// Red when (#3864): the put of an attempt that a refusal reindex brought into the mirror classifies as a restore: it reopens the row that a
+    /// fatal failure of that attempt left `Failed`, and the row ends `Published`. Only a put of an attempt the mirror held before the reindex is a
+    /// restore, so the second put of the same attempt is one and opens the row.
+    @Test
+    void put_aFirstTimePutBehindARefusalReindexKeepsAFailedRowFailed() {
+        var h = settledLeader();
+
+        publish(h, blueprintOf("attempt-1", LIST));
+        h.holdKinds = Set.of(SubmitKind.ROUTES);
+        publishRoutes(h, CORE_1);
+        var flip = heldRoutes(h);
+        var value = blueprintOf("attempt-2", LIST);
+        var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
+        var apply = new DeploymentApplyValue("attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+
+        h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
+        h.seedQuietly(new DeploymentApplyKey(APP_ID), apply);
+        h.seedQuietly(new AppBlueprintKey(APP_ID), value);
+        var refused = h.applyHeld(flip.getFirst().correlationId());
+
+        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        h.settle(flip.getFirst(), refused);
+        h.drain();
+        h.holdKinds = Set.of();
+        ticks(h, 1);
+        node(h, CORE_1, 11).writes(ORDERS, SliceObservedState.LOADING).fails(ORDERS, true);
+        h.drain();
+        var failedRow = Option.some(failed("attempt-2", "boom"));
+
+        assertThat(committed(h, LIST)).as("control: the fatal failure failed the row at attempt-2").isEqualTo(failedRow);
+        h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
+        h.deliver(new ClusterInput.KvPut(new DeploymentApplyKey(APP_ID), apply));
+        h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
+        ticks(h, 2);
+        assertThat(committed(h, LIST)).as("the late first put leaves the row Failed").isEqualTo(failedRow);
+
+        h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
+        ticks(h, 2);
+        assertThat(committed(h, LIST)).as("control: a second put of attempt-2 is a restore and opens the row")
+                                      .isEqualTo(Option.some(published("attempt-2")));
     }
 
     /// Red when: two live versions of one base that declare LIST, 1.0.0 published by a node and 2.0.0 the upgrade, do not settle: over 3 sweeps
