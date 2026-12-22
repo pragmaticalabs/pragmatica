@@ -22,6 +22,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.SuspicionRepor
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
@@ -30,6 +31,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
@@ -195,6 +197,34 @@ class LegacyMembershipGateTest {
     }
 
     // -- the committed record departs the node ---------------------------------------------------------------------------
+    /// Failing input: a refusal carries the departed record of a counted core that holds no key, before that record's put arrives; the put
+    /// finds the node departed already and leaves it counted until the next pass.
+    @Test
+    void refusedTransaction_carryingADepartedRecord_leavesTheRemovalToThePut() {
+        var rig = Rig.activated(placing(SELF, B, C, D, E),
+                                record(SELF, NodePhase.ACTIVE),
+                                record(B, NodePhase.ACTIVE),
+                                record(C, NodePhase.ACTIVE),
+                                record(D, NodePhase.ACTIVE),
+                                record(E, NodePhase.ACTIVE));
+        var departed = record(D, NodePhase.DEPARTED);
+
+        rig.reports(Set.of(E), B, C, SELF);
+        rig.settle(NodeRecordKey.nodeRecordKey(E), new Settlement.Refused(some(LEADER), Map.of(departed.key(), some(departed.value()))));
+        var model = rig.model();
+        assertThat(List.of(model.membership.isDeparted(D), Lifecycle.hasResidue(model, D), Rows.counts(model, D)))
+            .as("precondition: departed by its record, no residue, still counted")
+            .containsExactly(true, false, true);
+        assertThat(rig.rowsOf(D)).as("precondition: the refusal records no removal").isEmpty();
+
+        rig.step(departed);
+
+        assertThat(rig.rowsOf(D)).as("the put records the removal, with no pass in between")
+                                 .extracting(NodeDepartureValue::state, NodeDepartureValue::cause)
+                                 .containsExactly(tuple(DepartureState.DEPARTED, some(DepartureCause.NODE_REMOVED)));
+        assertThat(Rows.counts(rig.model(), D)).isFalse();
+    }
+
     /// Failing input: only the membership record departs the node, and the legacy path keeps counting it.
     @ParameterizedTest
     @EnumSource(value = NodePhase.class, names = {"DEPARTED", "TERMINATED", "FREED"})
@@ -247,8 +277,8 @@ class LegacyMembershipGateTest {
                                  .isEqualTo(tuple(DepartureState.DEPARTED, admission.epoch()));
     }
 
-    /// Failing input: an inferred departure is in flight when the record departs the node, so the record's removal is absorbed; the write
-    /// then ends without effect while the node is seen again, and the inferred departure is dropped.
+    /// Failing input: an inferred departure is in flight when the record departs the node, so the record's removal finds the
+    /// node leaving already; the write then ends without effect while the node is seen again, and an inferred departure would be dropped.
     @ParameterizedTest
     @MethodSource("ineffective")
     void departedRecord_duringAnInferredDeparture_outlivesItsFailure(Settlement settlement) {
@@ -281,6 +311,32 @@ class LegacyMembershipGateTest {
 
     private static Stream<Settlement> ineffective() {
         return Stream.of(new Settlement.Failed("lost"), new Settlement.Refused(some(LEADER), Map.of()));
+    }
+
+    /// Failing input: one transaction retires a departed core's row, directive and receipt; each removal is its own input, and a pass runs after
+    /// the row's. It writes a new DEPARTED row, which nothing removes once the directive and the receipt are gone.
+    @Test
+    void retiredCore_passBetweenItsRemovals_isNotRemovedAgain() {
+        var directive = ActivationDirectiveKey.activationDirectiveKey(D);
+        var receipt = new DirectiveReceiptKey(D);
+        var rig = Rig.activated(record(SELF, NodePhase.ACTIVE),
+                                record(D, NodePhase.ACTIVE),
+                                new KvPut(directive, ActivationDirectiveValue.core()),
+                                new KvPut(receipt, DirectiveReceiptValue.directiveReceiptValue("core")));
+
+        rig.step(record(D, NodePhase.DEPARTED));
+        rig.commitLastRow(D);
+        assertThat(rig.model().departed.contains(D)).as("precondition: the removal is recorded").isTrue();
+
+        rig.step(new KvRemove(NodeDepartureKey.nodeDepartureKey(D)));
+        assertThat(Lifecycle.hasResidue(rig.model(), D)).as("precondition: the directive and the receipt are still mirrored").isTrue();
+        rig.reconcile(1);
+        rig.step(new KvRemove(directive));
+        rig.step(new KvRemove(receipt));
+        rig.reconcile(2);
+
+        assertThat(rig.rowsOf(D)).as("the retired core gets no new row").hasSize(1);
+        assertThat(Lifecycle.hasResidue(rig.model(), D)).isFalse();
     }
 
     /// Failing input: a worker's removal retired everything the legacy path held of it, then its record reaches a later phase; a new DEPARTED
