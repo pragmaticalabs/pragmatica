@@ -644,12 +644,9 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
     /// this action kind on the `POST /api/cluster/config` path.
     ///
     /// The message deliberately does NOT tell the operator to destroy and re-bootstrap: unlike
-    /// `ImmutableFieldChange`, these actions are not actually unsupportable — `aether cluster apply
-    /// --resume` routes through `WaveExecutor`, which DOES provision/destroy/roll these
-    /// kinds live. The plain `aether cluster apply <file>` invocation just never reaches that engine;
-    /// it POSTs straight to this endpoint instead. That dispatch gap is a separate, structural finding
-    /// (flagged for its own fix, not asserted here as a working workaround) — this cause only
-    /// guarantees the one thing this layer can promise: the operation did not silently happen. It
+    /// `ImmutableFieldChange`, these actions are not unsupportable in principle. Nothing actuates them in
+    /// this release (#3925 removed the client-side rollout; a server-side rollout is planned, #686), so this
+    /// cause only guarantees the one thing this layer can promise: the operation did not silently happen. It
     /// carries the [DiffAction] itself, not a pre-rendered symbol/description pair, so a caller can
     /// inspect which action kind failed rather than string-match the message.
     record UnsupportedApplyAction(DiffAction action) implements ClusterConfigError {
