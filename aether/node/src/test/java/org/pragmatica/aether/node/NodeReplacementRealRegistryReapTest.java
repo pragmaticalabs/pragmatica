@@ -1782,15 +1782,17 @@ class NodeReplacementRealRegistryReapTest {
     /// the incarnation read, at any step after the decision (M-P1-2), or no step after the listing reads it.
     @ParameterizedTest
     @MethodSource("triggersAndJoins")
-    void aJoinWhileTheReapIsHeldAtItsWitness_meansNoProviderTerminate(ReapTrigger trigger, JoinRoute join) throws Exception {
+    void aJoinWhileTheReapIsHeldAtItsWitness_meansNoProviderTerminate(ReapTrigger trigger, JoinRoute join) {
         var gate = reapHeldAtItsWitness(trigger);
 
         states.put(OLD, "Member");
         join.deliver(this);
         gate.succeed(Unit.unit());
-        Thread.sleep(2_000);
 
-        assertThat(terminates.get()).as("the incarnation that joined is not terminated").isZero();
+        org.awaitility.Awaitility.await()
+                                 .during(java.time.Duration.ofSeconds(2))
+                                 .atMost(java.time.Duration.ofSeconds(7))
+                                 .untilAsserted(() -> assertThat(terminates.get()).as("the incarnation that joined is not terminated").isZero());
         assertIdentityKept("the reap of the previous incarnation confirms nothing");
     }
 
