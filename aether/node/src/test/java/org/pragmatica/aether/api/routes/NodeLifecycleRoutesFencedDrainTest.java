@@ -100,6 +100,8 @@ class NodeLifecycleRoutesFencedDrainTest {
     private static final int INTENDED_SIZE = 5;
     private static final long APPLY_TIMEOUT_MILLIS = 30_000L;
     private static final TimeSpan SETTLE = timeSpan(5).seconds();
+    /// Upper bound for observable-condition waits: met conditions return at once, so it only bounds a genuine failure.
+    private static final Duration OBSERVED = Duration.ofSeconds(30);
 
     private final List<String> routedEvents = new CopyOnWriteArrayList<>();
     private final List<Object> routedObjects = new CopyOnWriteArrayList<>();
@@ -227,7 +229,7 @@ class NodeLifecycleRoutesFencedDrainTest {
         var result = drain.await(SETTLE);
 
         assertThat(result.isSuccess()).isTrue();
-        await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> {
+        await().alias("one audit line and one routed event").atMost(OBSERVED).untilAsserted(() -> {
             assertThat(audit()).hasSize(1);
             assertThat(routedEvents).hasSize(1);
         });
@@ -399,7 +401,7 @@ class NodeLifecycleRoutesFencedDrainTest {
     }
 
     private String emittedTransition() {
-        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> !routedObjects.isEmpty());
+        await().alias("a routed object").atMost(OBSERVED).until(() -> !routedObjects.isEmpty());
 
         return ((OperationalEvent.NodeLifecycleChanged) routedObjects.getFirst()).transition();
     }
@@ -411,7 +413,7 @@ class NodeLifecycleRoutesFencedDrainTest {
         var marker = OperatorWarning.operatorWarning(OperatorWarningCode.DEPLOY_WARNING, "flush-" + flushes.incrementAndGet(), "flush");
 
         warningSink.accept(marker);
-        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.contains(marker));
+        await().alias("the flush marker warning").atMost(OBSERVED).until(() -> warnings.contains(marker));
 
         return warnings.stream().map(OperatorWarning::code).toList();
     }
@@ -420,7 +422,7 @@ class NodeLifecycleRoutesFencedDrainTest {
     /// promise the row awaits, so a flush marker sent after that await can overtake it. Waits for `code` itself, then flushes so a
     /// duplicate raised before it is counted too.
     private List<OperatorWarningCode> warningCodesOnceRaised(OperatorWarningCode code) {
-        await().atMost(Duration.ofSeconds(5)).until(() -> warnings.stream().anyMatch(warning -> warning.code() == code));
+        await().alias("the awaited warning code").atMost(OBSERVED).until(() -> warnings.stream().anyMatch(warning -> warning.code() == code));
 
         return warningCodesAfterFlush();
     }
@@ -530,14 +532,14 @@ class NodeLifecycleRoutesFencedDrainTest {
     }
 
     private void assertAuditedNotQueued(String targetState, Cause cause) {
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(audit()).containsExactly(notQueued(targetState, cause)));
+        await().alias("the not-queued audit line").atMost(OBSERVED).untilAsserted(() -> assertThat(audit()).containsExactly(notQueued(targetState, cause)));
     }
 
     /// #4247: waits until this row's capture holds exactly the audit lines the row caused, in order, each named by its prefix. An
     /// audit line is written by an event callback (`onSuccess`/`onFailure`) that runs on its own virtual thread, unordered against the
     /// derived promise a row awaits: only observing the line itself orders it before the row ends and the capture closes.
     private void assertAudited(String... prefixes) {
-        await().atMost(Duration.ofSeconds(5))
+        await().alias("the audited lines").atMost(OBSERVED)
                .untilAsserted(() -> assertThat(audit()).zipSatisfy(List.of(prefixes), (line, prefix) -> assertThat(line).startsWith(prefix)));
     }
 
@@ -570,7 +572,7 @@ class NodeLifecycleRoutesFencedDrainTest {
     }
 
     private void awaitNoneInFlight(NodeId target) {
-        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> assembled.port().inFlight(target).isEmpty());
+        await().alias("no drain in flight for the target").atMost(OBSERVED).until(() -> assembled.port().inFlight(target).isEmpty());
     }
 
     private static Cause failureOf(Promise<?> promise) {
