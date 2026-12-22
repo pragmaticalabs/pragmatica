@@ -31,7 +31,7 @@ final class ResourceQualifierScan {
     static final String PROBE_KEY = "resource_probe_key";
 
     private static final Set<String> SKIPPED_DIRECTORIES = Set.of("target", ".git", ".m2-local", "node_modules");
-    private static final Pattern ANNOTATION = Pattern.compile("@ResourceQualifier\\s*\\(([^)]*)\\)");
+    private static final Pattern ANNOTATION = Pattern.compile("(?m)^\\s*@ResourceQualifier\\s*\\(([^)]*)\\)");
     private static final Pattern TYPE = Pattern.compile("\\btype\\s*=\\s*([\\w.]+)\\.class");
     private static final Pattern CONFIG = Pattern.compile("\\bconfig\\s*=\\s*\"([^\"]*)\"");
     private static final Pattern CONSTANT = Pattern.compile("[A-Z][A-Za-z0-9_]*");
