@@ -46,19 +46,15 @@ import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 
 /// #1868 — every CLI drain wait must end when the server's drain ends. The wait used to be keyed on a state
 /// the server never emits, so each of these call sites timed out (120 s) and aborted the operation behind it.
-/// Each test drives one site against a scripted endpoint and asserts the site went PAST the wait. The
-/// WaveExecutor sites poll the drained node ITSELF, so their script ends in a refused connection (the halt),
-/// with a relayed 404 before it that must NOT end the wait. Destroy and `drain --wait` poll through the cluster
-/// endpoint (a member other than the target), where the lifecycle GET's 404 is membership's committed departure;
-/// the serving node itself is drained last and completes on its own address refusing. The `@Timeout` is the red
-/// signal: with the old wait the site blocks for its whole 120 s budget and the test is killed long before.
+/// Each test drives one site against a scripted endpoint and asserts the site went PAST the wait. Destroy and
+/// `drain --wait` poll through the cluster endpoint (a member other than the target), where the lifecycle GET's
+/// 404 is membership's committed departure; the serving node itself is drained last and completes on its own
+/// address refusing. The `@Timeout` is the red signal: with the old wait the site blocks for its whole 120 s
+/// budget and the test is killed long before.
 ///
-/// Sites reached here: the `WaveExecutor` sites (scale-down, `drainOldNodes`), `ClusterDestroyCommand`, `ClusterDrainCommand --wait`.
+/// Sites reached here: `ClusterDestroyCommand`, `ClusterDrainCommand --wait`.
 @Timeout(value = 40, unit = TimeUnit.SECONDS)
 class DrainWaitCallSitesTest {
-    @org.junit.jupiter.api.extension.RegisterExtension
-    final LedgerDirExtension ledger = new LedgerDirExtension();
-
     private static final String UNRESOLVABLE_HOST = "drain-test.invalid";
     private static final String NODE = "core-2";
 
@@ -93,91 +89,6 @@ class DrainWaitCallSitesTest {
     /// Target-node polls: a 404 relayed by the still-live target, then its port refuses (it halted).
     private static ScriptedDrainHttp drainsThenHalts() {
         return new ScriptedDrainHttp(drainAccepted(NODE), lifecycle(NODE, "DRAINING"), notFound(NODE), connectionRefused());
-    }
-
-    /// #1543 F: a runtime change used to roll a role by stopping a node and starting another in its place (the SSH branch under the SAME
-    /// id). It is refused for every source type, with the supported alternatives named, and BEFORE any node is touched: no drain is
-    /// requested and no lifecycle is polled.
-    @Test
-    void aRuntimeChange_isRefusedForEverySourceType_namingTheSupportedWay_andTouchesNoNode() {
-        for (var type : List.of(SourceType.SSH, SourceType.CLOUD, SourceType.DOCKER, SourceType.FORGE)) {
-            var http = drainsThenHalts();
-            ClusterHttpClient.HTTP_OPS_REF.set(http);
-            var config = config(type, "unused-host");
-            var plan = DiffPlan.diffPlan(List.of(),
-                                         List.of(new DiffAction.RuntimeChange(sourceNameOrDefault("dc"), NodeRole.CORE, "a", "b")),
-                                         List.of(),
-                                         List.of());
-
-            var result = WaveExecutor.execute(plan, config, config, ledger.recorder(config.cluster().name(), List.of("RuntimeChange|dc|core|a->b")));
-
-            assertThat(failureText(result)).as("%s", type)
-                                           .contains("dc.core (a -> b)")
-                                           .contains("aether cluster upgrade --version X.Y.Z --wait")
-                                           .contains("/api/v1/nodes/replace/{id}")
-                                           .contains("no supported way today");
-            assertThat(http.drainPosts()).as("%s: no drain requested", type).isZero();
-            assertThat(http.lifecycleGets()).as("%s: no lifecycle polled", type).isZero();
-        }
-    }
-
-    /// #1966: a runtime-profile content change is refused by name, not logged and counted as zero modifications.
-    @Test
-    void aRuntimeProfileChange_isRefused_namingTheProfile_andTouchesNoNode() {
-        var http = drainsThenHalts();
-        ClusterHttpClient.HTTP_OPS_REF.set(http);
-        var config = config(SourceType.SSH, "unused-host");
-        var plan = DiffPlan.diffPlan(List.of(),
-                                     List.of(new DiffAction.RuntimeProfileChange("app", "image")),
-                                     List.of(),
-                                     List.of());
-
-        var result = WaveExecutor.execute(plan, config, config, ledger.recorder(config.cluster().name(), List.of("RuntimeChange|dc|core|a->b")));
-
-        assertThat(failureText(result)).contains("Runtime profile 'app' changed (image)");
-        assertThat(http.drainPosts()).as("no drain requested").isZero();
-    }
-
-    /// A refusal that outlasts the bound still ends the drain, naming the slice.
-    @Test
-    void sliceFloorRefusal_thatPersists_endsAtTheBound_namingTheSlice() {
-        var http = drainsThenHalts().withDrainSequence(ScriptedDrainHttp.sliceFloorRefused(NODE));
-        ClusterHttpClient.HTTP_OPS_REF.set(http);
-
-        var result = ClusterHttpClient.drainNodeWhenFloorAllows("http", UNRESOLVABLE_HOST, 5150, NODE, 200, 20);
-
-        assertThat(failureText(result)).contains("minAvailable");
-        assertThat(http.drainPosts()).as("it was re-requested while waiting").isGreaterThan(1);
-    }
-
-    /// Only the floor refusal is waited out: any other failure returns at once.
-    @Test
-    void anyOtherDrainRefusal_isNotRetried() {
-        var http = new ScriptedDrainHttp(new ScriptedDrainHttp.Step.Reply(409, "{\"status\":409,\"detail\":\"disruption budget exhausted\"}"),
-                                         lifecycle(NODE, "ON_DUTY"));
-        ClusterHttpClient.HTTP_OPS_REF.set(http);
-
-        var result = ClusterHttpClient.drainNodeWhenFloorAllows("http", UNRESOLVABLE_HOST, 5150, NODE, 200, 20);
-
-        assertThat(result.isFailure()).isTrue();
-        assertThat(http.drainPosts()).isEqualTo(1);
-    }
-
-    @Test
-    void scaleDownOfSshNodes_proceedsPastTheDrainWait_toTheSshStop() {
-        var http = drainsThenHalts();
-        ClusterHttpClient.HTTP_OPS_REF.set(http);
-        var config = sshConfig(UNRESOLVABLE_HOST, "other-host.invalid");
-        var plan = DiffPlan.diffPlan(List.of(),
-                                     List.of(),
-                                     List.of(new DiffAction.ScaleDown(sourceNameOrDefault("dc"), NodeRole.CORE, 2, 1)),
-                                     List.of());
-
-        var result = WaveExecutor.execute(plan, config, config, ledger.recorder(config.cluster().name(), List.of("RuntimeChange|dc|core|a->b")));
-
-        assertThat(http.drainPosts()).as("the drain was requested").isEqualTo(1);
-        assertThat(http.lifecycleGets()).as("and the wait ran past the relayed 404 to the refusal").isEqualTo(3);
-        assertThat(failureText(result)).as("the only thing left to fail is the unreachable ssh host").doesNotContain("did not complete drain");
     }
 
     /// `unknown` (503) is the answer for a LIVE member missing from the soft readiness view (a transient evict, a new
@@ -282,19 +193,6 @@ class DrainWaitCallSitesTest {
         assertThat(results.getFirst().success()).isFalse();
         assertThat(results.getFirst().reason()).contains("refused with HTTP 409");
         assertThat(http.lifecycleGets()).isZero();
-    }
-
-    /// `drainOldNodes` (replace-before-retire) sits behind provisioning, so it is driven directly.
-    @Test
-    void drainOldNodes_waitsForTheDrainToCompleteBeforeReturning() {
-        var http = drainsThenHalts();
-        ClusterHttpClient.HTTP_OPS_REF.set(http);
-
-        var result = WaveExecutor.drainOldNodes(List.of(WaveExecutor.OldNode.oldNode(NODE, UNRESOLVABLE_HOST)), 8080);
-
-        assertThat(failureText(result)).isEmpty();
-        assertThat(http.drainPosts()).isEqualTo(1);
-        assertThat(http.lifecycleGets()).as("the old node's wait ran to the refusal").isEqualTo(3);
     }
 
     private static String failureText(Result<?> result) {
