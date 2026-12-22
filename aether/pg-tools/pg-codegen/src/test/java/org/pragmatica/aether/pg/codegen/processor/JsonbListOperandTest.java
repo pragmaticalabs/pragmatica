@@ -128,6 +128,8 @@ class JsonbListOperandTest {
         DELETE FROM loose_docs WHERE id = :id AND :doc IS NOT DISTINCT FROM doc
         DELETE FROM loose_docs WHERE id = :id AND (:doc IS NULL OR doc = :doc)
         DELETE FROM loose_docs WHERE id = :id AND :doc IS NOT NULL
+        DELETE FROM loose_docs WHERE id = :id AND (:doc ISNULL OR doc = :doc)
+        DELETE FROM loose_docs WHERE id = :id AND (:doc NOTNULL AND doc = :doc)
         DELETE FROM loose_docs WHERE id = :id AND CASE WHEN doc = :doc THEN true ELSE false END
         """)
     void queryMarkedContainer_asWholeDocument_compiles(String sql) throws Exception {
@@ -137,11 +139,11 @@ class JsonbListOperandTest {
     /// An expanded record binds each component on its own, under the same rule.
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '~', textBlock = """
-        SELECT id FROM loose_docs WHERE doc IN (:entry)
-        SELECT id FROM loose_docs WHERE doc = ANY(:entry)
+        UPDATE loose_docs SET :entry WHERE doc = ANY(:doc)
+        UPDATE loose_docs SET :entry WHERE doc IN (:doc)
         """)
     void queryExpandedComponent_outsideDocumentPosition_isRefused(String sql) throws Exception {
-        assertRefused("record Entry(@Jsonb List<String> doc) {}\n@Query(\"%s\") Promise<List<LooseDocRow>> find(Entry entry)".formatted(sql),
+        assertRefused("record Entry(@Jsonb List<String> doc) {}\n@Query(\"%s\") Promise<Unit> write(Entry entry)".formatted(sql),
                       MARKED_REFUSAL);
     }
 

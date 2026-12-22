@@ -112,7 +112,7 @@ public final class SqlParamPairing {
         return switch (node.rule()) {
             case INSERT -> insertedValues(node);
             case "UpdateSetItem" -> node.child("ExprOrDefaultList").map(values -> values.allChildren("ExprOrDefault")).or(() -> node.allChildren("ExprOrDefault"));
-            case "CompareExpr" -> node.has("CompareOp") || node.has("BetweenExpr")
+            case "CompareExpr" -> isComparison(node) || node.has("BetweenExpr")
                                   ? node.allChildren("IsExpr")
                                   : List.of();
             case "BetweenExpr" -> node.allChildren("AddExpr");
@@ -120,6 +120,12 @@ public final class SqlParamPairing {
             case "TypeCastExpr" -> containmentOperands(node);
             default -> List.of();
         };
+    }
+
+    /// Only `IsExpr CompareOp IsExpr` puts a second `IsExpr` there; the operator itself is an unnamed leaf.
+    private static boolean isComparison(CstNavigator compare) {
+        return compare.allChildren("IsExpr")
+                      .size() > 1;
     }
 
     private static List<CstNavigator> insertedValues(CstNavigator insert) {
@@ -136,11 +142,22 @@ public final class SqlParamPairing {
     /// The operands of `IS [NOT] DISTINCT FROM` (both) and of `IS [NOT] NULL` (the tested one).
     private static List<CstNavigator> testedOperands(CstNavigator is) {
         return is.child("IsClause")
-                 .filter(clause -> clause.has("DistinctKW") || clause.has("NullKW") || clause.has("IsnullKW") || clause.has("NotnullKW"))
+                 .filter(clause -> clause.has("DistinctKW") || testsForNull(clause))
                  .map(clause -> Stream.concat(is.allChildren("AddExpr").stream(),
                                               clause.allChildren("AddExpr").stream())
                                       .toList())
                  .or(List.of());
+    }
+
+    /// `IS [NOT] NULL`, `ISNULL` or `NOTNULL`. The `NULL` after `IS` may arrive under either of two rule names.
+    private static boolean testsForNull(CstNavigator clause) {
+        return clause.has("NullKW") || clause.has("NullConstraint") || clause.firstLeafText()
+                                                                             .filter(SqlParamPairing::isNullTestWord)
+                                                                             .isPresent();
+    }
+
+    private static boolean isNullTestWord(String word) {
+        return "ISNULL".equalsIgnoreCase(word) || "NOTNULL".equalsIgnoreCase(word);
     }
 
     /// Both operands of `@>` and `<@`. The grammar hangs those operators under the expression a `::` follows, so a cast
