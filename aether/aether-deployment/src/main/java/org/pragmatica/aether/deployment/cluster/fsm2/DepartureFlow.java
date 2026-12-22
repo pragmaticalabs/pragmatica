@@ -499,11 +499,12 @@ public sealed interface DepartureFlow {
     ///
     /// ```tla DirectiveReceipt:Admit
     /// \* W5, W6, W7 (read: any). This method is W7, the superseded rewrite; the departing arm and J8's core arm of Joins submit
-    /// \* the same write. One action as wide as the widest: ADMITTED(e + 1) expecting any value of the record's domain, at any
-    /// \* leader and any step; the applier decides. No witness. Not fair.
+    /// \* the same write. One action as wide as the widest: ADMITTED(NextEpoch, P) expecting any value of the record's domain, at
+    /// \* any leader and any step, over any prefix i of the history the high-water is read from (#4226); the applier decides. No witness.
+    /// \* Not fair.
     /// Admit(L) ==
     ///   /\ On("admit")
-    ///   /\ \E x \in Admissible : Submit(AdmitTx(L, x))
+    ///   /\ \E x \in RecDom, i \in 1..Len(history) : NextEpoch(i, x) <= E_max /\ Submit(AdmitTx(L, x, NextEpoch(i, x), P, G))
     ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
     /// ```
     static ClusterModel admittedRewrite(ClusterModel m, Ctx ctx, NodeId node) {
