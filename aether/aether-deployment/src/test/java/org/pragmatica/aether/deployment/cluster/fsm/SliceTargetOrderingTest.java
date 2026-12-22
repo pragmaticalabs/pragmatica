@@ -46,6 +46,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
@@ -1132,6 +1133,11 @@ class SliceTargetOrderingTest {
             this.store = store;
         }
 
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
+        }
+
         @SuppressWarnings("unchecked")
         @Override
         public synchronized <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
@@ -1285,6 +1291,11 @@ class SliceTargetOrderingTest {
 
         ApplyingClusterNode(KVStore<AetherKey, AetherValue> store) {
             this.store = store;
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
         }
 
         @SuppressWarnings("unchecked")

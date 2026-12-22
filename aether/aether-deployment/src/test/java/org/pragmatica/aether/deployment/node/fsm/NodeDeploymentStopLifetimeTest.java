@@ -245,7 +245,7 @@ class NodeDeploymentStopLifetimeTest {
         void transitionToFailedWithRetry_liveLifetime_writesFailed() {
             var active = activeWithSlice(SliceState.LOADING);
 
-            assertThat(active.transitionToFailedWithRetry(KEY, Causes.cause("boom"), Unrecognised.RETRY, 0).await().isSuccess()).isTrue();
+            assertThat(active.transitionToFailedWithRetry(active.failedWrite(KEY, Causes.cause("boom"), Unrecognised.RETRY), 0).await().isSuccess()).isTrue();
             assertThat(cluster.batches).as("control: the live body writes").hasSize(1);
         }
 
@@ -253,7 +253,7 @@ class NodeDeploymentStopLifetimeTest {
         void scheduledBeforeStop_neverRunsItsBodyAfterShutdown() {
             var active = activeWithSlice(SliceState.LOADING);
 
-            active.handleFailedTransitionRetry(KEY, Causes.cause("boom"), Unrecognised.RETRY, Causes.cause("write failed"), 0);
+            active.handleFailedTransitionRetry(active.failedWrite(KEY, Causes.cause("boom"), Unrecognised.RETRY), Causes.cause("write failed"), 0);
             assertThat(seam.wrappers).as("control: the retry was armed through the lifetime").hasSize(1);
             stop();
             seam.wrappers.getFirst().run();
@@ -267,7 +267,7 @@ class NodeDeploymentStopLifetimeTest {
             var active = activeWithSlice(SliceState.LOADING);
 
             stop();
-            var written = active.transitionToFailedWithRetry(KEY, Causes.cause("boom"), Unrecognised.RETRY, 0).await();
+            var written = active.transitionToFailedWithRetry(active.failedWrite(KEY, Causes.cause("boom"), Unrecognised.RETRY), 0).await();
 
             assertThat(written.isFailure()).as("the door refused the write").isTrue();
             assertThat(cluster.batches).as("nothing reached consensus").isEmpty();
@@ -301,7 +301,7 @@ class NodeDeploymentStopLifetimeTest {
             var active = activeWithSlice(SliceState.LOADING);
 
             cluster.failure = boom;
-            active.transitionToFailedWithRetry(KEY, boom, Unrecognised.RETRY, 0).await();
+            active.transitionToFailedWithRetry(active.failedWrite(KEY, boom, Unrecognised.RETRY), 0).await();
 
             assertRetriedThenGaveUp();
         }
@@ -311,7 +311,7 @@ class NodeDeploymentStopLifetimeTest {
             var active = activeWithSlice(SliceState.LOADING);
 
             stop();
-            var written = active.transitionToFailedWithRetry(KEY, boom, Unrecognised.RETRY, 0).await();
+            var written = active.transitionToFailedWithRetry(active.failedWrite(KEY, boom, Unrecognised.RETRY), 0).await();
 
             assertRefusedOnce(written);
         }
@@ -341,7 +341,7 @@ class NodeDeploymentStopLifetimeTest {
             var active = activeWithSlice(SliceState.LOADING);
 
             cluster.failure = boom;
-            active.applyWithRetry(List.of(noop()), 0).await();
+            active.applyWithRetry(List.of(noop())).await();
 
             assertRetriedThenGaveUp();
         }
@@ -351,7 +351,7 @@ class NodeDeploymentStopLifetimeTest {
             var active = activeWithSlice(SliceState.LOADING);
 
             stop();
-            var written = active.applyWithRetry(List.of(noop()), 0).await();
+            var written = active.applyWithRetry(List.of(noop())).await();
 
             assertRefusedOnce(written);
         }
