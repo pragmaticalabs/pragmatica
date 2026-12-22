@@ -276,9 +276,20 @@ class SuspicionDepartureTest {
             var committed = new CommittedStore();
 
             committed.apply(List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, LEADER)));
-            actives(SELF, B, C, D, E).forEach(put -> committed.apply(List.of(new KVCommand.Put<>(put.key(), put.value()))));
+            assertThat(committed.accepts(records(actives(SELF, B, C, D, E)))).as("precondition: the records are committed").containsExactly(true);
 
             return committed;
+        }
+
+        /// A node record is written only by the leader, so a plain put of one is dropped.
+        private static KVCommand.LeaderTransaction<AetherKey, AetherValue> records(List<KvPut> puts) {
+            return new KVCommand.LeaderTransaction<>(puts.getFirst().key(),
+                                                     "records",
+                                                     LEADER,
+                                                     List.of(),
+                                                     puts.stream()
+                                                         .map(put -> new KVCommand.Mutation<>(put.key(), Option.<AetherValue> none(), some(put.value())))
+                                                         .toList());
         }
 
         /// Whether each of `transactions` was accepted, applied in this order.
