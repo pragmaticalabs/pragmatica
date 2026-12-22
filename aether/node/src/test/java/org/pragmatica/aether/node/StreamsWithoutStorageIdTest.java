@@ -6,6 +6,7 @@ package org.pragmatica.aether.node;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +35,7 @@ import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.storage.BlockEncryptor;
 import org.pragmatica.storage.EncryptionKeyring;
 import org.pragmatica.storage.TierLevel;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -235,11 +237,7 @@ class StreamsWithoutStorageIdTest {
         return EncryptionKeyring.encryptionKeyring(Map.of("k1", BlockEncryptor.aesGcm(new byte[32], "k1").unwrap()), "k1").unwrap();
     }
 
-    private static void awaitOne(List<OperatorWarning> raised) throws InterruptedException {
-        var deadline = System.nanoTime() + 5_000_000_000L;
-
-        while (raised.isEmpty() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
+    private static void awaitOne(List<OperatorWarning> raised) {
+        PollUntil.pollUntil(raised::size, count -> count > 0, Duration.ofSeconds(5)).assertMet("an operator warning");
     }
 }
