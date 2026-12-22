@@ -201,6 +201,9 @@ new_case; echo tampered >> "$F/aether-forge.jar"
 refused "jar: hash differs" "$H/.aether" "Checksum mismatch for aether-forge.jar" "$BIN" "$AETHER" --jar-only
 new_case
 refused "jar: no sha tool" "$H/.aether" "neither sha256sum nor shasum" "$NOSHA" "$AETHER" --jar-only
+new_case; PARTIAL=aether-node.jar
+refused "jar: download fails leaving a file" "$H/.aether" "Downloading aether-node.jar" "$BIN" "$AETHER" --jar-only
+PARTIAL=""
 
 # --- jbct ---
 new_case
@@ -213,6 +216,9 @@ new_case; echo tampered >> "$F/jbct.jar"
 refused "jbct: hash differs" "$H/.jbct" "Checksum mismatch for jbct.jar" "$BIN" "$JBCT"
 new_case
 refused "jbct: no sha tool" "$H/.jbct" "neither sha256sum nor shasum" "$NOSHA" "$JBCT"
+new_case; PARTIAL=jbct.jar
+refused "jbct: download fails leaving a file" "$H/.jbct" "Downloading" "$BIN" "$JBCT"
+PARTIAL=""
 
 # --- aether upgrade ---
 archive_install() {  # a previous self-contained install, which selects upgrade.sh's archive mode
@@ -241,12 +247,17 @@ new_case
 installed "upgrade jar: verified" "$H/.aether/lib/aether.jar" "content of aether.jar" "$BIN" "$UPGRADE" "${up[@]}"
 new_case; rm "$F/SHA256SUMS"
 refused "upgrade jar: SHA256SUMS download fails" "$H/.aether" "could not download SHA256SUMS" "$BIN" "$UPGRADE" "${up[@]}"
-new_case; sums "$F" "" aether-node.jar aether-forge.jar
+new_case; cp "$F/aether.jar" "$F/x-aether.jar"; sums "$F" "" x-aether.jar aether-node.jar aether-forge.jar
 refused "upgrade jar: no SHA256SUMS line" "$H/.aether" "no entry for aether.jar" "$BIN" "$UPGRADE" "${up[@]}"
 new_case; echo tampered >> "$F/aether-forge.jar"
 refused "upgrade jar: hash differs" "$H/.aether" "Checksum mismatch for aether-forge.jar" "$BIN" "$UPGRADE" "${up[@]}"
 new_case
 refused "upgrade jar: no sha tool" "$H/.aether" "neither sha256sum nor shasum" "$NOSHA" "$UPGRADE" "${up[@]}"
+new_case; PARTIAL=aether-node.jar
+refused "upgrade jar: download fails leaving a file" "$H/.aether" "Downloading aether-node.jar" "$BIN" "$UPGRADE" "${up[@]}"
+PARTIAL=""
+new_case; archive_install
+failed "upgrade archive: tar fails" "Upgrade complete" "injected tar failure" "$WORK/no-tar" "$UPGRADE" "${up[@]}"
 
 # A host with shasum and no sha256sum (macOS) still verifies.
 if command -v shasum >/dev/null 2>&1; then
@@ -256,6 +267,10 @@ if command -v shasum >/dev/null 2>&1; then
     installed "shasum only: verified install" "$H/.jbct/lib/jbct.jar" "content of jbct.jar" "$SHASUM" "$JBCT"
     new_case; echo tampered >> "$F/jbct.jar"
     refused "shasum only: hash differs" "$H/.jbct" "Checksum mismatch for jbct.jar" "$SHASUM" "$JBCT"
+    new_case
+    installed "shasum only: verified upgrade" "$H/.aether/lib/aether.jar" "content of aether.jar" "$SHASUM" "$UPGRADE" "${up[@]}"
+    new_case; echo tampered >> "$F/aether.jar"
+    refused "shasum only: upgrade hash differs" "$H/.aether" "Checksum mismatch for aether.jar" "$SHASUM" "$UPGRADE" "${up[@]}"
 fi
 
 # --- unified installer: each sub-installer is downloaded, then run ---
