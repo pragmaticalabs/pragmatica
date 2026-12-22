@@ -119,7 +119,7 @@ class StreamSealerWiringBootTest {
         assertThat(source).containsOnlyOnce("streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND) .map(this::closeStreamPartitions);")
                           .containsOnlyOnce("private Unit closeStreamPartitions(Unit sealed) { streamPartitionManager.close(); streamReplicationShutdown.run();")
                           .containsOnlyOnce("streamPartitionManager.close();")
-                          .containsOnlyOnce("return backupFlushed.flatMap(() -> streamsStopped); }")
+                          .containsOnlyOnce("return NodeStopSequence.allSettled(List.of(backupFlushed.flatMap(() -> streamsStopped), ")
                           .containsOnlyOnce("return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> quorumLeft, this::stopDeploymentWiring, () -> stopNodeComponents(backupFlushed), this::releaseWatchesThenDeactivate,");
     }
 

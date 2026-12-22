@@ -9,9 +9,14 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn2;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.aether.node.StopReport.StepFailure;
 
 import org.slf4j.Logger;
@@ -134,10 +139,12 @@ sealed interface NodeStopSequence {
 
     /// The step's promise, or the failure of a step that threw instead of returning one: this is where a throw stops being able to skip anything.
     private static Promise<Unit> invoked(Step step) {
-        return Result.lift(Threw::threw,
-                           () -> step.action()
-                                     .get())
-                     .fold(Cause::promise, promise -> promise);
+        return called(step.action());
+    }
+
+    /// The promise `action` returns, or the failure of an action that threw instead of returning one.
+    static Promise<Unit> called(Supplier<Promise<Unit>> action) {
+        return Result.lift(Threw::threw, action::get).fold(Cause::promise, promise -> promise);
     }
 
     /// `failures` plus the failures of a settled stage's steps, logged, in step order.
@@ -164,22 +171,99 @@ sealed interface NodeStopSequence {
                      .toList();
     }
 
+    /// One failure of the step, one line of the log for each cause in it: a step of several components fails with all of theirs together.
     private static StepFailure logged(String name, Cause cause) {
-        return cause instanceof Threw threw
-               ? loggedThrown(name, threw)
-               : loggedReturned(name, cause);
-    }
-
-    private static StepFailure loggedReturned(String name, Cause cause) {
-        LOG.warn("{} did not stop cleanly; continuing node shutdown: {}", name, cause.message());
+        cause.stream().forEach(each -> logEach(name, each));
 
         return StepFailure.stepFailure(name, cause);
     }
 
-    private static StepFailure loggedThrown(String name, Threw threw) {
-        LOG.error("{} threw; continuing node shutdown: {}", name, threw.message(), threw.thrown());
+    @Contract
+    private static void logEach(String name, Cause cause) {
+        thrownIn(cause).onPresent(thrown -> LOG.error("{} threw; continuing node shutdown: {}",
+                                                      name,
+                                                      cause.message(),
+                                                      thrown))
+                .onEmpty(() -> LOG.warn("{} did not stop cleanly; continuing node shutdown: {}",
+                                        name,
+                                        cause.message()));
+    }
 
-        return StepFailure.stepFailure(name, threw);
+    /// Logs a failure no report carries: `what` happened and the cause, with the stack trace when it is a throw.
+    @Contract
+    static void logUnreported(String what, Cause cause) {
+        thrownIn(cause).onPresent(thrown -> LOG.warn("{}: {}",
+                                                     what,
+                                                     cause.message(),
+                                                     thrown))
+                .onEmpty(() -> LOG.warn("{}: {}",
+                                        what,
+                                        cause.message()));
+    }
+
+    /// The throwable behind `cause`: its own when it is a [Threw], or that of the cause it wraps.
+    private static Option<Throwable> thrownIn(Cause cause) {
+        return cause instanceof Threw threw
+               ? Option.some(threw.thrown())
+               : cause.source()
+                      .flatMap(NodeStopSequence::thrownIn);
+    }
+
+    /// C-LC-R1: `stop`, the stop of `component`, waited for no longer than `bound`. Inside the bound the outcome is the stop's own, a
+    /// failure under the component's name ([StopFailed]). Past it the wait fails with [TornDownLate], which the step's failure carries into
+    /// the report, and the stop's outcome is logged when it settles.
+    ///
+    /// The wait is a promise of its own, because a timeout fails the promise it is called on: `stop` keeps its outcome, and is asked for it
+    /// once the wait ended, so an outcome that lands together with the bound is returned or logged, never lost.
+    static Promise<Unit> settledWithin(String component, TimeSpan bound, Promise<Unit> stop) {
+        return stop.fold(Result::async)
+                   .timeout(bound)
+                   .fold(_ -> outcomeOrLate(component, bound, stop));
+    }
+
+    private static Promise<Unit> outcomeOrLate(String component, TimeSpan bound, Promise<Unit> stop) {
+        return stop.isResolved()
+               ? stop.mapError(cause -> StopFailed.stopFailed(component, cause))
+               : late(component, bound, stop);
+    }
+
+    private static Promise<Unit> late(String component, TimeSpan bound, Promise<Unit> stop) {
+        stop.onFailure(cause -> logUnreported(component + " was torn down late, and its teardown failed", cause))
+            .onSuccess(_ -> LOG.info("{} was torn down late, cleanly", component));
+
+        return TornDownLate.tornDownLate(component, bound).promise();
+    }
+
+    /// Waits for every one of `stops`. One failure is returned as it is, so its report and log line are the ones of a step of its own;
+    /// several are returned together, each naming itself.
+    static Promise<Unit> allSettled(List<Promise<Unit>> stops) {
+        return Promise.allOf(stops).flatMap(results -> joined(results).async());
+    }
+
+    private static Result<Unit> joined(List<Result<Unit>> results) {
+        var failed = results.stream().filter(Result::isFailure).toList();
+
+        return failed.size() == 1
+               ? failed.getFirst()
+               : Result.allOf(failed).mapToUnit();
+    }
+
+    /// A component whose stop had not settled when its step's bound ended: it is torn down after the stop resolved.
+    record TornDownLate(String component, TimeSpan bound, String message) implements Cause {
+        static final Fn2<TornDownLate, String, TimeSpan> FACTORY = Causes.forTwoValues("%s is torn down late: its stop had not settled within %s, its outcome is logged when it does",
+                                                                                       TornDownLate::new);
+
+        static TornDownLate tornDownLate(String component, TimeSpan bound) {
+            return FACTORY.apply(component, bound);
+        }
+    }
+
+    /// A component whose stop or teardown failed inside its step's bound, returned or thrown. The message carries the origin's text: it is read in
+    /// the node's log and the stop report. The client text is the origin's ([Cause.Wrapped]), so a throwable's text stays hidden there.
+    record StopFailed(String component, Cause origin, String message) implements Cause.Wrapped {
+        static StopFailed stopFailed(String component, Cause origin) {
+            return new StopFailed(component, origin, component + " did not stop cleanly: " + origin.message());
+        }
     }
 
     /// The failure of a step that threw instead of returning a promise.
