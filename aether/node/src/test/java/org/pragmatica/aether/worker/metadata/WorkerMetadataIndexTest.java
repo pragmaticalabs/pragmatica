@@ -225,7 +225,10 @@ class WorkerMetadataIndexTest {
     /// `selectOwnScope`, or is a reviewed node-only row of [#NODE_SCOPED]. Enforcer: this test, over every concrete class of the sealed
     /// `AetherKey` hierarchy, each probed with its node components set to the worker's id. Failing input: a key class that gains a node
     /// scope unreviewed (a Streams key, which today enters no scope) fails until it is classified here; a class the probe cannot build
-    /// fails too, so the tripwire cannot go blind.
+    /// fails too, so the tripwire cannot go blind. Every `node:*` scope the index holds after the put is checked, not only the worker's
+    /// (v4291b F2), so a node scope built from a `String` component (`node:probe`) is seen too. Out of reach: a scope derived from the VALUE,
+    /// because the probe's value is the String `"probe"`; today only `ActivationDirectiveKey` reads its value, and only for its community and
+    /// global scopes, its node scope coming from the key.
     @Test
     void everyKeyClassInANodeScope_isSelectedByTheOwnScope_orReviewedAsNodeOnly() {
         var nodeScoped = new TreeMap<String, Boolean>();
@@ -239,8 +242,10 @@ class WorkerMetadataIndexTest {
 
                 index.put(probe(keyClass), "probe");
 
-                if (!index.snapshot("node:worker").isEmpty()) {
-                    nodeScoped.put(name, widensTheWorker(index));
+                var nodeScopes = nodeScopes(index);
+
+                if (!nodeScopes.isEmpty()) {
+                    nodeScoped.put(name, nodeScopes.stream().anyMatch(scope -> widensItsNode(index, scope)));
                 }
             } catch (ReflectiveOperationException | RuntimeException e) {
                 unprobed.add(name + " (" + e + ")");
@@ -252,10 +257,26 @@ class WorkerMetadataIndexTest {
                               .isEqualTo(new TreeMap<>(NODE_SCOPED));
     }
 
-    private static boolean widensTheWorker(WorkerMetadataIndex index) {
-        return index.scopesForWorker(WORKER)
+    /// Whether the node a `node:<id>` scope names has its subscription widened beyond the global scope and that node scope.
+    private static boolean widensItsNode(WorkerMetadataIndex index, String nodeScope) {
+        return index.scopesForWorker(new NodeId(nodeScope.substring("node:".length())))
                     .stream()
-                    .anyMatch(scope -> !scope.equals(WorkerMetadataIndex.GLOBAL) && !scope.equals("node:worker"));
+                    .anyMatch(scope -> !scope.equals(WorkerMetadataIndex.GLOBAL) && !scope.equals(nodeScope));
+    }
+
+    /// Every `node:*` scope the index holds. The index exposes no scope listing, so its private map is read; a rename fails the probe loudly
+    /// (`NoSuchFieldException` lands in the unprobed set).
+    private static List<String> nodeScopes(WorkerMetadataIndex index) throws ReflectiveOperationException {
+        var field = WorkerMetadataIndex.class.getDeclaredField("scopes");
+
+        field.setAccessible(true);
+
+        return ((Map<?, ?>) field.get(index)).keySet()
+                                              .stream()
+                                              .map(String.class::cast)
+                                              .filter(scope -> scope.startsWith("node:"))
+                                              .sorted()
+                                              .toList();
     }
 
     private static List<Class<?>> concreteKeyClasses(Class<?> type) {
