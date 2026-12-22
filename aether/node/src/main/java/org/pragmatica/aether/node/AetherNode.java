@@ -836,11 +836,15 @@ public interface AetherNode extends ManageableNode {
 
     /// The one place a node takes its stream volume (#3923): no node writes stream data to disk unless it holds the volume's claim and
     /// knows its id. The directory gates of a production boot run after it, because they create directories inside the volume.
+    /// A storage section whose paths were never derived is refused first: its blank `disk_path` would put the volume under the process's
+    /// working directory.
     private static Result<StorageIdentityLock.Outcome> takeStorageIdentity(AetherNodeConfig config,
                                                                            StorageIdentityLock.Mode storageMode) {
-        return StorageIdentityLock.acquire(storageIdentityRequest(config, storageMode)).ensureWith(identity -> verifyStreamDirectories(config,
-                                                                                                                                       identity.lock(),
-                                                                                                                                       storageMode));
+        return StorageFactory.requireDerivedPaths(config.storageConfig())
+                             .flatMap(_ -> StorageIdentityLock.acquire(storageIdentityRequest(config, storageMode)))
+                             .ensureWith(identity -> verifyStreamDirectories(config,
+                                                                             identity.lock(),
+                                                                             storageMode));
     }
 
     private static Result<Unit> verifyStreamDirectories(AetherNodeConfig config,

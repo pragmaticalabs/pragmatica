@@ -716,6 +716,12 @@ public final class StorageFactory {
                       .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
+    /// The [UnderivedStoragePaths] refusal of [#createAll], over the same sections, for a caller that uses a storage path before
+    /// [#createAll] runs.
+    static Result<Unit> requireDerivedPaths(Map<String, StorageConfig> configs) {
+        return UnderivedStoragePaths.find(withoutStreamsSection(configs)).fold(Result::unitResult, Cause::result);
+    }
+
     private static List<Result<PendingSetup>> pendingSetups(Map<String, StorageConfig> configs,
                                                             String nodeId,
                                                             Option<DHTClient> dhtClient,
