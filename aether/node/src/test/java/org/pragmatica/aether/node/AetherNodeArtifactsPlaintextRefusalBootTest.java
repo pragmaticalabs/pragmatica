@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.config.AppHttpConfig;
+import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.config.StorageConfig;
@@ -99,7 +100,11 @@ class AetherNodeArtifactsPlaintextRefusalBootTest {
                                                 "",
                                                 true);
 
-        var config = minimalConfig(environmentWith(Option.some(provider)), encryption, artifactsConfig);
+        // O-1219-ENC-B: without a backup remote the encrypted DHT `artifacts` is refused before its disk guard runs.
+        var config = minimalConfig(environmentWith(Option.some(provider)),
+                                   encryption,
+                                   artifactsConfig,
+                                   HermeticStorage.constructionOnlyRemoteBackupIn(tempDir));
 
         AetherNode.aetherNode(config, () -> {})
                   .onSuccess(booted -> {
@@ -132,7 +137,8 @@ class AetherNodeArtifactsPlaintextRefusalBootTest {
     /// requires one.
     private static AetherNodeConfig minimalConfig(Option<EnvironmentIntegration> environment,
                                                    Option<StorageEncryptionConfig> storageEncryption,
-                                                   StorageConfig artifactsConfig) {
+                                                   StorageConfig artifactsConfig,
+                                                   Option<BackupConfig> backup) {
         var self = NodeId.nodeId("artifacts-plaintext-refusal-boot-test").unwrap();
         var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap());
 
@@ -151,6 +157,7 @@ class AetherNodeArtifactsPlaintextRefusalBootTest {
                                 .environment(environment)
                                 .managementHttpProtocol(HttpProtocol.H1)
                                 .storageConfig(Map.of("artifacts", artifactsConfig))
+                                .backupConfig(backup)
                                 .build()
                                 .withStorageEncryption(storageEncryption);
     }
