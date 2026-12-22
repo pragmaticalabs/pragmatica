@@ -72,8 +72,9 @@ public sealed interface DepartureFlow {
     }
 
     private static ClusterModel depart(ClusterModel m, Ctx ctx, NodeId node, DepartureCause cause, boolean inferred) {
-        var admission = m.admissions.get(node).or(Admission.UNKNOWN);
         var expected = m.records.get(node);
+        var admission = knownAdmission(m.admissions.get(node).or(Admission.UNKNOWN),
+                                       expected);
         var before = m.departing;
 
         m.departing = before.put(node,
@@ -513,12 +514,18 @@ public sealed interface DepartureFlow {
     }
 
     private static Admission rewriteAdmission(ClusterModel m, NodeId node, Option<NodeDepartureValue> record) {
-        var current = m.admissions.get(node).or(Admission.UNKNOWN);
+        return knownAdmission(m.admissions.get(node).or(Admission.UNKNOWN),
+                              record);
+    }
 
-        return current.tokenKnown()
-               ? current
-               : record.map(value -> current.withProcess(value.process()))
-                       .or(current);
+    /// The admission a write of `n`'s record carries: the leader's own when its token is known, else the committed record's process, so
+    /// neither a rewrite nor a departure replaces a known token with 0 (#4226 P2b ruling section 3 item 5: a leader that rebuilt after n left
+    /// membership holds no admission for it, Lifecycle#rebuild, and R-ABA0 would lose the evidence).
+    private static Admission knownAdmission(Admission admission, Option<NodeDepartureValue> record) {
+        return admission.tokenKnown()
+               ? admission
+               : record.map(value -> admission.withProcess(value.process()))
+                       .or(admission);
     }
 
     /// Step 10, "the `departing` re-reads" (R-4.3.0): a departure that has stood for one consensus timeout without resolving
@@ -632,24 +639,17 @@ public sealed interface DepartureFlow {
 
         var expected = m.records.get(node);
         var cause = pending.cause().or(DepartureCause.NODE_REMOVED);
+        var admission = knownAdmission(pending.admission(), expected);
 
         m.departing = m.departing.put(node,
-                                      new PendingDeparture(pending.admission(),
+                                      new PendingDeparture(admission,
                                                            expected,
                                                            pending.cause(),
                                                            pending.inferred(),
                                                            ctx.monoNs(),
                                                            0L));
 
-        return Outbox.direct(m,
-                             departureDraft(m,
-                                            ctx,
-                                            node,
-                                            pending.admission(),
-                                            expected,
-                                            cause,
-                                            pending.inferred(),
-                                            attempt));
+        return Outbox.direct(m, departureDraft(m, ctx, node, admission, expected, cause, pending.inferred(), attempt));
     }
 
     /// Failed or unattributable: n stays in `departing`, and a timer re-reads the record after one consensus timeout.
