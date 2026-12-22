@@ -1827,7 +1827,8 @@
 /// NoRec == [st |-> "none", e |-> 0, stale |-> FALSE, p |-> 0, gt |-> 0]
 /// Adm(e, p, gt) == [st |-> "A", e |-> e, stale |-> FALSE, p |-> p, gt |-> gt]
 /// Dep(e, s, p, gt) == [st |-> "D", e |-> e, stale |-> s, p |-> p, gt |-> gt]
-/// RecDom == {NoRec} \cup {Adm(e, p, gt) : e \in 1..E_max, gt \in 1..MaxToken, p \in {0, gt}}
+/// \* (A bound of a set constructor cannot name another of its bound variables, so the dependent bounds are filters.)
+/// RecDom == {NoRec} \cup {a \in {Adm(e, p, gt) : e \in 1..E_max, gt \in 1..MaxToken, p \in 0..MaxToken} : a.p \in {0, a.gt}}
 ///           \cup {Dep(e, s, p, gt) : e \in 1..E_max, s \in BOOLEAN, p \in 0..MaxToken, gt \in 1..MaxToken}
 ///           \cup {Dep(0, s, p, 0) : s \in BOOLEAN, p \in 0..MaxToken}
 /// RecEq(a, b) == [a EXCEPT !.gt = 0] = [b EXCEPT !.gt = 0]
@@ -1882,11 +1883,14 @@
 /// FputTx == [NoOp(<<"foreignPut", 0>>) EXCEPT !.wDir = "put"]
 ///
 /// \* Every transaction an action can build: the set P1 quantifies over (TypeOK holds inflight inside it).
+/// AdmOk(t) == t.nRec.e \in AdmEpochs(t.eRec) /\ t.nRec.p \in {0, t.nRec.gt}
 /// TxSpace ==
-///        {DepartTx(L, x, s, p) : L \in Leaders, x \in RecDom, s \in BOOLEAN, p \in IF x.p = 0 THEN 0..MaxToken ELSE {x.p}}
-///   \cup {J1Tx(L, x, w, n, p, g) : L \in Leaders, x \in {y \in RecDom : y.st = "D"}, w \in BOOLEAN, n \in AdmEpochs(x),
-///                                g \in 1..MaxToken, p \in {0, g}}
-///   \cup {AdmitTx(L, x, n, p, g) : L \in Leaders, x \in RecDom, n \in AdmEpochs(x), g \in 1..MaxToken, p \in {0, g}}
+///        {t \in {DepartTx(L, x, s, p) : L \in Leaders, x \in RecDom, s \in BOOLEAN, p \in 0..MaxToken} :
+///           t.eRec.p \in {0, t.nRec.p}}
+///   \cup {t \in {J1Tx(L, x, w, n, p, g) : L \in Leaders, x \in {y \in RecDom : y.st = "D"}, w \in BOOLEAN, n \in 1..E_max,
+///                                        g \in 1..MaxToken, p \in 0..MaxToken} : AdmOk(t)}
+///   \cup {t \in {AdmitTx(L, x, n, p, g) : L \in Leaders, x \in RecDom, n \in 1..E_max, g \in 1..MaxToken, p \in 0..MaxToken} :
+///           AdmOk(t)}
 ///   \cup {IssueTx(L, er, nr) : L \in Leaders, er \in IF FACT = "arm2" THEN RcptDom ELSE {0},
 ///                               nr \in IF FACT = "arm2" THEN 1..MaxToken ELSE IF Receipts THEN {1} ELSE {0}}
 ///   \cup {UnitTx(<<n, L>>, en) : n \in {"retire", "retireP"}, L \in Leaders, en \in {y \in EntryDom : y.rec.st = "D"}}
