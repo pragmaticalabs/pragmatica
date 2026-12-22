@@ -23,6 +23,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.stream.segment.SegmentProvenance;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
+import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StreamingConfig;
@@ -1271,11 +1272,18 @@ public final class StorageFactory {
         Option<Path> logRoot();
         /// The directory of the metadata snapshots, none when nothing is kept on disk.
         Option<Path> snapshots();
+        /// The id of the volume, stamped into every metadata snapshot.
+        Option<StorageId> storageId();
 
         /// Segments and snapshots under `directory`, and the WAL under `logRoot` when it is present.
-        record OnDisk(Path directory, Option<Path> logRoot) implements StreamDisk {
-            public static OnDisk onDisk(Path directory, Option<Path> logRoot) {
-                return new OnDisk(directory, logRoot);
+        record OnDisk(Path directory, Option<Path> logRoot, Option<StorageId> storageId) implements StreamDisk {
+            public static OnDisk onDisk(Path directory, Option<Path> logRoot, Option<StorageId> storageId) {
+                return new OnDisk(directory, logRoot, storageId);
+            }
+
+            /// Without an id, for a storage built outside a node's boot: its snapshots carry no stamp.
+            static OnDisk onDisk(Path directory, Option<Path> logRoot) {
+                return onDisk(directory, logRoot, Option.none());
             }
 
             Path segmentsDir() {
@@ -1305,6 +1313,11 @@ public final class StorageFactory {
 
             @Override
             public Option<Path> snapshots() {
+                return Option.none();
+            }
+
+            @Override
+            public Option<StorageId> storageId() {
                 return Option.none();
             }
         }
@@ -1539,8 +1552,21 @@ public final class StorageFactory {
                                                             StreamDisk disk,
                                                             String nodeId,
                                                             DegradeReporter degrade) {
-        var tiers = build.tiers();
         var metadataStore = MetadataStore.inMemoryMetadataStore(STREAMS_NAME);
+
+        return streamSnapshotManager(disk, build.tiers(), metadataStore, nodeId, degrade).flatMap(snapshotManager -> assembleStreamSetup(build,
+                                                                                                                                         disk,
+                                                                                                                                         metadataStore,
+                                                                                                                                         snapshotManager,
+                                                                                                                                         degrade));
+    }
+
+    private static Result<StorageSetup> assembleStreamSetup(TierBuild build,
+                                                            StreamDisk disk,
+                                                            MetadataStore metadataStore,
+                                                            SnapshotManager snapshotManager,
+                                                            DegradeReporter degrade) {
+        var tiers = build.tiers();
 
         tiers.forEach(tier -> tier.reportTo(degrade));
         // Sealed segments are cut by the stream sealer, not by a configured chunk size, so this instance keeps no
@@ -1558,9 +1584,6 @@ public final class StorageFactory {
         // #2258 (spec 3.2 items 5-6): an orphan released without knowing its mark leaves the shared tier only if its block
         // carries the sealed-segment identity header.
         instance.sharedDeleteIdentification(SegmentProvenance::isIdentified);
-        var snapshotManager = disk.snapshots()
-                                  .map(dir -> streamSnapshotManager(dir, tiers, metadataStore, nodeId, degrade))
-                                  .or(SnapshotManager.NOOP);
         var readinessGate = StorageReadinessGate.storageReadinessGate();
         var demotionManager = DemotionManager.demotionManager(tiers,
                                                               metadataStore,
@@ -1605,18 +1628,32 @@ public final class StorageFactory {
                                      });
     }
 
-    private static SnapshotManager streamSnapshotManager(Path snapshotDir,
-                                                         List<StorageTier> tiers,
-                                                         MetadataStore metadataStore,
-                                                         String nodeId,
-                                                         DegradeReporter degrade) {
-        var config = SnapshotConfig.snapshotConfig(snapshotDir,
-                                                   STREAM_SNAPSHOT_MUTATION_THRESHOLD,
-                                                   STREAM_SNAPSHOT_INTERVAL_MILLIS,
-                                                   STREAM_SNAPSHOT_RETENTION_COUNT,
-                                                   nodeId).withVolumeSentinel(volumeSentinel(tiers, snapshotDir));
+    private static Result<SnapshotManager> streamSnapshotManager(StreamDisk disk,
+                                                                 List<StorageTier> tiers,
+                                                                 MetadataStore metadataStore,
+                                                                 String nodeId,
+                                                                 DegradeReporter degrade) {
+        return disk.snapshots()
+                   .fold(() -> Result.success(SnapshotManager.NOOP),
+                         dir -> streamSnapshotConfig(dir,
+                                                     disk.storageId(),
+                                                     tiers,
+                                                     nodeId).map(config -> SnapshotManager.snapshotManager(metadataStore,
+                                                                                                           config,
+                                                                                                           degrade)));
+    }
 
-        return SnapshotManager.snapshotManager(metadataStore, config, degrade);
+    private static Result<SnapshotConfig> streamSnapshotConfig(Path snapshotDir,
+                                                               Option<StorageId> storageId,
+                                                               List<StorageTier> tiers,
+                                                               String nodeId) {
+        return SnapshotConfig.snapshotConfig(snapshotDir,
+                                             STREAM_SNAPSHOT_MUTATION_THRESHOLD,
+                                             STREAM_SNAPSHOT_INTERVAL_MILLIS,
+                                             STREAM_SNAPSHOT_RETENTION_COUNT,
+                                             nodeId)
+                             .withVolumeSentinel(volumeSentinel(tiers, snapshotDir))
+                             .withStorageId(storageId.map(StorageId::value));
     }
 
     /// The two texts differ on purpose: with a stream directory the WAL still keeps every record, without one there is no WAL.

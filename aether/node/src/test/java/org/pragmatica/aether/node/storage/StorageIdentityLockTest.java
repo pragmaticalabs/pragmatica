@@ -24,6 +24,7 @@ import org.pragmatica.aether.node.storage.StorageIdentityError.Unreadable;
 import org.pragmatica.aether.node.storage.StorageIdentityError.VolumeMissing;
 import org.pragmatica.aether.node.storage.StorageIdentityError.WalDirectoryMissing;
 import org.pragmatica.aether.node.storage.StorageIdentityLock.Mode;
+import org.pragmatica.aether.node.storage.StorageIdentityLock.Outcome.WithoutId;
 import org.pragmatica.aether.node.storage.StorageIdentityLock.Request;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -262,11 +263,19 @@ class StorageIdentityLockTest {
     void unclaimableEmptyVolume_givesNoneToAnEmbeddedOrNonDurableNode_andRefusesARequiredOne() throws Exception {
         plantUnclaimable();
 
-        assertThat(StorageIdentityLock.acquire(embedded(Option.none())).unwrap().isPresent()).as("embedded: no id").isFalse();
-        assertThat(StorageIdentityLock.acquire(request(Option.none(), Mode.REQUIRED, true)).unwrap().isPresent())
+        assertThat(StorageIdentityLock.acquire(embedded(Option.none())).unwrap().lock().isPresent()).as("embedded: no id").isFalse();
+        assertThat(StorageIdentityLock.acquire(request(Option.none(), Mode.REQUIRED, true)).unwrap().lock().isPresent())
             .as("non-durable streams allowed: no id")
             .isFalse();
         assertThat(failureOf(StorageIdentityLock.acquire(request(Option.none(), Mode.REQUIRED, false)))).isInstanceOf(Unavailable.class);
+    }
+
+    @Test
+    void withoutAnId_theOutcomeSaysWhyTheVolumeWasUnavailable() throws Exception {
+        plantUnclaimable();
+
+        assertThat(StorageIdentityLock.acquire(embedded(Option.none())).unwrap())
+            .isInstanceOfSatisfying(WithoutId.class, outcome -> assertThat(outcome.cause()).isInstanceOf(Unavailable.class));
     }
 
     @Test
@@ -395,7 +404,7 @@ class StorageIdentityLockTest {
             Files.setPosixFilePermissions(walDisk(), PosixFilePermissions.fromString("rwx------"));
         }
 
-        var minted = StorageIdentityLock.acquire(required(walDisk())).unwrap().unwrap();
+        var minted = StorageIdentityLock.acquire(required(walDisk())).unwrap().lock().unwrap();
 
         assertThat(walDisk().resolve(minted.storageId().value())).isDirectory();
         assertThat(idOn(rootVolume())).isEqualTo(minted.storageId().value());

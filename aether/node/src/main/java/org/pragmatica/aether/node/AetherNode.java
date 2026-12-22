@@ -473,26 +473,27 @@ public interface AetherNode extends ManageableNode {
     int EXIT_KV_DISPATCHER_FAILED = 70;
 
     /// A production boot whose dispatcher failure halts after a FATAL line, without a log flush of its own: [Main] boots
-    /// through [#aetherNode(AetherNodeConfig, DispatcherFailureSink)] with the sink that flushes first.
+    /// through [#aetherNode(AetherNodeConfig, DispatcherFailureSink, StorageIdentityLock.Mode)] with the sink that flushes first.
     static Result<AetherNode> aetherNode(AetherNodeConfig config) {
         return aetherNode(config, haltingDispatcherSink(Runtime.getRuntime()::halt));
     }
 
-    /// The production boot: `dispatcherSink` stops the process when the KV notification dispatcher fails (design §3.2
-    /// step 3); [Main] passes the FATAL-then-bounded-flush-then-halt sink.
+    /// A boot with the production exits: `dispatcherSink` stops the process when the KV notification dispatcher fails (design §3.2
+    /// step 3). The storage identity is best effort, as for every caller but [Main].
     static Result<AetherNode> aetherNode(AetherNodeConfig config, DispatcherFailureSink dispatcherSink) {
-        return aetherNode(config,
-                          MessageRouter.DelegateRouter.delegate(),
-                          NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
-                          dispatcherSink);
+        return aetherNode(config, dispatcherSink, StorageIdentityLock.Mode.BEST_EFFORT);
     }
 
-    /// The production boot with the storage identity mode stated: [Main] passes `REQUIRED`, so a node whose stream volume gives it no
-    /// storage id does not boot unless non-durable streams are explicitly allowed (#3923).
+    /// The production boot: [Main] passes the FATAL-then-bounded-flush-then-halt sink and `REQUIRED`, so a node whose stream volume
+    /// gives it no storage id does not boot unless non-durable streams are explicitly allowed (#3923).
     static Result<AetherNode> aetherNode(AetherNodeConfig config,
                                          DispatcherFailureSink dispatcherSink,
                                          StorageIdentityLock.Mode storageMode) {
-        return aetherNode(config, dispatcherSink);
+        return bootWithProductionExits(config,
+                                       MessageRouter.DelegateRouter.delegate(),
+                                       NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
+                                       dispatcherSink,
+                                       storageMode);
     }
 
     /// `processExit` receives the node's exit code — [#EXIT_DRAINED] after a completed drain,
@@ -512,7 +513,8 @@ public interface AetherNode extends ManageableNode {
                     () -> processExit.accept(EXIT_GOSSIP_KEY_DIVERGED),
                     variable -> Option.option(System.getenv(variable)),
                     BackupPreflight::requireGit,
-                    inJvmDispatcherSink(() -> processExit.accept(EXIT_KV_DISPATCHER_FAILED)));
+                    inJvmDispatcherSink(() -> processExit.accept(EXIT_KV_DISPATCHER_FAILED)),
+                    StorageIdentityLock.Mode.BEST_EFFORT);
     }
 
     /// Overload for single-JVM hosting (Forge / Ember). The `jvmExit` hook is invoked by
@@ -539,6 +541,18 @@ public interface AetherNode extends ManageableNode {
                                          MessageRouter.DelegateRouter delegateRouter,
                                          SliceCodec nodeCodec,
                                          DispatcherFailureSink dispatcherSink) {
+        return bootWithProductionExits(config,
+                                       delegateRouter,
+                                       nodeCodec,
+                                       dispatcherSink,
+                                       StorageIdentityLock.Mode.BEST_EFFORT);
+    }
+
+    private static Result<AetherNode> bootWithProductionExits(AetherNodeConfig config,
+                                                              MessageRouter.DelegateRouter delegateRouter,
+                                                              SliceCodec nodeCodec,
+                                                              DispatcherFailureSink dispatcherSink,
+                                                              StorageIdentityLock.Mode storageMode) {
         return boot(config,
                     delegateRouter,
                     nodeCodec,
@@ -547,7 +561,8 @@ public interface AetherNode extends ManageableNode {
                     () -> System.exit(EXIT_GOSSIP_KEY_DIVERGED),
                     variable -> Option.option(System.getenv(variable)),
                     BackupPreflight::requireGit,
-                    dispatcherSink);
+                    dispatcherSink,
+                    storageMode);
     }
 
     /// A production sink with no log flush of its own: the FATAL line, then `halt` in a `finally`.
@@ -649,7 +664,8 @@ public interface AetherNode extends ManageableNode {
                     gossipKeyDivergedExit,
                     environment,
                     gitProbe,
-                    inJvmDispatcherSink(jvmExit));
+                    inJvmDispatcherSink(jvmExit),
+                    StorageIdentityLock.Mode.BEST_EFFORT);
     }
 
     /// Every boot ends here. `dispatcherSink` stops the node when its KV notification dispatcher fails; the overloads
@@ -662,7 +678,8 @@ public interface AetherNode extends ManageableNode {
                                            Runnable gossipKeyDivergedExit,
                                            Fn1<Option<String>, String> environment,
                                            Supplier<Result<Unit>> gitProbe,
-                                           DispatcherFailureSink dispatcherSink) {
+                                           DispatcherFailureSink dispatcherSink,
+                                           StorageIdentityLock.Mode storageMode) {
         return config.validate()
                      .flatMap(_ -> createNode(config,
                                               delegateRouter,
@@ -672,7 +689,8 @@ public interface AetherNode extends ManageableNode {
                                               gossipKeyDivergedExit,
                                               environment,
                                               gitProbe,
-                                              dispatcherSink));
+                                              dispatcherSink,
+                                              storageMode));
     }
 
     /// #1549: the `CLUSTER_EVENTS_MAX_*` overrides are checked before anything is built — an out-of-range
@@ -687,7 +705,8 @@ public interface AetherNode extends ManageableNode {
                                                  Runnable gossipKeyDivergedExit,
                                                  Fn1<Option<String>, String> environment,
                                                  Supplier<Result<Unit>> gitProbe,
-                                                 DispatcherFailureSink dispatcherSink) {
+                                                 DispatcherFailureSink dispatcherSink,
+                                                 StorageIdentityLock.Mode storageMode) {
         return requireBackupGit(config, gitProbe).flatMap(_ -> createNodeWithinBounds(config,
                                                                                       delegateRouter,
                                                                                       nodeCodec,
@@ -695,7 +714,8 @@ public interface AetherNode extends ManageableNode {
                                                                                       identityRefusedExit,
                                                                                       gossipKeyDivergedExit,
                                                                                       environment,
-                                                                                      dispatcherSink));
+                                                                                      dispatcherSink,
+                                                                                      storageMode));
     }
 
     /// The environment-driven bounds, both checked before anything is built; each refusal names its variable.
@@ -706,7 +726,8 @@ public interface AetherNode extends ManageableNode {
                                                              Runnable identityRefusedExit,
                                                              Runnable gossipKeyDivergedExit,
                                                              Fn1<Option<String>, String> environment,
-                                                             DispatcherFailureSink dispatcherSink) {
+                                                             DispatcherFailureSink dispatcherSink,
+                                                             StorageIdentityLock.Mode storageMode) {
         return Result.all(ClusterEventsLimits.clusterEventsLimits(environment),
                           StreamMemoryBudget.streamMemoryBudget(environment,
                                                                 config.streaming(),
@@ -720,7 +741,8 @@ public interface AetherNode extends ManageableNode {
                                                                           BootToken.bootToken(),
                                                                           limits,
                                                                           budget,
-                                                                          dispatcherSink));
+                                                                          dispatcherSink,
+                                                                          storageMode));
     }
 
     /// The node store's delivery: dispatched, named after the node, replaying in [#replayRank] order, stopping the node
@@ -766,19 +788,91 @@ public interface AetherNode extends ManageableNode {
                                                               long bootToken,
                                                               ClusterEventsLimits clusterEventsLimits,
                                                               StreamMemoryBudget streamMemoryBudget,
-                                                              DispatcherFailureSink dispatcherSink) {
-        return resolveStorageEncryptionKeyring(config).flatMap(keyring -> createNodeWithStorage(config,
-                                                                                                delegateRouter,
-                                                                                                nodeCodec,
-                                                                                                jvmExit,
-                                                                                                identityRefusedExit,
-                                                                                                gossipKeyDivergedExit,
-                                                                                                keyring,
-                                                                                                resolvePersistence(config),
-                                                                                                bootToken,
-                                                                                                clusterEventsLimits,
-                                                                                                streamMemoryBudget,
-                                                                                                dispatcherSink));
+                                                              DispatcherFailureSink dispatcherSink,
+                                                              StorageIdentityLock.Mode storageMode) {
+        return resolveStorageEncryptionKeyring(config).flatMap(keyring -> createNodeWithStorageIdentity(config,
+                                                                                                        delegateRouter,
+                                                                                                        nodeCodec,
+                                                                                                        jvmExit,
+                                                                                                        identityRefusedExit,
+                                                                                                        gossipKeyDivergedExit,
+                                                                                                        keyring,
+                                                                                                        bootToken,
+                                                                                                        clusterEventsLimits,
+                                                                                                        streamMemoryBudget,
+                                                                                                        dispatcherSink,
+                                                                                                        storageMode));
+    }
+
+    /// The volume is taken after the keyring resolved and before anything of the node is built, so a node that may not have the volume
+    /// builds nothing over it (#3923).
+    private static Result<AetherNode> createNodeWithStorageIdentity(AetherNodeConfig config,
+                                                                    MessageRouter.DelegateRouter delegateRouter,
+                                                                    SliceCodec nodeCodec,
+                                                                    Runnable jvmExit,
+                                                                    Runnable identityRefusedExit,
+                                                                    Runnable gossipKeyDivergedExit,
+                                                                    Option<EncryptionKeyring> storageKeyring,
+                                                                    long bootToken,
+                                                                    ClusterEventsLimits clusterEventsLimits,
+                                                                    StreamMemoryBudget streamMemoryBudget,
+                                                                    DispatcherFailureSink dispatcherSink,
+                                                                    StorageIdentityLock.Mode storageMode) {
+        return takeStorageIdentity(config, storageMode).flatMap(identity -> createNodeWithStorage(config,
+                                                                                                  delegateRouter,
+                                                                                                  nodeCodec,
+                                                                                                  jvmExit,
+                                                                                                  identityRefusedExit,
+                                                                                                  gossipKeyDivergedExit,
+                                                                                                  storageKeyring,
+                                                                                                  identity,
+                                                                                                  resolvePersistence(config),
+                                                                                                  bootToken,
+                                                                                                  clusterEventsLimits,
+                                                                                                  streamMemoryBudget,
+                                                                                                  dispatcherSink));
+    }
+
+    /// The one place a node takes its stream volume (#3923): no node writes stream data to disk unless it holds the volume's claim and
+    /// knows its id. The directory gates of a production boot run after it, because they create directories inside the volume.
+    private static Result<StorageIdentityLock.Outcome> takeStorageIdentity(AetherNodeConfig config,
+                                                                           StorageIdentityLock.Mode storageMode) {
+        return StorageIdentityLock.acquire(storageIdentityRequest(config, storageMode)).ensureWith(identity -> verifyStreamDirectories(config,
+                                                                                                                                       identity.lock(),
+                                                                                                                                       storageMode));
+    }
+
+    private static Result<Unit> verifyStreamDirectories(AetherNodeConfig config,
+                                                        Option<StorageIdentityLock> identity,
+                                                        StorageIdentityLock.Mode storageMode) {
+        return switch (storageMode) {
+            case REQUIRED -> verifyWalBootable(config, identity).flatMap(_ -> verifyStreamSegmentsBootable(config,
+                                                                                                           identity));
+            case BEST_EFFORT -> Result.unitResult();
+        };
+    }
+
+    /// The volume is the directory the per-node stream directories are in. `disk_path` and `wal_path` are passed only when an operator
+    /// wrote them: those must exist already, a derived one is created.
+    private static StorageIdentityLock.Request storageIdentityRequest(AetherNodeConfig config,
+                                                                      StorageIdentityLock.Mode storageMode) {
+        var streamDir = streamDataDir(config);
+
+        return StorageIdentityLock.Request.request(streamDir.getParent(),
+                                                   config.self().id(),
+                                                   storageSection(config, "artifacts").filter(StorageConfig::diskPathExplicit)
+                                                                 .map(StorageConfig::diskPath)
+                                                                 .map(Path::of),
+                                                   storageSection(config, "streams").filter(StorageConfig::hasExplicitWalPath)
+                                                                 .map(StorageConfig::walPath)
+                                                                 .map(Path::of),
+                                                   StorageFactory.sentinelFor(streamDir.resolve("snapshots")).option(),
+                                                   storageMode,
+                                                   nonDurableStreamsAllowed());
+    }
+
+    private static Option<StorageConfig> storageSection(AetherNodeConfig config, String name) {
+        return Option.option(config.storageConfig().get(name));
     }
 
     private static Result<AetherNode> createNodeWithStorage(AetherNodeConfig config,
@@ -788,6 +882,7 @@ public interface AetherNode extends ManageableNode {
                                                             Runnable identityRefusedExit,
                                                             Runnable gossipKeyDivergedExit,
                                                             Option<EncryptionKeyring> storageKeyring,
+                                                            StorageIdentityLock.Outcome storageIdentity,
                                                             RabiaPersistence<KVCommand<AetherKey>> persistence,
                                                             long bootToken,
                                                             ClusterEventsLimits clusterEventsLimits,
@@ -997,6 +1092,7 @@ public interface AetherNode extends ManageableNode {
                                                              identityRefusedExit,
                                                              gossipKeyDivergedExit,
                                                              storageKeyring,
+                                                             storageIdentity,
                                                              bootToken,
                                                              clusterEventsLimits,
                                                              streamMemoryBudget,
@@ -1359,32 +1455,57 @@ public interface AetherNode extends ManageableNode {
                : derivedWalDir;
     }
 
-    /// #634 item 2 — the boot gate, exposed for [org.pragmatica.aether.Main]'s verification chain (the
-    /// same `verify* -> abortBoot` idiom as the cluster-name and dev-mode gates). An unwritable WAL dir
+    /// #634 item 2 — the WAL boot gate of a production boot. An unwritable WAL dir
     /// without the explicit non-durable opt-in REFUSES BOOT: the old behaviour — one WARN, then every
     /// publish acks with no fsync — silently converted "durable entity" into "in-memory entity".
     ///
-    /// Enforced at the PRODUCTION entrypoint only, deliberately: a node constructed directly
-    /// (Forge, tests, embedded harnesses) never passes through Main and keeps the degrade-with-WARN in
-    /// [#resolveStreamWalDir] — those are exactly the explicitly-best-effort deployments the opt-in
+    /// It runs in [#takeStorageIdentity], after the volume is taken, because it creates the directory. Without an id the node keeps no
+    /// WAL, so there is nothing to check and nothing is created (#3923).
+    ///
+    /// Enforced for a production boot only, deliberately: a node constructed directly
+    /// (Forge, tests, embedded harnesses) keeps the degrade-with-WARN in
+    /// [StorageAssembly#createStorageSetups] — those are exactly the explicitly-best-effort deployments the opt-in
     /// exists for.
-    public static Result<Unit> verifyWalBootable(AetherNodeConfig config) {
-        var walDir = streamWalBaseDir(config);
+    static Result<Unit> verifyWalBootable(AetherNodeConfig config, Option<StorageIdentityLock> identity) {
+        return identity.fold(Result::unitResult, _ -> requireWalDirectory(streamWalBaseDir(config)));
+    }
 
+    private static Result<Unit> requireWalDirectory(Path walDir) {
         return decideWalAvailability(walDir, createStreamDirectory(walDir), nonDurableStreamsAllowed()).mapToUnit();
     }
 
-    /// #1567 F12/N2 — the durable-block counterpart of [#verifyWalBootable], at the same production entry
-    /// point. The `streams` instance's local-disk tier lives in `<streamDataDir>/segments`; when it cannot be
+    /// #1567 F12/N2 — the durable-block counterpart of [#verifyWalBootable], at the same point of a production boot, and likewise
+    /// skipped without an id. The `streams` instance's local-disk tier lives in `<streamDataDir>/segments`; when it cannot be
     /// created the instance is built from memory and the in-memory DHT tier alone, where every seal refuses
     /// (`StorageError.NoDurableTier`) -- so nothing is ever "sealed" into RAM and the WAL is never truncated
     /// past it, but sealing stops and the WAL grows without bound. A node must not boot silently into that
     /// state: without the same explicit non-durable opt-in, boot is refused. Directly constructed nodes
-    /// (Forge, Ember, tests) never pass through Main and keep the loud degrade, exactly as the WAL gate does.
-    public static Result<Unit> verifyStreamSegmentsBootable(AetherNodeConfig config) {
-        var segmentsDir = streamDataDir(config).resolve("segments");
+    /// (Forge, Ember, tests) keep the loud degrade, exactly as the WAL gate does.
+    static Result<Unit> verifyStreamSegmentsBootable(AetherNodeConfig config, Option<StorageIdentityLock> identity) {
+        return identity.fold(Result::unitResult,
+                             _ -> requireSegmentsDirectory(streamDataDir(config).resolve("segments")));
+    }
 
+    private static Result<Unit> requireSegmentsDirectory(Path segmentsDir) {
         return decideSegmentsAvailability(segmentsDir, createStreamDirectory(segmentsDir), nonDurableStreamsAllowed());
+    }
+
+    /// A node without a storage id writes nothing to the volume, so its scan leaves no marker there (#3923).
+    @Contract
+    private static void reportAbandonedStreamData(OperatorWarningSink sink,
+                                                  AetherNodeConfig config,
+                                                  StorageIdentityLock.Outcome storageIdentity) {
+        var streamDir = streamDataDir(config);
+        var walDir = streamWalBaseDir(config);
+        var self = config.self().id();
+
+        switch (storageIdentity) {
+            case StorageIdentityLock.Outcome.Identified _ -> AbandonedStreamData.check(sink, streamDir, walDir, self);
+            case StorageIdentityLock.Outcome.WithoutId _ -> AbandonedStreamData.checkWithoutStorageId(sink,
+                                                                                                      streamDir,
+                                                                                                      walDir,
+                                                                                                      self);
+        }
     }
 
     /// Every stream directory a node creates -- the WAL base and `segments/` -- is created with its entry
@@ -1731,6 +1852,7 @@ public interface AetherNode extends ManageableNode {
                                                    Runnable identityRefusedExit,
                                                    Runnable gossipKeyDivergedExit,
                                                    Option<EncryptionKeyring> storageKeyring,
+                                                   StorageIdentityLock.Outcome storageIdentity,
                                                    long bootToken,
                                                    ClusterEventsLimits clusterEventsLimits,
                                                    StreamMemoryBudget streamMemoryBudget,
@@ -1773,7 +1895,8 @@ public interface AetherNode extends ManageableNode {
         var dhtClientOption = dhtClientsOut.dhtClientOption();
         var storageSetupsResult = StorageAssembly.createStorageSetups(new StorageAssembly.CreateStorageSetupsInputs(config,
                                                                                                                     storageKeyring,
-                                                                                                                    dhtClientOption));
+                                                                                                                    dhtClientOption,
+                                                                                                                    storageIdentity));
 
         if (storageSetupsResult.isFailure()) {
             return storageSetupsResult.map(ignored -> null);
@@ -3229,10 +3352,7 @@ public interface AetherNode extends ManageableNode {
         var eventAggregator = eventAggregatorOut.eventAggregator();
         var operatorWarningSink = eventAggregatorOut.operatorWarningSink();
         // #2825: stream data of an earlier NodeId under the data root is reported, never touched
-        AbandonedStreamData.check(operatorWarningSink,
-                                  streamDataDir(config),
-                                  streamWalBaseDir(config),
-                                  config.self().id());
+        reportAbandonedStreamData(operatorWarningSink, config, storageIdentity);
         // A0b: the storage instances were built before this sink existed; hand it to them now.
         StorageFactory.bindOperatorWarnings(storageSetups, operatorWarningSink);
         // D1 (KVStore dispatcher design §3.6): so was the node's store; its dispatcher events reach this node's sink from here on.

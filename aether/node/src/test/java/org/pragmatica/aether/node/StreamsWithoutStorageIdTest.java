@@ -22,6 +22,8 @@ import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StorageEncryptionConfig;
 import org.pragmatica.aether.node.StorageFactory.StorageSetup;
 import org.pragmatica.aether.node.assembly.StorageAssembly;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
+import org.pragmatica.aether.node.storage.StorageIdentityLock.Outcome;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
@@ -72,7 +74,7 @@ class StreamsWithoutStorageIdTest {
 
     @Test
     void nodeWithAStorageId_writesTheStreamDirectoryTheWalAndTheSnapshot() {
-        var streams = streams(config(explicitWal()), Option.none(), Option.none());
+        var streams = streams(config(explicitWal()), Option.none(), withId());
 
         useTheStorage(streams);
 
@@ -85,7 +87,7 @@ class StreamsWithoutStorageIdTest {
 
     @Test
     void nodeWithoutAStorageId_writesNoStreamFile() {
-        var streams = streams(config(Map.of()), Option.none(), Option.some(NO_ID));
+        var streams = streams(config(Map.of()), Option.none(), withoutId());
 
         useTheStorage(streams);
 
@@ -94,7 +96,7 @@ class StreamsWithoutStorageIdTest {
 
     @Test
     void nodeWithoutAStorageId_writesNoWal_underAnExplicitWalPath() {
-        var streams = streams(config(explicitWal()), Option.none(), Option.some(NO_ID));
+        var streams = streams(config(explicitWal()), Option.none(), withoutId());
 
         useTheStorage(streams);
 
@@ -107,7 +109,7 @@ class StreamsWithoutStorageIdTest {
         var encrypted = config(Map.of()).withStorageEncryption(Option.some(StorageEncryptionConfig.storageEncryptionConfig(Map.of(),
                                                                                                                            "k1",
                                                                                                                            true)));
-        var streams = streams(encrypted, Option.some(keyring()), Option.some(NO_ID));
+        var streams = streams(encrypted, Option.some(keyring()), withoutId());
 
         useTheStorage(streams);
 
@@ -118,7 +120,7 @@ class StreamsWithoutStorageIdTest {
     /// for by a caller that needs it on disk fails instead of claiming to be written.
     @Test
     void nodeWithoutAStorageId_isReady_andNeverClaimsASnapshotOnDisk() {
-        var streams = streams(config(Map.of()), Option.none(), Option.some(NO_ID));
+        var streams = streams(config(Map.of()), Option.none(), withoutId());
 
         assertThat(streams.readinessGate().isReadReady()).isTrue();
         assertThat(streams.snapshotManager().snapshotNow().isFailure()).isTrue();
@@ -128,7 +130,7 @@ class StreamsWithoutStorageIdTest {
     @Test
     void nodeWithoutAStorageId_tellsTheOperatorThatStreamsAreInMemoryOnly_andWhy() throws Exception {
         var raised = new CopyOnWriteArrayList<OperatorWarning>();
-        var streams = streams(config(explicitWal()), Option.none(), Option.some(NO_ID));
+        var streams = streams(config(explicitWal()), Option.none(), withoutId());
 
         streams.degrade().bind(OperatorWarningSink.handingOffTo(raised::add));
         awaitOne(raised);
@@ -156,14 +158,22 @@ class StreamsWithoutStorageIdTest {
         streams.snapshotManager().forceSnapshot();
     }
 
-    private StorageSetup streams(AetherNodeConfig config, Option<EncryptionKeyring> keyring, Option<Cause> withoutStorageId) {
+    private StorageSetup streams(AetherNodeConfig config, Option<EncryptionKeyring> keyring, Outcome storageIdentity) {
         setups.putAll(StorageAssembly.createStorageSetups(new StorageAssembly.CreateStorageSetupsInputs(config,
                                                                                                         keyring,
                                                                                                         Option.none(),
-                                                                                                        withoutStorageId))
+                                                                                                        storageIdentity))
                                      .unwrap());
 
         return setups.get(StorageFactory.STREAMS_NAME);
+    }
+
+    private Outcome withId() {
+        return Outcome.Identified.identified(StorageIdentityLock.acquire(volume(), NODE).unwrap());
+    }
+
+    private static Outcome withoutId() {
+        return Outcome.WithoutId.withoutId(NO_ID);
     }
 
     private Path volume() {

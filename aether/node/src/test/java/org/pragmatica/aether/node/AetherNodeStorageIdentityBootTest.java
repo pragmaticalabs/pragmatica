@@ -6,6 +6,7 @@ package org.pragmatica.aether.node;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.node.storage.StorageIdentityError;
 import org.pragmatica.aether.node.storage.StorageIdentityLock;
@@ -330,6 +332,24 @@ class AetherNodeStorageIdentityBootTest {
         assertThat(snapshot.storageId().or("no stamp")).isEqualTo(idOn(volume));
     }
 
+    /// A shared-only `artifacts` section that was never derived has a blank `disk_path`, which places the stream volume under the
+    /// process's working directory. The node refuses that section, so taking the volume must not create it first.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void underivedArtifactsSection_isRefused_beforeAnythingIsCreatedInTheWorkingDirectory() throws Exception {
+        var misplaced = Path.of("stream-segments");
+
+        assertThat(misplaced).as("precondition: nothing of an earlier run").doesNotExist();
+
+        try {
+            assertThat(refusalOf(boot(NODE, Map.of("artifacts", StorageConfig.sharedOnly(SharedTierConfig.dht())))))
+                .isInstanceOf(StorageFactory.UnderivedStoragePaths.class);
+            assertThat(misplaced).as("a refused section leaves nothing behind").doesNotExist();
+        } finally {
+            deleteTree(misplaced);
+        }
+    }
+
     /// Control, green before and after: an embedded node (it never passes through `Main`) over a volume that cannot be created
     /// keeps booting without durable storage.
     @Test
@@ -360,6 +380,18 @@ class AetherNodeStorageIdentityBootTest {
     private static void plantUnclaimable(Path volume) throws Exception {
         Files.createDirectories(volume);
         Files.writeString(volume.resolve(StorageIdentityLock.CLAIM_DIR), "not a directory");
+    }
+
+    private static void deleteTree(Path root) throws Exception {
+        if (Files.notExists(root)) {
+            return;
+        }
+
+        try (var paths = Files.walk(root)) {
+            for (var path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
     }
 
     private static List<String> namesIn(Path directory) throws Exception {

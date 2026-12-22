@@ -20,6 +20,9 @@ import org.pragmatica.aether.node.StorageFactory.StreamDisk;
 import org.pragmatica.aether.node.StorageFactory.StreamDisk.MemoryOnly;
 import org.pragmatica.aether.node.StorageFactory.StreamDisk.OnDisk;
 import org.pragmatica.aether.node.StorageMaintenanceDriver;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
+import org.pragmatica.aether.node.storage.StorageIdentityLock.Outcome.Identified;
+import org.pragmatica.aether.node.storage.StorageIdentityLock.Outcome.WithoutId;
 import org.pragmatica.aether.repository.RepositoryFactory;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.slice.*;
@@ -33,7 +36,6 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DistributedDHTClient;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -55,20 +57,12 @@ import static org.pragmatica.aether.node.AetherNode.walDisabled;
 /// configured instances), the artifact store and repositories over them, the tier maintenance driver and the periodic
 /// metadata snapshot. Moved out of `AetherNode` without change; the root calls the phases in the order it always ran them.
 public sealed interface StorageAssembly {
-    /// What `createStorageSetups` reads from the assembly built so far. `withoutStorageId` says why the node runs without a
-    /// storage id, empty when it has one: a node without an id keeps no stream data on disk (#3923).
+    /// What `createStorageSetups` reads from the assembly built so far. `storageIdentity` is what taking the stream volume gave the
+    /// node: without an id it keeps no stream data on disk (#3923).
     record CreateStorageSetupsInputs(AetherNodeConfig config,
                                      Option<EncryptionKeyring> storageKeyring,
                                      Option<DHTClient> dhtClientOption,
-                                     Option<Cause> withoutStorageId) {
-        /// Temporary (#3923): a boot that does not take a storage id yet keeps its stream data on disk. Remove it once the
-        /// boot passes the outcome of taking the id.
-        public CreateStorageSetupsInputs(AetherNodeConfig config,
-                                         Option<EncryptionKeyring> storageKeyring,
-                                         Option<DHTClient> dhtClientOption) {
-            this(config, storageKeyring, dhtClientOption, Option.none());
-        }
-    }
+                                     StorageIdentityLock.Outcome storageIdentity) {}
 
     /// Resolves stream encryption and creates every configured storage setup; the root fails the node boot on a failed creation.
     static Result<Map<String, StorageFactory.StorageSetup>> createStorageSetups(CreateStorageSetupsInputs in) {
@@ -100,7 +94,7 @@ public sealed interface StorageAssembly {
                                                            storageKeyring,
                                                            new StorageFactory.StreamSetupRequest(dhtClientOption,
                                                                                                  streamDisk(config,
-                                                                                                            in.withoutStorageId()),
+                                                                                                            in.storageIdentity()),
                                                                                                  config.self().id(),
                                                                                                  streamsKeyring,
                                                                                                  config.streaming()
@@ -277,10 +271,13 @@ public sealed interface StorageAssembly {
 
     /// #3923: without a storage id nothing of the streams goes to disk, an explicit `wal_path` included. The WAL directory is not
     /// even resolved then, because resolving it creates it.
-    private static StreamDisk streamDisk(AetherNodeConfig config, Option<Cause> withoutStorageId) {
-        return withoutStorageId.<StreamDisk> map(MemoryOnly::memoryOnly)
-                               .or(() -> OnDisk.onDisk(streamDataDir(config),
-                                                       resolveStreamWalDir(config)));
+    private static StreamDisk streamDisk(AetherNodeConfig config, StorageIdentityLock.Outcome storageIdentity) {
+        return switch (storageIdentity) {
+            case Identified(var lock) -> OnDisk.onDisk(streamDataDir(config),
+                                                       resolveStreamWalDir(config),
+                                                       Option.some(lock.storageId()));
+            case WithoutId(var cause) -> MemoryOnly.memoryOnly(cause);
+        };
     }
 
     /// The per-node stream WAL directory when it is writable.

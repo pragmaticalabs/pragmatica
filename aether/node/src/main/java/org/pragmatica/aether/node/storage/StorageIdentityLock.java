@@ -149,18 +149,48 @@ public final class StorageIdentityLock {
         }
     }
 
+    /// What taking the volume gave the node. Assembly and the boot gates use a stream path only with [#lock] present (#3923).
+    public sealed interface Outcome {
+        /// The lock, present exactly when the node holds the volume and knows its id.
+        Option<StorageIdentityLock> lock();
+
+        /// The node holds the volume's claim and knows its id.
+        record Identified(StorageIdentityLock held) implements Outcome {
+            public static Identified identified(StorageIdentityLock held) {
+                return new Identified(held);
+            }
+
+            @Override
+            public Option<StorageIdentityLock> lock() {
+                return Option.some(held);
+            }
+        }
+
+        /// The node runs without an id and keeps no stream data on disk; `cause` says why, for the operator.
+        record WithoutId(Cause cause) implements Outcome {
+            public static WithoutId withoutId(Cause cause) {
+                return new WithoutId(cause);
+            }
+
+            @Override
+            public Option<StorageIdentityLock> lock() {
+                return Option.none();
+            }
+        }
+    }
+
     /// Writes the id file durably. A parameter so that a test can fail the write halfway.
     interface IdWriter extends Fn2<Result<Unit>, Path, byte[]> {}
 
-    /// Takes the volume and returns its lock, minting an id on an empty volume; none when the node may run without an id and
-    /// nothing shows earlier stream data. With none, the node must keep no stream data on disk.
-    public static Result<Option<StorageIdentityLock>> acquire(Request request) {
+    /// Takes the volume and returns its lock, minting an id on an empty volume; [Outcome.WithoutId] when the node may run without an
+    /// id and nothing shows earlier stream data. Without an id the node must keep no stream data on disk.
+    public static Result<Outcome> acquire(Request request) {
         return acquire(request, FileOps::writeBytesDurable);
     }
 
-    static Result<Option<StorageIdentityLock>> acquire(Request request, IdWriter idWriter) {
+    static Result<Outcome> acquire(Request request, IdWriter idWriter) {
         return take(request, idWriter).fold(cause -> withoutId(request, cause),
-                                            lock -> Result.success(Option.some(lock)));
+                                            lock -> Result.success(Outcome.Identified.identified(lock)));
     }
 
     /// Takes `volume` for `holder` and returns its id, minting one on an empty volume. Creates the directory when it is missing.
@@ -292,13 +322,13 @@ public final class StorageIdentityLock {
     }
 
     // FER: an embedded or explicitly non-durable node degrades to running without an id, only when nothing shows earlier data.
-    private static Result<Option<StorageIdentityLock>> withoutId(Request request, Cause cause) {
+    private static Result<Outcome> withoutId(Request request, Cause cause) {
         return cause instanceof Unavailable unavailable && request.mayRunWithoutId()
                ? refuseAnySign(request, unavailable).onSuccess(_ -> log.warn("The node has no storage id and keeps no stream data on disk: {}",
                                                                              unavailable.message()))
                               .onFailure(_ -> log.warn("The node needs a storage id, there may be earlier stream data: {}",
                                                        unavailable.message()))
-                              .map(_ -> Option.none())
+                              .map(_ -> Outcome.WithoutId.withoutId(unavailable))
                : cause.result();
     }
 

@@ -92,7 +92,7 @@ public sealed interface HermeticStorage {
 
     /// The same for a volume whose WAL disk is explicit.
     static StorageId identify(StorageIdentityLock.Request request) {
-        var lock = StorageIdentityLock.acquire(request).unwrap().unwrap();
+        var lock = StorageIdentityLock.acquire(request).unwrap().lock().unwrap();
 
         lock.release();
 
