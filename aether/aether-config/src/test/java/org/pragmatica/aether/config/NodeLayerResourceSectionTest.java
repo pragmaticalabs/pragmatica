@@ -44,7 +44,7 @@ class NodeLayerResourceSectionTest {
 
     @Test
     void resourceSectionResemblingTheKeylessJwtSection_isStillAdmitted() {
-        assertThat(ConfigLoader.loadFromString("[job]\nworkers = 1\n[jms]\nbroker = \"x\"\n").isSuccess()).isTrue();
+        assertThat(ConfigLoader.loadFromString("[job]\nworkers = 1\n[jpa]\nunit = \"x\"\n").isSuccess()).isTrue();
     }
 
     @Test
