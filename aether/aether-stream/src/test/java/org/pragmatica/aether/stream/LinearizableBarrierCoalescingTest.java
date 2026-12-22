@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -162,6 +163,24 @@ class LinearizableBarrierCoalescingTest {
         succeeds(waiting);
     }
 
+    /// Steps chained on a finished caller run inline while its round resolves. The waiting round must be submitted
+    /// before that: its timeout starts at submission, so until then its callers wait without a bound.
+    @Test
+    void awaitRound_submitsTheWaitingRound_whileACallerOfTheFinishedOneIsStillBusy() {
+        var log = new ControlledLog();
+        var barrier = LinearizableBarrier.noOpRound(log::submit, LONG);
+        var release = new CountDownLatch(1);
+        var busy = barrier.awaitRound(ARC, 0).map(_ -> holdUntil(release));
+        var waiting = barrier.awaitRound(ARC, 0);
+
+        log.complete(0);
+        log.awaitSubmitted(2);
+        log.complete(1);
+        succeeds(waiting);
+        release.countDown();
+        succeeds(busy);
+    }
+
     /// Arrivals race with completions: every caller is answered, none from a view older than its arrival, and the
     /// arc never has two rounds in flight.
     @Test
@@ -207,6 +226,16 @@ class LinearizableBarrierCoalescingTest {
             reads.add(barrier.awaitRound(ARC, 0).map(_ -> countIfStale(log.applied() < write, stale)));
             Thread.yield ();
         }
+    }
+
+    private static Unit holdUntil(CountDownLatch release) {
+        try {
+            release.await(20, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+
+        return Unit.unit();
     }
 
     private static Unit countIfStale(boolean isStale, AtomicInteger stale) {
