@@ -451,6 +451,6 @@ class LayerClassificationTest {
         assertThat(ok(doc.instances(ENDPOINTS.handle()))).hasSize(2);
         assertThat(refusal(DOTTED_LAYER, "[endpoints.db.replica]\nhots = \"b\"\n")).contains(
             "[endpoints.db.replica] unknown key(s) hots");
-        assertThat(refusal(DOTTED_LAYER, "[endpoints]\nhost = \"a\"\n")).contains("[endpoints]");
+        assertThat(refusal(DOTTED_LAYER, "[endpoints]\nhost = \"a\"\n")).contains("unknown section(s) endpoints");
     }
 }
