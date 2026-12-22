@@ -145,7 +145,13 @@ public class ReadBenchmark {
     }
 
     private long logRead(Path file, long from, long[] positions) {
-        var records = AppendLog.readRange(file, from, pageRecords, positions[(int) from]).unwrap().records();
+        var records = AppendLog.readRange(file,
+                                          from,
+                                          pageRecords,
+                                          positions[(int) from],
+                                          AppendLog.NO_HELD_BOUND)
+                               .unwrap()
+                               .records();
 
         return checked(from,
                        records.size(),
@@ -260,7 +266,7 @@ public class ReadBenchmark {
 
         for (var offset = 0; offset < RECORDS; offset++) {
             found[offset] = position;
-            position = AppendLog.readRange(file, offset, 1, position).unwrap().endPosition();
+            position = AppendLog.readRange(file, offset, 1, position, AppendLog.NO_HELD_BOUND).unwrap().endPosition();
         }
 
         return found;
