@@ -67,6 +67,8 @@ class StorageFactoryKvMarkerGateTest {
                                                                               .unwrap();
     private static final EncryptionMarkerCoveredKey COVERED_KEY = EncryptionMarkerCoveredKey.forNamespace(PREFIX)
                                                                                             .unwrap();
+    private static final EncryptionMarkerCoveredKey SIBLING_COVERED_KEY = EncryptionMarkerCoveredKey.forNamespace("archive-blocks")
+                                                                                                    .unwrap();
     /// Attempts a gated check must have retried before its gate is asserted still unresolved.
     private static final int GATED_ATTEMPTS = 3;
     private static final TimeSpan ATTEMPT_TIMEOUT = timeSpan(150).millis();
@@ -577,6 +579,31 @@ class StorageFactoryKvMarkerGateTest {
         assertAdmitted(check);
     }
 
+    /// O-1219-ENC-B: coverage is read for the namespace of the instance's own marker. An attestation of a sibling namespace
+    /// alone leaves this one gated, and it opens once its own attestation commits.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void encryptedOwnMode_withOnlyASiblingNamespaceCovered_staysGated_thenOpensOnItsOwnAttestation() {
+        var check = keyringCheck();
+        var kv = countedCore(false);
+
+        commitCovered(SIBLING_COVERED_KEY);
+
+        var outcome = verify(kv, check);
+
+        awaitAttemptsOrOpen(attempts::get, check);
+        assertThat(check.readGate()
+                        .isResolved()).as("a sibling namespace's attestation must not open this one")
+                                      .isFalse();
+        assertNotBackedUp(kv, check);
+
+        commitCovered();
+
+        outcome.await(SETTLE_BOUND)
+               .onFailure(cause -> fail("the attempt after its own attestation commits must open: " + cause.message()));
+        assertAdmitted(check);
+    }
+
     /// C-ENC-B-CENSUS Q3: past the INFO window (zero here) a not-yet-backed-up namespace warns and raises the
     /// `STORAGE_DHT_MARKER_UNVERIFIED` degrade while it stays gated; the attestation then opens it and closes the degrade.
     @Test
@@ -911,11 +938,15 @@ class StorageFactoryKvMarkerGateTest {
     /// O-1219-ENC-B: the backup worker's attestation as production submits it, a plain `Put` of the unit value
     /// (ClusterBootstrapAssembly `submitCoverage`; the key is not `FencedWriteOnly`), committed through the store's real
     /// applier, then read back so a dropped seed fails here and not as a hang.
-    private synchronized void commitCovered() {
-        kvStore.processCommitted(kvStore.createBatch(List.of(new KVCommand.Put<AetherKey, AetherValue>(COVERED_KEY,
+    private void commitCovered() {
+        commitCovered(COVERED_KEY);
+    }
+
+    private synchronized void commitCovered(EncryptionMarkerCoveredKey key) {
+        kvStore.processCommitted(kvStore.createBatch(List.of(new KVCommand.Put<AetherKey, AetherValue>(key,
                                                                                                          EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue()))),
                                  slot.incrementAndGet());
-        assertThat(kvStore.getTyped(COVERED_KEY, EncryptionMarkerCoveredValue.class)
+        assertThat(kvStore.getTyped(key, EncryptionMarkerCoveredValue.class)
                           .isPresent()).as("the attestation Put must be applied, not dropped")
                                        .isTrue();
     }
