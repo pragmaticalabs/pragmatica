@@ -84,6 +84,20 @@ class StorageIdentityLockTest {
     }
 
     // --- (b) a malformed id file ---
+    /// #3923: the volume is given up only when its last admitted writer is done, so another holder never writes beside one.
+    @Test
+    void release_refusesNewWriters_andKeepsTheClaimUntilTheLastPermitIsBack() {
+        var lock = StorageIdentityLock.acquire(volume, "node-1").unwrap();
+        var permit = lock.writerGate().permit("writer").unwrap();
+
+        lock.release();
+
+        assertThat(lock.writerGate().permit("late").isFailure()).as("a released volume admits no writer").isTrue();
+        assertThat(StorageIdentityLock.acquire(volume, "node-2").isFailure()).as("claimed while a writer holds a permit").isTrue();
+        permit.giveBack();
+        assertThat(StorageIdentityLock.acquire(volume, "node-2").isSuccess()).as("free once the last permit is back").isTrue();
+    }
+
     @Test
     void notAUuid_isRefused_neverReMintedNorOverwritten() throws Exception {
         refusesAndLeavesAsFound("not-a-uuid");

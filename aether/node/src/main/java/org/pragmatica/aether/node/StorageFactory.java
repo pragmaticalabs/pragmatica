@@ -71,6 +71,7 @@ import org.pragmatica.storage.StorageReadinessGate;
 import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 import org.pragmatica.storage.WritePolicy;
+import org.pragmatica.storage.WriterGate;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
@@ -1169,6 +1170,7 @@ public final class StorageFactory {
         var build = buildStreamTiers(dhtClient,
                                      segmentsDir,
                                      streamDiskMaxBytes(diskMaxBytes, segmentsDir, degrade),
+                                     disk.writerGate(),
                                      degrade);
 
         return assembleStreamSetup(build, disk, nodeId, degrade);
@@ -1239,6 +1241,7 @@ public final class StorageFactory {
                                                             streamDiskMaxBytes(request.diskMaxBytes(),
                                                                                segmentsDir,
                                                                                degrade),
+                                                            disk.writerGate(),
                                                             degrade).flatMap(build -> pendingStreamSetup(build,
                                                                                                          disk,
                                                                                                          request,
@@ -1280,16 +1283,21 @@ public final class StorageFactory {
         Option<Path> snapshots();
         /// The id of the volume, stamped into every metadata snapshot.
         Option<StorageId> storageId();
+        /// The gate every change to the volume takes a permit from; without a disk there is nothing it guards.
+        WriterGate writerGate();
 
         /// Segments and snapshots under `directory`, and the WAL under `logRoot` when it is present.
-        record OnDisk(Path directory, Option<Path> logRoot, Option<StorageId> storageId) implements StreamDisk {
-            public static OnDisk onDisk(Path directory, Option<Path> logRoot, Option<StorageId> storageId) {
-                return new OnDisk(directory, logRoot, storageId);
+        record OnDisk(Path directory, Option<Path> logRoot, Option<StorageId> storageId, WriterGate writerGate) implements StreamDisk {
+            public static OnDisk onDisk(Path directory,
+                                        Option<Path> logRoot,
+                                        Option<StorageId> storageId,
+                                        WriterGate writerGate) {
+                return new OnDisk(directory, logRoot, storageId, writerGate);
             }
 
-            /// Without an id, for a storage built outside a node's boot: its snapshots carry no stamp.
+            /// Without an id, for a storage built outside a node's boot: its snapshots carry no stamp, and nothing closes its gate.
             static OnDisk onDisk(Path directory, Option<Path> logRoot) {
-                return onDisk(directory, logRoot, Option.none());
+                return onDisk(directory, logRoot, Option.none(), WriterGate.writerGate(Unit::unit));
             }
 
             Path segmentsDir() {
@@ -1325,6 +1333,11 @@ public final class StorageFactory {
             @Override
             public Option<StorageId> storageId() {
                 return Option.none();
+            }
+
+            @Override
+            public WriterGate writerGate() {
+                return WriterGate.writerGate(Unit::unit);
             }
         }
     }
@@ -1476,6 +1489,7 @@ public final class StorageFactory {
                                                              Path segmentsDir,
                                                              EncryptionKeyring keyring,
                                                              long diskMaxBytes,
+                                                             WriterGate writerGate,
                                                              DegradeReporter degrade) {
         var memoryTier = MemoryTier.memoryTier(STREAM_MEMORY_BYTES);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME,
@@ -1484,7 +1498,7 @@ public final class StorageFactory {
                                        Option.some(keyring),
                                        degrade);
 
-        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes)
+        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes, writerGate)
                             .flatMap(LocalDiskTier::open)
                             .fold(cause -> {
                                       warnNoDurableStreamTier(segmentsDir, cause);
@@ -1503,11 +1517,12 @@ public final class StorageFactory {
     private static TierBuild buildStreamTiers(Option<DHTClient> dhtClient,
                                               Path segmentsDir,
                                               long diskMaxBytes,
+                                              WriterGate writerGate,
                                               DegradeReporter degrade) {
         var memoryTier = MemoryTier.memoryTier(STREAM_MEMORY_BYTES);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME, dhtClient, STREAM_SEGMENTS_DHT_PREFIX, Option.empty(), degrade);
 
-        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes)
+        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes, writerGate)
                             .flatMap(LocalDiskTier::open)
                             .fold(cause -> {
                                       warnNoDurableStreamTier(segmentsDir, cause);
@@ -1584,7 +1599,9 @@ public final class StorageFactory {
                                                        disk.logRoot(),
                                                        tornTailSinkOf(degrade),
                                                        _ -> {},
-                                                       Integer.MAX_VALUE);
+                                                       Integer.MAX_VALUE,
+                                                       AnchorRetention.DEFAULT,
+                                                       disk.writerGate());
 
         instance.reportTo(degrade);
         // #2258 (spec 3.2 items 5-6): an orphan released without knowing its mark leaves the shared tier only if its block
@@ -1646,7 +1663,8 @@ public final class StorageFactory {
                                                      tiers,
                                                      nodeId).map(config -> SnapshotManager.snapshotManager(metadataStore,
                                                                                                            config,
-                                                                                                           degrade)));
+                                                                                                           degrade,
+                                                                                                           disk.writerGate())));
     }
 
     private static Result<SnapshotConfig> streamSnapshotConfig(Path snapshotDir,

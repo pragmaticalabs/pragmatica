@@ -1505,7 +1505,11 @@ public interface AetherNode extends ManageableNode {
         var self = config.self().id();
 
         switch (storageIdentity) {
-            case StorageIdentityLock.Outcome.Identified _ -> AbandonedStreamData.check(sink, streamDir, walDir, self);
+            case StorageIdentityLock.Outcome.Identified(var lock) -> AbandonedStreamData.check(sink,
+                                                                                               streamDir,
+                                                                                               walDir,
+                                                                                               self,
+                                                                                               lock.writerGate());
             case StorageIdentityLock.Outcome.WithoutId _ -> AbandonedStreamData.checkWithoutStorageId(sink,
                                                                                                       streamDir,
                                                                                                       walDir,

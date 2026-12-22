@@ -18,6 +18,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.WriterGate;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
@@ -69,16 +70,21 @@ public interface AbandonedStreamData {
         }
     }
 
-    /// Scans both bases and raises the warning, or the recovery when nothing is abandoned.
+    /// Scans both bases and raises the warning, or the recovery when nothing is abandoned. The marker is written and deleted under a
+    /// permit of `writerGate`, the gate of the volume it is in; once that gate is closed the marker stays as it is.
     @Contract
-    static void check(OperatorWarningSink sink, Path streamSegmentsDir, Path walBaseDir, String selfId) {
+    static void check(OperatorWarningSink sink,
+                      Path streamSegmentsDir,
+                      Path walBaseDir,
+                      String selfId,
+                      WriterGate writerGate) {
         var found = abandoned(streamSegmentsDir, walBaseDir, selfId);
         var root = parentOf(streamSegmentsDir);
 
         if (found.isEmpty()) {
-            recover(sink, root);
+            recover(sink, root, writerGate);
         } else {
-            warn(sink, found, root, selfId);
+            warn(sink, found, root, selfId, writerGate);
         }
     }
 
@@ -101,10 +107,14 @@ public interface AbandonedStreamData {
     /// opposite order could leave a warning that never clears. A marker that cannot be written does not hide the warning (data at risk
     /// must surface): its text says the warning will not clear by itself (FER: the failure is carried to the operator in the warning).
     @Contract
-    private static void warn(OperatorWarningSink sink, List<Abandoned> found, Path root, String selfId) {
+    private static void warn(OperatorWarningSink sink,
+                             List<Abandoned> found,
+                             Path root,
+                             String selfId,
+                             WriterGate writerGate) {
         var marker = root.resolve(MARKER);
-        var text = writeMarker(marker, selfId).fold(cause -> message(found) + unclearable(marker, cause),
-                                                    _ -> message(found));
+        var text = writeMarker(marker, selfId, writerGate).fold(cause -> message(found) + unclearable(marker, cause),
+                                                                _ -> message(found));
 
         raiseAbandoned(sink, root, selfId, text);
     }
@@ -116,12 +126,12 @@ public interface AbandonedStreamData {
 
     /// Raises one clear per node id the marker holds (each closes exactly the warning that node raised), then deletes the marker.
     @Contract
-    private static void recover(OperatorWarningSink sink, Path root) {
+    private static void recover(OperatorWarningSink sink, Path root, WriterGate writerGate) {
         var marker = root.resolve(MARKER);
 
         if (Files.exists(marker)) {
             markedIds(marker).forEach(id -> clear(sink, root, id));
-            deleteMarker(marker);
+            deleteMarker(marker, writerGate);
         }
     }
 
@@ -151,14 +161,19 @@ public interface AbandonedStreamData {
                    .toList();
     }
 
-    private static Result<Unit> writeMarker(Path marker, String selfId) {
+    private static Result<Unit> writeMarker(Path marker, String selfId, WriterGate writerGate) {
+        return writerGate.whilePermitted(marker.toString(),
+                                         () -> addToMarker(marker, selfId))
+                         .onFailure(cause -> log.warn("Cannot write marker {}, the warning will not be cleared by a later boot: {}",
+                                                      marker,
+                                                      cause.message()));
+    }
+
+    private static Result<Unit> addToMarker(Path marker, String selfId) {
         return existingIds(marker).map(ids -> idsWith(ids, selfId))
                           .flatMap(content -> lift(Causes::fromThrowable,
                                                    () -> Files.writeString(marker, content)))
-                          .mapToUnit()
-                          .onFailure(cause -> log.warn("Cannot write marker {}, the warning will not be cleared by a later boot: {}",
-                                                       marker,
-                                                       cause.message()));
+                          .mapToUnit();
     }
 
     private static String idsWith(List<String> existing, String selfId) {
@@ -180,13 +195,15 @@ public interface AbandonedStreamData {
              + "), so this warning will not clear automatically.";
     }
 
-    private static Unit deleteMarker(Path marker) {
-        return lift(Causes::fromThrowable,
-                    () -> Files.deleteIfExists(marker)).mapToUnit()
-                   .onFailure(cause -> log.warn("Cannot delete marker {}, the next boot clears again: {}",
-                                                marker,
-                                                cause.message()))
-                   .or(unit());
+    private static Unit deleteMarker(Path marker, WriterGate writerGate) {
+        return writerGate.whilePermitted(marker.toString(),
+                                         () -> lift(Causes::fromThrowable,
+                                                    () -> Files.deleteIfExists(marker)))
+                         .mapToUnit()
+                         .onFailure(cause -> log.warn("Cannot delete marker {}, the next boot clears again: {}",
+                                                      marker,
+                                                      cause.message()))
+                         .or(unit());
     }
 
     /// The warning text: what was found, that nothing was touched, and the operator action.

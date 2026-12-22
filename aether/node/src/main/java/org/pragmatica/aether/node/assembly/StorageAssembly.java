@@ -275,7 +275,8 @@ public sealed interface StorageAssembly {
         return switch (storageIdentity) {
             case Identified(var lock) -> OnDisk.onDisk(streamDataDir(config),
                                                        resolveStreamWalDir(config),
-                                                       Option.some(lock.storageId()));
+                                                       Option.some(lock.storageId()),
+                                                       lock.writerGate());
             case WithoutId(var cause) -> MemoryOnly.memoryOnly(cause);
         };
     }

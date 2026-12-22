@@ -23,6 +23,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileOps;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.MountClaim;
+import org.pragmatica.storage.WriterGate;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -91,11 +92,11 @@ public final class StorageIdentityLock {
     private static final Logger log = LoggerFactory.getLogger(StorageIdentityLock.class);
 
     private final StorageId storageId;
-    private final MountClaim claim;
+    private final WriterGate writerGate;
 
     private StorageIdentityLock(StorageId storageId, MountClaim claim) {
         this.storageId = storageId;
-        this.claim = claim;
+        this.writerGate = WriterGate.writerGate(claim::release);
     }
 
     /// Who boots the node, which decides whether it may run without an id and what a refusal tells the operator.
@@ -203,9 +204,16 @@ public final class StorageIdentityLock {
         return storageId;
     }
 
-    /// Gives the volume up. A lock already superseded by the same holder acquiring again is left alone.
+    /// The gate every writer to the volume takes a permit from. The claim is released only when this gate is closed and its last
+    /// permit is back, so no writer that holds a permit writes to a volume another process has claimed.
+    public WriterGate writerGate() {
+        return writerGate;
+    }
+
+    /// Gives the volume up: no new writer is admitted, and the claim is released when the last admitted one is done, at once when
+    /// there is none. A lock already superseded by the same holder acquiring again is left alone.
     public Unit release() {
-        return claim.release();
+        return writerGate.close();
     }
 
     private static Result<StorageIdentityLock> take(Request request, IdWriter idWriter) {
