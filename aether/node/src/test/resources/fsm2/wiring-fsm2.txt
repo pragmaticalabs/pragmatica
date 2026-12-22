@@ -14,6 +14,8 @@ B1.cdm.VersionRoutingKey.put -> dropped
 B1.cdm.VersionRoutingKey.remove -> dropped
 B1.cluster.ActivationDirectiveKey.put -> fsm2:Fsm2Routes
 B1.cluster.ActivationDirectiveKey.remove -> fsm2:Fsm2Routes
+B1.cluster.AdmissionEpochKey.put -> fsm2:Fsm2Routes
+B1.cluster.AdmissionEpochKey.remove -> fsm2:Fsm2Routes
 B1.cluster.AppBlueprintKey.put -> fsm2:Fsm2Routes
 B1.cluster.AppBlueprintKey.remove -> fsm2:Fsm2Routes
 B1.cluster.ArtifactJudgmentKey.put -> fsm2:Fsm2Routes
