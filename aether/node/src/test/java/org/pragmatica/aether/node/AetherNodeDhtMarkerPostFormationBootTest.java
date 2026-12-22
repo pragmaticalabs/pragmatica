@@ -125,11 +125,10 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static final String STREAMS_PREFIX = "stream-segments";
     private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
     private static final TimeSpan START_BOUND = timeSpan(15).seconds();
-    /// O-1219-ENC-B: an encrypted namespace opens only once the cold-start restore decision committed, the leader's backup
-    /// worker pushed its marker to the remote and attested it, and the check's next retry read that. The retry backoff
-    /// (`DHT_MARKER_RETRY_BACKOFF`: 1 s doubling, capped at 30 s) puts attempts near +31, +61, +91 and +121 s, so a 60 s bound
-    /// ends just before the attempt that could see the attestation (green nwp9twhzi895 timed out at exactly that point).
-    private static final TimeSpan COVERED_OPEN_BOUND = timeSpan(150).seconds();
+    /// O-1219-ENC-B: an encrypted namespace opens only once the leader committed the restore decision, its backup worker pushed
+    /// the marker to the remote and attested it (debounce up to `KvBackupService.Timing` max delay, then the push) and the
+    /// check's next retry read that, so its check gets this bound. Those tests use [#startElectingAndCheck].
+    private static final TimeSpan COVERED_OPEN_BOUND = timeSpan(60).seconds();
     private static final long CONSTRUCTION_BOUND_MS = 5_000;
     private static final long ACTIVE_BOUND_MS = 30_000;
     private static final long MIN_NOT_ACTIVE_WINDOW_MS = 5_000;
@@ -181,7 +180,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     }
 
     @Test
-    @Timeout(value = 240, unit = SECONDS)
+    @Timeout(value = 120, unit = SECONDS)
     void start_writesDhtMarkerPostFormation_absentBeforePresentAfter_readThroughNodesOwnDhtClient() {
         var provider = (SecretsProvider) path -> Promise.success(Map.of(SECRET_PATH, VALID_AES256_KEY).get(path));
         var environment = Option.some(EnvironmentIntegration.environmentIntegration(Option.none(), Option.some(provider), Option.none()));
@@ -207,7 +206,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                 + "construction")
                                              .isFalse();
 
-        startAndCheck(node).await(COVERED_OPEN_BOUND)
+        startElectingAndCheck(node).await(COVERED_OPEN_BOUND)
             .onFailure(cause -> fail("start() must succeed, write the DHT marker post-formation, and open the encrypted "
                                      + "namespace once the leader's backup push to the remote attested it - " + cause.message()));
         assertThat(check.readGate()
@@ -358,7 +357,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     /// refused boot must not leave the stamp: backing `artifacts` out to `encrypted = false` would
     /// otherwise trip its reverse guard on a marker no ciphertext justified.
     @Test
-    @Timeout(value = 240, unit = SECONDS)
+    @Timeout(value = 120, unit = SECONDS)
     void start_leavesNoDiskMarker_whenThePostFormationDhtCheckRefusesTheBoot() {
         var provider = (SecretsProvider) path -> Promise.success(Map.of(SECRET_PATH, VALID_AES256_KEY).get(path));
         var environment = Option.some(EnvironmentIntegration.environmentIntegration(Option.none(), Option.some(provider), Option.none()));
@@ -378,7 +377,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
 
         seedKvMarker(node, STREAMS_PREFIX);
 
-        startAndCheck(node)
+        startElectingAndCheck(node)
             .await(COVERED_OPEN_BOUND)
             .onSuccess(_ -> fail("a stream-segments marker present with streams_encrypted off must fail start()"))
             .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
@@ -391,7 +390,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     /// `stream-segments/.encryption-enabled` = active key id, absent before, present after, and the
     /// admitted node reaches ACTIVE.
     @Test
-    @Timeout(value = 240, unit = SECONDS)
+    @Timeout(value = 120, unit = SECONDS)
     void start_writesStreamSegmentsMarker_whenStreamsEncrypted() throws InterruptedException {
         var provider = (SecretsProvider) path -> Promise.success(Map.of(SECRET_PATH, VALID_AES256_KEY).get(path));
         var environment = Option.some(EnvironmentIntegration.environmentIntegration(Option.none(), Option.some(provider), Option.none()));
@@ -410,7 +409,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         assertThat(kvMarked(node, STREAMS_PREFIX)).as("no streams marker before start()")
                                                                                                  .isFalse();
 
-        startAndCheck(node).await(COVERED_OPEN_BOUND)
+        startElectingAndCheck(node).await(COVERED_OPEN_BOUND)
             .onFailure(cause -> fail("start() must succeed, write the streams DHT marker, and open both encrypted namespaces "
                                      + "once the leader's backup push to the remote attested them - " + cause.message()));
 
@@ -534,6 +533,15 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static Promise<Unit> startAndCheck(AetherNode candidate) {
         return candidate.start()
                         .flatMap(_ -> candidate.dhtMarkerCheck());
+    }
+
+    /// [#startAndCheck] for a node with a backup remote: the check waits for the restore decision only a leader commits, and a
+    /// lone node elects none ([LoneNodeGenesis]), so the leader is committed here between `start()` and the wait.
+    private static Promise<Unit> startElectingAndCheck(AetherNode candidate) {
+        var started = candidate.start();
+
+        LoneNodeGenesis.electAsTheLeader(candidate);
+        return started.flatMap(_ -> candidate.dhtMarkerCheck());
     }
 
     /// D6: installs the encrypted marker for `dhtKeyPrefix`'s namespace into the node's own Core KV before `start()`, beside
