@@ -33,6 +33,7 @@ public sealed interface ForwardingError extends Cause {
     /// [org.pragmatica.lang.utils.Retry] retries every cause that is not terminal, and so does the slice retry interceptor's
     /// `RetryOn.NON_TERMINAL`. Not transient: a timeout origin is, [Cause.Wrapped] would inherit it, and `RetryOn.TRANSIENT` and the HTTP
     /// edge's 503 answer follow it. A caller whose command is idempotent may still submit it again, by its own explicit decision.
+    @SuppressWarnings("JBCT-CAUSE-04")
     record OutcomeUnknown(NodeId core, Cause origin, String message) implements ForwardingError, Cause.Wrapped {
         /// The template names the core only: the origin travels as a component and is not printed.
         static final Fn2<OutcomeUnknown, NodeId, Cause> FACTORY = Causes.forTwoValues("Outcome of the commands forwarded to core %s is unknown: they may have been applied, reconcile before retrying",
