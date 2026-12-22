@@ -145,6 +145,7 @@ import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.aether.slice.stream.StreamNamespacesService;
 import org.pragmatica.aether.stream.CommittedStreamOwnerSource;
 import org.pragmatica.aether.node.projection.ProjectionNodeSupport;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.aether.node.stream.ConsensusBatchCounters;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
 import org.pragmatica.aether.node.stream.StreamConsumerRegistry;
@@ -484,6 +485,14 @@ public interface AetherNode extends ManageableNode {
                           MessageRouter.DelegateRouter.delegate(),
                           NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
                           dispatcherSink);
+    }
+
+    /// The production boot with the storage identity mode stated: [Main] passes `REQUIRED`, so a node whose stream volume gives it no
+    /// storage id does not boot unless non-durable streams are explicitly allowed (#3923).
+    static Result<AetherNode> aetherNode(AetherNodeConfig config,
+                                         DispatcherFailureSink dispatcherSink,
+                                         StorageIdentityLock.Mode storageMode) {
+        return aetherNode(config, dispatcherSink);
     }
 
     /// `processExit` receives the node's exit code — [#EXIT_DRAINED] after a completed drain,

@@ -6,9 +6,11 @@ package org.pragmatica.aether.node;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,7 +23,12 @@ import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileOps;
 import org.pragmatica.storage.MountClaim;
+import org.pragmatica.consensus.NodeId;
+import org.apache.logging.log4j.Level;
+import org.pragmatica.testlogging.LogCapture;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -34,11 +41,22 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// stream data, and nothing else on that disk is.
 class AetherNodeStorageIdentityBootTest {
     private static final String OTHER_HOLDER = "another-node";
+    private static final String NODE = "storage-identity-boot-test";
+    private static final String NON_DURABLE_PROPERTY = "aether.allowNonDurableStreams";
+    private static final String STATE_DIR_PROPERTY = "aether.state.dir";
 
     @TempDir
     Path tempDir;
 
     private AetherNode node;
+    private Option<String> previousNonDurable;
+    private Option<String> previousStateDir;
+
+    @BeforeEach
+    void rememberProperties() {
+        previousNonDurable = Option.option(System.getProperty(NON_DURABLE_PROPERTY));
+        previousStateDir = Option.option(System.getProperty(STATE_DIR_PROPERTY));
+    }
 
     @AfterEach
     void tearDown() {
@@ -48,6 +66,13 @@ class AetherNodeStorageIdentityBootTest {
 
         ConfigService.clear();
         ResourceProvider.clear();
+        restore(NON_DURABLE_PROPERTY, previousNonDurable);
+        restore(STATE_DIR_PROPERTY, previousStateDir);
+    }
+
+    private static void restore(String property, Option<String> previous) {
+        previous.onPresent(value -> System.setProperty(property, value))
+                .onEmpty(() -> System.clearProperty(property));
     }
 
     @Test
@@ -148,12 +173,169 @@ class AetherNodeStorageIdentityBootTest {
         }
     }
 
+    /// The same with an explicit `wal_path`: without an id nothing goes to the WAL disk either.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void claimThatCannotBeTaken_withAnExplicitWalPath_writesNothingToTheWalDiskEither() throws Exception {
+        var volume = freshVolume();
+
+        plantUnclaimable(volume);
+        Files.createDirectories(walDisk());
+        node = boot(NODE, storageOver(volume, walDisk())).unwrap();
+
+        assertThat(namesIn(volume)).containsExactly(StorageIdentityLock.CLAIM_DIR);
+        assertThat(namesIn(walDisk())).as("a node without an id writes no WAL").isEmpty();
+    }
+
+    /// The production boot with non-durable streams allowed. Its directory gates create `<volume>/<node>/...`, which a later boot would
+    /// take for stream data without an id, so they are skipped when the node has none.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void optedInProductionBootWithoutAnId_leavesNoDirectory_soTheRepairedVolumeBoots() throws Exception {
+        var volume = freshVolume();
+
+        plantUnclaimable(volume);
+        System.setProperty(NON_DURABLE_PROPERTY, "true");
+        node = bootRequired(volume).unwrap();
+        assertThat(namesIn(volume)).containsExactly(StorageIdentityLock.CLAIM_DIR);
+        stopNode();
+        Files.delete(volume.resolve(StorageIdentityLock.CLAIM_DIR));
+        node = bootRequired(volume).unwrap();
+
+        assertThat(volume.resolve(StorageIdentityLock.ID_FILE)).as("the repaired volume gets its id").isRegularFile();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void productionBoot_overAVolumeThatCannotBeClaimed_refuses() throws Exception {
+        var volume = freshVolume();
+
+        plantUnclaimable(volume);
+
+        assertThat(refusalOf(bootRequired(volume))).isInstanceOf(StorageIdentityError.Unavailable.class);
+    }
+
+    /// The production gates run after the volume is taken: the volume has its id before a stream directory appears in it.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void productionBoot_overAFreshVolume_mintsTheId_andCreatesTheStreamDirectories() {
+        var volume = freshVolume();
+
+        node = bootRequired(volume).unwrap();
+
+        assertThat(volume.resolve(StorageIdentityLock.ID_FILE)).isRegularFile();
+        assertThat(volume.resolve(NODE).resolve("wal")).isDirectory();
+        assertThat(volume.resolve(NODE).resolve("segments")).isDirectory();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void uncreatableVolume_withASentinelThatSaysItWasUsed_refusesTheBoot() throws Exception {
+        System.setProperty(STATE_DIR_PROPERTY, tempDir.resolve("state").toString());
+
+        var storage = HermeticStorage.nodeStorageIn(tempDir, false);
+        var sentinel = StorageFactory.sentinelFor(AetherNode.streamDataDir(storage, NodeId.nodeId(NODE).unwrap()).resolve("snapshots"))
+                                     .unwrap();
+
+        Files.createDirectories(sentinel.getParent());
+        Files.writeString(sentinel, "written before");
+
+        assertThat(refusalOf(boot(NODE, storage))).isInstanceOf(StorageIdentityError.VolumeMissing.class);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void missingExplicitWalPath_refusesTheBoot_andIsNotCreated() {
+        assertThat(refusalOf(boot(NODE, storageOver(freshVolume(), walDisk())))).isInstanceOf(StorageIdentityError.ConfiguredPathMissing.class);
+        assertThat(walDisk()).doesNotExist();
+    }
+
+    /// The volume and its WAL disk moved to a node with a new NodeId: the id directory on the WAL disk belongs to the volume, not the node.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void freshNodeId_overTheSameVolumeAndWalDisk_boots_withTheSameId() throws Exception {
+        var volume = freshVolume();
+
+        Files.createDirectories(walDisk());
+
+        var id = identify(volume, walDisk());
+
+        Files.createDirectories(walDisk().resolve("earlier-node"));
+        Files.writeString(walDisk().resolve("earlier-node").resolve("0.wal"), "records");
+        node = boot(NODE, storageOver(volume, walDisk())).unwrap();
+
+        assertThat(idOn(volume)).isEqualTo(id);
+        assertThat(walDisk().resolve(NODE)).as("the node writes its WAL").isDirectory();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void walDiskReplacedByAnEmptyOne_refusesTheBoot_andNamesBothCauses() throws Exception {
+        var volume = freshVolume();
+        var replacement = tempDir.resolve("wal-replacement");
+
+        Files.createDirectories(walDisk());
+        Files.createDirectories(replacement);
+        identify(volume, walDisk());
+
+        var refusal = refusalOf(boot(NODE, storageOver(volume, replacement)));
+
+        assertThat(refusal).isInstanceOf(StorageIdentityError.WalDirectoryMissing.class);
+        assertThat(refusal.message()).contains("the WAL disk was replaced").contains("wal_path was set for the first time");
+        assertThat(namesIn(replacement)).isEmpty();
+    }
+
+    /// A crash between the id directory and the id file leaves an empty directory with an unused id: it is no data.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void unusedIdDirectoryOnTheWalDisk_doesNotRefuse_andTheNodeGetsANewId() throws Exception {
+        var volume = freshVolume();
+        var unused = "0b5c3c0e-6d2f-4c0e-9a53-3f1f0b7c2d11";
+
+        Files.createDirectories(walDisk().resolve(unused));
+        node = boot(NODE, storageOver(volume, walDisk())).unwrap();
+
+        assertThat(idOn(volume)).isNotEqualTo(unused);
+        assertThat(walDisk().resolve(idOn(volume))).isDirectory();
+    }
+
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void twoNodesOnOneWalPath_bothRestart_andNeitherIsWarnedAboutTheOthersIdDirectory() throws Exception {
+        var first = tempDir.resolve("first").resolve("stream-segments");
+        var second = tempDir.resolve("second").resolve("stream-segments");
+
+        Files.createDirectories(walDisk());
+
+        try (var capture = LogCapture.capture(AbandonedStreamData.class.getName(), Level.INFO, false)) {
+            bootAndStop("node-1", first);
+            bootAndStop("node-2", second);
+            bootAndStop("node-1", first);
+            bootAndStop("node-2", second);
+
+            assertThat(idOn(first)).isNotEqualTo(idOn(second));
+            assertThat(capture.messages()).noneMatch(message -> message.contains(idOn(first)) || message.contains(idOn(second)));
+        }
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void streamsSnapshot_isStampedWithTheVolumesId() {
+        var volume = freshVolume();
+
+        node = bootOver(volume).unwrap();
+
+        var snapshot = node.storageSetups().get(StorageFactory.STREAMS_NAME).snapshotManager().snapshotNow().unwrap();
+
+        assertThat(snapshot.storageId().or("no stamp")).isEqualTo(idOn(volume));
+    }
+
     /// Control, green before and after: an embedded node (it never passes through `Main`) over a volume that cannot be created
     /// keeps booting without durable storage.
     @Test
     @Timeout(value = 60, unit = SECONDS)
     void uncreatableVolume_embeddedNodeStillBoots() {
-        node = boot(HermeticStorage.nodeStorageIn(tempDir, false)).unwrap();
+        node = boot(NODE, HermeticStorage.nodeStorageIn(tempDir, false)).unwrap();
         assertThat(HermeticStorage.uncreatableRootIn(tempDir)).doesNotExist();
     }
 
@@ -161,16 +343,73 @@ class AetherNodeStorageIdentityBootTest {
         return tempDir.resolve("data").resolve("stream-segments");
     }
 
-    private static Result<AetherNode> bootOver(Path volume) {
-        return boot(Map.of("artifacts", HermeticStorage.storageConfigAt(volume.getParent(), false)));
+    private Path walDisk() {
+        return tempDir.resolve("wal-disk");
     }
 
-    private static Result<AetherNode> boot(Map<String, StorageConfig> storage) {
-        return AetherNode.aetherNode(AetherNodeContentStorageWarnBootTest.minimalConfig(Option.none(),
-                                                                                       Option.none(),
-                                                                                       ConfigurationProvider.builder().build(),
-                                                                                       storage),
-                                     () -> {});
+    private void bootAndStop(String id, Path volume) {
+        node = boot(id, storageOver(volume, walDisk())).unwrap();
+        stopNode();
+    }
+
+    private void stopNode() {
+        node.stop().await(timeSpan(30).seconds()).unwrap();
+        node = null;
+    }
+
+    private static void plantUnclaimable(Path volume) throws Exception {
+        Files.createDirectories(volume);
+        Files.writeString(volume.resolve(StorageIdentityLock.CLAIM_DIR), "not a directory");
+    }
+
+    private static List<String> namesIn(Path directory) throws Exception {
+        try (var entries = Files.list(directory)) {
+            return entries.map(entry -> entry.getFileName().toString()).toList();
+        }
+    }
+
+    private static String identify(Path volume, Path walDisk) {
+        return HermeticStorage.identify(StorageIdentityLock.Request.request(volume,
+                                                                            "earlier-node",
+                                                                            Option.none(),
+                                                                            Option.some(walDisk),
+                                                                            Option.none(),
+                                                                            StorageIdentityLock.Mode.REQUIRED,
+                                                                            false))
+                              .value();
+    }
+
+    private static String idOn(Path volume) {
+        return FileOps.readString(volume.resolve(StorageIdentityLock.ID_FILE)).unwrap();
+    }
+
+    private static Map<String, StorageConfig> storageOver(Path volume, Path walDisk) {
+        return Map.of("artifacts",
+                      HermeticStorage.storageConfigAt(volume.getParent(), false),
+                      "streams",
+                      HermeticStorage.storageConfigAt(volume.getParent().resolve("unused"), walDisk.toString(), false));
+    }
+
+    private static Result<AetherNode> bootRequired(Path volume) {
+        return AetherNode.aetherNode(configOf(NODE, Map.of("artifacts", HermeticStorage.storageConfigAt(volume.getParent(), false))),
+                                     (_, _) -> Unit.unit(),
+                                     StorageIdentityLock.Mode.REQUIRED);
+    }
+
+    private static Result<AetherNode> bootOver(Path volume) {
+        return boot(NODE, Map.of("artifacts", HermeticStorage.storageConfigAt(volume.getParent(), false)));
+    }
+
+    private static Result<AetherNode> boot(String id, Map<String, StorageConfig> storage) {
+        return AetherNode.aetherNode(configOf(id, storage), () -> {});
+    }
+
+    private static AetherNodeConfig configOf(String id, Map<String, StorageConfig> storage) {
+        return AetherNodeContentStorageWarnBootTest.minimalConfig(NodeId.nodeId(id).unwrap(),
+                                                                  Option.none(),
+                                                                  Option.none(),
+                                                                  ConfigurationProvider.builder().build(),
+                                                                  storage);
     }
 
     private Cause refusalOf(Result<AetherNode> result) {

@@ -5,6 +5,8 @@
 package org.pragmatica.aether.node;
 
 import org.pragmatica.aether.config.StorageConfig;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
+import org.pragmatica.aether.slice.kvstore.StorageId;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -27,6 +29,11 @@ public sealed interface HermeticStorage {
 
     /// Default-shaped [StorageConfig] with its disk and snapshot paths under `root`.
     static StorageConfig storageConfigAt(Path root, boolean encrypted) {
+        return storageConfigAt(root, StorageConfig.storageConfig().walPath(), encrypted);
+    }
+
+    /// The same configuration with an explicit `wal_path`; the node reads it from the `streams` section only.
+    static StorageConfig storageConfigAt(Path root, String walPath, boolean encrypted) {
         var defaults = StorageConfig.storageConfig();
 
         return StorageConfig.storageConfig(defaults.memoryMaxBytes(),
@@ -36,7 +43,7 @@ public sealed interface HermeticStorage {
                                            defaults.snapshotMutationThreshold(),
                                            defaults.snapshotMaxInterval(),
                                            defaults.snapshotRetentionCount(),
-                                           defaults.walPath(),
+                                           walPath,
                                            encrypted);
     }
 
@@ -75,6 +82,21 @@ public sealed interface HermeticStorage {
     /// keep the artifacts instance covered exactly as the synthesized one would have been.
     static Map<String, StorageConfig> nodeStorageIn(Path tempDir, boolean encrypted) {
         return Map.of("artifacts", storageConfigAt(uncreatableRootIn(tempDir), encrypted));
+    }
+
+    /// Gives a stream volume its storage id, as an earlier boot would have: a volume that holds stream data but no id refuses the
+    /// boot, so a test that plants data identifies the volume first (#3923).
+    static StorageId identify(Path volume) {
+        return identify(StorageIdentityLock.Request.request(volume, "earlier-node"));
+    }
+
+    /// The same for a volume whose WAL disk is explicit.
+    static StorageId identify(StorageIdentityLock.Request request) {
+        var lock = StorageIdentityLock.acquire(request).unwrap().unwrap();
+
+        lock.release();
+
+        return lock.storageId();
     }
 
     record unused() implements HermeticStorage {}
