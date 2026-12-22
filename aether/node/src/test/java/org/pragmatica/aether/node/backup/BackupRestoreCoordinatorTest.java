@@ -1680,6 +1680,34 @@ class BackupRestoreCoordinatorTest {
                                                .isEqualTo(Option.some(cursor(reassigned)));
         }
 
+        /// A backed-up cursor beside its group: the applier's guard arm (`KVStore.heldAssignment`) also refuses a restore chunk's cursor put
+        /// whose token differs from the COMMITTED group's, and a refused chunk stops the restore (ARM, `WARN_STOP`). So the cursor is installed
+        /// under its group's installed generation, in a chunk after the group's. The document's map order is not the test's to choose
+        /// (`BackupDocument` holds a `Map.copyOf`); both orders are pinned on [BackupRestoreCoordinator#phased].
+        @Test
+        void aRestoredCursor_isInstalledUnderItsGroupsInstalledGeneration_andTheRestoreCompletes() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedRemote(remote,
+                       BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40),
+                       Map.<AetherKey, AetherValue> of(GROUP_KEY,
+                                                       group(RESTORED_GENERATION, STALE),
+                                                       CURSOR_KEY,
+                                                       cursor(RESTORED_GENERATION)));
+            var coordinator = coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO)));
+
+            coordinator.activate();
+            for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
+                fireRetries(1);
+            }
+
+            assertThat(warnings).as("the restore does not stop on the restored cursor")
+                                .noneMatch(warning -> warning.code() == Code.BACKUP_RESTORE_BLOCKED);
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(CURSOR_KEY)).as("the restored cursor carries its group's installed generation")
+                                               .isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+        }
+
         private void restoreGroupAssignedTo(NodeId consumer) {
             var remote = bareRemote(temp.resolve("remote.git"));
 
