@@ -416,6 +416,8 @@ public interface AetherNode extends ManageableNode {
         SNAPSHOT_COLLECTOR,
         /// The certificate renewal scheduler's start has run and its start step has not finished: the component is starting.
         CERT_RENEWAL,
+        /// The management server's bind was requested and its start step has not finished: the component is starting.
+        MANAGEMENT_SERVER,
         /// The deployment wiring's start has run and its start step has not finished: the component is starting.
         DEPLOYMENT_WIRING,
         /// Cluster formation has resolved and no formation effect has run.
@@ -2168,10 +2170,13 @@ public interface AetherNode extends ManageableNode {
                 certRenewalScheduler.onPresent(CertificateRenewalScheduler::stop);
             }
 
+            /// The management server's start, the component's starting window ([StartStage#MANAGEMENT_SERVER] holds it open).
             private Promise<Unit> startManagementServer() {
-                return managementServerRef.get()
-                                          .map(ManagementServer::start)
-                                          .or(Promise.unitPromise());
+                var bound = managementServerRef.get().map(ManagementServer::start).or(Promise.unitPromise());
+
+                awaitStartHold(StartStage.MANAGEMENT_SERVER);
+
+                return bound;
             }
 
             private Promise<Unit> stopManagementServer() {
