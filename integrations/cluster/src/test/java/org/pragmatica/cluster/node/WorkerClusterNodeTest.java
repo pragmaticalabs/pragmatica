@@ -13,11 +13,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import org.pragmatica.cluster.node.forward.ForwardApplyRequest;
 import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
@@ -32,6 +27,7 @@ import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.rabia.RabiaEngine;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage;
 import org.pragmatica.consensus.rabia.ReconfigurationError;
+import org.pragmatica.consensus.rabia.ClusterConfig;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
@@ -51,6 +47,13 @@ import org.pragmatica.net.tcp.security.SelfSignedCertificateProvider;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -59,7 +62,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+
 
 /// C-RHA2-L2: a worker's node without a consensus engine. The first four groups run over a mocked transport, the last over the production
 /// assembly, never started.
@@ -88,6 +91,7 @@ class WorkerClusterNodeTest {
         when(network.send(any(), any(), any())).thenAnswer(call -> {
             targets.add(call.getArgument(0));
             sent.add(call.getArgument(1));
+
             return Promise.success(new WriteOutcome.Sent(call.getArgument(0)));
         });
         node = WorkerClusterNode.workerClusterNode(topologyManager, network, leaderManager, Set.of(CORE_1));
@@ -100,12 +104,11 @@ class WorkerClusterNodeTest {
         void installVoters_newerEpoch_reachesEveryListenerAndTheLeaderManager() {
             var first = new CopyOnWriteArrayList<VoterConfiguration>();
             var second = new CopyOnWriteArrayList<VoterConfiguration>();
+
             node.onVoterConfiguration(first::add);
             node.onVoterConfiguration(second::add);
-
             install(voters(1, CORE_1));
             install(voters(4, CORE_1, CORE_2, CORE_3));
-
             assertThat(first).containsExactly(voters(1, CORE_1), voters(4, CORE_1, CORE_2, CORE_3));
             assertThat(second).isEqualTo(first);
             assertThat(node.voterConfiguration()).isEqualTo(Option.some(voters(4, CORE_1, CORE_2, CORE_3)));
@@ -117,10 +120,9 @@ class WorkerClusterNodeTest {
         @Test
         void onVoterConfiguration_afterAnInstall_getsTheHeldRosterOnce() {
             var late = new CopyOnWriteArrayList<VoterConfiguration>();
+
             install(voters(2, CORE_1));
-
             node.onVoterConfiguration(late::add);
-
             assertThat(late).containsExactly(voters(2, CORE_1));
         }
 
@@ -128,7 +130,6 @@ class WorkerClusterNodeTest {
         @Test
         void installVoters_epochZeroOverNone_isInstalled() {
             install(voters(0, CORE_1));
-
             assertThat(node.voterConfiguration()).isEqualTo(Option.some(voters(0, CORE_1)));
         }
 
@@ -137,7 +138,6 @@ class WorkerClusterNodeTest {
             var seen = seenAfter(voters(3, CORE_1, CORE_2));
 
             install(voters(2, CORE_3));
-
             assertHeldAndUnnotified(seen, voters(3, CORE_1, CORE_2));
         }
 
@@ -146,7 +146,6 @@ class WorkerClusterNodeTest {
             var seen = seenAfter(voters(3, CORE_1, CORE_2));
 
             install(voters(3, CORE_1, CORE_2));
-
             assertHeldAndUnnotified(seen, voters(3, CORE_1, CORE_2));
         }
 
@@ -154,7 +153,6 @@ class WorkerClusterNodeTest {
         @Test
         void installVoters_sameEpochDifferentRoster_isRefusedAndTheHeldOneStays() {
             var seen = seenAfter(voters(3, CORE_1, CORE_2));
-
             var refusal = failure(node.installVoters(Option.some(voters(3, CORE_1, CORE_3))));
 
             assertThat(refusal).isEqualTo(ReconfigurationError.INCOMPATIBLE_EPOCH);
@@ -165,28 +163,39 @@ class WorkerClusterNodeTest {
         @Test
         void installVoters_noneThenARoster_firesOnlyForTheRoster() {
             var seen = new CopyOnWriteArrayList<VoterConfiguration>();
+
             node.onVoterConfiguration(seen::add);
-
             node.installVoters(Option.none()).onFailure(cause -> fail(cause.message()));
-
             assertThat(node.voterConfiguration()).isEqualTo(Option.none());
             assertThat(seen).isEmpty();
             verify(leaderManager, never()).installVoterConfiguration(any());
-
             install(voters(1, CORE_1));
-
             assertThat(seen).containsExactly(voters(1, CORE_1));
+        }
+
+        /// The factory refuses an empty roster, the record constructor does not. Red when: it is installed as an electorate.
+        @Test
+        void installVoters_emptyRoster_installsNothing() {
+            var seen = new CopyOnWriteArrayList<VoterConfiguration>();
+
+            node.onVoterConfiguration(seen::add);
+            node.installVoters(Option.some(new VoterConfiguration(1,
+                                                                  new ClusterConfig(List.of()))))
+                .onFailure(cause -> fail(cause.message()));
+            assertThat(node.voterConfiguration()).isEqualTo(Option.none());
+            assertThat(seen).isEmpty();
         }
 
         /// Red when: a throwing listener ends the notification, and every later listener misses the roster.
         @Test
         void installVoters_throwingListener_doesNotStopTheNextOne() {
             var seen = new CopyOnWriteArrayList<VoterConfiguration>();
-            node.onVoterConfiguration(_ -> {throw new IllegalStateException("listener");});
+
+            node.onVoterConfiguration(_ -> {
+                throw new IllegalStateException("listener");
+            });
             node.onVoterConfiguration(seen::add);
-
             install(voters(1, CORE_1));
-
             assertThat(seen).containsExactly(voters(1, CORE_1));
         }
 
@@ -196,11 +205,9 @@ class WorkerClusterNodeTest {
             var membership = relayMembership();
 
             assertThat(membership.test(CORE_1)).isFalse();
-
             install(voters(1, CORE_1));
             assertThat(membership.test(CORE_1)).isTrue();
             assertThat(membership.test(CORE_2)).isFalse();
-
             install(voters(2, CORE_2));
             assertThat(membership.test(CORE_1)).isFalse();
             assertThat(membership.test(CORE_2)).isTrue();
@@ -208,8 +215,8 @@ class WorkerClusterNodeTest {
 
         private List<VoterConfiguration> seenAfter(VoterConfiguration held) {
             install(held);
-
             var seen = new CopyOnWriteArrayList<VoterConfiguration>();
+
             node.onVoterConfiguration(seen::add);
             seen.clear();
 
@@ -224,6 +231,7 @@ class WorkerClusterNodeTest {
         @SuppressWarnings("unchecked")
         private Predicate<NodeId> relayMembership() {
             var captor = ArgumentCaptor.forClass(Predicate.class);
+
             verify(network).setProposalRelayMembership(captor.capture());
 
             return captor.getValue();
@@ -237,14 +245,12 @@ class WorkerClusterNodeTest {
         void completeRestore_eachTime_firesEveryListener() {
             var first = new AtomicInteger();
             var second = new AtomicInteger();
+
             node.onStateRestored(first::incrementAndGet);
             node.onStateRestored(second::incrementAndGet);
-
             assertThat(first).hasValue(0);
-
             node.completeRestore();
             node.completeRestore();
-
             assertThat(first).hasValue(2);
             assertThat(second).hasValue(2);
         }
@@ -252,20 +258,19 @@ class WorkerClusterNodeTest {
         @Test
         void completeRestore_throwingListener_doesNotStopTheNextOne() {
             var fired = new AtomicInteger();
-            node.onStateRestored(() -> {throw new IllegalStateException("listener");});
+
+            node.onStateRestored(() -> {
+                throw new IllegalStateException("listener");
+            });
             node.onStateRestored(fired::incrementAndGet);
-
             node.completeRestore();
-
             assertThat(fired).hasValue(1);
         }
 
         @Test
         void isPendingCatchUp_isFalseBeforeAndAfterARestore() {
             assertThat(node.isPendingCatchUp()).isFalse();
-
             node.completeRestore();
-
             assertThat(node.isPendingCatchUp()).isFalse();
         }
     }
@@ -276,9 +281,7 @@ class WorkerClusterNodeTest {
         @Test
         void installCoreDirectory_newCores_replacesTheLeaderDirectoryAndTheForwardTarget() {
             node.installCoreDirectory(List.of(CORE_2)).onFailure(cause -> fail(cause.message()));
-
             node.apply(commands());
-
             verify(leaderManager).installPassiveCoreDirectory(List.of(CORE_2));
             assertThat(targets).containsExactly(CORE_2);
         }
@@ -287,7 +290,6 @@ class WorkerClusterNodeTest {
         @Test
         void installCoreDirectory_neverInstallsVoters() {
             node.installCoreDirectory(List.of(CORE_1, CORE_2)).onFailure(cause -> fail(cause.message()));
-
             assertThat(node.voterConfiguration()).isEqualTo(Option.none());
             verify(leaderManager, never()).installVoterConfiguration(any());
         }
@@ -295,20 +297,17 @@ class WorkerClusterNodeTest {
         @Test
         void installCoreDirectory_withSelf_isRefusedAndTheOldTargetStays() {
             assertThat(failure(node.installCoreDirectory(List.of(CORE_2, SELF)))).isEqualTo(ReconfigurationError.NOT_PASSIVE_CLIENT);
-
             assertUnchangedDirectory();
         }
 
         @Test
         void installCoreDirectory_empty_isRefusedAndTheOldTargetStays() {
             failure(node.installCoreDirectory(List.of()));
-
             assertUnchangedDirectory();
         }
 
         private void assertUnchangedDirectory() {
             node.apply(commands());
-
             verify(leaderManager, never()).installPassiveCoreDirectory(any());
             assertThat(targets).containsExactly(CORE_1);
         }
@@ -319,14 +318,15 @@ class WorkerClusterNodeTest {
         /// Red when: the node answers for the core. The send itself succeeded, and that is not an answer.
         @Test
         void apply_isForwardedToACoreAndCompletesOnlyByItsResponse() {
-            var pending = node.<String>apply(commands());
+            var pending = node.<String> apply(commands());
 
             assertThat(targets).containsExactly(CORE_1);
             assertThat(sent.getFirst().commands()).isEqualTo(commands());
             assertThat(pending.isResolved()).isFalse();
-
-            node.onForwardApplyResponse(new ForwardApplyResponse<>(CORE_1, sent.getFirst().correlationId(), List.of("ok"), Option.none()));
-
+            node.onForwardApplyResponse(new ForwardApplyResponse<>(CORE_1,
+                                                                   sent.getFirst().correlationId(),
+                                                                   List.of("ok"),
+                                                                   Option.none()));
             pending.await(timeSpan(10).seconds())
                    .onFailure(cause -> fail(cause.message()))
                    .onSuccess(results -> assertThat(results).containsExactly("ok"));
@@ -335,8 +335,8 @@ class WorkerClusterNodeTest {
         @Test
         void start_startsTheNetworkBeforeTheTopology() {
             node.start().await().onFailure(cause -> fail(cause.message()));
-
             InOrder order = inOrder(network, topologyManager);
+
             order.verify(network).start();
             order.verify(topologyManager).start();
         }
@@ -344,8 +344,8 @@ class WorkerClusterNodeTest {
         @Test
         void start_networkFailure_isReportedAndTheTopologyIsNotStarted() {
             var broken = Causes.cause("bind failed");
-            when(network.start()).thenReturn(broken.promise());
 
+            when(network.start()).thenReturn(broken.promise());
             assertThat(failure(node.start().await())).isEqualTo(broken);
             verify(topologyManager, never()).start();
         }
@@ -355,8 +355,8 @@ class WorkerClusterNodeTest {
             var pending = node.apply(commands());
 
             node.stop().await().onFailure(cause -> fail(cause.message()));
-
             InOrder order = inOrder(leaderManager, topologyManager, network);
+
             order.verify(leaderManager).stop();
             order.verify(topologyManager).stop();
             order.verify(network).stop();
@@ -367,8 +367,8 @@ class WorkerClusterNodeTest {
         @Test
         void stop_topologyFailure_stillStopsTheNetworkAndIsReported() {
             var broken = Causes.cause("topology stop failed");
-            when(topologyManager.stop()).thenReturn(broken.promise());
 
+            when(topologyManager.stop()).thenReturn(broken.promise());
             assertThat(failure(node.stop().await())).isEqualTo(broken);
             verify(network).stop();
         }
@@ -384,10 +384,9 @@ class WorkerClusterNodeTest {
         /// A worker never appears to drive an engine: none is reachable from its fields.
         @Test
         void fields_holdNoEngineAndNoRabiaNode() {
-            assertThat(Stream.of(WorkerClusterNode.class.getDeclaredFields()).map(Field::getType))
-                .isNotEmpty()
-                .noneMatch(RabiaEngine.class::isAssignableFrom)
-                .noneMatch(RabiaNode.class::isAssignableFrom);
+            assertThat(Stream.of(WorkerClusterNode.class.getDeclaredFields()).map(Field::getType)).isNotEmpty()
+                      .noneMatch(RabiaEngine.class::isAssignableFrom)
+                      .noneMatch(RabiaNode.class::isAssignableFrom);
         }
     }
 
@@ -417,14 +416,12 @@ class WorkerClusterNodeTest {
             var routes = assembled().routes();
 
             RabiaNode.buildAndWireRouter(DelegateRouter.delegate(), routes).onFailure(cause -> fail(cause.message()));
-
-            assertThat(routes.stream().<Class<?>>map(Entry::type)).containsExactlyInAnyOrder(NetworkMessage.class,
-                                                                                            NetworkServiceMessage.class,
-                                                                                            TransportObservation.class,
-                                                                                            ClusterStateNotification.class,
-                                                                                            ForwardApplyResponse.class);
-            assertThat(routes.stream().flatMap(WorkerClusterNodeTest::messageTypes))
-                .noneMatch(RabiaProtocolMessage.class::isAssignableFrom);
+            assertThat(routes.stream().<Class<?>> map(Entry::type)).containsExactlyInAnyOrder(NetworkMessage.class,
+                                                                                              NetworkServiceMessage.class,
+                                                                                              TransportObservation.class,
+                                                                                              ClusterStateNotification.class,
+                                                                                              ForwardApplyResponse.class);
+            assertThat(routes.stream().flatMap(WorkerClusterNodeTest::messageTypes)).noneMatch(RabiaProtocolMessage.class::isAssignableFrom);
         }
 
         @Test
@@ -438,7 +435,8 @@ class WorkerClusterNodeTest {
         }
 
         private WorkerClusterNode.Assembled<Cmd> assembled() {
-            return assemble(List.of(info(SELF, 4801, Map.of(NodeInfo.LABEL_ROLE, "worker")), info(CORE_1, 4802, Map.of()))).unwrap();
+            return assemble(List.of(info(SELF, 4801, Map.of(NodeInfo.LABEL_ROLE, "worker")),
+                                    info(CORE_1, 4802, Map.of()))).unwrap();
         }
 
         private Result<WorkerClusterNode.Assembled<Cmd>> assemble(List<NodeInfo> configured) {
@@ -462,11 +460,14 @@ class WorkerClusterNodeTest {
     }
 
     private static VoterConfiguration voters(long epoch, NodeId... members) {
-        return VoterConfiguration.voterConfiguration(epoch, List.of(members)).unwrap();
+        return VoterConfiguration.voterConfiguration(epoch,
+                                                     List.of(members))
+                                 .unwrap();
     }
 
     private static Stream<Class<?>> messageTypes(Entry<?> entry) {
-        return entry.entries().map(route -> route.first());
+        return entry.entries()
+                    .map(route -> route.first());
     }
 
     private static List<Cmd> commands() {
@@ -481,13 +482,17 @@ class WorkerClusterNodeTest {
     }
 
     private static NodeInfo info(NodeId id, int port, Map<String, String> labels) {
-        return NodeInfo.nodeInfo(id, NodeAddress.nodeAddress("localhost", port).unwrap(), labels);
+        return NodeInfo.nodeInfo(id,
+                                 NodeAddress.nodeAddress("localhost", port).unwrap(),
+                                 labels);
     }
 
     private static TlsConfig tls() {
-        var provider = SelfSignedCertificateProvider.selfSignedCertificateProvider("worker-node-test".getBytes(StandardCharsets.UTF_8))
-                                                    .unwrap();
+        var provider = SelfSignedCertificateProvider.selfSignedCertificateProvider("worker-node-test".getBytes(StandardCharsets.UTF_8)).unwrap();
 
-        return TlsConfig.fromProvider(provider, SELF.id(), "localhost").unwrap();
+        return TlsConfig.fromProvider(provider,
+                                      SELF.id(),
+                                      "localhost")
+                        .unwrap();
     }
 }
