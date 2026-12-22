@@ -1,0 +1,2 @@
+### Added (2026-12-22 — #2981: stream engine types and acknowledgement tracker)
+- Added the immutable owner-partition state, event and effect types of the rewritten stream engine, and `AckTracker`, which decides parked appends. Nothing calls them yet. An append resolves as published only while the applied in-sync set has at least the confirmation factor of members `[verified: aether/aether-stream/src/test/java/org/pragmatica/aether/stream/engine/AckTrackerTest.java]`.
