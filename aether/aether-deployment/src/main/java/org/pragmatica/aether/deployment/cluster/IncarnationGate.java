@@ -17,7 +17,6 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -84,7 +83,7 @@ public final class IncarnationGate {
     private final Map<NodeId, Long> incarnations = new HashMap<>();
     /// Nodes with a provider call issued and not yet answered, with the number of such calls (design 2.3).
     private final Map<NodeId, Integer> inFlight = new HashMap<>();
-    /// Nodes whose ticket's call answered successfully in this tenure, until their departure is learned ((A2)).
+    /// Nodes whose ticket's call answered in this tenure, success or failure, until their departure is learned ((A2), C-4305-P1B Q2).
     private final Set<NodeId> kept = new HashSet<>();
     private final LongSupplier nanoClock;
     private final MetricSink metrics;
@@ -175,14 +174,15 @@ public final class IncarnationGate {
         metrics.record(GATE_HOLD_SECONDS,
                        (double)(nanoClock.getAsLong() - started) / TimeUnit.SECONDS.toNanos(1));
 
-        return answer.withResult(result -> answered(ticket, result));
+        return answer.withResult(_ -> answered(ticket));
     }
 
+    /// A failed answer counts too: a provider timeout may follow a VM that did stop, and that terminate raced the join all the same.
     @Contract
-    private synchronized void answered(ReapTicket ticket, Result<Unit> result) {
+    private synchronized void answered(ReapTicket ticket) {
         inFlight.merge(ticket.node(), -1, Integer::sum);
         inFlight.remove(ticket.node(), 0);
-        if (result.isSuccess() && ticket.tenure() == tenure) {
+        if (ticket.tenure() == tenure) {
             kept.add(ticket.node());
         }
     }
