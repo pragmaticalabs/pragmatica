@@ -95,8 +95,8 @@ class JsonbCollectionRootTest {
         java.util.List                         | needs one concrete type argument
         java.util.List<?>                      | needs one concrete type argument
         java.util.Map<String, ?>               | unsupported type kind WILDCARD
-        Box<String>                            | is generic
-        java.util.List<Box<String>>            | is generic
+        Box<String>                            | generic record
+        java.util.List<Box<String>>            | generic record
         String                                 | is not a record, enum, List or Map with String keys
         """)
     void unsupportedRoot_isRefusedAtCompileTime_withReason(String type, String reason, @TempDir Path dir) throws Exception {
