@@ -208,29 +208,31 @@ class ServingGateStreamDeliveryTest {
     }
 
     /// i: the gate closes and reopens, and the closing action runs last: it is held until the reopening action has finished. The
-    /// consumer attached before the close then missed the append made during it, and the late abandon drops that consumer, so
-    /// only the closing action's own reconcile resumes delivery.
+    /// first event stays in the handler until the late abandon has dropped its consumer, so that consumer delivers nothing
+    /// more and only the closing action's own reconcile can deliver the two events behind it.
     @Test
     void closingActionRunsAfterTheReopeningOne_deliveryResumesWithoutATickOrAPublish() throws InterruptedException {
+        holdFirst = new CountDownLatch(1);
+        firstEntered = new CountDownLatch(1);
         abandonEntered = new CountDownLatch(1);
         releaseAbandon = new CountDownLatch(1);
         wire(ErrorStrategy.RETRY);
-        publish(new AppEvent("before-cut"));
-        await("the open gate delivers before the cut").atMost(10, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("before-cut")));
+        var events = IntStream.range(0, 3).mapToObj(i -> new AppEvent("e" + i)).toList();
 
+        events.forEach(this::publish);
+        assertThat(firstEntered.await(10, TimeUnit.SECONDS)).as("the first event of the batch is in the handler").isTrue();
         closeGate();
         assertThat(abandonEntered.await(5, TimeUnit.SECONDS)).as("the closing action has started").isTrue();
-        publish(new AppEvent("during-cut"));
-        var beforeReopening = reconciled.get();
 
         openGate();
-        await("the reopening action finishes first").atMost(5, TimeUnit.SECONDS).until(() -> reconciled.get() > beforeReopening);
+        await("the reopening action finishes first").atMost(5, TimeUnit.SECONDS).until(() -> reconciled.get() == 1);
         assertThat(abandoned.get()).as("the closing action has not abandoned yet").isZero();
         releaseAbandon.countDown();
+        await("the closing action abandons last").atMost(5, TimeUnit.SECONDS).until(() -> abandoned.get() == 1);
+        holdFirst.countDown();
 
-        await("the late closing action resumes delivery").atMost(15, TimeUnit.SECONDS).until(() -> seen.contains(new AppEvent("during-cut")));
+        await("the late closing action resumes delivery").atMost(15, TimeUnit.SECONDS).until(() -> seen.containsAll(events));
 
-        assertThat(abandoned.get()).as("the closing action did abandon").isEqualTo(1);
         assertThat(deadLetters.read(TOPIC_STREAM, 100).await().unwrap()).isEmpty();
         assertThat(stalled()).isEmpty();
     }
