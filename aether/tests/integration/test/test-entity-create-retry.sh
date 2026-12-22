@@ -32,7 +32,7 @@
 #   service answering yet", so a non-2xx must read as not-ready and be re-polled by wait_for itself.
 #   TIME IS VIRTUAL: `$SECONDS` is a plain variable that only `sleep` advances, so a deadline counts the backoffs the
 #   script asked for and nothing else. No case's verdict or request count depends on how fast the runner is (#4297).
-#   Mutations: read path back on entity_post_any (R1, R2, R4); no retry (E1, E1b, E1c, E4); drop the non-2xx body capture (E1b, E1c, E2 body, E4); StorageFailed
+#   Mutations: read path back on entity_post_any (R1, R2, R4); no retry (E1, E1b, E1c, E4, E8); drop the non-2xx body capture (E1b, E1c, E2 body, E4); StorageFailed
 #   allow-listed (E2, E7).   SCRIPT_UNDER_TEST=<path> selects another copy.
 set -uo pipefail
 unset TARGET_HOST AETHER_SSH_USER HCLOUD_TOKEN
