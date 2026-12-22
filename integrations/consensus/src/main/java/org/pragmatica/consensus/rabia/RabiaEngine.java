@@ -2346,7 +2346,8 @@ public class RabiaEngine<C extends Command> {
     private static Promise answerBoth(Promise waiting, Promise retry) {
         Promise<Object> both = Promise.promise();
 
-        return both.onResult(waiting::resolve).onResult(retry::resolve);
+        return both.onResult(waiting::resolve)
+                   .onResult(retry::resolve);
     }
 
     /// Replaces the generic `CoreError.Timeout` produced by `Promise.timeout` with the
@@ -2458,7 +2459,9 @@ public class RabiaEngine<C extends Command> {
     /// engine executor, as commits do, so no commit falls between the check and the registration.
     private void registerBatch(Batch<C> batch, Consumer<Batch<C>> onBatchPrepared, Consumer<Cause> onRejected) {
         committedLedger.outcomeOf(batch)
-                       .onPresent(outcome -> answerCommitted(batch.id(), outcome, onRejected))
+                       .onPresent(outcome -> answerCommitted(batch.id(),
+                                                             outcome,
+                                                             onRejected))
                        .onEmpty(() -> admitSubmission(batch, onBatchPrepared));
     }
 
@@ -4758,8 +4761,8 @@ public class RabiaEngine<C extends Command> {
                                CommittedOutcome.APPLIED);
         for (var correlationId : decided) {
             Option.option(correlationMap.remove(PendingAnswer.pendingAnswer(decision.value().id(),
-                                                                            correlationId)))
-                  .onPresent(promise -> stateMachine.completeAfterDelivery(promise, results));
+                                                                            correlationId))).onPresent(promise -> stateMachine.completeAfterDelivery(promise,
+                                                                                                                                                     results));
         }
     }
 

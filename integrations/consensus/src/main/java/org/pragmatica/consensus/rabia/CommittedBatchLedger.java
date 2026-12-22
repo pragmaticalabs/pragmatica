@@ -158,8 +158,11 @@ final class CommittedBatchLedger {
     }
 
     private static Map<CorrelationId, Long> positions(Map<CorrelationId, Committed> entry) {
-        return entry.entrySet().stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
-                                                                              held -> held.getValue().sequence()));
+        return entry.entrySet()
+                    .stream()
+                    .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
+                                                          held -> held.getValue()
+                                                                      .sequence()));
     }
 
     private void trimToCapacity() {

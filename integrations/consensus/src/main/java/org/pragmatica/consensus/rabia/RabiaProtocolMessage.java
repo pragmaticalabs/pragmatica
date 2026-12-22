@@ -154,7 +154,10 @@ public sealed interface RabiaProtocolMessage extends ProtocolMessage {
         /// proposing it, and the voters that know refuse to learn it; without this answer the two never agree on a value
         /// again. The proposer records the ids and drops them from its queue. Not offline-buffered: a lost answer is
         /// re-sent on the next proposal of the same batch. `outcome` (#4333) is what the voter's ledger recorded for these ids.
-        record BatchCommitted(NodeId sender, Batch.Id batchId, List<CorrelationId> correlationIds, CommittedOutcome outcome) implements Asynchronous, org.pragmatica.consensus.net.NoOfflineBuffering {}
+        record BatchCommitted(NodeId sender,
+                              Batch.Id batchId,
+                              List<CorrelationId> correlationIds,
+                              CommittedOutcome outcome) implements Asynchronous, org.pragmatica.consensus.net.NoOfflineBuffering {}
 
         /// Rabia W1 RG (R-I13): a voter's beat, independent of FSM state. `sender` with `senderBootToken` is the voter id;
         /// the incarnation travels as its two halves. Records only until the engine wave routes it.
