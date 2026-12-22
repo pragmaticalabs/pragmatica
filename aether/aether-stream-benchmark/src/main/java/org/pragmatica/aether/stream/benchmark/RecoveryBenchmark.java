@@ -51,7 +51,7 @@ import static org.pragmatica.aether.stream.benchmark.Require.require;
 /// way: the last record is read back and its offset and bytes are checked, so a partition that recovered nothing fails.
 ///
 /// - `legacy`: `AppendLog.open` (torn-tail check, epoch history, acked marker), `replay` of every record into a list, the
-///   offset sort and contiguity check, every record placed in a fresh ring (`appendOrdered` + `markDurable`), then the
+///   offset sort and contiguity check, every record placed in a fresh ring (`appendOrdered` + `markDurable`) and made visible, then the
 ///   last record read from the ring. This is what the manager does with a WAL and nothing sealed (`base = -1`).
 /// - `ahseLog`: the AHSE storage with nothing sealed, the whole partition in its `AppendLog`.
 /// - `ahseSeal8` / `ahseSeal16`: sealed every 8 / 16 MiB as the engine does in operation, with one full unsealed block left
@@ -134,6 +134,7 @@ public class RecoveryBenchmark {
         wal.replay(-1L, replayed::add).unwrap();
         placeAll(ring,
                  replayed.stream().sorted(Comparator.comparingLong(WalRecord::offset)).toList()).unwrap();
+        ring.advanceVisible(records - 1);
         closing = some(() -> close(wal, ring));
 
         return checked(ring.headOffset() == records - 1 && ring.readSlice(records - 1)

@@ -201,7 +201,7 @@ public class ReadBenchmark {
         if (sealedRead) {
             range(0, sealedOffset);
         } else {
-            range(sealedOffset + 1, count);
+            range(sealedOffset, count);
         }
 
         return from -> storageRead(storage, from);
