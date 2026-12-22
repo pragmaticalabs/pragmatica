@@ -9,6 +9,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GlobalDeleteLogKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GlobalGcSweepKey;
@@ -36,6 +37,7 @@ class DhtCoreKeysTest {
         return List.of(GlobalGcSweepKey.globalGcSweepKey(),
                        GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap(),
                        EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
+                       EncryptionMarkerCoveredKey.forNamespace("orders-ns").unwrap(),
                        ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap());
     }
 
@@ -47,6 +49,8 @@ class DhtCoreKeysTest {
             .isEqualTo(GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap());
         assertThat(EncryptionMarkerKey.encryptionMarkerKey(EncryptionMarkerKey.forNamespace("orders-ns").unwrap().asString()).unwrap())
             .isEqualTo(EncryptionMarkerKey.forNamespace("orders-ns").unwrap());
+        assertThat(EncryptionMarkerCoveredKey.encryptionMarkerCoveredKey(EncryptionMarkerCoveredKey.forNamespace("orders-ns").unwrap().asString()).unwrap())
+            .isEqualTo(EncryptionMarkerCoveredKey.forNamespace("orders-ns").unwrap());
         assertThat(ArtifactPointerKey.artifactPointerKey(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap().asString()).unwrap())
             .isEqualTo(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap());
     }
@@ -57,6 +61,7 @@ class DhtCoreKeysTest {
                           .containsExactly("global-gc-sweep",
                                            "global-delete-log/7",
                                            "encryption-marker/orders-ns",
+                                           "encryption-marker-covered/orders-ns",
                                            "artifact-pointer/org.example:orders-slice/1.0.0/slice.jar");
     }
 
@@ -69,9 +74,18 @@ class DhtCoreKeysTest {
         assertThat(GlobalDeleteLogKey.globalDeleteLogKey(-1).isFailure()).as("a negative partition, built").isTrue();
         assertThat(EncryptionMarkerKey.encryptionMarkerKey("encryption-marker/").isFailure()).as("an empty namespace").isTrue();
         assertThat(EncryptionMarkerKey.encryptionMarkerKey("artifact-pointer/x").isFailure()).isTrue();
+        assertThat(EncryptionMarkerCoveredKey.encryptionMarkerCoveredKey("encryption-marker-covered/").isFailure()).as("an empty namespace").isTrue();
         assertThat(ArtifactPointerKey.artifactPointerKey("artifact-content/org.example:orders-slice/1.0.0/slice.jar").isFailure())
             .as("the binding's prefix is not the pointer's").isTrue();
         assertThat(ArtifactPointerKey.artifactPointerKey("artifact-pointer/org.example:orders-slice/1.0.0").isFailure()).isTrue();
+    }
+
+    @Test
+    void markerAndCoveredPrefixes_neverParseAsEachOther() {
+        assertThat(EncryptionMarkerCoveredKey.encryptionMarkerCoveredKey("encryption-marker/x").isFailure())
+            .as("a marker key is never read as its attestation").isTrue();
+        assertThat(EncryptionMarkerKey.encryptionMarkerKey("encryption-marker-covered/x").isFailure())
+            .as("an attestation is never read as the marker").isTrue();
     }
 
     @Test
@@ -109,6 +123,8 @@ class DhtCoreKeysTest {
                                                      AetherValue.GlobalDeleteLogValue.globalDeleteLogValue(7, List.of()),
                                                      EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
                                                      AetherValue.EncryptionMarkerValue.encryptionMarkerValue(true),
+                                                     EncryptionMarkerCoveredKey.forNamespace("orders-ns").unwrap(),
+                                                     AetherValue.EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue(),
                                                      ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap(),
                                                      AetherValue.ArtifactPointerValue.artifactPointerValue(BLOCK, Option.none()));
 
@@ -140,6 +156,8 @@ class DhtCoreKeysTest {
         assertThat(GlobalGcSweepKey.globalGcSweepKey()).isInstanceOf(LeaderAuthorizedKey.class);
         assertThat(GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap()).isInstanceOf(LeaderAuthorizedKey.class);
         assertThat(EncryptionMarkerKey.forNamespace("orders-ns").unwrap()).as("today's writers").isNotInstanceOf(LeaderAuthorizedKey.class);
+        assertThat(EncryptionMarkerCoveredKey.forNamespace("orders-ns").unwrap())
+            .as("a non-leader's graceful-stop flush attests too (C-ENC-B-CENSUS Q4)").isNotInstanceOf(LeaderAuthorizedKey.class);
         assertThat(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap()).as("today's writers").isNotInstanceOf(LeaderAuthorizedKey.class);
     }
 }
