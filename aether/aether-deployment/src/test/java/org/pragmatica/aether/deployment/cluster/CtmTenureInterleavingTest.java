@@ -215,6 +215,24 @@ class CtmTenureInterleavingTest {
     }
 
     @Test
+    void pairReapDrainedNode_otherReapAsksWhileRefusalIsArmed_parkedReapStillDroppedInTheNewTenure() {
+        world.reapRunsToTheAct(Fence.DRAINED_NODE, PEER_F, true);
+        var acts = world.actsAfterReplacementAtWhileRivalAsks(Fence.DRAINED_NODE, PEER_G, PEER_F);
+
+        assertThat(acts).as("the refused drained reap was parked under e and its retry must not act under e+1, whatever another node's reap asks meanwhile")
+                  .isZero();
+    }
+
+    @Test
+    void pairTerminateDeparted_otherReapAsksWhileRefusalIsArmed_parkedReapStillDroppedInTheNewTenure() {
+        world.reapRunsToTheAct(Fence.DEPARTED, PEER_F, true);
+        var acts = world.actsAfterReplacementAtWhileRivalAsks(Fence.DEPARTED, PEER_G, PEER_F);
+
+        assertThat(acts).as("the refused departed reap was parked under e and its retry must not act under e+1, whatever another node's reap asks meanwhile")
+                  .isZero();
+    }
+
+    @Test
     void chainF1_tenureReplacedWhileReapListingPending_noTerminateInTheNewTenure() {
         world.confirmedReapTerminates(PEER_E);
         var terminations = world.terminationsAfterReplacementDuringListing(PEER_D);
