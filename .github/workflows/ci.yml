@@ -7,6 +7,8 @@ on:
     # overhaul/**, rewrite/** and feature/** are long-lived integration branches (#2222; feature/** for rc6, #2703): PRs into
     # them get the same gate as release-*
     branches: [main, release-*, 'overhaul/**', 'rewrite/**', 'feature/**']
+    # the default three, plus the transition that starts the full suite a draft skips (O-1222-CI, see push-dedupe)
+    types: [opened, synchronize, reopened, ready_for_review]
   # Merge queue (rc5): every required context below is produced here and runs unfiltered on the queue's temporary branch.
   merge_group:
     branches: [main, release-*, 'overhaul/**', 'rewrite/**', 'feature/**']
@@ -14,9 +16,10 @@ on:
 
 # A newer run on the same PR supersedes the in-progress one. Pushes get a per-commit group and are never
 # cancelled; a merge_group run takes the same sha group and is likewise never cancelled. On release-* the merge_group run of a
-# commit is the evidence for the push of that same commit (see push-dedupe).
+# commit is the evidence for the push of that same commit (see push-dedupe). Draft runs of a PR get their own group: after
+# `git push && gh pr ready` the draft run can be created last, and in a shared group it would cancel the full run of that head.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}${{ github.event.pull_request.draft == true && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -44,6 +47,13 @@ jobs:
   # job must post under a name no required context uses: the single-instance required jobs (build-and-test, stub-suites, and
   # forge-tests when skip is true) rename themselves when skipping; the matrix jobs post their unexpanded `name:` template, which
   # matches nothing. Required contexts today: build-and-test, forge-tests, stub-suites, ember-shard-N, consensus-shard-N.
+  #
+  # Draft PRs (O-1222-CI): a pull_request run whose PR is a draft runs push-dedupe, deps-prime and static-gates only; marking the PR
+  # ready starts a new run (`ready_for_review`) with every job. Both runs have the SAME head sha, and a PR can be enqueued before
+  # the second one has posted anything, so a job skipped for a draft must not post under a required name either: that head must
+  # read as "expected, not reported". The draft arm of each `if:` and `name:` reads the event payload, never an output of this
+  # job: a cancelled or failed push-dedupe has no outputs, and its skipped dependants would then post their plain names. A payload
+  # without the field (push, merge_group, workflow_dispatch) is not a draft and runs. Pinned by tools/test_ci_push_dedupe.py.
   push-dedupe:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -326,7 +336,7 @@ jobs:
   # The groups are tools/ci-test-groups.txt (regenerated from a run's reports); the matrix list must name exactly its groups.
   test-group:
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
     name: test-group-${{ matrix.group }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -469,9 +479,9 @@ jobs:
   # The required check. It passes only when the static gates and every test group passed: `if: always()` is load-bearing,
   # because without it a failed group SKIPS this job, and a skipped required check counts as passing.
   build-and-test:
-    name: ${{ needs.push-dedupe.outputs.skip == 'true' && 'build-and-test (duplicate push run, skipped)' || needs.push-dedupe.outputs.skip_tests == 'true' && 'build-and-test (merge queue tested this commit, skipped)' || 'build-and-test' }}
+    name: ${{ github.event.pull_request.draft == true && 'build-and-test (draft PR, skipped)' || needs.push-dedupe.outputs.skip == 'true' && 'build-and-test (duplicate push run, skipped)' || needs.push-dedupe.outputs.skip_tests == 'true' && 'build-and-test (merge queue tested this commit, skipped)' || 'build-and-test' }}
     needs: [push-dedupe, static-gates, test-group]
-    if: always() && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
+    if: always() && github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -504,9 +514,9 @@ jobs:
           retention-days: 7
 
   forge-tests:
-    name: ${{ needs.push-dedupe.outputs.skip == 'true' && 'forge-tests (duplicate push run, skipped)' || 'forge-tests' }}
+    name: ${{ github.event.pull_request.draft == true && 'forge-tests (draft PR, skipped)' || needs.push-dedupe.outputs.skip == 'true' && 'forge-tests (duplicate push run, skipped)' || 'forge-tests' }}
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
@@ -633,7 +643,7 @@ jobs:
   # regenerate the weights from a CI run (tools/regen-shard-weights.py) to plan on measured times.
   ember-shard:
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
     name: ember-shard-${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -712,7 +722,7 @@ jobs:
   # add an entry to go from 2 shards to 3. The required check names are consensus-shard-1 .. consensus-shard-N.
   consensus-shard:
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
     name: consensus-shard-${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -791,7 +801,7 @@ jobs:
   # job excludes the tag (tools/check-quarantine.py); this job clears each exclusion and selects only the tag.
   quarantine:
     needs: push-dedupe
-    if: needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
+    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -890,9 +900,9 @@ jobs:
   # so three suites all wedged are ~15.4 min; the 25-minute job cap covers that plus setup, holds a fourth
   # suite, and still stops a runner-level hang long before GitHub's 6-hour default.
   stub-suites:
-    name: ${{ needs.push-dedupe.outputs.skip == 'true' && 'stub-suites (duplicate push run, skipped)' || needs.push-dedupe.outputs.skip_tests == 'true' && 'stub-suites (merge queue tested this commit, skipped)' || 'stub-suites' }}
+    name: ${{ github.event.pull_request.draft == true && 'stub-suites (draft PR, skipped)' || needs.push-dedupe.outputs.skip == 'true' && 'stub-suites (duplicate push run, skipped)' || needs.push-dedupe.outputs.skip_tests == 'true' && 'stub-suites (merge queue tested this commit, skipped)' || 'stub-suites' }}
     needs: push-dedupe
-    if: needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
+    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
