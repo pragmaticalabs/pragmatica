@@ -284,6 +284,8 @@ final class BackupFixtures {
                                                                                                  DeleteLogEntry.DeleteEvent.deleteEvent(1, 2, blockId(2), GcStamp.gcStamp(1, 4))))),
                        new Fixture(AetherKey.EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
                                    AetherValue.EncryptionMarkerValue.encryptionMarkerValue(true)),
+                       new Fixture(AetherKey.EncryptionMarkerCoveredKey.forNamespace("orders-ns").unwrap(),
+                                   AetherValue.EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue()),
                        new Fixture(AetherKey.ArtifactPointerKey.artifactPointerKey(ArtifactBase.artifactBase("org.example:orders-slice").unwrap(),
                                                                                    "1.0.0",
                                                                                    "slice.jar").unwrap(),

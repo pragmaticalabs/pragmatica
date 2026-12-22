@@ -252,7 +252,6 @@ public interface ClusterController {
 
     sealed interface NodeAction {
         record StartNode(CloudProvider provider, Region region, MachineType type) implements NodeAction {}
-        record StopNode(NodeId nodeId, boolean graceful) implements NodeAction {}
         record MigrateSlices(NodeId fromNode, NodeId toNode, List<Artifact> slices) implements NodeAction {}
     }
 }

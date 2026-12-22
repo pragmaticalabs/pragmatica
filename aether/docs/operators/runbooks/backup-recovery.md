@@ -70,6 +70,7 @@ NodeIds with empty state is not a supported restart mode (#1543).
 | Deployment outcome IN_PROGRESS | not restored | it names an apply that died with the old cluster |
 | Schema version MIGRATING | PENDING | the database survives, the migration lock does not; PENDING re-runs the migration's check |
 | Entity checkpoint pointer | **not restored** (interim) | its offsets belong to the old cluster's log; see below |
+| Stream cursor whose consumer group is not in the backup | **not restored** | no group can admit it, so installed it would stop the restore; raises `backup-restore-orphan-cursor-dropped` (INFO) naming the cursor, and that consumer position is lost |
 
 **Data-plane limits — what a whole-cluster restart does NOT bring back:**
 - **Entity state restarts empty.** The backup keeps entity checkpoint pointers, but a restore withholds

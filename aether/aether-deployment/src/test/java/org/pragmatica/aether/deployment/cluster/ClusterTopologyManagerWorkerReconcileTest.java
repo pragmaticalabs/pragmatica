@@ -1454,7 +1454,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
         @Override
         public Promise<ActionResult> executeAction(NodeAction action) {
-            return Promise.success(new ActionResult.NodeStopped(SELF));
+            return Promise.success(new ActionResult.SlicesMigrated(SELF, 0));
         }
 
         @Override

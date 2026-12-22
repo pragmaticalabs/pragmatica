@@ -966,11 +966,14 @@ public interface SystemTags {
         pin(table, 3251, "org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue");
         pin(table, 3252, "org.pragmatica.aether.slice.kvstore.DeleteLogEntry.DeleteEvent");
         pin(table, 3253, "org.pragmatica.aether.slice.kvstore.DeleteLogEntry.IncarnationClose");
+        // O-1219-ENC-B: the remote-backup attestation of the encryption marker, inside the same dht-w1 reservation 3240..3299
+        pin(table, 3254, "org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue");
         // DHT Wave 1 D3: Core KV keys (GC sweep stamp, delete log, encryption marker, artifact pointer), inside the same dht-w1 reservation 3240..3299
         pin(table, 3260, "org.pragmatica.aether.slice.kvstore.AetherKey.GlobalGcSweepKey");
         pin(table, 3261, "org.pragmatica.aether.slice.kvstore.AetherKey.GlobalDeleteLogKey");
         pin(table, 3262, "org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey");
         pin(table, 3263, "org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey");
+        pin(table, 3264, "org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey");
         // streams W1 lane T: the identity value types of the streams redesign (spec 3.1). Inside the 3170..3239 streams-w1
         // reservation of wire-tag-ranges.txt (C-DHT-1 Q10); `ReadOrigin` itself is a sealed interface and carries no tag, its three variants do.
         pin(table, 3170, "org.pragmatica.aether.slice.stream.StreamUid");
