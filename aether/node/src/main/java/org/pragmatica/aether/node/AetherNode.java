@@ -412,6 +412,12 @@ public interface AetherNode extends ManageableNode {
         COMPONENTS,
         /// The snapshot collector's start has run and its start step has not finished: the component is starting.
         SNAPSHOT_COLLECTOR,
+        /// The certificate renewal scheduler's start has run and its start step has not finished: the component is starting.
+        CERT_RENEWAL,
+        /// The deployment wiring's start has run and its start step has not finished: the component is starting.
+        DEPLOYMENT_WIRING,
+        /// Cluster formation has resolved and no formation effect has run.
+        FORMATION,
         /// Cluster formation has resolved and its detached side effects (discovery registration, instance tag) have not run.
         FORMED
     }
@@ -2125,7 +2131,7 @@ public interface AetherNode extends ManageableNode {
                 periodicTasks.arm();
 
                 return components.deploymentWiring()
-                                 .startedNow(deploymentWiring::start, deploymentWiring::stop);
+                                 .startedNow(this::startDeploymentWiring, deploymentWiring::stop);
             }
 
             /// #4273: the snapshot collector's start, the component's starting window ([StartStage#SNAPSHOT_COLLECTOR] holds it open).
@@ -2135,9 +2141,18 @@ public interface AetherNode extends ManageableNode {
                 awaitStartHold(StartStage.SNAPSHOT_COLLECTOR);
             }
 
+            /// #4273: the certificate renewal scheduler's start, the component's starting window ([StartStage#CERT_RENEWAL] holds it open).
             @Contract
             private void startCertRenewal() {
                 certRenewalScheduler.onPresent(CertificateRenewalScheduler::start);
+                awaitStartHold(StartStage.CERT_RENEWAL);
+            }
+
+            /// #4273: the deployment wiring's start, the component's starting window ([StartStage#DEPLOYMENT_WIRING] holds it open).
+            @Contract
+            private void startDeploymentWiring() {
+                deploymentWiring.start();
+                awaitStartHold(StartStage.DEPLOYMENT_WIRING);
             }
 
             @Contract
@@ -2504,13 +2519,14 @@ public interface AetherNode extends ManageableNode {
             // WARN. Guarantee earned: the start reports formation, not its by-products. Mechanism: a single run, the WARN is the record.
             @Contract
             private void runFormationEffects() {
+                log.info("Aether node {} cluster formation complete", self());
+                awaitStartHold(StartStage.FORMATION);
                 Result.lift(this::onClusterFormed).onFailure(cause -> log.warn("Cluster formation effects failed: {}",
                                                                                cause.message()));
             }
 
             @Contract
             private void onClusterFormed() {
-                log.info("Aether node {} cluster formation complete", self());
                 clusterNode.network().server().onPresent(this::registerEventLoopGroups);
                 clusterNode.leaderManager().triggerElection();
             }

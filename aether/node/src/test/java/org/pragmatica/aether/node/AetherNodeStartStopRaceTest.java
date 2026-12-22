@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -26,6 +27,7 @@ import org.pragmatica.aether.environment.DiscoveryProvider;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.PeerInfo;
 import org.pragmatica.aether.metrics.ComprehensiveSnapshotCollector;
+import org.pragmatica.aether.node.deployment.DeploymentWiring;
 import org.pragmatica.aether.node.AetherNode.StartStage;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.SliceRuntime;
@@ -39,6 +41,9 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.net.tcp.TlsConfig;
+import org.pragmatica.net.tcp.security.CertificateProvider;
+import org.pragmatica.net.tcp.security.CertificateRenewalScheduler;
+import org.pragmatica.net.tcp.security.SelfSignedCertificateProvider;
 import org.pragmatica.testlogging.LogCapture;
 
 import org.apache.logging.log4j.Level;
@@ -56,12 +61,14 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #4273 (C-4273-STICKY): a `stop()` racing `start()` leaves nothing running once the start settles, and the stop never waits on the
 /// start. One test per interleaving: the stop claimed after the start passed its stop-claim gate but before any component started; the
-/// stop claimed while a component is starting (the snapshot collector, held inside its start window); the stop after the start resolved.
+/// stop claimed while a component is starting (the snapshot collector, the certificate renewal scheduler and the deployment wiring, each
+/// held inside its start window); the stop after the start resolved; the stop before the formation effects and while they run.
 ///
 /// "Running" per component, each through an existing observation: the management and app HTTP listeners (a TCP connect to their
 /// port), the cluster node's transport (its UDP port cannot be bound by another socket), the snapshot collector and the worker metrics
 /// aggregator (the last of their own started/stopped log lines), the slice invoker (`SliceRuntime.trySliceInvoker`) and the periodic
-/// tasks (`PeriodicTasks.armedCount`). Discovery registration: the register/deregister calls a recording provider saw.
+/// tasks (`PeriodicTasks.armedCount`), the certificate renewal scheduler and the deployment wiring (the last of their own started/stopped
+/// log lines). Discovery registration: the register/deregister calls a recording provider saw; the startup banner: its own log line.
 class AetherNodeStartStopRaceTest {
     private static final long STOP_RETURN_BOUND_MS = AetherNode.STOP_BUDGET.millis() + 10_000L;
     private static final long START_SETTLE_BOUND_MS = 20_000L;
@@ -74,6 +81,13 @@ class AetherNodeStartStopRaceTest {
     private static final String FORMATION_COMPLETE = "cluster formation complete";
     private static final String BANNER_DISCOVERY = "|  Discovery:";
     private static final String REGISTER = "registerSelf";
+    private static final String CERT_RENEWAL_STARTED = "Certificate renewal scheduler started";
+    private static final String CERT_RENEWAL_STOPPED = "Certificate renewal scheduler stopped";
+    private static final String WIRING_STARTED = "Deployment wiring started";
+    private static final String WIRING_STOPPED = "Deployment wiring stopped";
+    private static final String FORMATION_REFUSED = "Formation side effects refused or withdrawn by a stop";
+    private static final Duration NO_BANNER_WINDOW = Duration.ofSeconds(3);
+    private static final byte[] CLUSTER_SECRET = "start-stop-race-cluster-secret".getBytes(StandardCharsets.UTF_8);
     private static final String DEREGISTER = "deregisterSelf";
 
     @TempDir
@@ -190,6 +204,91 @@ class AetherNodeStartStopRaceTest {
                                                .isEqualTo(DEREGISTER);
     }
 
+    /// Stop claimed while the certificate renewal scheduler is starting (a node with a certificate provider; its start has run, its start
+    /// step has not finished): `stop()` returns while the start is held, and once the start settles the scheduler was stopped, by the
+    /// start's finish step (the stop only marked it).
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_whileCertRenewalIsStarting_theStartTearsTheSchedulerDown() {
+        boot(Option.none(), Option.some(certificateProvider()));
+        var certLog = capture(LogCapture.capture(CertificateRenewalScheduler.class, Level.INFO, true));
+        var release = hold(StartStage.CERT_RENEWAL);
+        var start = startAsync();
+
+        awaitLogged(certLog, CERT_RENEWAL_STARTED);
+
+        var stopped = stopWithinBound();
+
+        assertThat(release.getCount()).as("the stop returned while the start was still held").isEqualTo(1L);
+        release.countDown();
+
+        var started = settled(start);
+
+        assertThat(stopped.isSuccess()).as("control: the stop succeeds").isTrue();
+        assertThat(started.isFailure()).as("a start a stop interrupted fails").isTrue();
+        assertThat(lastLifecycle(certLog, CERT_RENEWAL_STARTED, CERT_RENEWAL_STOPPED)).as("the certificate renewal scheduler was stopped after the release")
+                                                                                     .isEqualTo(CERT_RENEWAL_STOPPED);
+    }
+
+    /// Stop claimed while the deployment wiring is starting (its start has run, its start step has not finished): `stop()` returns while
+    /// the start is held, and once the start settles the wiring was stopped, by the start's finish step (the stop only marked it).
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_whileDeploymentWiringIsStarting_theStartTearsTheWiringDown() {
+        boot();
+        var wiringLog = capture(LogCapture.capture(DeploymentWiring.class, Level.INFO, true));
+        var release = hold(StartStage.DEPLOYMENT_WIRING);
+        var start = startAsync();
+
+        awaitLogged(wiringLog, WIRING_STARTED);
+
+        var stopped = stopWithinBound();
+
+        assertThat(release.getCount()).as("the stop returned while the start was still held").isEqualTo(1L);
+        release.countDown();
+
+        var started = settled(start);
+
+        assertThat(stopped.isSuccess()).as("control: the stop succeeds").isTrue();
+        assertThat(started.isFailure()).as("a start a stop interrupted fails").isTrue();
+        assertThat(lastLifecycle(wiringLog, WIRING_STARTED, WIRING_STOPPED)).as("the deployment wiring was stopped after the release")
+                                                                           .isEqualTo(WIRING_STOPPED);
+    }
+
+    /// Stop claimed once formation resolved and before any formation effect ran (formation resolving late, after the stop): once the
+    /// start settles and the formation effects' step has finished, none of them ran: no discovery registration and no startup banner (the
+    /// election kick and the event-loop metrics registration sit in the same refused step; see the PR's effect table).
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_beforeFormationEffects_noFormationEffectRuns() {
+        boot(Option.some(discoveryEnvironment()));
+        var release = hold(StartStage.FORMATION);
+        var start = startAsync();
+
+        awaitLoggedContaining(nodeLog, FORMATION_COMPLETE);
+
+        var stopped = stopWithinBound();
+
+        assertThat(release.getCount()).as("the stop returned while the start was still held").isEqualTo(1L);
+        release.countDown();
+        settled(start);
+        awaitLogged(nodeLog, FORMATION_REFUSED);
+
+        assertThat(stopped.isSuccess()).as("control: the stop succeeds").isTrue();
+        assertThat(registrationCalls).as("no discovery registration runs after a stop that came before the formation effects")
+                                     .doesNotContain(REGISTER);
+        await().during(NO_BANNER_WINDOW)
+               .atMost(NO_BANNER_WINDOW.plusSeconds(2))
+               .untilAsserted(() -> assertThat(logged(nodeLog, BANNER_DISCOVERY)).as("no startup banner prints after a stop that came before the formation effects")
+                                                                                 .isFalse());
+    }
+
+    private static boolean logged(LogCapture capture, String prefix) {
+        return capture.messages()
+                      .stream()
+                      .anyMatch(message -> message.startsWith(prefix));
+    }
+
     private void assertNothingRuns() {
         assertThat(accepts(managementPort)).as("the management server does not listen on %d", managementPort).isFalse();
         assertThat(accepts(appHttpPort)).as("the app HTTP server does not listen on %d", appHttpPort).isFalse();
@@ -282,12 +381,16 @@ class AetherNodeStartStopRaceTest {
     }
 
     private void boot(Option<EnvironmentIntegration> environment) {
+        boot(environment, Option.none());
+    }
+
+    private void boot(Option<EnvironmentIntegration> environment, Option<CertificateProvider> certificateProvider) {
         var self = NodeId.nodeId("start-stop-race-" + UUID.randomUUID()).unwrap();
 
         managementPort = ClusterTestPorts.freeTcpAndUdpPort();
         appHttpPort = ClusterTestPorts.freeTcpAndUdpPort();
         clusterPort = ClusterTestPorts.freeClusterPort();
-        node = AetherNode.aetherNode(config(self, environment), () -> {})
+        node = AetherNode.aetherNode(config(self, environment, certificateProvider), () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
         nodeLog = capture(LogCapture.capture(node.getClass(), Level.INFO, true));
@@ -301,7 +404,7 @@ class AetherNodeStartStopRaceTest {
         return capture;
     }
 
-    private AetherNodeConfig config(NodeId self, Option<EnvironmentIntegration> environment) {
+    private AetherNodeConfig config(NodeId self, Option<EnvironmentIntegration> environment, Option<CertificateProvider> certificateProvider) {
         var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", clusterPort).unwrap());
 
         return AetherNodeConfig.builder()
@@ -314,12 +417,18 @@ class AetherNodeStartStopRaceTest {
                                .appHttp(AppHttpConfig.appHttpConfig(appHttpPort))
                                .tls(Option.none())
                                .quicTls(TlsConfig.selfSignedMutual())
-                               .certificateProvider(Option.none())
+                               .certificateProvider(certificateProvider)
                                .configProvider(Option.none())
                                .environment(environment)
                                .managementHttpProtocol(HttpProtocol.H1)
                                .storageConfig(HermeticStorage.nodeStorageIn(tempDir, false))
                                .build();
+    }
+
+    private static CertificateProvider certificateProvider() {
+        return SelfSignedCertificateProvider.selfSignedCertificateProvider(CLUSTER_SECRET)
+                                            .onFailure(cause -> fail("the certificate provider must build: " + cause.message()))
+                                            .unwrap();
     }
 
     /// An environment whose only provider is a discovery provider recording the register and deregister calls it receives, in order.
