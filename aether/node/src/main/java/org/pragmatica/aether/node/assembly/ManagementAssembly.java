@@ -30,7 +30,7 @@ import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -62,7 +62,7 @@ import static org.pragmatica.aether.node.AetherNode.findSelfAddress;
 public sealed interface ManagementAssembly {
     /// What `certRenewal` reads from the assembly built so far.
     record CertRenewalInputs(AetherNodeConfig config,
-                             RabiaNode<KVCommand<AetherKey>> clusterNode,
+                             WorkerNode<KVCommand<AetherKey>> clusterNode,
                              OperatorWarningSink operatorWarningSink,
                              AppHttpServer appHttpServer,
                              AtomicReference<Option<ManagementServer>> managementServerRef) {}
@@ -87,7 +87,7 @@ public sealed interface ManagementAssembly {
     record ManagementServerInputs(AetherNodeConfig config,
                                   KVStore<AetherKey, AetherValue> kvStore,
                                   SliceRowSource sliceRows,
-                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                  WorkerNode<KVCommand<AetherKey>> clusterNode,
                                   Serializer serializer,
                                   Deserializer deserializer,
                                   AetherNode.ResourceProviderSetup resourceProviderSetup,
@@ -226,7 +226,7 @@ public sealed interface ManagementAssembly {
 
     @SuppressWarnings("JBCT-PAT-01")
     private static Option<CertificateRenewalScheduler> createCertRenewalScheduler(AetherNodeConfig config,
-                                                                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                                                                  WorkerNode<KVCommand<AetherKey>> clusterNode,
                                                                                   AppHttpServer appHttpServer,
                                                                                   Supplier<Option<ManagementServer>> managementServerSupplier,
                                                                                   OperatorWarningSink warningSink) {
@@ -242,7 +242,7 @@ public sealed interface ManagementAssembly {
     @SuppressWarnings("JBCT-PAT-01")
     private static Option<CertificateRenewalScheduler> buildCertRenewalScheduler(AetherNodeConfig config,
                                                                                  org.pragmatica.net.tcp.security.CertificateProvider provider,
-                                                                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                                                                 WorkerNode<KVCommand<AetherKey>> clusterNode,
                                                                                  AppHttpServer appHttpServer,
                                                                                  Supplier<Option<ManagementServer>> managementServerSupplier,
                                                                                  OperatorWarningSink warningSink) {
@@ -265,7 +265,7 @@ public sealed interface ManagementAssembly {
                                                                          String nodeId,
                                                                          String hostname,
                                                                          CertificateBundle bundle,
-                                                                         RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                                                         WorkerNode<KVCommand<AetherKey>> clusterNode,
                                                                          AppHttpServer appHttpServer,
                                                                          Supplier<Option<ManagementServer>> managementServerSupplier,
                                                                          OperatorWarningSink warningSink) {
@@ -286,7 +286,7 @@ public sealed interface ManagementAssembly {
 
     @SuppressWarnings({"JBCT-PAT-01", "JBCT-RET-01"})
     static void onCertificateRenewed(CertificateBundle newBundle,
-                                     RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                     WorkerNode<KVCommand<AetherKey>> clusterNode,
                                      AppHttpServer appHttpServer,
                                      Supplier<Option<ManagementServer>> managementServerSupplier,
                                      TlsRotation renewalAlarm) {
@@ -315,7 +315,7 @@ public sealed interface ManagementAssembly {
     }
 
     @SuppressWarnings("JBCT-PAT-01")
-    private static void triggerCertRotation(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    private static void triggerCertRotation(WorkerNode<KVCommand<AetherKey>> clusterNode,
                                             io.netty.handler.codec.quic.QuicSslContext serverSsl,
                                             io.netty.handler.codec.quic.QuicSslContext clientSsl,
                                             CertificateBundle newBundle,
@@ -328,7 +328,7 @@ public sealed interface ManagementAssembly {
         rotateAppHttpServer(appHttpServer, newBundle, log);
     }
 
-    private static void rotateQuicNetwork(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    private static void rotateQuicNetwork(WorkerNode<KVCommand<AetherKey>> clusterNode,
                                           io.netty.handler.codec.quic.QuicSslContext serverSsl,
                                           io.netty.handler.codec.quic.QuicSslContext clientSsl,
                                           Logger log) {

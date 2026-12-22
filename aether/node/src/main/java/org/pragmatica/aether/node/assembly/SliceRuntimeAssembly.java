@@ -63,7 +63,7 @@ import org.pragmatica.aether.stream.StreamAddressResolver;
 import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -171,7 +171,7 @@ public sealed interface SliceRuntimeAssembly {
     /// What `invocation` reads from the assembly built so far.
     record InvocationInputs(AetherNodeConfig config,
                             KVStore<AetherKey, AetherValue> kvStore,
-                            RabiaNode<KVCommand<AetherKey>> clusterNode,
+                            WorkerNode<KVCommand<AetherKey>> clusterNode,
                             Serializer serializer,
                             Deserializer deserializer,
                             SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster) {}
@@ -274,7 +274,7 @@ public sealed interface SliceRuntimeAssembly {
                               MessageRouter.DelegateRouter delegateRouter,
                               KVStore<AetherKey, AetherValue> kvStore,
                               DeferredSliceInvokerFacade deferredInvoker,
-                              RabiaNode<KVCommand<AetherKey>> clusterNode,
+                              WorkerNode<KVCommand<AetherKey>> clusterNode,
                               Serializer serializer,
                               Deserializer deserializer,
                               DistributedDHTClient baseDhtClient,
@@ -363,7 +363,7 @@ public sealed interface SliceRuntimeAssembly {
 
     /// What `appHttpServer` reads from the assembly built so far.
     record AppHttpServerInputs(AetherNodeConfig config,
-                               RabiaNode<KVCommand<AetherKey>> clusterNode,
+                               WorkerNode<KVCommand<AetherKey>> clusterNode,
                                Serializer serializer,
                                Deserializer deserializer,
                                AtomicReference<MembershipFsm> membershipFsmRef,
