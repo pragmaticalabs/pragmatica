@@ -44,6 +44,39 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     }
 
     /// Parks the append at `offset`, which must be above every offset already parked.
+    ///
+    /// This is the `pend` part of the step. The log append, the replication messages and the admission guard (role, fence, lease,
+    /// `|isr| >= cf`) are PENDING-CODE Wave 2.
+    ///
+    /// ```tla StreamPartition:OwnerAppend
+    /// OwnerAppend(o, v) ==
+    ///   /\ up[o]
+    ///   /\ role[o] = "Owner"
+    ///   /\ localEp[o] >= fencedAt[o] \* fenced owner stops admitting new appends
+    ///   /\ HolderLeaseOk(o)
+    ///   /\ Cardinality(View(o).isr) >= CF
+    ///   /\ Len(log[o]) < MaxLog
+    ///   /\ LET u       == localUid[o]
+    ///          ep      == localEp[o]
+    ///          prevOff == Len(log[o])
+    ///          prevEp  == LastEpOf(log[o])
+    ///          off     == prevOff + 1
+    ///          rec     == [uid |-> u, v |-> v, ep |-> ep]
+    ///          req     == ReqPeers(o, View(o).isr, pendingIsr[o])
+    ///          targets == (View(o).isr \cup pendingIsr[o]) \ {o}
+    ///      IN /\ log' = [log EXCEPT ![o] = Append(@, rec)]
+    ///         /\ pend' = pend \cup { [uid |-> u, owner |-> o, ep |-> ep, off |-> off,
+    ///                                 v |-> v, reqPeers |-> req, checked |-> FALSE,
+    ///                                 validAtCheck |-> FALSE, cfAtCheck |-> FALSE] }
+    ///         /\ msgs' = msgs \cup { [type |-> "ReplicateAppend", uid |-> u, ep |-> ep,
+    ///                                 from |-> o, to |-> q, prevOff |-> prevOff,
+    ///                                 prevEp |-> prevEp, off |-> off, rec |-> rec,
+    ///                                 leaderHw |-> hw[o], prefix |-> log'[o]] : q \in targets }
+    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, durable,
+    ///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
+    ///                  nodeFloor, acked, readSnap, servedReads, servedAfterCut,
+    ///                  crashes>>
+    /// ```
     public AckTracker register(long offset, long deadlineMs, OwnerView view) {
         return withWaiters(Stream.concat(waiters.stream(), Stream.of(ackWaiter(offset, deadlineMs, requiredPeers(view)))));
     }
@@ -57,12 +90,51 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     }
 
     /// Replica `peer` holds every record up to `durableOffset`. The caller has matched the ack to this owner's stream life and epoch.
+    ///
+    /// This is the `pend` part of the step. The guard on role, stream life and epoch is PENDING-CODE Wave 2: a later step puts it in the caller.
+    ///
+    /// ```tla StreamPartition:OwnerReceiveAck
+    /// OwnerReceiveAck(o, msg) ==
+    ///   /\ up[o]
+    ///   /\ msg \in msgs /\ msg.type = "ReplicateAck" /\ msg.to = o
+    ///   /\ role[o] = "Owner"
+    ///   /\ (Mut = "no_uid" \/ msg.uid = localUid[o])
+    ///   /\ msg.ep = localEp[o]
+    ///   /\ pend' = { IF p.owner = o /\ p.uid = msg.uid /\ p.ep = msg.ep /\ p.off <= msg.off
+    ///                THEN [p EXCEPT !.reqPeers = @ \ {msg.from}]
+    ///                ELSE p : p \in pend }
+    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
+    ///                  durable, hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt,
+    ///                  leaseAnc, floor, nodeFloor, msgs, acked, readSnap, servedReads,
+    ///                  servedAfterCut, crashes>>
+    /// ```
     public AckTracker acked(StorageId peer, long durableOffset) {
         return withWaiters(waiters.stream().map(waiter -> waiter.acked(peer, durableOffset)));
     }
 
     /// First phase of an ISR expand: from now on every append also waits for `candidate`. The records up to `highOffset`, the owner's high
     /// offset now, do not, which is why [#mayFinishExpand] asks for them.
+    ///
+    /// The keys of `pendingFrom` are the model's `pendingIsr`. The guard `durable[cand] >= hw[o]` and the role, life and epoch guards are
+    /// PENDING-CODE Wave 2: a later step puts them in the caller.
+    ///
+    /// ```tla StreamPartition:BeginIsrExpand
+    /// \* Phase 1 enters pendingIsr once durable[cand] >= hw[o] and records
+    /// \* pendingFrom[o][cand] = Len(log[o]) so records appended before Begin must reach cand before Finish.
+    /// BeginIsrExpand(o, cand) ==
+    ///   /\ AllowIsrChange
+    ///   /\ up[o] /\ up[cand]
+    ///   /\ role[o] = "Owner" /\ role[cand] \in {"FollowerCatchup", "FollowerInSync"}
+    ///   /\ localUid[o] = localUid[cand] /\ localEp[o] = localEp[cand]
+    ///   /\ cand \notin View(o).isr /\ cand \notin pendingIsr[o]
+    ///   /\ durable[cand] >= hw[o]
+    ///   /\ pendingIsr' = [pendingIsr EXCEPT ![o] = @ \cup {cand}]
+    ///   /\ pendingFrom' = [pendingFrom EXCEPT ![o][cand] = Len(log[o])]
+    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
+    ///                  durable, hw, cutGen, promoStart, fencedAt, leaseAnc, floor,
+    ///                  nodeFloor, pend, msgs, acked, readSnap, servedReads,
+    ///                  servedAfterCut, crashes>>
+    /// ```
     public AckTracker beginExpand(StorageId candidate, long highOffset) {
         var pending = new HashMap<>(pendingFrom);
 
@@ -73,6 +145,31 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
 
     /// Whether `candidate`, durable up to `candidateDurable`, holds every record that could already have been published without it: it is
     /// being added, and has reached both the high watermark and the high offset its expand began at.
+    ///
+    /// This is the `pendingIsr` and `durable` guard of the step. The committed step is admitted by the expand row of `PartitionMetaTransitions`;
+    /// the proposal that joins the two is PENDING-CODE Wave 2.
+    ///
+    /// ```tla StreamPartition:FinishIsrExpand
+    /// \* Phase 2 commits cand into PartitionMeta.isr once durable >= Max2(hw, pendingFrom)
+    /// \* and immediately advances owner's applied index so subsequent appends see cand in View(o).isr.
+    /// FinishIsrExpand(o, cand) ==
+    ///   /\ AllowIsrChange
+    ///   /\ Len(hist) < MaxHist - 1
+    ///   /\ up[o] /\ role[o] = "Owner"
+    ///   /\ applied[o] = Len(hist)
+    ///   /\ cand \in Nodes /\ cand # o /\ cand \notin LastMeta.isr
+    ///   /\ (Mut = "expand_no_pending" \/
+    ///         (cand \in pendingIsr[o] /\ durable[cand] >= Max2(hw[o], pendingFrom[o][cand])))
+    ///   /\ LastMeta.uid = localUid[o] /\ LastMeta.ep = localEp[o]
+    ///   /\ hist' = Append(hist, [LastMeta EXCEPT !.isr = @ \cup {cand}])
+    ///   /\ applied' = [applied EXCEPT ![o] = Len(hist) + 1]
+    ///   /\ pendingIsr' = [pendingIsr EXCEPT ![o] = @ \ {cand}]
+    ///   /\ pendingFrom' = [pendingFrom EXCEPT ![o][cand] = 0]
+    ///   /\ UNCHANGED <<damaged, damages, streamUid, up, role, localUid, localEp, log, durable,
+    ///                  hw, cutGen, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
+    ///                  pend, msgs, acked, readSnap, servedReads, servedAfterCut,
+    ///                  crashes>>
+    /// ```
     public boolean mayFinishExpand(StorageId candidate, long candidateDurable, long highWatermark) {
         return option(pendingFrom.get(candidate)).filter(from -> candidateDurable >= Math.max(highWatermark, from))
                      .isPresent();
@@ -95,6 +192,33 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     ///
     /// `|isr| >= cf` is checked at resolution and not only at admission: a removal may take the in-sync set below `cf` after the remaining
     /// members acknowledged. Such an append ends at once as unknown, because no later ack could publish it before the set is rebuilt.
+    ///
+    /// The step is the published outcome. An unknown outcome is no step of the model: there the append is never acknowledged. Advancing `hw` is
+    /// PENDING-CODE Wave 2.
+    ///
+    /// ```tla StreamPartition:CheckLeaseForAck
+    /// \* Advances hw[owner], enforces fence floor, captures ground-truth LeaseValid
+    /// CheckLeaseForAck(p) ==
+    ///   /\ p \in pend /\ ~p.checked
+    ///   /\ up[p.owner]
+    ///   /\ role[p.owner] = "Owner"
+    ///   /\ localUid[p.owner] = p.uid
+    ///   /\ localEp[p.owner] = p.ep
+    ///   /\ localEp[p.owner] >= fencedAt[p.owner] \* fenced owner stops checks
+    ///   /\ HolderLeaseOk(p.owner)
+    ///   /\ durable[p.owner] >= p.off
+    ///   /\ p.reqPeers = {}
+    ///   \* Published only while the owner's applied ISR still has >= CF members
+    ///   /\ (Mut = "resolve_below_cf" \/ Cardinality(View(p.owner).isr) >= CF)
+    ///   /\ pend' = (pend \ {p}) \cup { [p EXCEPT !.checked = TRUE,
+    ///                                            !.validAtCheck = LeaseValid(p.owner),
+    ///                                            !.cfAtCheck = (Cardinality(View(p.owner).isr) >= CF)] }
+    ///   /\ hw' = [hw EXCEPT ![p.owner] = Max2(@, p.off)]
+    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
+    ///                  durable, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc,
+    ///                  floor, nodeFloor, msgs, acked, readSnap, servedReads,
+    ///                  servedAfterCut, crashes>>
+    /// ```
     static Option<AckResolution> tryResolve(AckWaiter waiter, OwnerView view) {
         return view.isr()
                    .size() < view.cf()
