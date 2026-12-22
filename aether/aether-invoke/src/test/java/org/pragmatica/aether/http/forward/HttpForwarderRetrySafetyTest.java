@@ -4,6 +4,14 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.http.forward;
 
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+
 import org.pragmatica.aether.http.HttpRouteRegistry;
 import org.pragmatica.aether.http.HttpRouteRegistry.RouteInfo;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardNotApplied;
@@ -32,21 +40,13 @@ import org.pragmatica.net.tcp.Server;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
-
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.Unit.unit;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 
 /// What a forward may safely re-send, beyond [HttpForwarderIdempotencyTest]:
@@ -57,6 +57,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///     are idempotent (RFC 9110 §9.2.2) and keep retrying, and the task-group outer loop stops on a terminal failure;
 ///   - F8: the task-group loop answers its budget exhaustion with the ruling's 503, and remembers an earlier attempt
 ///     that may have been applied.
+///   - #4353: the management forwarder resends a write only after proof that it was not applied, in both loops; the
+///     application forwarder keeps resending idempotent methods.
 class HttpForwarderRetrySafetyTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
     private static final NodeId A = nodeId("node-a").unwrap();
@@ -66,14 +68,16 @@ class HttpForwarderRetrySafetyTest {
     private static final HttpResponseData OK = HttpResponseData.httpResponseData(200, "stored");
 
     // --- F1 ---
-
     @Test
     void forward_postWhoseFirstTargetAnswersRouteNotFound_isRetried_andSucceedsOnTheSecond() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
         var forwarder = appForwarder(network, "POST");
 
         network.onSend = sent -> answer(forwarder, network, sent);
-        var result = forwarder.forward(context("POST", PATH), "POST", PREFIX, "post-not-applied")
+        var result = forwarder.forward(context("POST", PATH),
+                                       "POST",
+                                       PREFIX,
+                                       "post-not-applied")
                               .await(timeSpan(5).seconds());
 
         assertThat(network.requests()).as("re-sent once after the not-applied answer").hasSize(2);
@@ -86,27 +90,33 @@ class HttpForwarderRetrySafetyTest {
         var forwarder = appForwarder(network, "POST");
 
         network.onSend = sent -> forwarder.onHttpForwardNotApplied(notApplied(sent, NotAppliedReason.ROUTE_NOT_FOUND));
-        var result = forwarder.forward(context("POST", PATH), "POST", PREFIX, "post-all-not-applied")
+        var result = forwarder.forward(context("POST", PATH),
+                                       "POST",
+                                       PREFIX,
+                                       "post-all-not-applied")
                               .await(timeSpan(5).seconds());
 
         assertThat(network.requests()).hasSize(2);
         var failure = failureOf(result);
+
         assertThat(failure).isInstanceOf(ForwardError.NotSent.class);
         assertThat(((ForwardError) failure).status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(HttpError.clientMessage((Cause) failure)).contains("nothing was applied; safe to retry")
-                                                            .doesNotContain("may have been applied");
+                  .doesNotContain("may have been applied");
     }
 
     // --- F3 ---
-
     @Test
     void forward_postWhoseWriteReportsConnectionDead_isNotResent() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.ConnectionDead::new);
-        var result = appForwarder(network, "POST").forward(context("POST", PATH), "POST", PREFIX, "post-dead")
-                                                  .await(timeSpan(5).seconds());
+        var result = appForwarder(network, "POST").forward(context("POST", PATH),
+                                                           "POST",
+                                                           PREFIX,
+                                                           "post-dead")
+                                 .await(timeSpan(5).seconds());
 
         assertThat(network.requests()).as("a ConnectionDead frame may still be delivered from the offline buffer")
-                                      .hasSize(1);
+                  .hasSize(1);
         assertThat(failureOf(result)).isInstanceOf(ForwardError.NotRetried.class);
     }
 
@@ -115,7 +125,6 @@ class HttpForwarderRetrySafetyTest {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
 
         appForwarder(network, "PUT").forward(context("PUT", PATH), "PUT", PREFIX, "put").await(timeSpan(5).seconds());
-
         assertThat(network.requests()).as("PUT is idempotent (RFC 9110 §9.2.2)").hasSize(2);
     }
 
@@ -123,35 +132,43 @@ class HttpForwarderRetrySafetyTest {
     void forward_deleteWhoseFirstHopTimesOut_isRetried() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
 
-        appForwarder(network, "DELETE").forward(context("DELETE", PATH), "DELETE", PREFIX, "delete")
-                                       .await(timeSpan(5).seconds());
-
+        appForwarder(network, "DELETE").forward(context("DELETE", PATH),
+                                                "DELETE",
+                                                PREFIX,
+                                                "delete")
+                    .await(timeSpan(5).seconds());
         assertThat(network.requests()).as("DELETE is idempotent (RFC 9110 §9.2.2)").hasSize(2);
     }
 
     @Test
     void taskGroupForward_postNotRetried_stopsTheOuterLoop() {
         var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
-        var result = taskGroupForwarder(network, timeSpan(100).millis(), 3)
-            .forwardManagement(context("POST", taskGroupPath()), "tg-post")
-            .await(timeSpan(10).seconds());
+        var result = taskGroupForwarder(network,
+                                        timeSpan(100).millis(),
+                                        3).forwardManagement(context("POST",
+                                                                     taskGroupPath()),
+                                                             "tg-post")
+                                       .await(timeSpan(10).seconds());
 
         assertThat(failureOf(result)).isInstanceOf(ForwardError.NotRetried.class);
         assertThat(network.requests()).as("a terminal NotRetried must not be re-sent by the outer loop").hasSize(1);
     }
 
     // --- F8 ---
-
     @Test
     void taskGroupForward_budgetExhausted_answersTheRuling503() {
         var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
         var result = Deadline.runWith(Deadline.fromWireMillis(600),
-                                      () -> taskGroupForwarder(network, timeSpan(100).millis(), 50)
-                                          .forwardManagement(context("GET", taskGroupGetPath()), "tg-budget"))
+                                      () -> taskGroupForwarder(network,
+                                                               timeSpan(100).millis(),
+                                                               50).forwardManagement(context("GET",
+                                                                                             taskGroupGetPath()),
+                                                                                     "tg-budget"))
                              .await(timeSpan(10).seconds());
-
         var failure = failureOf(result);
-        assertThat(failure).as("never a bare budget cause, which maps to 504").isInstanceOf(ForwardError.OutcomeUnknown.class);
+
+        assertThat(failure).as("never a bare budget cause, which maps to 504")
+                  .isInstanceOf(ForwardError.OutcomeUnknown.class);
         assertThat(((ForwardError) failure).status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
     }
 
@@ -160,11 +177,15 @@ class HttpForwarderRetrySafetyTest {
         var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
 
         network.onSend = _ -> network.disconnect(A);
-        var result = taskGroupForwarder(network, timeSpan(100).millis(), 3)
-            .forwardManagement(context("GET", taskGroupGetPath()), "tg-mixed")
-            .await(timeSpan(10).seconds());
+        var result = taskGroupForwarder(network,
+                                        timeSpan(100).millis(),
+                                        3).forwardManagement(context("GET",
+                                                                     taskGroupGetPath()),
+                                                             "tg-mixed")
+                                       .await(timeSpan(10).seconds());
 
-        assertThat(network.requests()).as("one attempt reached the owner, the later ones found it disconnected").hasSize(1);
+        assertThat(network.requests()).as("one attempt reached the owner, the later ones found it disconnected")
+                  .hasSize(1);
         assertThat(failureOf(result)).isInstanceOf(ForwardError.OutcomeUnknown.class);
     }
 
@@ -172,21 +193,23 @@ class HttpForwarderRetrySafetyTest {
     /// second was refused before write. The answer stays "outcome unknown", never "nothing was applied".
     @Test
     void taskGroupForward_timeoutThenRefusal_exhaustsOutcomeUnknown() {
-        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var calls = new AtomicInteger();
         var network = new ScriptedClusterNetwork(Set.of(A),
                                                  _ -> calls.incrementAndGet() == 1
                                                       ? WriteOutcome.Sent::new
                                                       : WriteOutcome.BackpressureRefused::new);
-        var result = taskGroupForwarder(network, timeSpan(100).millis(), 1)
-            .forwardManagement(context("GET", taskGroupGetPath()), "tg-timeout-refused")
-            .await(timeSpan(10).seconds());
+        var result = taskGroupForwarder(network,
+                                        timeSpan(100).millis(),
+                                        1).forwardManagement(context("GET",
+                                                                     taskGroupGetPath()),
+                                                             "tg-timeout-refused")
+                                       .await(timeSpan(10).seconds());
 
         assertThat(network.requests()).hasSize(2);
         assertThat(failureOf(result)).isInstanceOf(ForwardError.OutcomeUnknown.class);
     }
 
     // --- late and duplicate replies (#2569: the receiver re-sends a reply the transport refused) ---
-
     @Test
     void forward_duplicateReplyAfterTheFirst_isIgnored() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
@@ -202,7 +225,7 @@ class HttpForwarderRetrySafetyTest {
         assertThat(result.isSuccess()).as("the first reply completes it: " + failureOf(result)).isTrue();
         assertThat(network.requests()).as("a duplicate reply triggers no re-send").hasSize(1);
         assertThat(FixedDeserializer.DECODES.get() - decodesBefore).as("the first reply removed the pending entry; the duplicate finds none and is not processed")
-                                                                  .isEqualTo(1);
+                  .isEqualTo(1);
         assertThatCode(() -> forwarder.onHttpForwardResponse(replyTo(network.requests().getFirst()))).doesNotThrowAnyException();
     }
 
@@ -210,21 +233,176 @@ class HttpForwarderRetrySafetyTest {
     void forward_replyAfterTheHopTimedOut_isIgnored_andLaterForwardsAreUnaffected() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
         var forwarder = appForwarder(network, "POST");
-        var timedOut = forwarder.forward(context("POST", PATH), "POST", PREFIX, "late-reply").await(timeSpan(5).seconds());
+        var timedOut = forwarder.forward(context("POST", PATH),
+                                         "POST",
+                                         PREFIX,
+                                         "late-reply")
+                                .await(timeSpan(5).seconds());
 
         assertThat(timedOut.isFailure()).as("no reply within the hop: " + failureOf(timedOut)).isTrue();
         assertThatCode(() -> forwarder.onHttpForwardResponse(replyTo(network.requests().getFirst()))).doesNotThrowAnyException();
         network.onSend = sent -> forwarder.onHttpForwardResponse(replyTo(sent));
-        var later = forwarder.forward(context("POST", PATH), "POST", PREFIX, "after-late-reply").await(timeSpan(5).seconds());
+        var later = forwarder.forward(context("POST", PATH),
+                                      "POST",
+                                      PREFIX,
+                                      "after-late-reply")
+                             .await(timeSpan(5).seconds());
 
         assertThat(later.isSuccess()).as("a stale reply leaves no state behind: " + failureOf(later)).isTrue();
     }
 
     // --- helpers ---
+    // --- #4353: the management forwarder resends a write only after proof that it was not applied ---
+    @Test
+    void management_putWhoseReplyIsLost_isSentOnce_andAnswersOutcomeUnknown() {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+
+        assertSentOnceWithUnknownOutcome(network, managementForwarder(network), "PUT", PATH);
+    }
+
+    @Test
+    void management_deleteWhoseReplyIsLost_isSentOnce_andAnswersOutcomeUnknown() {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+
+        assertSentOnceWithUnknownOutcome(network, managementForwarder(network), "DELETE", PATH);
+    }
+
+    @Test
+    void managementTaskGroup_putWhoseReplyIsLost_isSentOnce_andAnswersOutcomeUnknown() {
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
+
+        assertSentOnceWithUnknownOutcome(network,
+                                         taskGroupForwarder(network, timeSpan(100).millis(), 3),
+                                         "PUT",
+                                         taskGroupPutPath());
+    }
+
+    @Test
+    void managementTaskGroup_deleteWhoseReplyIsLost_isSentOnce_andAnswersOutcomeUnknown() {
+        var network = new ScriptedClusterNetwork(Set.of(A), _ -> WriteOutcome.Sent::new);
+
+        assertSentOnceWithUnknownOutcome(network,
+                                         taskGroupForwarder(network, timeSpan(100).millis(), 3),
+                                         "DELETE",
+                                         taskGroupDeletePath());
+    }
+
+    @Test
+    void management_getWhoseReplyIsLost_isStillResent() {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+
+        managementForwarder(network).forwardManagement(context("GET", PATH), "get-lost").await(timeSpan(5).seconds());
+        assertThat(network.requests()).hasSize(2);
+    }
+
+    /// Undelivered.SEND_REFUSED.
+    @Test
+    void management_writeRefusedBeforeWrite_isResent() {
+        for (var method : List.of("PUT", "DELETE")) {
+            var network = refusingFirstSend(Set.of(A, B));
+            var forwarder = managementForwarder(network);
+
+            network.onSend = sent -> replyToSecond(forwarder, network, sent);
+            assertResent(network, forwarder, method, PATH, 2);
+        }
+    }
+
+    /// Undelivered.TARGET_DID_NOT_APPLY.
+    @Test
+    void management_writeTheTargetRefused_isResent() {
+        for (var method : List.of("PUT", "DELETE")) {
+            var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+            var forwarder = managementForwarder(network);
+
+            network.onSend = sent -> answer(forwarder, network, sent);
+            assertResent(network, forwarder, method, PATH, 2);
+        }
+    }
+
+    /// Undelivered.TARGET_NOT_CONNECTED: the node is connected when chosen and gone when the frame would be written,
+    /// so only the second choice is ever sent.
+    @Test
+    void management_writeWhoseTargetDisconnectedBeforeSend_isResent() {
+        for (var method : List.of("PUT", "DELETE")) {
+            var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+            var forwarder = managementForwarder(network);
+
+            network.hiddenPeerQuery = 2;
+            network.onSend = sent -> forwarder.onHttpForwardResponse(replyTo(sent));
+            assertResent(network, forwarder, method, PATH, 1);
+            assertThat(network.peerQueries.get()).as("the hidden query was reached").isGreaterThan(2);
+        }
+    }
+
+    @Test
+    void managementTaskGroup_writeRefusedBeforeWrite_isResentByTheOuterLoop() {
+        for (var path : Map.of("PUT", taskGroupPutPath(), "DELETE", taskGroupDeletePath()).entrySet()) {
+            var network = refusingFirstSend(Set.of(A));
+            var forwarder = taskGroupForwarder(network, timeSpan(100).millis(), 3);
+
+            network.onSend = sent -> replyToSecond(forwarder, network, sent);
+            assertResent(network, forwarder, path.getKey(), path.getValue(), 2);
+        }
+    }
+
+    /// The application forwarder is unchanged by #4353: its fallback entry still resends an idempotent write.
+    @Test
+    void appFallbackForward_deleteWhoseReplyIsLost_isStillResent() {
+        var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
+
+        appForwarder(network, "DELETE").forwardToAnyNode(context("DELETE", PATH),
+                                                         "app-delete")
+                    .await(timeSpan(5).seconds());
+        assertThat(network.requests()).hasSize(2);
+    }
+
+    private static void assertSentOnceWithUnknownOutcome(ScriptedClusterNetwork network,
+                                                         HttpForwarder forwarder,
+                                                         String method,
+                                                         String path) {
+        var result = forwarder.forwardManagement(context(method, path), method + "-lost").await(timeSpan(10).seconds());
+
+        assertThat(network.requests()).as(method + " may have been applied, so it is not sent again").hasSize(1);
+        var failure = failureOf(result);
+
+        assertThat(failure).isInstanceOf(ForwardError.NotRetried.class);
+        assertThat(((ForwardError) failure).status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(HttpError.clientMessage((Cause) failure)).contains("outcome unknown, may have been applied");
+    }
+
+    private static void assertResent(ScriptedClusterNetwork network,
+                                     HttpForwarder forwarder,
+                                     String method,
+                                     String path,
+                                     int sends) {
+        var result = forwarder.forwardManagement(context(method, path),
+                                                 method + "-resent")
+                              .await(timeSpan(10).seconds());
+
+        assertThat(result.isSuccess()).as(method + " was served by a later attempt: " + failureOf(result)).isTrue();
+        assertThat(network.requests()).hasSize(sends);
+    }
+
+    private static ScriptedClusterNetwork refusingFirstSend(Set<NodeId> connected) {
+        var calls = new AtomicInteger();
+
+        return new ScriptedClusterNetwork(connected,
+                                          _ -> calls.incrementAndGet() == 1
+                                               ? WriteOutcome.BackpressureRefused::new
+                                               : WriteOutcome.Sent::new);
+    }
+
+    private static void replyToSecond(HttpForwarder forwarder,
+                                      ScriptedClusterNetwork network,
+                                      HttpForwardRequest sent) {
+        if (network.requests().size() == 2) {
+            forwarder.onHttpForwardResponse(replyTo(sent));
+        }
+    }
+
     private static HttpForwardResponse replyTo(HttpForwardRequest sent) {
         return new HttpForwardResponse(B, sent.correlationId(), sent.requestId(), true, new byte[0], sent.pipeline());
     }
-
 
     private static void answer(HttpForwarder forwarder, ScriptedClusterNetwork network, HttpForwardRequest sent) {
         if (network.requests().size() == 1) {
@@ -281,8 +459,23 @@ class HttpForwarderRetrySafetyTest {
                                            AccessibilityFilter.IDENTITY);
     }
 
+    private static String taskGroupPutPath() {
+        return ManagementRoute.ARTIFACT_PUT.assemble(List.of("org.example", "demo", "1.0.0", "demo.jar")).unwrap();
+    }
+
+    private static String taskGroupDeletePath() {
+        return ManagementRoute.CONFIG_DELETE.assemble(List.of("feature.flag")).unwrap();
+    }
+
+    /// Any core node can serve a path no management route matches; the forwarder is the same type the node builds for
+    /// its management surface, entered through `forwardManagement`.
+    private static HttpForwarder managementForwarder(ClusterNetwork network) {
+        return appForwarder(network, "GET");
+    }
+
     private static Object failureOf(Result<?> result) {
-        return result.fold(cause -> cause, value -> "succeeded: " + value);
+        return result.fold(cause -> cause,
+                           value -> "succeeded: " + value);
     }
 
     private static HttpRequestContext context(String method, String path) {
@@ -291,13 +484,24 @@ class HttpForwarderRetrySafetyTest {
 
     private static HttpRouteRegistry fixedRouteRegistry(String method, Set<NodeId> owners) {
         return new HttpRouteRegistry() {
-            @Override public Option<RouteInfo> findRoute(String httpMethod, String path) {
+            @Override
+            public Option<RouteInfo> findRoute(String httpMethod, String path) {
                 return Option.some(RouteInfo.routeInfo(method, PREFIX, owners));
             }
-            @Override public List<RouteInfo> allRoutes() {return List.of(RouteInfo.routeInfo(method, PREFIX, owners));}
-            @Override public void onNodeRoutesPut(org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut<org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey, org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue> valuePut) {}
-            @Override public void onNodeRoutesRemove(org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove<org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey, org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue> valueRemove) {}
-            @Override public void evictNode(NodeId nodeId) {}
+
+            @Override
+            public List<RouteInfo> allRoutes() {
+                return List.of(RouteInfo.routeInfo(method, PREFIX, owners));
+            }
+
+            @Override
+            public void onNodeRoutesPut(org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut<org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey, org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue> valuePut) {}
+
+            @Override
+            public void onNodeRoutesRemove(org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove<org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey, org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue> valueRemove) {}
+
+            @Override
+            public void evictNode(NodeId nodeId) {}
         };
     }
 
@@ -306,53 +510,110 @@ class HttpForwarderRetrySafetyTest {
         private final Set<NodeId> connected = ConcurrentHashMap.newKeySet();
         private final Fn1<Fn1<WriteOutcome, NodeId>, NodeId> outcomes;
         private final List<HttpForwardRequest> requests = new CopyOnWriteArrayList<>();
+
         private volatile Consumer<HttpForwardRequest> onSend = _ -> {};
+
+        private final java.util.concurrent.atomic.AtomicInteger peerQueries = new AtomicInteger();
+
+        /// The n-th `connectedPeers()` call answers empty; 0 hides nothing.
+        private volatile int hiddenPeerQuery;
 
         ScriptedClusterNetwork(Set<NodeId> connected, Fn1<Fn1<WriteOutcome, NodeId>, NodeId> outcomes) {
             this.connected.addAll(connected);
             this.outcomes = outcomes;
         }
 
-        List<HttpForwardRequest> requests() {return List.copyOf(requests);}
+        List<HttpForwardRequest> requests() {
+            return List.copyOf(requests);
+        }
 
-        void disconnect(NodeId node) {connected.remove(node);}
+        void disconnect(NodeId node) {
+            connected.remove(node);
+        }
 
-        @Override public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message, TimeSpan offlineTtl) {
+        @Override
+        public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message, TimeSpan offlineTtl) {
             var request = (HttpForwardRequest) message;
 
             requests.add(request);
             var outcome = outcomes.apply(nodeId).apply(nodeId);
+
             onSend.accept(request);
+
             return Promise.success(outcome);
         }
 
-        @Override public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
+        @Override
+        public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
             throw new AssertionError("a forward must go through the TTL-bounded send");
         }
 
-        @Override public <M extends ProtocolMessage> Unit broadcast(M message) {return unit();}
-        @Override public void connect(NetworkServiceMessage.ConnectNode connectNode) {}
-        @Override public void disconnect(NetworkServiceMessage.DisconnectNode disconnectNode) {}
-        @Override public void listNodes(NetworkServiceMessage.ListConnectedNodes listConnectedNodes) {}
-        @Override public void handleSend(NetworkServiceMessage.Send send) {}
-        @Override public void handleBroadcast(NetworkServiceMessage.Broadcast broadcast) {}
-        @Override public Promise<Unit> start() {return Promise.unitPromise();}
-        @Override public Promise<Unit> stop() {return Promise.unitPromise();}
-        @Override public int connectedNodeCount() {return connected.size();}
-        @Override public Set<NodeId> connectedPeers() {return Set.copyOf(connected);}
-        @Override public Option<Server> server() {return Option.none();}
+        @Override
+        public <M extends ProtocolMessage> Unit broadcast(M message) {
+            return unit();
+        }
+
+        @Override
+        public void connect(NetworkServiceMessage.ConnectNode connectNode) {}
+
+        @Override
+        public void disconnect(NetworkServiceMessage.DisconnectNode disconnectNode) {}
+
+        @Override
+        public void listNodes(NetworkServiceMessage.ListConnectedNodes listConnectedNodes) {}
+
+        @Override
+        public void handleSend(NetworkServiceMessage.Send send) {}
+
+        @Override
+        public void handleBroadcast(NetworkServiceMessage.Broadcast broadcast) {}
+
+        @Override
+        public Promise<Unit> start() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Unit> stop() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public int connectedNodeCount() {
+            return connected.size();
+        }
+
+        @Override
+        public Set<NodeId> connectedPeers() {
+            return peerQueries.incrementAndGet() == hiddenPeerQuery
+                   ? Set.of()
+                   : Set.copyOf(connected);
+        }
+
+        @Override
+        public Option<Server> server() {
+            return Option.none();
+        }
     }
 
     private static final class NoopSerializer implements Serializer {
-        @Override public <T> void write(io.netty.buffer.ByteBuf byteBuf, T object) {}
-        @Override public <T> byte[] encode(T value) {return new byte[0];}
+        @Override
+        public <T> void write(io.netty.buffer.ByteBuf byteBuf, T object) {}
+
+        @Override
+        public <T> byte[] encode(T value) {
+            return new byte[0];
+        }
     }
 
     /// Every success payload decodes to the same 200 response.
     private static final class FixedDeserializer implements Deserializer {
         static final AtomicInteger DECODES = new AtomicInteger();
 
-        @Override public <T> T read(io.netty.buffer.ByteBuf byteBuf) {return null;}
+        @Override
+        public <T> T read(io.netty.buffer.ByteBuf byteBuf) {
+            return null;
+        }
 
         @Override
         @SuppressWarnings("unchecked")
