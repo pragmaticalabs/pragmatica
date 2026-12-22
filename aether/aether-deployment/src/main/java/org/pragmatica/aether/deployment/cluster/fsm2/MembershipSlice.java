@@ -268,17 +268,39 @@ public record MembershipSlice(MembershipState state,
         return m;
     }
 
-    /// [#onInput] for the unplanned departure of `node`: its transaction names the node, so that its outcome releases the
-    /// one in-flight slot it takes ([Suspicions]). A step that writes nothing takes no slot.
+    /// The unplanned departure of `node`: its transaction names the node, so that its outcome releases the one in-flight slot
+    /// it takes ([Suspicions]), and witnesses the record of every other committed voter ([#departureOf]). A step that writes
+    /// nothing takes no slot. Unlike [#onInput] it does not adopt the stepped slice: that slice holds `node`'s life dead, and a
+    /// departure that does not commit leaves a live node, whose later planned drain must still be commanded. The committed
+    /// record brings the new phase.
     static ClusterModel onUnplannedDeparture(ClusterModel m, Ctx ctx, NodeId node, Input input) {
-        var stepped = m.membership.step(input,
-                                        ctx.nowMs(),
-                                        ctx.settings().timing());
-
-        m.membership = stepped.slice();
-        stepped.drafts().forEach(draft -> Suspicions.submit(m, node, draft.withNode(node)));
+        m.membership.step(input,
+                          ctx.nowMs(),
+                          ctx.settings().timing())
+                    .drafts()
+                    .forEach(draft -> Suspicions.submit(m,
+                                                        node,
+                                                        m.membership.departureOf(node, draft)));
 
         return m;
+    }
+
+    /// `draft` as the departure of `node`, valid only for the committed voter set it was counted against: of two departures
+    /// counted against one set, the first to commit changes a record the other witnesses, so the applier refuses the other,
+    /// in either order and however late it arrives.
+    private TxDraft departureOf(NodeId node, TxDraft draft) {
+        return draft.withNode(node)
+                    .withGuards(state.committedVoters()
+                                     .stream()
+                                     .filter(voter -> !voter.equals(node))
+                                     .sorted()
+                                     .map(this::recordWitness)
+                                     .toList());
+    }
+
+    private KVCommand.ReadWitness<AetherKey> recordWitness(NodeId voter) {
+        return new KVCommand.ReadWitness<>(NodeRecordKey.nodeRecordKey(voter),
+                                           committed(voter).map(value -> (Object) value));
     }
 
     /// One step of [NodeLifecycle] over `state`. An input naming an unprojectable node changes nothing. The next slice
