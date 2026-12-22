@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import com.sun.net.httpserver.HttpServer;
 import org.pragmatica.aether.management.route.ManagementRoute;
+import org.pragmatica.http.JdkHttpOperations;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -20,6 +21,8 @@ import java.time.Duration;
 import org.pragmatica.portbind.HeldPort;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ClusterHttpClientTest {
@@ -27,6 +30,42 @@ class ClusterHttpClientTest {
     @AfterEach
     void resetTimeout() {
         ClusterHttpClient.setRequestTimeout(ClusterHttpClient.DEFAULT_REQUEST_TIMEOUT);
+    }
+
+    /// #2745 — a REPL line's own key changes nothing for later lines, also when the line throws.
+    @Test
+    void withExplicitApiKey_lineThrows_theWholeConnectionStateIsPutBack() {
+        var transport = ClusterHttpClient.HTTP_OPS_REF.get();
+        var endpoint = ClusterHttpClient.ENDPOINT_OVERRIDE.get();
+        var fromContext = ClusterHttpClient.ENDPOINT_FROM_CONTEXT.get();
+        var key = ClusterHttpClient.API_KEY_OVERRIDE.get();
+        var explicit = ClusterHttpClient.EXPLICIT_API_KEY.get();
+
+        try {
+            ClusterHttpClient.setContextEndpoint("http://first.invalid:1");
+            ClusterHttpClient.setApiKeyOverride("first-key");
+
+            assertThrows(IllegalStateException.class,
+                         () -> ClusterHttpClient.withExplicitApiKey("typed-key", ClusterHttpClientTest::moveElsewhereAndThrow));
+
+            assertSame(transport, ClusterHttpClient.HTTP_OPS_REF.get());
+            assertEquals("http://first.invalid:1", ClusterHttpClient.ENDPOINT_OVERRIDE.get());
+            assertTrue(ClusterHttpClient.ENDPOINT_FROM_CONTEXT.get());
+            assertEquals("first-key", ClusterHttpClient.API_KEY_OVERRIDE.get());
+            assertEquals(explicit, ClusterHttpClient.EXPLICIT_API_KEY.get());
+        } finally {
+            ClusterHttpClient.HTTP_OPS_REF.set(transport);
+            ClusterHttpClient.ENDPOINT_OVERRIDE.set(endpoint);
+            ClusterHttpClient.ENDPOINT_FROM_CONTEXT.set(fromContext);
+            ClusterHttpClient.API_KEY_OVERRIDE.set(key);
+            ClusterHttpClient.EXPLICIT_API_KEY.set(explicit);
+        }
+    }
+
+    private static void moveElsewhereAndThrow() {
+        ClusterHttpClient.HTTP_OPS_REF.set(JdkHttpOperations.jdkHttpOperations());
+        ClusterHttpClient.setEndpointOverride("http://second.invalid:2");
+        throw new IllegalStateException("the line failed");
     }
 
     /// #2944: a 409 carrying the transient-conflict hint is retried a bounded number of times; any other 409 or status is not.

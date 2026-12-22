@@ -8,6 +8,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -37,31 +38,41 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// which a fresh shell after bootstrap never has.
 class AetherCliPostBootstrapKeyTest {
     private static final String BOOTSTRAP_KEY = "bootstrap-generated-key-2133";
+    private static final String OTHER_KEY = "key-of-the-other-cluster";
 
     @TempDir
     Path home;
 
     private HttpServer cluster;
     private final List<String> requests = new CopyOnWriteArrayList<>();
+    private HttpServer otherCluster;
+    private final List<String> otherRequests = new CopyOnWriteArrayList<>();
+
+    private static HttpServer recordingServer(List<String> received) throws IOException {
+        var server = HeldPort.httpServer();
+
+        server.createContext("/",
+                             exchange -> {
+                                 received.add(exchange.getRequestMethod()
+                                             + " " + exchange.getRequestURI()
+                                                             .getPath()
+                                             + " key=" + exchange.getRequestHeaders()
+                                                                 .getFirst("X-API-Key"));
+                                 var body = "{}".getBytes(StandardCharsets.UTF_8);
+
+                                 exchange.sendResponseHeaders(200, body.length);
+                                 exchange.getResponseBody()
+                                         .write(body);
+                                 exchange.close();
+                             });
+        server.start();
+
+        return server;
+    }
 
     @BeforeEach
     void postBootstrapState() throws IOException {
-        cluster = HeldPort.httpServer();
-        cluster.createContext("/",
-                              exchange -> {
-                                  requests.add(exchange.getRequestMethod()
-                                              + " " + exchange.getRequestURI()
-                                                              .getPath()
-                                              + " key=" + exchange.getRequestHeaders()
-                                                                  .getFirst("X-API-Key"));
-                                  var body = "{}".getBytes(StandardCharsets.UTF_8);
-
-                                  exchange.sendResponseHeaders(200, body.length);
-                                  exchange.getResponseBody()
-                                          .write(body);
-                                  exchange.close();
-                              });
-        cluster.start();
+        cluster = recordingServer(requests);
         var dir = home.resolve(".aether");
 
         Files.createDirectories(dir.resolve("clusters").resolve("fresh"));
@@ -77,6 +88,9 @@ class AetherCliPostBootstrapKeyTest {
     @AfterEach
     void stop() {
         cluster.stop(0);
+        if (otherCluster != null) {
+            otherCluster.stop(0);
+        }
     }
 
     private record CliRun(int exit, String output) {}
@@ -263,6 +277,76 @@ class AetherCliPostBootstrapKeyTest {
                   .hasSizeGreaterThan(1)
                   .filteredOn(request -> !request.endsWith("key=explicit-key"))
                   .allSatisfy(request -> assertThat(request).endsWith("key=" + BOOTSTRAP_KEY));
+    }
+
+    /// A second registered cluster, `other`, with its own listener and saved key file: with one cluster nothing can tell
+    /// which cluster a request reached.
+    private void registerOtherCluster(String savedKey) throws IOException {
+        otherCluster = recordingServer(otherRequests);
+        var dir = home.resolve(".aether");
+
+        Files.createDirectories(dir.resolve("clusters").resolve("other"));
+        Files.writeString(dir.resolve("clusters").resolve("other").resolve("api-key"),
+                          savedKey);
+        Files.writeString(dir.resolve("clusters.toml"),
+                          "\n[clusters.other]\nendpoint = \"http://127.0.0.1:" + otherCluster.getAddress()
+                                                                                          .getPort()
+                         + "\"\n",
+                          StandardOpenOption.APPEND);
+    }
+
+    private static List<String> keysOf(List<String> received) {
+        return received.stream()
+                       .map(request -> request.substring(request.indexOf("key=") + "key=".length()))
+                       .toList();
+    }
+
+    private void assertKeysReceived(CliRun run, List<String> byContext, List<String> byOther) {
+        assertThat(keysOf(requests)).as("keys the context's cluster received; output:\n%s", run.output())
+                  .containsExactlyElementsOf(byContext);
+        assertThat(keysOf(otherRequests)).as("keys the other cluster received; output:\n%s", run.output())
+                  .containsExactlyElementsOf(byOther);
+    }
+
+    @Test
+    void replLineApiKey_namingAnotherCluster_theNextLineStillAsksTheFirstWithItsKey() throws Exception {
+        registerOtherCluster(OTHER_KEY);
+        var run = runRepl("cluster status --cluster fresh",
+                          "--api-key explicit-key cluster status --cluster other",
+                          "cluster status",
+                          "exit");
+
+        assertKeysReceived(run, List.of(BOOTSTRAP_KEY, BOOTSTRAP_KEY), List.of(OTHER_KEY));
+    }
+
+    @Test
+    void replLineApiKey_processKey_neverReachesTheClusterOfAnEarlierOwnKeyLine() throws Exception {
+        registerOtherCluster(OTHER_KEY);
+        var input = Files.write(home.resolve("repl.in"),
+                                List.of("--api-key explicit-key cluster status --cluster other",
+                                        "cluster status",
+                                        "exit"));
+        var run = runCliWithInput(input.toFile(), "stale-exported-key", "--api-key", "process-key");
+
+        assertKeysReceived(run, List.of("process-key"), List.of(OTHER_KEY));
+    }
+
+    @Test
+    void replLineApiKey_otherClustersKeyFileEmpty_theNextLineStillAsksTheFirstWithItsKey() throws Exception {
+        registerOtherCluster("");
+        var run = runRepl("--api-key explicit-key cluster status --cluster other", "cluster status", "exit");
+
+        assertKeysReceived(run, List.of(BOOTSTRAP_KEY), List.of("explicit-key"));
+    }
+
+    /// A line without its own key keeps what it did before: the cluster it names stays the target of the lines after it,
+    /// and receives its own key, never the first cluster's.
+    @Test
+    void replLine_namingAnotherCluster_thatClusterReceivesItsOwnKeyOnThatLineAndTheNext() throws Exception {
+        registerOtherCluster(OTHER_KEY);
+        var run = runRepl("cluster status --cluster fresh", "cluster status --cluster other", "cluster status", "exit");
+
+        assertKeysReceived(run, List.of(BOOTSTRAP_KEY), List.of(OTHER_KEY, OTHER_KEY));
     }
 
     @Test
