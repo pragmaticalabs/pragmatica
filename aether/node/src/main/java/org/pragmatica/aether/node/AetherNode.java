@@ -417,6 +417,8 @@ public interface AetherNode extends ManageableNode {
         SNAPSHOT_COLLECTOR,
         /// The certificate renewal scheduler's start has run and its start step has not finished: the component is starting.
         CERT_RENEWAL,
+        /// The management server's bind was requested and its start step has not finished: the component is starting.
+        MANAGEMENT_SERVER,
         /// The deployment wiring's start has run and its start step has not finished: the component is starting.
         DEPLOYMENT_WIRING,
         /// Cluster formation has resolved and no formation effect has run.
@@ -1223,14 +1225,18 @@ public interface AetherNode extends ManageableNode {
     /// stop ends. Covers the groups' 2 s quiet period with a 2 s margin; tightened from 5 s to pay for [#BACKUP_STOP_REAP_BOUND] (C-4232-STOP), it is a
     /// release-only bound, which the backup flush is not. [guess: 4 s, nothing measured it]
     TimeSpan CLUSTER_NODE_STOP_BOUND = TimeSpan.timeSpan(4).seconds();
+    /// C-LC-R1: how long the stop of the node's own components waits for each of them (they are waited for beside each other): a component a
+    /// racing `start()` is still starting is torn down by that start, which may take longer; past this bound it is reported as torn down late.
+    /// It runs beside the sealer flush and is no longer than [#SEALER_STOP_FLUSH_BOUND], so it costs the budget nothing. [guess: 5 s, that limit]
+    TimeSpan COMPONENT_TEARDOWN_STOP_BOUND = TimeSpan.timeSpan(5).seconds();
     /// #4232: the KV store's close joins its dispatcher thread for at most this long, `NotificationDispatcher.JOIN_TIMEOUT_MILLIS`
     /// (pinned by `StopBudgetTest`).
     TimeSpan KV_STORE_CLOSE_BOUND = TimeSpan.timeSpan(5).seconds();
 
     /// #4232: the declared worst case of `stop()`, derived from the bounds above, never a literal of its own. Beside each other run the
     /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave followed by the deployment wiring's
-    /// close and the sealer flush (started one after the other, `stopNodeComponents`): the longer of the two counts once, and the step that waits
-    /// for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
+    /// close and the sealer flush, itself beside the components' teardowns (started one after the other, `stopNodeComponents`): the longer
+    /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
     /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. Only the synchronous
     /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits up to
     /// 10 s per interpreter for a stalled consumer, and is bounded by [#DEPLOYMENT_WIRING_STOP_BOUND]. A wait cut by its bound may keep running
@@ -1240,7 +1246,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                                                     BACKUP_STOP_REAP_BOUND)),
                                                                                                  StopBudget.oneAfterAnother(List.of(LEADER_DEACTIVATION_BOUND,
                                                                                                                                     DEPLOYMENT_WIRING_STOP_BOUND,
-                                                                                                                                    SEALER_STOP_FLUSH_BOUND)))),
+                                                                                                                                    StopBudget.besideEachOther(List.of(SEALER_STOP_FLUSH_BOUND,
+                                                                                                                                                                       COMPONENT_TEARDOWN_STOP_BOUND)))))),
                                                               CONFIG_FEED_RELEASE_BOUND,
                                                               StopBudget.besideEachOther(List.of(HTTP_LISTENER_STOP_BOUND,
                                                                                                  HTTP_LISTENER_STOP_BOUND)),
@@ -1949,6 +1956,8 @@ public interface AetherNode extends ManageableNode {
                           Map<StartStage, CountDownLatch> startHolds,
                           // #4273 (C-4273-STICKY): one lifecycle per component start() starts, so a stop racing the start leaves none running.
                           ComponentLifecycle.NodeComponents components,
+                          // #4312: set once this node's discovery registration succeeded; only then is a failed deregistration a failure of the stop.
+                          AtomicBoolean discoveryRegistered,
                           // #4216, C-D6-1.am2: the post-formation marker check's outcome, launched by start(), not awaited by it.
                           Promise<Unit> dhtMarkerCheck) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
@@ -2006,7 +2015,8 @@ public interface AetherNode extends ManageableNode {
                 swimBootAt.set(System.currentTimeMillis());
                 awaitStartHold(StartStage.COMPONENTS);
                 // #4273 (C-4273-STICKY): every effect this chain causes is owned as [ComponentLifecycle]'s class doc and #4273's effect
-                // table say; the stop never waits on this chain.
+                // table say; the stop waits on this chain only for the teardown of a component it found starting, inside that component's
+                // stop step's bound (C-LC-R1).
                 return components.snapshotCollector()
                                  .startedNow(this::startSnapshotCollector, snapshotCollector::stop)
                                  .flatMap(_ -> components.workerMetricsAggregator()
@@ -2169,10 +2179,13 @@ public interface AetherNode extends ManageableNode {
                 certRenewalScheduler.onPresent(CertificateRenewalScheduler::stop);
             }
 
+            /// The management server's start, the component's starting window ([StartStage#MANAGEMENT_SERVER] holds it open).
             private Promise<Unit> startManagementServer() {
-                return managementServerRef.get()
-                                          .map(ManagementServer::start)
-                                          .or(Promise.unitPromise());
+                var bound = managementServerRef.get().map(ManagementServer::start).or(Promise.unitPromise());
+
+                awaitStartHold(StartStage.MANAGEMENT_SERVER);
+
+                return bound;
             }
 
             private Promise<Unit> stopManagementServer() {
@@ -2231,9 +2244,11 @@ public interface AetherNode extends ManageableNode {
                                                                          () -> stopNodeComponents(backupFlushed),
                                                                          this::releaseWatchesThenDeactivate,
                                                                          () -> listenerStopped(components.managementServer()
-                                                                                                         .stopped(this::stopManagementServer)),
+                                                                                                         .stopped(this::stopManagementServer),
+                                                                                               "management server"),
                                                                          () -> listenerStopped(components.appHttpServer()
-                                                                                                         .stopped(appHttpServer::stop)),
+                                                                                                         .stopped(appHttpServer::stop),
+                                                                                               "app HTTP server"),
                                                                          sliceInvoker::stop,
                                                                          this::closeSharedResources,
                                                                          this::shutdownStorage,
@@ -2250,30 +2265,34 @@ public interface AetherNode extends ManageableNode {
             /// off the stop's thread and the wait for it is cut at [#DEPLOYMENT_WIRING_STOP_BOUND]. The cut is reported as this step's failure and the
             /// stop goes on; the close keeps running to its own end.
             private Promise<Unit> stopDeploymentWiring() {
-                return Promise.promise(this::deploymentWiringClosed).timeout(DEPLOYMENT_WIRING_STOP_BOUND);
-            }
-
-            private Result<Unit> deploymentWiringClosed() {
-                awaitStopHold(StopStage.DEPLOYMENT_WIRING);
-
-                return Result.lift(NodeStopSequence.Threw::threw, this::closeDeploymentWiring);
+                return NodeStopSequence.settledWithin("deployment wiring",
+                                                      DEPLOYMENT_WIRING_STOP_BOUND,
+                                                      Promise.promise(this::closeDeploymentWiring));
             }
 
             @Contract
-            private void closeDeploymentWiring() {
-                components.deploymentWiring().stoppedNow(deploymentWiring::stop);
+            private void closeDeploymentWiring(Promise<Unit> closed) {
+                awaitStopHold(StopStage.DEPLOYMENT_WIRING);
+                components.deploymentWiring().stoppedNow(deploymentWiring::stop).onResult(closed::resolve);
             }
 
             /// The components' stops, after the quiesce and the FSM2 close (rc5's order, restored by #2688). Returns the backup's
-            /// bounded flush and then the sealer's, which the stop waits for (rc5's join order, backup first).
+            /// bounded flush and then the sealer's, which the stop waits for (rc5's join order, backup first), beside the settlement of each
+            /// component with a [ComponentLifecycle], cut at [#COMPONENT_TEARDOWN_STOP_BOUND] (C-LC-R1).
             private Promise<Unit> stopNodeComponents(Promise<Unit> backupFlushed) {
                 controlLoop.stop();
-                components.workerMetricsAggregator().stoppedNow(workerMetricsAggregator::stop);
+                var aggregatorStopped = componentStopped("worker metrics aggregator",
+                                                         components.workerMetricsAggregator()
+                                                                   .stoppedNow(workerMetricsAggregator::stop));
+
                 metricsScheduler.stop();
                 deploymentMetricsScheduler.stop();
                 scheduledTaskManager.stop();
-                components.snapshotCollector().stoppedNow(snapshotCollector::stop);
-                components.sliceInvoker().stoppedNow(SliceRuntime::clear);
+                var collectorStopped = componentStopped("snapshot collector",
+                                                        components.snapshotCollector()
+                                                                  .stoppedNow(snapshotCollector::stop));
+                var invokerCleared = componentStopped("slice invoker",
+                                                      components.sliceInvoker().stoppedNow(SliceRuntime::clear));
                 // #488: detach declarative stream consumers BEFORE the partition manager closes, so
                 // each one flushes its cursor while its ring buffer and cursor store are still alive.
                 streamConsumerManager.stop();
@@ -2290,8 +2309,10 @@ public interface AetherNode extends ManageableNode {
                 // waits for it, as for the backup.
                 var streamsStopped = streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND)
                                                         .map(this::closeStreamPartitions);
+                var renewalStopped = componentStopped("certificate renewal scheduler",
+                                                      components.certRenewalScheduler()
+                                                                .stoppedNow(this::stopCertRenewal));
 
-                components.certRenewalScheduler().stoppedNow(this::stopCertRenewal);
                 swimHealthDetector.stop();
                 presenceSampler.stop();
                 // #3557: the membership FSM's per-member timers (join grace, eviction backstop, DEPARTING timeout, rejoin
@@ -2323,10 +2344,24 @@ public interface AetherNode extends ManageableNode {
                 // The webhook forwarder owns a JDK HttpClient (a selector thread) when webhooks are enabled.
                 alertManager.closeForwarder();
                 observabilityBaseline.sampler().onPresent(AdaptiveSampler::stop);
-                discoveryProvider.onPresent(this::stopDiscoveryWatching);
-                components.formationEffects().stoppedNow(this::deregisterFromDiscovery);
+                var watchingStopped = componentStopped("discovery watching",
+                                                       discoveryProvider.map(this::discoveryWatchingStopped)
+                                                                        .or(Promise.unitPromise()));
+                var formationWithdrawn = componentStopped("formation effects",
+                                                          components.formationEffects()
+                                                                    .stopped(this::withdrawnFormationEffects));
 
-                return backupFlushed.flatMap(() -> streamsStopped);
+                return NodeStopSequence.allSettled(List.of(backupFlushed.flatMap(() -> streamsStopped),
+                                                           aggregatorStopped,
+                                                           collectorStopped,
+                                                           invokerCleared,
+                                                           renewalStopped,
+                                                           watchingStopped,
+                                                           formationWithdrawn));
+            }
+
+            private Promise<Unit> componentStopped(String component, Promise<Unit> stop) {
+                return NodeStopSequence.settledWithin(component, COMPONENT_TEARDOWN_STOP_BOUND, stop);
             }
 
             @Override
@@ -2368,17 +2403,17 @@ public interface AetherNode extends ManageableNode {
 
             /// #4232: an HTTP listener's stop, cut at [#HTTP_LISTENER_STOP_BOUND]. The cut is reported as that listener's failure and the stop
             /// goes on; the listener is torn down by its event loop's own termination, which the cut does not undo.
-            private Promise<Unit> listenerStopped(Promise<Unit> stop) {
-                return stop.timeout(HTTP_LISTENER_STOP_BOUND);
+            private Promise<Unit> listenerStopped(Promise<Unit> stop, String listener) {
+                return NodeStopSequence.settledWithin(listener, HTTP_LISTENER_STOP_BOUND, stop);
             }
 
             /// #4232: the cluster node's stop, cut at [#CLUSTER_NODE_STOP_BOUND]. The cut is reported as this step's failure and the stop
             /// ends (the sequence has no step after it but the KV store's close): the node is going down either way.
             private Promise<Unit> stopClusterNodeWithinBound() {
-                return Promise.promise(() -> stopHoldReleased(StopStage.CLUSTER_NODE))
-                              .flatMap(() -> components.clusterNode()
-                                                       .stopped(clusterNode::stop))
-                              .timeout(CLUSTER_NODE_STOP_BOUND);
+                return NodeStopSequence.settledWithin("cluster node",
+                                                      CLUSTER_NODE_STOP_BOUND,
+                                                      Promise.promise(() -> stopHoldReleased(StopStage.CLUSTER_NODE)).flatMap(() -> components.clusterNode()
+                                                                                                                                              .stopped(clusterNode::stop)));
             }
 
             /// #4232 (C-4232-STOP, M-2): the backup's stop, the flush and the reap behind it (`KvBackupService.stopFlushed`), cut at the flush bound plus
@@ -2544,7 +2579,26 @@ public interface AetherNode extends ManageableNode {
             }
 
             private Promise<Unit> withdrawnFormationEffects() {
-                return Promise.lift(this::deregisterFromDiscovery);
+                return discoveryProvider.map(this::deregisteredFromDiscovery)
+                                        .or(Promise.unitPromise());
+            }
+
+            private Promise<Unit> deregisteredFromDiscovery(DiscoveryProvider dp) {
+                var deregistered = NodeStopSequence.called(dp::deregisterSelf);
+
+                return discoveryRegistered.get()
+                       ? deregistered
+                       : loggedOnly(deregistered);
+            }
+
+            // FER (degrade forward): this node's registration never succeeded, so its failed deregistration is absorbed with a WARN. Guarantee
+            // earned: the stop report carries a deregistration failure only for a node that was registered; a registration that failed here but
+            // took effect at the provider is only in the log. Mechanism: `discoveryRegistered`, set by the registration's success before the
+            // formation effects settle, so before this runs; the WARN is a dependent step, written before the stop resolves.
+            private static Promise<Unit> loggedOnly(Promise<Unit> deregistered) {
+                return deregistered.withFailure(cause -> NodeStopSequence.logUnreported("Discovery deregistration failed, this node was not registered",
+                                                                                        cause))
+                                   .recover(_ -> Unit.unit());
             }
 
             // FER (degrade forward): formation has succeeded, so a failed metrics registration or election kick is absorbed with a
@@ -2589,6 +2643,7 @@ public interface AetherNode extends ManageableNode {
                                                     self().id())))
                       .onPresent(peerInfo -> dp.registerSelf(peerInfo)
                                                .await()
+                                               .onSuccess(_ -> discoveryRegistered.set(true))
                                                .onSuccess(_ -> log.info("Registered self with discovery provider"))
                                                .onFailure(cause -> log.warn("Failed to register with discovery: {}",
                                                                             cause.message())));
@@ -2641,25 +2696,8 @@ public interface AetherNode extends ManageableNode {
                                          .findFirst());
             }
 
-            @Contract
-            private void stopDiscoveryWatching(DiscoveryProvider dp) {
-                dp.stopWatching()
-                  .await()
-                  .onFailure(cause -> log.warn("Failed to stop discovery watching: {}",
-                                               cause.message()));
-            }
-
-            @Contract
-            private void deregisterFromDiscovery() {
-                discoveryProvider.onPresent(this::withdrawRegistration);
-            }
-
-            @Contract
-            private void withdrawRegistration(DiscoveryProvider dp) {
-                dp.deregisterSelf()
-                  .await()
-                  .onFailure(cause -> log.warn("Failed to deregister from discovery: {}",
-                                               cause.message()));
+            private Promise<Unit> discoveryWatchingStopped(DiscoveryProvider dp) {
+                return NodeStopSequence.called(dp::stopWatching);
             }
 
             private void printStartupBanner() {
@@ -4189,6 +4227,7 @@ public interface AetherNode extends ManageableNode {
                                   new ConcurrentHashMap<>(),
                                   new ConcurrentHashMap<>(),
                                   ComponentLifecycle.NodeComponents.nodeComponents(StartAfterStop.startAfterStop(config.self())),
+                                  new AtomicBoolean(),
                                   dhtMarkerCheck);
 
         nodeDeploymentManager.setShutdownCallback(node::stop);
