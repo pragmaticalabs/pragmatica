@@ -296,7 +296,7 @@ final class BackupFixtures {
     /// escaping is exercised through the backup grammar, and a present blueprint version.
     private static List<Fixture> streamFixtures() {
         var uid = StreamUid.streamUid(0x0123_4567_89ab_cdefL, 0x8765_4321_0fed_cba9L);
-        var group = ConsumerGroupId.consumerGroupId("orders/eu", "100%-fold", Option.some("1.2.3"));
+        var group = ConsumerGroupId.consumerGroupId("orders/eu", "100%-fold");
         var node = NodeId.nodeId("core-3").unwrap();
         var epoch = OwnerEpoch.ownerEpoch(1, 2).unwrap();
         var storage = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();

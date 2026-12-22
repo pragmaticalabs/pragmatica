@@ -20,7 +20,6 @@ import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,14 +28,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// Enforcer: the parsers themselves (`StreamUid.streamUid(String)`, the canonical-number pattern, the strict escape pattern); the backup codec's re-encode
 /// refusal is a backstop, not the enforcer. Failing inputs: an uppercase uid, the short uid `1-1-1-1-1`, a 35 or 37 character uid, an extra or a
-/// missing segment, a negative, `+7` or zero-padded partition, an unknown or lowercase escape; a group id whose parts contain `/` or `%`, and a
-/// blueprint version none against `some("")`, must round-trip and stay distinct. A seeded property test runs `parse(asString(k)) == k`.
+/// missing segment, a negative, `+7` or zero-padded partition, an unknown or lowercase escape; a group id whose parts contain `/` or `%` must
+/// round-trip and stay distinct, and a group or cursor key naming a blueprint version must be refused. A seeded property test runs `parse(asString(k)) == k`.
 class StreamKeyTextTest {
     private static final StreamUid UID = StreamUid.streamUid(0x0123_4567_89ab_cdefL, 0x8765_4321_0fed_cba9L);
     private static final String UID_TEXT = "01234567-89ab-cdef-8765-43210fedcba9";
     private static final NodeId NODE = NodeId.nodeId("core-7").unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:orders:1.0.0").unwrap();
-    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
+    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold");
 
     private static void assertRefused(Function<String, ? extends Result<?>> parser, String text) {
         assertThat(parser.apply(text).isFailure()).as("refused: '" + text + "'").isTrue();
@@ -51,8 +50,8 @@ class StreamKeyTextTest {
         assertThat(StreamDefKey.streamDefKey(UID).asString()).isEqualTo("streams/def/" + UID_TEXT);
         assertThat(PartitionMetaKey.partitionMetaKey(UID, 3).unwrap().asString()).isEqualTo("streams/partition-meta/" + UID_TEXT + "/3");
         assertThat(EntityCheckpointKey.entityCheckpointKey(UID, 3).unwrap().asString()).isEqualTo("streams/entity-checkpoint/" + UID_TEXT + "/3");
-        assertThat(ConsumerGroupKey.consumerGroupKey(UID, GROUP).asString()).isEqualTo("streams/group/" + UID_TEXT + "/orders/fold/-");
-        assertThat(CursorKey.cursorKey(UID, GROUP, 3).unwrap().asString()).isEqualTo("streams/cursor/" + UID_TEXT + "/orders/fold/-/3");
+        assertThat(ConsumerGroupKey.consumerGroupKey(UID, GROUP).asString()).isEqualTo("streams/group/" + UID_TEXT + "/orders/fold");
+        assertThat(CursorKey.cursorKey(UID, GROUP, 3).unwrap().asString()).isEqualTo("streams/cursor/" + UID_TEXT + "/orders/fold/3");
         assertThat(StreamHolderKey.streamHolderKey(UID, NODE, ARTIFACT, 4L).unwrap().asString())
             .isEqualTo("streams/holder/" + UID_TEXT + "/core-7/org.example:orders:1.0.0/4");
         assertThat(StreamNameIndexKey.streamNameIndexKey(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap()).asString())
@@ -72,8 +71,8 @@ class StreamKeyTextTest {
         bad.forEach(uid -> assertRefused(StreamDefKey::streamDefKey, "streams/def/" + uid));
         bad.forEach(uid -> assertRefused(PartitionMetaKey::partitionMetaKey, "streams/partition-meta/" + uid + "/0"));
         bad.forEach(uid -> assertRefused(EntityCheckpointKey::entityCheckpointKey, "streams/entity-checkpoint/" + uid + "/0"));
-        bad.forEach(uid -> assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + uid + "/orders/fold/-"));
-        bad.forEach(uid -> assertRefused(CursorKey::cursorKey, "streams/cursor/" + uid + "/orders/fold/-/0"));
+        bad.forEach(uid -> assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + uid + "/orders/fold"));
+        bad.forEach(uid -> assertRefused(CursorKey::cursorKey, "streams/cursor/" + uid + "/orders/fold/0"));
         bad.forEach(uid -> assertRefused(StreamHolderKey::streamHolderKey, "streams/holder/" + uid + "/core-7/org.example:orders:1.0.0/0"));
     }
 
@@ -82,9 +81,10 @@ class StreamKeyTextTest {
         assertRefused(StreamDefKey::streamDefKey, "streams/def/" + UID_TEXT + "/0");
         assertRefused(PartitionMetaKey::partitionMetaKey, "streams/partition-meta/" + UID_TEXT);
         assertRefused(PartitionMetaKey::partitionMetaKey, "streams/partition-meta/" + UID_TEXT + "/1/2");
-        assertRefused(CursorKey::cursorKey, "streams/cursor/" + UID_TEXT + "/orders/fold/-");
-        assertRefused(CursorKey::cursorKey, "streams/cursor/" + UID_TEXT + "/orders/fold/-/1/9");
-        assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + UID_TEXT + "/orders/fold");
+        assertRefused(CursorKey::cursorKey, "streams/cursor/" + UID_TEXT + "/orders/fold");
+        assertRefused(CursorKey::cursorKey, "streams/cursor/" + UID_TEXT + "/orders/fold/1/9");
+        assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + UID_TEXT + "/orders");
+        assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + UID_TEXT + "/orders/fold/x");
         assertRefused(StreamHolderKey::streamHolderKey, "streams/holder/" + UID_TEXT + "/core-7/org.example:orders:1.0.0");
     }
 
@@ -93,7 +93,7 @@ class StreamKeyTextTest {
         List.of("-1", "+7", "01", "00", "1.0", " 1", "", "2147483648", "x").forEach(number -> {
             assertRefused(PartitionMetaKey::partitionMetaKey, "streams/partition-meta/" + UID_TEXT + "/" + number);
             assertRefused(EntityCheckpointKey::entityCheckpointKey, "streams/entity-checkpoint/" + UID_TEXT + "/" + number);
-            assertRefused(CursorKey::cursorKey, "streams/cursor/" + UID_TEXT + "/orders/fold/-/" + number);
+            assertRefused(CursorKey::cursorKey, "streams/cursor/" + UID_TEXT + "/orders/fold/" + number);
         });
         List.of("-1", "+4", "04", "", "9223372036854775808").forEach(attempt -> assertRefused(StreamHolderKey::streamHolderKey,
                                                                                                "streams/holder/" + UID_TEXT + "/core-7/org.example:orders:1.0.0/" + attempt));
@@ -111,11 +111,24 @@ class StreamKeyTextTest {
     @Test
     void escapes_refusals() {
         List.of("%", "%4", "%41", "%2f", "a%", "%%", "%25%").forEach(part -> {
-            assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + UID_TEXT + "/" + part + "/fold/-");
-            assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + UID_TEXT + "/orders/fold/v:" + part);
+            assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + UID_TEXT + "/" + part + "/fold");
+            assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + UID_TEXT + "/orders/" + part);
         });
-        assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + UID_TEXT + "/orders/fold/x");
         assertRefused(ConsumerGroupKey::consumerGroupKey, "streams/group/" + UID_TEXT + "/orders/fold/");
+    }
+
+    /// One consumer group and one cursor per partition across blueprint versions: the key text has no version segment, so a
+    /// newer blueprint version has no second key to write. Built from text, because nothing in main sources builds a group
+    /// id from a blueprint.
+    @Test
+    void groupAndCursorKeys_carryNoBlueprintVersion() {
+        var group = "streams/group/" + UID_TEXT + "/orders/fold";
+        var cursor = "streams/cursor/" + UID_TEXT + "/orders/fold/3";
+
+        assertThat(ConsumerGroupKey.consumerGroupKey(group).map(ConsumerGroupKey::asString)).isEqualTo(Result.success(group));
+        assertThat(CursorKey.cursorKey(cursor).map(CursorKey::asString)).isEqualTo(Result.success(cursor));
+        assertRefused(ConsumerGroupKey::consumerGroupKey, group + "/v:1.0.0");
+        assertRefused(CursorKey::cursorKey, "streams/cursor/" + UID_TEXT + "/orders/fold/v:1.0.0/3");
     }
 
     @Test
@@ -130,14 +143,13 @@ class StreamKeyTextTest {
     }
 
     @Test
-    void groupIds_withSlashAndPercent_roundTrip_andNoneStaysDistinctFromEmpty() {
-        var groups = List.of(ConsumerGroupId.consumerGroupId("a/b", "c%d", Option.none()),
-                             ConsumerGroupId.consumerGroupId("a/b", "c%d", Option.some("")),
-                             ConsumerGroupId.consumerGroupId("a/b", "c%d", Option.some("-")),
-                             ConsumerGroupId.consumerGroupId("a/b", "c%d", Option.some("v:%2F/")),
-                             ConsumerGroupId.consumerGroupId("%2F", "%25", Option.some("1.0")),
-                             ConsumerGroupId.consumerGroupId("", "", Option.none()),
-                             ConsumerGroupId.consumerGroupId("line\nbreak", "ünï 日本", Option.some("🚀")));
+    void groupIds_withSlashAndPercent_roundTrip_andStayDistinct() {
+        var groups = List.of(ConsumerGroupId.consumerGroupId("a/b", "c%d"),
+                             ConsumerGroupId.consumerGroupId("a", "b/c%d"),
+                             ConsumerGroupId.consumerGroupId("a/b", "v:%2F/"),
+                             ConsumerGroupId.consumerGroupId("%2F", "%25"),
+                             ConsumerGroupId.consumerGroupId("", ""),
+                             ConsumerGroupId.consumerGroupId("line\nbreak", "ünï 日本 🚀"));
 
         groups.forEach(group -> assertRoundTrips(ConsumerGroupKey.consumerGroupKey(UID, group), ConsumerGroupKey::consumerGroupKey));
         groups.forEach(group -> assertRoundTrips(CursorKey.cursorKey(UID, group, 5).unwrap(), CursorKey::cursorKey));
@@ -152,9 +164,7 @@ class StreamKeyTextTest {
 
         for (var index = 0; index < 2_000; index++) {
             var uid = StreamUid.streamUid(random.nextLong(), random.nextLong());
-            var group = ConsumerGroupId.consumerGroupId(text(random, alphabet),
-                                                        text(random, alphabet),
-                                                        random.nextBoolean() ? Option.some(text(random, alphabet)) : Option.none());
+            var group = ConsumerGroupId.consumerGroupId(text(random, alphabet), text(random, alphabet));
             var partition = random.nextInt(Integer.MAX_VALUE);
             var attempt = random.nextLong() >>> 1;
 
