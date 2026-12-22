@@ -29,6 +29,7 @@ import org.pragmatica.aether.stream.replication.ReplicaSetController.Role;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.WriterGate;
@@ -43,16 +44,8 @@ import static org.assertj.core.api.Assertions.fail;
 @Timeout(120)
 class StreamWalPermitTest {
     private static final String STREAM = "orders";
-    private static final StreamConfig CONFIG = StreamConfig.streamConfig(STREAM,
-                                                                        1,
-                                                                        RetentionPolicy.retentionPolicy(100, 64 * 1024L, 3_600_000L),
-                                                                        "latest",
-                                                                        1_048_576L,
-                                                                        ConsistencyMode.EVENTUAL,
-                                                                        1,
-                                                                        1,
-                                                                        StreamCompression.NONE,
-                                                                        Option.none());
+    private static final StreamConfig CONFIG = config(1);
+    private static final StreamConfig TWO_PARTITIONS = config(2);
 
     @TempDir
     Path dir;
@@ -61,12 +54,14 @@ class StreamWalPermitTest {
     private final AtomicInteger opened = new AtomicInteger();
     private final AtomicReference<Runnable> insideNextOpen = new AtomicReference<>(StreamWalPermitTest::nothing);
     private volatile Role role = Role.OWNER;
+    private Option<String> refusedLog = Option.none();
     private WriterGate gate;
     private StorageInstance storage;
     private StreamPartitionManager manager;
 
     /// Every path by which the manager stops holding a log, and how many logs it opens.
     enum ClosePath {
+        FAILED_SIBLING_OPEN(1, StreamWalPermitTest::failTheOpenOfASibling),
         FAILED_RECOVERY_AT_CREATE(1, StreamWalPermitTest::failRecoveryAtCreate),
         FAILED_RECOVERY_AT_MATERIALIZE(1, StreamWalPermitTest::failRecoveryAtMaterialize),
         LOST_INSTALL(2, StreamWalPermitTest::loseTheInstall),
@@ -141,6 +136,12 @@ class StreamWalPermitTest {
         gate.close();
         assertReleasedSoon();
         assertThat(permitsOut()).isZero();
+    }
+
+    /// One partition's log is open when the log of the other cannot be opened.
+    private void failTheOpenOfASibling() {
+        refusedLog = Option.some(StreamPartitionManager.StreamEntry.logName(TWO_PARTITIONS, 1));
+        manager.createStream(TWO_PARTITIONS).onSuccess(_ -> fail("a stream was created without one of its logs"));
     }
 
     private void failRecoveryAtCreate() {
@@ -221,7 +222,22 @@ class StreamWalPermitTest {
     private Result<AppendLog> openLog(String name, long processPromise) {
         insideNextOpen.getAndSet(StreamWalPermitTest::nothing).run();
 
-        return storage.openLog(name, processPromise).onSuccess(_ -> opened.incrementAndGet());
+        return refusedLog.filter(name::equals)
+                         .fold(() -> storage.openLog(name, processPromise).onSuccess(_ -> opened.incrementAndGet()),
+                               refused -> Causes.cause("no log at " + refused).result());
+    }
+
+    private static StreamConfig config(int partitions) {
+        return StreamConfig.streamConfig(STREAM,
+                                         partitions,
+                                         RetentionPolicy.retentionPolicy(100, 64 * 1024L, 3_600_000L),
+                                         "latest",
+                                         1_048_576L,
+                                         ConsistencyMode.EVENTUAL,
+                                         1,
+                                         1,
+                                         StreamCompression.NONE,
+                                         Option.none());
     }
 
     private void assertReleasedSoon() {

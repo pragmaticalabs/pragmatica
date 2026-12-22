@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -196,6 +197,54 @@ class StreamsWithoutStorageIdTest {
         write.call.apply(streams).onFailure(cause -> fail(write + " failed: " + cause.message()));
         assertThat(streamPaths()).isNotEqualTo(before);
         lock.release();
+    }
+
+    /// The marker of the abandoned-data report is the stream write that no storage setup makes. A report with another gate than
+    /// the lock's writes it after the release.
+    @Test
+    void abandonedDataReport_afterTheLockIsReleased_writesNoMarker() throws Exception {
+        var lock = lock();
+
+        writeDataOfAnotherNode();
+        lock.release();
+        var warning = reportAbandonedData(lock);
+
+        assertThat(volume().resolve(AbandonedStreamData.MARKER)).doesNotExist();
+        assertThat(warning.message()).contains("Storage is closed to writers");
+    }
+
+    @Test
+    void abandonedDataReport_whileTheLockIsHeld_writesItsMarker() throws Exception {
+        var lock = lock();
+
+        writeDataOfAnotherNode();
+        reportAbandonedData(lock);
+
+        assertThat(volume().resolve(AbandonedStreamData.MARKER)).hasContent(NODE);
+        lock.release();
+    }
+
+    private void writeDataOfAnotherNode() throws IOException {
+        Files.writeString(Files.createDirectories(volume().resolve("node-old")).resolve("a.blk"), "a block");
+    }
+
+    /// The report as the boot of a node makes it, with the gate the node picks for it.
+    private OperatorWarning reportAbandonedData(StorageIdentityLock lock) throws ReflectiveOperationException {
+        var raised = new CopyOnWriteArrayList<OperatorWarning>();
+        var report = AetherNode.class.getDeclaredMethod("reportAbandonedStreamData",
+                                                        OperatorWarningSink.class,
+                                                        AetherNodeConfig.class,
+                                                        Outcome.class);
+
+        report.setAccessible(true);
+        report.invoke(null,
+                      OperatorWarningSink.handingOffTo(raised::add),
+                      config(explicitWal()),
+                      Outcome.Identified.identified(lock));
+        awaitOne(raised);
+        assertThat(raised.getFirst().code()).isEqualTo(OperatorWarningCode.STREAM_DATA_ABANDONED);
+
+        return raised.getFirst();
     }
 
     private StorageSetup streamsFor(VolumeWrite write, StorageIdentityLock lock) {
