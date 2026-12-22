@@ -1696,6 +1696,24 @@ class BackupRestoreCoordinatorTest {
                                                .isEqualTo(Option.some(cursor(reassigned)));
         }
 
+        /// Tripwire, not a requirement: pins today's behaviour, residual R2 of ruling C-4304-SEAM (latent: no production cursor writer
+        /// exists yet). The restore installs the group at G+1 with no assignments, and the applier, which cannot see consumer identity,
+        /// admits a cursor commit at that installed generation. The ConsumerGroupService PR (#4304), whose leader assigns the restored
+        /// group and fences it, must flip this test to assert the commit is refused.
+        @Test
+        void aCursorCommitAtTheInstalledGenerationPlusOne_isAdmittedToday_pendingConsumerGroupService4304() {
+            restoreGroupAssignedTo(STALE);
+            var installed = RESTORED_GENERATION + 1;
+
+            assertThat(committedGeneration()).as("precondition: the restore installs the group at G+1").isEqualTo(installed);
+
+            submit(new KVCommand.Put<>(CURSOR_KEY, cursor(installed)));
+
+            assertThat(kvStore.get(CURSOR_KEY)).as("TRIPWIRE (C-4304-SEAM R2): a cursor commit at the installed generation G+1 is admitted "
+                                                   + "today; #4304's ConsumerGroupService must flip this to refused")
+                                               .isEqualTo(Option.some(cursor(installed)));
+        }
+
         /// A backed-up cursor beside its group: the applier's guard arm (`KVStore.heldAssignment`) also refuses a restore chunk's cursor put
         /// whose token differs from the COMMITTED group's, and a refused chunk stops the restore (ARM, `WARN_STOP`). So the cursor is installed
         /// under its group's installed generation, in a chunk after the group's. The document's map order is not the test's to choose
