@@ -524,8 +524,8 @@ class OperatorWarningCodeTest {
         OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE,
         OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED,
         // #4284 (C-4305-P1B Q1), added on purpose: a past event about one terminate, with no runtime step that could publish a recovery. With
-        // auto-heal on, a lost core slot refills by itself; otherwise the operator acts: check that the node is still a member and, if it
-        // is gone, enable auto-heal (`aether cluster topology auto-heal enable`) or, for a worker, provision a replacement.
+        // auto-heal on the lost member (core or worker) is re-provisioned by itself; with it off the operator must check that the node is
+        // still a member and, if it is gone, enable auto-heal (`aether cluster topology auto-heal enable`).
         OperatorWarningCode.TERMINATE_IN_FLIGHT_REJOIN,
         OperatorWarningCode.NODE_RETIRED_IDENTITY_REJOINED,
         OperatorWarningCode.EXTERNAL_REJOIN_UNRECONCILED,

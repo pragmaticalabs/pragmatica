@@ -153,10 +153,9 @@ public enum OperatorWarningCode {
     NODE_DRAIN_CANCELLED_REJOINED("node-drain-cancelled-rejoined", "deployment", WarningLevel.WARNING),
     /// A node joined again while the provider terminate of its previous incarnation was in flight (#4284, design-4226 2.3): the terminate
     /// names an instance resolved before the call, so the new incarnation may have been terminated if it runs on that instance. Its death, if it
-    /// happened, is a departure the cluster reaps. With auto-heal on, a core slot then refills by itself. A worker, or a core slot with
-    /// auto-heal off, is not restored by itself, so this is a WARNING and the operator must act: check that the node is still a member and, if it
-    /// is gone, enable auto-heal (`aether cluster topology auto-heal enable`) or, for a worker, provision a replacement. A past event with no
-    /// recovery code: no runtime step could publish one. The subject is the node.
+    /// happened, is a departure the cluster reaps. With auto-heal on the lost member (core or worker) is re-provisioned by itself; with it off the
+    /// operator must check that the node is still a member and, if it is gone, enable auto-heal (`aether cluster topology auto-heal enable`),
+    /// so this is a WARNING. A past event with no recovery code: no runtime step could publish one. The subject is the node.
     TERMINATE_IN_FLIGHT_REJOIN("terminate-in-flight-rejoin", "deployment", WarningLevel.WARNING),
     /// A node that a replacement retired (#2062) joined the cluster again - a restart of a supposedly gone instance. Its identity is superseded by the node that
     /// replaced it, so it is refused and is being drained: re-admitting it would add a node beside its replacement. The subject is the retired node.
