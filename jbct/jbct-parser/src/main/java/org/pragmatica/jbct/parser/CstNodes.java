@@ -156,8 +156,8 @@ public final class CstNodes {
     public static Stream<Cursor> stream(Cursor root) {
         var cst = root.cst();
         var start = root.idx();
-
         var preorder = IntStream.iterate(start, idx -> idx != CstArray.NO_NODE, idx -> nextPreorder(cst, start, idx));
+
         return preorder.mapToObj(idx -> Cursor.wrap(cst, idx));
     }
 
