@@ -2466,11 +2466,13 @@ public class RabiaEngine<C extends Command> {
     }
 
     /// The answer waits for the state machine's pending notifications, as a commit's answer does: a caller that treats
-    /// "applied" as success then reads its own write in every subscriber's view.
+    /// "applied" as success then reads its own write in every subscriber's view. When the state machine fails that wait (its
+    /// delivery has stopped) the caller gets that cause instead: the write may never become visible here.
     private void answerCommitted(Id batchId, CommittedOutcome outcome, Consumer<Cause> onRejected) {
         Promise<Unit> delivered = Promise.promise();
 
-        delivered.onResultRun(() -> onRejected.accept(committedCause(batchId, outcome)));
+        delivered.onSuccessRun(() -> onRejected.accept(committedCause(batchId, outcome)))
+                 .onFailure(onRejected);
         stateMachine.completeAfterDelivery(delivered, Unit.unit());
     }
 
@@ -2778,7 +2780,9 @@ public class RabiaEngine<C extends Command> {
     /// did not apply (a snapshot restore skipped it). Record them, so the batch is refused here as everywhere else, and
     /// drop them from the queue, so this voter stops proposing a batch the others will never learn. A local caller
     /// waiting on one of them cannot be given the slot's results, which this voter never computed; it is told the outcome
-    /// the peer recorded (#4333).
+    /// the peer recorded (#4333), once the restore that covered the slot is delivered here: a peer answers only a proposal
+    /// for a slot after the committing one, and this voter proposes there only with that slot applied or restored. The
+    /// caller stays registered until then, so a stop still resolves it.
     private void doHandleBatchCommitted(BatchCommitted batchCommitted) {
         if (authorityFailure.isPresent() || !isTrustedPeer(batchCommitted.sender())) {
             return;
@@ -2786,9 +2790,11 @@ public class RabiaEngine<C extends Command> {
 
         committedLedger.record(batchCommitted.batchId(), batchCommitted.correlationIds(), batchCommitted.outcome());
         stripSatisfied(batchCommitted.batchId(), batchCommitted.correlationIds());
-        failCorrelations(batchCommitted.batchId(),
-                         batchCommitted.correlationIds(),
-                         committedCause(batchCommitted.batchId(), batchCommitted.outcome()));
+        answerCommitted(batchCommitted.batchId(),
+                        batchCommitted.outcome(),
+                        cause -> failCorrelations(batchCommitted.batchId(),
+                                                  batchCommitted.correlationIds(),
+                                                  cause));
     }
 
     private void doHandleNewBatch(Batch<C> incoming) {
