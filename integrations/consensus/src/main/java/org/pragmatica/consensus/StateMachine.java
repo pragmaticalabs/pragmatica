@@ -158,9 +158,7 @@ public interface StateMachine<C extends Command> {
         }
 
         var merged = Stream.concat(a.correlationIds().stream(),
-                                   b.correlationIds().stream())
-                           .distinct()
-                           .toList();
+                                   b.correlationIds().stream()).distinct().toList();
         var earliestTimestamp = Math.min(a.timestamp(), b.timestamp());
 
         return new Batch<>(a.id(), merged, earliestTimestamp, a.commands());
@@ -198,16 +196,15 @@ public interface StateMachine<C extends Command> {
         /// The batch of the submission `submissionId`. The same submission id with the same commands gives the same batch id, a different
         /// submission id or a changed command gives another. The commands' encoding must be deterministic for that (no `Map`/`Set`
         /// iteration order or identity in command fields). Encoding here also refuses a command that cannot be encoded before it is queued.
-        public static <C extends Command> Batch<C> create(Serializer serializer, CorrelationId submissionId, List<C> commands) {
+        public static <C extends Command> Batch<C> create(Serializer serializer,
+                                                          CorrelationId submissionId,
+                                                          List<C> commands) {
             // Route through the validating Id factory rather than `new Id(...)` (JBCT-VO-02).
             // The argument is a non-blank SHA-256 hex prefix, so validation always succeeds; the
             // `randomId` fallback is unreachable and exists only to satisfy the bare-Batch return.
             var batchId = Id.id("batch-" + sha256Hex(submissionId, serializer.encode(commands))).or(Id.randomId());
 
-            return new Batch<>(batchId,
-                               List.of(submissionId),
-                               System.nanoTime(),
-                               commands);
+            return new Batch<>(batchId, List.of(submissionId), System.nanoTime(), commands);
         }
 
         /// SHA-256 of the submission id, a zero byte and the encoded commands, lowercase hex. A fresh
