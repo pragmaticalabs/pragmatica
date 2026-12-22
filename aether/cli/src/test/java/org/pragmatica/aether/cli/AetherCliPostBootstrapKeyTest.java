@@ -340,14 +340,66 @@ class AetherCliPostBootstrapKeyTest {
         assertKeysReceived(run, List.of(BOOTSTRAP_KEY), List.of("explicit-key"));
     }
 
-    /// A line without its own key keeps what it did before: the cluster it names stays the target of the lines after it,
-    /// and receives its own key, never the first cluster's.
+    /// #2745 — `--cluster` names the target of its own line only: the next line is back on the session's cluster.
     @Test
-    void replLine_namingAnotherCluster_thatClusterReceivesItsOwnKeyOnThatLineAndTheNext() throws Exception {
+    void replLine_namingAnotherCluster_theNextLineIsBackOnTheSessionCluster() throws Exception {
         registerOtherCluster(OTHER_KEY);
         var run = runRepl("cluster status --cluster fresh", "cluster status --cluster other", "cluster status", "exit");
 
-        assertKeysReceived(run, List.of(BOOTSTRAP_KEY), List.of(OTHER_KEY, OTHER_KEY));
+        assertKeysReceived(run, List.of(BOOTSTRAP_KEY, BOOTSTRAP_KEY), List.of(OTHER_KEY));
+    }
+
+    /// A second registered cluster with no saved key file and no `api_key_env`.
+    private void registerKeylessCluster() throws IOException {
+        registerOtherCluster(OTHER_KEY);
+        Files.delete(home.resolve(".aether").resolve("clusters").resolve("other").resolve("api-key"));
+    }
+
+    /// #2745 — the key an earlier line set up for one cluster never reaches a cluster that has none.
+    @Test
+    void replLine_keylessClusterAfterAKeyedOne_receivesNoKey() throws Exception {
+        registerKeylessCluster();
+        var run = runRepl("cluster status --cluster fresh", "cluster status --cluster other", "exit");
+
+        assertKeysReceived(run, List.of(BOOTSTRAP_KEY), List.of("null"));
+    }
+
+    @Test
+    void clusterFlag_keylessClusterWithAKeyedContext_receivesNoKey() throws Exception {
+        registerKeylessCluster();
+        var run = runCli("cluster", "status", "--cluster", "other");
+
+        assertKeysReceived(run, List.of(), List.of("null"));
+    }
+
+    /// `cluster use` switches the session: the lines after it ask the new context, with that context's key only.
+    @Test
+    void replLine_clusterUse_theLinesAfterItAskTheNewContextWithItsKey() throws Exception {
+        registerOtherCluster(OTHER_KEY);
+        var run = runRepl("status", "cluster use other", "cluster status", "status", "exit");
+
+        assertThat(keysOf(requests)).as("keys the first context received; output:\n%s", run.output())
+                  .isNotEmpty()
+                  .containsOnly(BOOTSTRAP_KEY);
+        assertThat(keysOf(otherRequests)).as("keys the new context received; output:\n%s", run.output())
+                  .hasSizeGreaterThan(1)
+                  .containsOnly(OTHER_KEY);
+    }
+
+    /// The process-level `--connect` and `--api-key` are the session's: no line moves it off them.
+    @Test
+    void replLine_clusterUseInASessionPinnedByConnect_theSessionStaysWhereItWasPinned() throws Exception {
+        registerOtherCluster(OTHER_KEY);
+        var input = Files.write(home.resolve("repl.in"),
+                                List.of("cluster status", "cluster use other", "cluster status", "exit"));
+        var run = runCliWithInput(input.toFile(),
+                                  null,
+                                  "--connect",
+                                  "127.0.0.1:" + cluster.getAddress().getPort(),
+                                  "--api-key",
+                                  "process-key");
+
+        assertKeysReceived(run, List.of("process-key", "process-key"), List.of());
     }
 
     @Test
