@@ -16,19 +16,20 @@ import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.DeadSet;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.KvPut;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
-import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.NodeArtifactKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
-import org.pragmatica.aether.slice.kvstore.AetherValue.NodeArtifactValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
@@ -124,10 +125,10 @@ class LegacyMembershipGateTest {
     @Test
     void departedNode_listedByTheView_losesTheRowsSeenLater() {
         var rig = Rig.activated(record(SELF, NodePhase.ACTIVE), record(D, NodePhase.DEPARTED), departedRow(D, DepartureCause.NODE_REMOVED));
-        var row = NodeArtifactKey.nodeArtifactKey(D, ARTIFACT);
+        var row = new SliceObservedKey(D, ARTIFACT);
 
         rig.step(listing(D));
-        rig.step(new KvPut(row, NodeArtifactValue.nodeArtifactValue(SliceState.LOADED, WALL)));
+        rig.step(new KvPut(row, observedRow()));
         rig.step(new ClusterInput.Reconcile());
 
         assertThat(rig.removals(row)).as("the row is removed while the node is listed").isEqualTo(1);
@@ -255,6 +256,10 @@ class LegacyMembershipGateTest {
                                                          WALL,
                                                          0,
                                                          none()));
+    }
+
+    private static SliceObservedValue observedRow() {
+        return new SliceObservedValue(SliceObservedState.ACTIVE, 1L, new Generation(1L, 1L), P1, none(), false, 0, List.of(), WALL);
     }
 
     private static ClusterInput listing(NodeId node) {
