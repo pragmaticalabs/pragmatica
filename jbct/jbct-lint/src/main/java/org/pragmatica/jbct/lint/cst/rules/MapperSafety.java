@@ -4,6 +4,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 
 
@@ -266,7 +267,7 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     /// placeholder) instead of spaces, so op-argument shapes see a string as a present-but-opaque
     /// argument rather than empty parens.
     static String maskForOps(String code) {
-        return blankComments(fillMatches(code, STRING_LITERAL.matcher(code), '#'));
+        return blankComments(fillMatches(code, STRING_LITERAL.matcher(code), '"', '#'));
     }
 
     /// Comment-only view of `code`: everything except comment text becomes a space (newlines preserved). Strings and comments
@@ -293,28 +294,45 @@ public sealed interface MapperSafety permits MapperSafety.unused {
 
     /// Replaces every string-literal character with a space (newlines preserved).
     static String blankStrings(String code) {
-        return fillMatches(code, STRING_LITERAL.matcher(code), ' ');
+        return fillMatches(code, STRING_LITERAL.matcher(code), '"', ' ');
     }
 
     /// Replaces every comment character with a space (newlines preserved).
     static String blankComments(String code) {
-        return fillMatches(code, COMMENT.matcher(code), ' ');
+        return fillMatches(code, COMMENT.matcher(code), '/', ' ');
     }
 
-    private static String fillMatches(String code, Matcher matcher, char fill) {
+    /// Fills what `matcher.find()` would find, but tries the pattern only where `first` stands: every match of
+    /// [#STRING_LITERAL] starts with `"` and every match of [#COMMENT] with `/`, so no other position can match (#4336).
+    /// A match is at least two characters long, so `next` one past `at` means no match.
+    private static String fillMatches(String code, Matcher matcher, char first, char fill) {
         var sb = new StringBuilder(code);
+        var at = code.indexOf(first);
 
-        while (matcher.find()) {
-            for (var i = matcher.start(); i < matcher.end(); i++) {
-                var c = sb.charAt(i);
+        while (at >= 0) {
+            var next = matcher.region(at, code.length()).lookingAt()
+                       ? matcher.end()
+                       : at + 1;
 
-                if (c != '\n' && c != '\r') {
-                    sb.setCharAt(i, fill);
-                }
+            if (next > at + 1) {
+                fillRange(sb, at, next, fill);
             }
+
+            at = code.indexOf(first, next);
         }
 
         return sb.toString();
+    }
+
+    @Contract
+    private static void fillRange(StringBuilder sb, int start, int end, char fill) {
+        for (var i = start; i < end; i++) {
+            var c = sb.charAt(i);
+
+            if (c != '\n' && c != '\r') {
+                sb.setCharAt(i, fill);
+            }
+        }
     }
 
     /// Number of line breaks in `code` before offset `end` — added to a node's start line to
