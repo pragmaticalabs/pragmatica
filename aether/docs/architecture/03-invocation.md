@@ -81,14 +81,14 @@ sequenceDiagram
     SI-->>Caller: Promise<Result>
 ```
 
-### Local-First Routing
+### Endpoint Selection
 
-SliceInvoker prefers local endpoints when available:
+SliceInvoker does not prefer the local instance:
 
 1. Check `CacheAffinityResolver` if registered (DHT-aware partition routing)
 2. If affinity node found, prefer it via `selectEndpointByAffinity()`
 3. Otherwise, query EndpointRegistry with round-robin selection
-4. If any endpoint is on the current node, use it (zero network hop)
+4. If the selected endpoint is on the current node, the call runs in-process (no network hop)
 5. Default invocation timeout: 20s (client-side), 15s (server-side)
 
 ### Affinity Routing
