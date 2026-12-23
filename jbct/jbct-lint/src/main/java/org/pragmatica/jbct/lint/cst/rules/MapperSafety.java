@@ -240,6 +240,9 @@ public sealed interface MapperSafety permits MapperSafety.unused {
         return Character.isLetterOrDigit(c) || c == '_' || c == '$';
     }
 
+    // Every masking function here except `collapseLiterals` returns a text of the same length as its input, blanked char by
+    // char: callers apply offsets of one text to the other. A regex `replaceAll` counts code points, so it would shorten a
+    // surrogate pair to one char.
     /// String- and comment-blanked view of `code`: every literal and comment character becomes a
     /// space (newlines preserved) so scans see only executable code and offsets/lines still align.
     /// Strings are blanked first so a `//` or `/* */` inside a literal is not treated as a comment.
@@ -258,7 +261,9 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     /// are found in ONE left-to-right pass, so a `//` inside a literal is not read as a comment, a tag spelled only in a literal
     /// is not found, and a quote inside a comment (`// "FER": degrade`) stays part of that comment.
     static String commentsOnly(String code) {
-        var sb = new StringBuilder(code.replaceAll("[^\\n\\r]", " "));
+        var sb = new StringBuilder(code);
+
+        fillRange(sb, 0, code.length(), ' ');
         var comments = COMMENT.matcher(code);
         var at = 0;
 

@@ -869,9 +869,9 @@ record RunLines(Invocation invocation,
 
     private Option<String> gapReason() {
         return overall().isPartial()
-               ? Option.some(overall().unparseable() + (crashLines(files).isEmpty()
-                                                        ? " file(s) could not be read or parsed and were NOT analysed"
-                                                        : " file(s) could not be read, parsed or checked and were NOT analysed"))
+               ? Option.some(overall().unanalysed() + (overall().crashed() == 0
+                                                       ? " file(s) could not be read or parsed and were NOT analysed"
+                                                       : " file(s) could not be read, parsed or checked and were NOT analysed"))
                : Option.none();
     }
 
@@ -956,8 +956,20 @@ record RunLines(Invocation invocation,
     /// What the run was able to analyse: files on which some asked activity was attempted, and those among them that
     /// could not be read or parsed.
     private AnalysisCoverage overall() {
-        return AnalysisCoverage.analysisCoverage(count(this::anyAttempted),
-                                                 count(file -> anyAttempted(file) && unreadable(file)));
+        return coverage(this::anyAttempted, this::unreadable);
+    }
+
+    private AnalysisCoverage coverage(Predicate<FileResult> attempted, Predicate<FileResult> unreadable) {
+        var unanalysed = count(file -> attempted.test(file) && unreadable.test(file));
+        var crashed = count(file -> attempted.test(file)
+                                    && unreadable.test(file)
+                                    && crashedOn(file));
+
+        return AnalysisCoverage.analysisCoverage(count(attempted), unanalysed - crashed, crashed);
+    }
+
+    private boolean crashedOn(FileResult file) {
+        return file.lint() instanceof Crashed || file.format() instanceof Crashed;
     }
 
     private boolean unreadable(FileResult file) {
@@ -967,8 +979,6 @@ record RunLines(Invocation invocation,
     }
 
     private String activity(Predicate<FileResult> attempted, Predicate<FileResult> unreadable) {
-        return AnalysisCoverage.analysisCoverage(count(attempted),
-                                                 count(file -> attempted.test(file) && unreadable.test(file)))
-                               .render();
+        return coverage(attempted, unreadable).render();
     }
 }
