@@ -32,6 +32,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
@@ -42,6 +43,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.update.CleanupPolicy;
@@ -686,6 +688,22 @@ class CrossBlueprintDependencyTest {
         h.drain();
         h.advanceBySeconds(30);
 
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
+    }
+
+    /// The shop's slice is in a rolling update when the refused payments blueprint, which declares it too, is deleted. Red when: the update of a
+    /// slice another blueprint owns blocks the delete.
+    @Test
+    void rolloutActive_theDeleteOfABlueprintThatOnlyDeclaresTheSlice_isAccepted() {
+        h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+        h.drain();
+        h.seed(new VersionRoutingKey(ORDERS.base()), new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 1, 1, h.wallMs));
+        h.drain();
+        h.clearLog();
+        h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS)));
+        h.drain();
+
+        assertThat(h.warns("blueprint-delete-refused")).isEmpty();
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
     }
 
