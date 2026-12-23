@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -37,6 +38,12 @@ import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.SubmissionIds;
+import org.pragmatica.dht.DHTAntiEntropy;
+import org.pragmatica.dht.DHTNetwork;
+import org.pragmatica.dht.DHTNode;
+import org.pragmatica.dht.DHTRebalancer;
+import org.pragmatica.dht.DHTTopologyListener;
+import org.pragmatica.dht.DistributedDHTClient;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -198,10 +205,24 @@ class WorkerForwardIncarnationTest {
     /// Some callers mint their ids outside the node's source. The node's clock is far behind here, so its own stamps say nothing about theirs.
     @Nested
     class IdsMintedElsewhere {
+        /// The routes are the ones production registers, not a copy.
         @BeforeEach
-        void routeTheIncarnation() {
+        void registerTheProductionRoutes() {
             worker = worker(SubmissionIds.submissionIds(() -> 1L));
-            DhtAssembly.incarnationRoutes(worker).forEach(this::route);
+            var entries = new ArrayList<MessageRouter.Entry<?>>();
+
+            DhtAssembly.dhtRoutes(new DhtAssembly.DhtRoutesInputs(mock(AetherNodeConfig.class),
+                                                                  core,
+                                                                  mock(DHTNode.class),
+                                                                  mock(DHTNetwork.class),
+                                                                  mock(DistributedDHTClient.class),
+                                                                  mock(DHTRebalancer.class),
+                                                                  mock(DHTAntiEntropy.class),
+                                                                  mock(DHTTopologyListener.class),
+                                                                  worker,
+                                                                  workerStore,
+                                                                  entries));
+            entries.forEach(this::route);
         }
 
         /// Invariant: an id minted after the content changed carries the new tag. Red when: the change is first noticed at the send.
