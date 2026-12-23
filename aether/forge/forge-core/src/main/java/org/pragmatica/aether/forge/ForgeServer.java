@@ -635,7 +635,8 @@ public final class ForgeServer {
 
     /// Forge keeps no record of the events it has shown: the node answers strictly after [#newestEventAt], so a redelivered
     /// copy, which carries the same `at`, is not returned again and adds no second timeline row. It does not overlap its
-    /// polls, so an event that lands in the log later than a newer one already read never reaches the timeline.
+    /// polls, so two kinds of event never reach the timeline: one that lands in the log later than a newer one already
+    /// read, and one that shares the newest millisecond and arrives after the poll.
     @Contract
     private void addNodeEvent(Instant at, String type, String eventJson) {
         var severity = extractJsonString(eventJson, "severity").or("INFO");
