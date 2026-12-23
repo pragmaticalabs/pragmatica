@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.update;
+
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
+import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Result;
+
+import org.assertj.core.api.SoftAssertions;
+import org.junit.jupiter.api.Test;
+
+import static org.pragmatica.aether.update.CanaryRollouts.activeManager;
+import static org.pragmatica.aether.update.CanaryRollouts.clusterStore;
+import static org.pragmatica.aether.update.CanaryRollouts.committedRecord;
+import static org.pragmatica.aether.update.CanaryRollouts.leaderChange;
+import static org.pragmatica.aether.update.CanaryRollouts.startCanary;
+import static org.pragmatica.aether.update.CanaryRollouts.succeeded;
+import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.seed;
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// #4401: a deployment record that cannot be read back is reported as such and blocks promote and complete. It is neither replaced by
+/// defaults nor treated as absent. One case per stored field the reconstruction parses; each corrupts that field alone in the committed
+/// record of a running canary, then changes the leader.
+class UnreadableDeploymentRecordTest {
+    private static final String CANNOT_BE_READ = "cannot be read";
+    private static final String GARBAGE = "#garbage#";
+
+    private enum StoredField {
+        NONE,
+        OLD_VERSION,
+        NEW_VERSION,
+        STRATEGY,
+        STATE,
+        ROUTING,
+        STRATEGY_CONFIG,
+        THRESHOLDS,
+        CLEANUP_POLICY,
+        ARTIFACTS
+    }
+
+    /// A canary whose committed record has one corrupt field, served by a manager that took over after the corruption.
+    private record Resumed(DeploymentManager manager,
+                           KVStore<AetherKey, AetherValue> store,
+                           String deploymentId,
+                           DeploymentValue stored) {
+        static Resumed resumed(StoredField corrupted) {
+            var store = clusterStore();
+            var starter = activeManager(store);
+            var deploymentId = startCanary(starter);
+
+            succeeded(starter.promote(deploymentId));
+            var stored = corrupt(committedRecord(store, deploymentId), corrupted);
+
+            seed(store, DeploymentKey.deploymentKey(deploymentId), stored);
+
+            return new Resumed(leaderChange(starter, store), store, deploymentId, stored);
+        }
+    }
+
+    /// Control of the instrument: the same path with an intact record promotes, completes and reports.
+    @Test
+    void promoteCompleteStatus_intactRecord_succeed() {
+        var promoted = Resumed.resumed(StoredField.NONE);
+        var completed = Resumed.resumed(StoredField.NONE);
+        var reported = Resumed.resumed(StoredField.NONE);
+
+        assertThat(promoted.manager().promote(promoted.deploymentId()).isSuccess()).isTrue();
+        assertThat(completed.manager().complete(completed.deploymentId()).isSuccess()).isTrue();
+        assertThat(reported.manager().status(reported.deploymentId()).isPresent()).isTrue();
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptOldVersion_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.OLD_VERSION);
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptNewVersion_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.NEW_VERSION);
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptStrategy_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.STRATEGY);
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptState_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.STATE);
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptRouting_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.ROUTING);
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptStrategyConfig_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.STRATEGY_CONFIG);
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptThresholds_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.THRESHOLDS);
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptCleanupPolicy_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.CLEANUP_POLICY);
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptArtifacts_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.ARTIFACTS);
+    }
+
+    /// Each operation gets its own cluster, so one that wrongly succeeds does not change what the next one sees.
+    private static void assertReportedUnreadable(StoredField corrupted) {
+        var promoted = Resumed.resumed(corrupted);
+        var completed = Resumed.resumed(corrupted);
+        var reported = Resumed.resumed(corrupted);
+        var promote = outcome(promoted.manager().promote(promoted.deploymentId()));
+        var complete = outcome(completed.manager().complete(completed.deploymentId()));
+        var status = String.valueOf(reported.manager().status(reported.deploymentId()));
+
+        SoftAssertions.assertSoftly(softly -> {
+            softly.assertThat(promote)
+                  .as("promote, corrupt %s", corrupted)
+                  .contains(CANNOT_BE_READ);
+            softly.assertThat(complete)
+                  .as("complete, corrupt %s", corrupted)
+                  .contains(CANNOT_BE_READ);
+            softly.assertThat(status)
+                  .as("status, corrupt %s", corrupted)
+                  .contains(CANNOT_BE_READ);
+            softly.assertThat(committedRecord(promoted.store(),
+                                              promoted.deploymentId()))
+                  .as("the record promote left, corrupt %s", corrupted)
+                  .isEqualTo(promoted.stored());
+            softly.assertThat(committedRecord(completed.store(),
+                                              completed.deploymentId()))
+                  .as("the record complete left, corrupt %s", corrupted)
+                  .isEqualTo(completed.stored());
+        });
+    }
+
+    private static String outcome(Result<Deployment> result) {
+        return result.fold(Cause::message,
+                           deployment -> "succeeded: " + deployment.state() + " at " + deployment.routing());
+    }
+
+    private static DeploymentValue corrupt(DeploymentValue value, StoredField corrupted) {
+        return DeploymentValue.deploymentValue(value.deploymentId(),
+                                               value.blueprintId(),
+                                               stored(StoredField.OLD_VERSION, corrupted, value.oldVersion()),
+                                               stored(StoredField.NEW_VERSION, corrupted, value.newVersion()),
+                                               stored(StoredField.STRATEGY, corrupted, value.strategy()),
+                                               stored(StoredField.STATE, corrupted, value.state()),
+                                               stored(StoredField.ROUTING, corrupted, value.routing()),
+                                               stored(StoredField.STRATEGY_CONFIG, corrupted, value.strategyConfig()),
+                                               stored(StoredField.THRESHOLDS, corrupted, value.thresholds()),
+                                               stored(StoredField.CLEANUP_POLICY, corrupted, value.cleanupPolicy()),
+                                               stored(StoredField.ARTIFACTS, corrupted, value.artifacts()),
+                                               value.newInstances(),
+                                               value.createdAt(),
+                                               value.updatedAt());
+    }
+
+    private static String stored(StoredField field, StoredField corrupted, String value) {
+        return field == corrupted
+               ? GARBAGE
+               : value;
+    }
+}
