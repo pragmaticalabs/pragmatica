@@ -231,6 +231,10 @@ jobs:
       - name: Release checksums pins
         run: python3 -B -m unittest discover -s tools -p test_release_checksums.py
 
+      # #3939: the installers run offline against a stub curl; a missing sums file, line, hash match or sha tool must refuse.
+      - name: Installer checksum pins
+        run: bash tools/ci/test-install-checksums.sh
+
       # The build-and-test module groups: every reactor module with tests has exactly one owner (a test group below, or the
       # ember/consensus shard job), and the test-group matrix lists exactly the groups in tools/ci-test-groups.txt.
       - name: Module group coverage

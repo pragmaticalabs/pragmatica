@@ -176,6 +176,22 @@ class SystemCodecPinningTest {
                                                                  "org.pragmatica.consensus.drain.EndedAttempt",
                                                                  "org.pragmatica.consensus.drain.DeadLife");
 
+    /// The stream replication and forwarding messages, pinned inside the streams reservation (3170..3239), above the one-byte window.
+    private static final Set<String> STREAM_RPC_TYPES = Set.of("org.pragmatica.aether.stream.rpc.StreamRpc.ReplicateAppend",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.ReplicateAck",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FetchRange",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FetchRangeResponse",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FenceProbe",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FenceProbeResponse",
+                                                               "org.pragmatica.aether.stream.rpc.WireRecord",
+                                                               "org.pragmatica.aether.stream.rpc.MismatchHint",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardAppend",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardAppendReply",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardRead",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardReadReply",
+                                                               "org.pragmatica.aether.stream.rpc.ForwardRefusal",
+                                                               "org.pragmatica.aether.stream.rpc.ForwardRefusal.Kind");
+
     /// The transaction-refusal exemption is exactly the two types ruled cold in #3303 RA-2; a third name cannot join it
     /// without this assertion being edited in the same diff.
     @Test
@@ -229,6 +245,7 @@ class SystemCodecPinningTest {
                                                   && !CONTROL_LOG_FORWARD.contains(entry.getKey())
                                                   && !W_OBS_REPLICA_FEED.contains(entry.getKey())
                                                   && !DRAIN_LEDGER_TYPES.contains(entry.getKey())
+                                                  && !STREAM_RPC_TYPES.contains(entry.getKey())
                                                   && !KV_TRANSACTION_REFUSAL.contains(entry.getKey())
                                                   && !KV_FENCED_WRITE.contains(entry.getKey())
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.provenance.")

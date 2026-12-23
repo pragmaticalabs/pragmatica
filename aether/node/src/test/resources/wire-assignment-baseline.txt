@@ -26,6 +26,7 @@ SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.proc
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.state TerminationRetirement removes an ADMITTED or UNKNOWN record at the epoch first read (retry: ends) -> waits on ADMITTED, ends on UNKNOWN
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.epoch TerminationRetirement goes on when the record is gone and the directive is unchanged -> ends, an absent record counting as epoch 0
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue TerminationRetirement removes a directive moved beside a DEPARTED record at the epoch first read -> ends and removes nothing
+SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.process TerminationRetirement compares the epoch only (#4226 pin) -> compares the epoch and ends on positive evidence of another process (both tokens known, unequal), against one reference pair at every read (I-ID)
 ENUM org.pragmatica.aether.api.ClusterEvent$Severity INFO=0,WARNING=1,CRITICAL=2,UNKNOWN=3
 ENUM org.pragmatica.aether.http.forward.HttpForwardMessage$NotAppliedReason ROUTE_NOT_FOUND=0,BUDGET_EXHAUSTED=1,UNDECODABLE_REQUEST=2,UNKNOWN=3
 ENUM org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline APP=0,MANAGEMENT=1,UNKNOWN=2
@@ -83,6 +84,7 @@ ENUM org.pragmatica.aether.slice.stream.StreamRegistryEntry$RegisteredByKind FRA
 ENUM org.pragmatica.aether.stream.forward.ControlOutcomeDto$Kind ADMITTED=0,REFUSED=1,OUTCOME_UNKNOWN=2,INDEX_UNAVAILABLE=3,UNKNOWN=4
 ENUM org.pragmatica.aether.stream.forward.ReadRefusal$Kind STREAM_NOT_FOUND=0,PARTITION_OUT_OF_RANGE=1,PARTITION_NOT_LOCAL=2,BUFFER_CLOSED=3,CURSOR_EXPIRED=4,OWNER_NOT_ACTIVATED=5,REPLICA_NOT_VERIFIED=6,STALE_EPOCH_READ=7,NOT_CURRENT_OWNER=8,OWNER_CATCHUP_PENDING=9,LINEARIZABLE_ROUND_TIMEOUT=10,PARTITION_HELD_NOT_MATERIALIZED=11,RING_INDEX_CORRUPTED=12,SEAL_IN_FLIGHT=13,SEALED_RANGE_MISSING=14,STREAM_NOT_MATERIALIZED=15,BELOW_COPY_TAIL=16,UNKNOWN=17
 ENUM org.pragmatica.aether.stream.provenance.ProvenanceEntry$ProvenanceKind OWNED=0,UNATTRIBUTED=1,BASE=2,UNKNOWN=3
+ENUM org.pragmatica.aether.stream.rpc.ForwardRefusal$Kind NOT_OWNER=0,RETRYABLE=1,OUTCOME_UNKNOWN=2,PERMANENT=3,CURSOR_EXPIRED=4,UNKNOWN=5
 ENUM org.pragmatica.aether.worker.metrics.CapacityQuality FULL=0,THROUGHPUT_ONLY=1,UNKNOWN=2
 ENUM org.pragmatica.cluster.metrics.ConnectivityState CONNECTED=0,DISCONNECTED=1,STALE=2,UNKNOWN=3
 ENUM org.pragmatica.cluster.metrics.HealthHintWire HEALTHY=0,SUSPECTED=1,FAULTY=2,UNKNOWN=3
@@ -210,6 +212,7 @@ SHAPE org.pragmatica.aether.slice.generation.Epoch (incarnation:long,rabiaTerm:l
 SHAPE org.pragmatica.aether.slice.generation.PartitionOwner (partitionId:java.lang.String,ownerNodeId:org.pragmatica.consensus.NodeId,ownerCommunityId:java.lang.String,ownerEpoch:org.pragmatica.aether.slice.generation.Epoch,ownershipTerm:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$AbTestKey (testId:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ActivationDirectiveKey (nodeId:org.pragmatica.consensus.NodeId)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$AdmissionEpochKey ()
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$AlertThresholdKey (metricName:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ApiKeyAuditKey (entryId:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ApiKeyKey (keyId:java.lang.String)
@@ -305,6 +308,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowClaimKey (conflictKe
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowRunKey (id:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$AbTestValue (testId:java.lang.String,artifactBase:org.pragmatica.aether.artifact.ArtifactBase,baselineVersion:org.pragmatica.aether.artifact.Version,variantVersionsJson:java.lang.String,state:java.lang.String,splitRuleJson:java.lang.String,newWeight:int,oldWeight:int,blueprintId:java.lang.String,createdAt:long,updatedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ActivationDirectiveValue (role:java.lang.String,communityId:java.lang.String,governorHint:java.lang.String)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$AdmissionEpochValue (highWater:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$AlertThresholdValue (metricName:java.lang.String,warningThreshold:double,criticalThreshold:double,updatedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ApiKeyAuditValue (keyId:java.lang.String,action:java.lang.String,timestamp:long,operatorHint:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ApiKeyValue (keyId:java.lang.String,keyHash:java.lang.String,createdAt:long,expiresAt:long,status:java.lang.String,revokedAt:long,gracePeriodMs:long,authorizationRole:java.lang.String)
@@ -360,6 +364,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$GossipKeyRotationValue (cu
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$GovernorAnnouncementValue (governorId:org.pragmatica.consensus.NodeId,memberCount:int,members:java.util.List<org.pragmatica.consensus.NodeId>,tcpAddress:java.lang.String,announcedAt:long,communityTerm:long,communityEpoch:org.pragmatica.aether.slice.generation.Epoch,observedCoreEpoch:org.pragmatica.aether.slice.generation.Epoch,transitionedAt:org.pragmatica.hlc.HlcTimestamp,dissolved:boolean)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$HttpNodeRouteValue (artifactCoord:java.lang.String,sliceMethod:java.lang.String,state:java.lang.String,weight:int,registeredAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$IdentityFacet (state:org.pragmatica.aether.slice.kvstore.AetherValue$IdentityState,epoch:long,process:org.pragmatica.aether.slice.kvstore.AetherValue$ProcessIncarnation,role:java.lang.String,cause:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.AetherValue$IdentityCause>,decidedAt:long)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$IncarnationPair (epoch:long,process:org.pragmatica.aether.slice.kvstore.AetherValue$ProcessIncarnation)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$LogLevelValue (loggerName:java.lang.String,level:java.lang.String,updatedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodeArtifactValue (state:org.pragmatica.aether.slice.SliceState,failureReason:org.pragmatica.lang.Option<java.lang.String>,fatal:boolean,instanceNumber:int,methods:java.util.List<java.lang.String>,transitionedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$NodeDepartureValue (state:org.pragmatica.aether.slice.kvstore.AetherValue$DepartureState,epoch:long,process:org.pragmatica.aether.slice.kvstore.AetherValue$ProcessIncarnation,cause:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.AetherValue$DepartureCause>,decidedAt:long)
@@ -464,6 +469,19 @@ SHAPE org.pragmatica.aether.stream.replication.ReplicationMessage$CatchupRespons
 SHAPE org.pragmatica.aether.stream.replication.ReplicationMessage$CommitAdvance (governorId:org.pragmatica.consensus.NodeId,streamName:java.lang.String,partition:int,committedThrough:long,ownerEpoch:org.pragmatica.aether.slice.generation.Epoch)
 SHAPE org.pragmatica.aether.stream.replication.ReplicationMessage$ReplicateAck (replicaId:org.pragmatica.consensus.NodeId,streamName:java.lang.String,partition:int,confirmedOffset:long,ownerEpoch:org.pragmatica.aether.slice.generation.Epoch,bootToken:long)
 SHAPE org.pragmatica.aether.stream.replication.ReplicationMessage$ReplicateEvents (governorId:org.pragmatica.consensus.NodeId,streamName:java.lang.String,partition:int,fromOffset:long,payloads:java.util.List<byte[]>,timestamps:java.util.List<java.lang.Long>,ownerEpoch:org.pragmatica.aether.slice.generation.Epoch)
+SHAPE org.pragmatica.aether.stream.rpc.ForwardRefusal (kind:org.pragmatica.aether.stream.rpc.ForwardRefusal$Kind,message:java.lang.String,ownerHint:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.StorageId>)
+SHAPE org.pragmatica.aether.stream.rpc.MismatchHint (highOffset:long,lastEpoch:org.pragmatica.lang.Option<org.pragmatica.aether.slice.stream.OwnerEpoch>)
+SHAPE org.pragmatica.aether.stream.rpc.StreamForwardRpc$ForwardAppend (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,streamUid:org.pragmatica.aether.slice.stream.StreamUid,partition:int,payload:byte[],timestamp:long,systemWriter:boolean)
+SHAPE org.pragmatica.aether.stream.rpc.StreamForwardRpc$ForwardAppendReply (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,offset:org.pragmatica.lang.Option<java.lang.Long>,refusal:org.pragmatica.lang.Option<org.pragmatica.aether.stream.rpc.ForwardRefusal>)
+SHAPE org.pragmatica.aether.stream.rpc.StreamForwardRpc$ForwardRead (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,streamUid:org.pragmatica.aether.slice.stream.StreamUid,partition:int,fromOffset:long,maxRecords:int,maxBytes:int,linearizable:boolean)
+SHAPE org.pragmatica.aether.stream.rpc.StreamForwardRpc$ForwardReadReply (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,records:java.util.List<org.pragmatica.aether.stream.rpc.WireRecord>,earliestOffset:long,highWatermark:long,truncated:boolean,refusal:org.pragmatica.lang.Option<org.pragmatica.aether.stream.rpc.ForwardRefusal>)
+SHAPE org.pragmatica.aether.stream.rpc.StreamRpc$FenceProbe (sender:org.pragmatica.consensus.NodeId,streamUid:org.pragmatica.aether.slice.stream.StreamUid,partition:int,targetEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,fenceOnly:boolean)
+SHAPE org.pragmatica.aether.stream.rpc.StreamRpc$FenceProbeResponse (sender:org.pragmatica.consensus.NodeId,streamUid:org.pragmatica.aether.slice.stream.StreamUid,partition:int,targetEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,from:org.pragmatica.aether.slice.kvstore.StorageId,durableOffset:long,lastEpoch:org.pragmatica.lang.Option<org.pragmatica.aether.slice.stream.OwnerEpoch>,fenced:boolean)
+SHAPE org.pragmatica.aether.stream.rpc.StreamRpc$FetchRange (sender:org.pragmatica.consensus.NodeId,streamUid:org.pragmatica.aether.slice.stream.StreamUid,partition:int,ownerEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,fromOffset:long,maxBytes:int)
+SHAPE org.pragmatica.aether.stream.rpc.StreamRpc$FetchRangeResponse (sender:org.pragmatica.consensus.NodeId,streamUid:org.pragmatica.aether.slice.stream.StreamUid,partition:int,ownerEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,batch:java.util.List<org.pragmatica.aether.stream.rpc.WireRecord>,leaderHighWatermark:long,truncated:boolean)
+SHAPE org.pragmatica.aether.stream.rpc.StreamRpc$ReplicateAck (sender:org.pragmatica.consensus.NodeId,streamUid:org.pragmatica.aether.slice.stream.StreamUid,partition:int,ownerEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,from:org.pragmatica.aether.slice.kvstore.StorageId,durableOffset:long,mismatch:org.pragmatica.lang.Option<org.pragmatica.aether.stream.rpc.MismatchHint>)
+SHAPE org.pragmatica.aether.stream.rpc.StreamRpc$ReplicateAppend (sender:org.pragmatica.consensus.NodeId,streamUid:org.pragmatica.aether.slice.stream.StreamUid,partition:int,ownerEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,prevOffset:long,prevEpoch:org.pragmatica.aether.slice.stream.OwnerEpoch,leaderHighWatermark:long,batch:java.util.List<org.pragmatica.aether.stream.rpc.WireRecord>)
+SHAPE org.pragmatica.aether.stream.rpc.WireRecord (offset:long,epoch:org.pragmatica.aether.slice.stream.OwnerEpoch,timestamp:long,payload:byte[])
 SHAPE org.pragmatica.aether.stream.topic.DlqEnvelope (messageId:java.lang.String,sourceTopic:java.lang.String,sourcePartition:int,sourceOffset:long,failingGroup:java.lang.String,attemptCount:int,lastFailureCause:java.lang.String,publishedAtMs:long,deadLetteredAtMs:long,payload:byte[],rawEvent:boolean)
 SHAPE org.pragmatica.aether.stream.topic.TopicEventEnvelope (messageId:java.lang.String,publishedAtMs:long,payload:byte[])
 SHAPE org.pragmatica.aether.worker.governor.CommunityPlacementMessage$DrainAccepted (sender:org.pragmatica.consensus.NodeId,operationId:java.lang.String,accepted:boolean)
@@ -758,6 +776,7 @@ TAG  org.pragmatica.aether.slice.generation.HealthHint 840
 TAG  org.pragmatica.aether.slice.generation.PartitionOwner 841
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$AbTestKey 1088
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ActivationDirectiveKey 1090
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$AdmissionEpochKey 3340
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$AlertThresholdKey 1091
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ApiKeyAuditKey 1092
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ApiKeyKey 1093
@@ -853,6 +872,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowClaimKey 2223
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowRunKey 2220
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AbTestValue 1601
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ActivationDirectiveValue 1602
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AdmissionEpochValue 3341
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AlertThresholdValue 1603
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ApiKeyAuditValue 1604
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ApiKeyValue 1605
@@ -921,6 +941,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$HttpNodeRouteValue 1624
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$IdentityCause 2196
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$IdentityFacet 2197
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$IdentityState 2195
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$IncarnationPair 3342
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$LogLevelValue 1626
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodeArtifactValue 1627
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$NodeDepartureValue 2152
@@ -1052,6 +1073,20 @@ TAG  org.pragmatica.aether.stream.replication.ReplicationMessage$CatchupResponse
 TAG  org.pragmatica.aether.stream.replication.ReplicationMessage$CommitAdvance 2142
 TAG  org.pragmatica.aether.stream.replication.ReplicationMessage$ReplicateAck 100
 TAG  org.pragmatica.aether.stream.replication.ReplicationMessage$ReplicateEvents 101
+TAG  org.pragmatica.aether.stream.rpc.ForwardRefusal 3211
+TAG  org.pragmatica.aether.stream.rpc.ForwardRefusal$Kind 3212
+TAG  org.pragmatica.aether.stream.rpc.MismatchHint 3206
+TAG  org.pragmatica.aether.stream.rpc.StreamForwardRpc$ForwardAppend 3207
+TAG  org.pragmatica.aether.stream.rpc.StreamForwardRpc$ForwardAppendReply 3208
+TAG  org.pragmatica.aether.stream.rpc.StreamForwardRpc$ForwardRead 3209
+TAG  org.pragmatica.aether.stream.rpc.StreamForwardRpc$ForwardReadReply 3210
+TAG  org.pragmatica.aether.stream.rpc.StreamRpc$FenceProbe 3203
+TAG  org.pragmatica.aether.stream.rpc.StreamRpc$FenceProbeResponse 3204
+TAG  org.pragmatica.aether.stream.rpc.StreamRpc$FetchRange 3201
+TAG  org.pragmatica.aether.stream.rpc.StreamRpc$FetchRangeResponse 3202
+TAG  org.pragmatica.aether.stream.rpc.StreamRpc$ReplicateAck 3200
+TAG  org.pragmatica.aether.stream.rpc.StreamRpc$ReplicateAppend 3199
+TAG  org.pragmatica.aether.stream.rpc.WireRecord 3205
 TAG  org.pragmatica.aether.stream.topic.DlqEnvelope 111
 TAG  org.pragmatica.aether.stream.topic.TopicEventEnvelope 110
 TAG  org.pragmatica.aether.worker.governor.CommunityPlacementMessage$DrainAccepted 1687

@@ -45,7 +45,7 @@ import org.pragmatica.lang.Option;
 /// - A DEPARTED record of a node that is **joined** (R-2.11) with the same process is **superseded on read** (R-4.3.0): the node
 ///   counts, no C17b is built for it, and the ADMITTED rewrite (`ADMITTED(e_d + 1)`, expecting the DEPARTED value) replaces it. The
 ///   `Rebuild` seed never supersedes (D-4 (ii)).
-/// - The epoch is leader-assigned (MQ-4): a departure keeps `epochOf(n)`, an admission writes `epochOf(n) + 1`.
+/// - The epoch is leader-assigned (MQ-4): a departure keeps `epochOf(n)`, an admission writes `max(highWater, epochOf(n)) + 1`.
 public sealed interface DepartureFlow {
     // -- C17 / C17s: the fenced record -----------------------------------------------------------------------------
     /// C17: a membership departure input for `node`. The removal clears `joined[n]` whether or not a departure is recorded (R-2.11), and takes the
@@ -72,8 +72,8 @@ public sealed interface DepartureFlow {
     }
 
     private static ClusterModel depart(ClusterModel m, Ctx ctx, NodeId node, DepartureCause cause, boolean inferred) {
-        var admission = m.admissions.get(node).or(Admission.UNKNOWN);
         var expected = m.records.get(node);
+        var admission = m.admissions.get(node).or(Admission.UNKNOWN);
         var before = m.departing;
 
         m.departing = before.put(node,
@@ -139,10 +139,14 @@ public sealed interface DepartureFlow {
         return m;
     }
 
+    /// The one place that decides the token of a DEPARTED record: the token of `expected`, the record this draft was read against, when it is
+    /// known, else that of `own`, the leader's own admission. A departure ends the incarnation the record names, and the leader may hold the
+    /// token of a process that was never admitted (a worker J8 refused, C-4226-DEPTOKEN). A token read for an earlier draft never reaches a
+    /// newer admission's record (#4226 I-EPOCH).
     private static TxDraft departureDraft(ClusterModel m,
                                           Ctx ctx,
                                           NodeId node,
-                                          Admission admission,
+                                          Admission own,
                                           Option<NodeDepartureValue> expected,
                                           DepartureCause cause,
                                           boolean inferred,
@@ -150,7 +154,7 @@ public sealed interface DepartureFlow {
         var key = new NodeDepartureKey(node);
         var record = new NodeDepartureValue(DepartureState.DEPARTED,
                                             Departures.epochOf(expected),
-                                            admission.process(),
+                                            knownAdmission(own, expected).process(),
                                             Option.some(cause),
                                             ctx.nowMs());
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
@@ -495,11 +499,12 @@ public sealed interface DepartureFlow {
     ///
     /// ```tla DirectiveReceipt:Admit
     /// \* W5, W6, W7 (read: any). This method is W7, the superseded rewrite; the departing arm and J8's core arm of Joins submit
-    /// \* the same write. One action as wide as the widest: ADMITTED(e + 1) expecting any value of the record's domain, at any
-    /// \* leader and any step; the applier decides. No witness. Not fair.
+    /// \* the same write. One action as wide as the widest: ADMITTED(NextEpoch, P) expecting any value of the record's domain, at
+    /// \* any leader and any step, over any prefix i of the history the high-water is read from (#4226); the applier decides. No witness.
+    /// \* Not fair.
     /// Admit(L) ==
     ///   /\ On("admit")
-    ///   /\ \E x \in Admissible : Submit(AdmitTx(L, x))
+    ///   /\ \E x \in RecDom, i \in 1..Len(history) : NextEpoch(i, x) <= E_max /\ Submit(AdmitTx(L, x, NextEpoch(i, x), P, G))
     ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
     /// ```
     static ClusterModel admittedRewrite(ClusterModel m, Ctx ctx, NodeId node) {
@@ -513,12 +518,19 @@ public sealed interface DepartureFlow {
     }
 
     private static Admission rewriteAdmission(ClusterModel m, NodeId node, Option<NodeDepartureValue> record) {
-        var current = m.admissions.get(node).or(Admission.UNKNOWN);
+        return knownAdmission(m.admissions.get(node).or(Admission.UNKNOWN),
+                              record);
+    }
 
-        return current.tokenKnown()
-               ? current
-               : record.map(value -> current.withProcess(value.process()))
-                       .or(current);
+    /// The admission a departure or an ADMITTED rewrite of `n`'s record carries (not a join's write: that is a new admission, and it carries the
+    /// join's own token): the process of the record the write expects when its token is known, else the leader's own (C-4226-DEPTOKEN). So neither
+    /// write replaces a known token, with 0 (#4226 P2b ruling section 3 item 5: a leader that rebuilt after n left membership holds no admission
+    /// for it, Lifecycle#rebuild, and R-ABA0 would lose the evidence) or with another process's. A rewrite never sees two known, unequal tokens:
+    /// both its callers rewrite only a record that `Departures#isSuperseded`, which excludes a different process.
+    private static Admission knownAdmission(Admission own, Option<NodeDepartureValue> record) {
+        return record.map(value -> own.withProcess(value.process()))
+                     .filter(Admission::tokenKnown)
+                     .or(own);
     }
 
     /// Step 10, "the `departing` re-reads" (R-4.3.0): a departure that has stood for one consensus timeout without resolving
