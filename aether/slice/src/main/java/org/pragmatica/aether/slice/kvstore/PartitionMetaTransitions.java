@@ -40,13 +40,14 @@ import org.pragmatica.lang.Option;
 ///
 /// **A restore** installs a backed-up value without the table: its history is not there to step from. [#restoreRefusal] judges that value alone, by what
 /// every value the rows reach has in common, so a value the table produced is never refused. It is weaker than the table: it cannot tell that
-/// the committed history really led to the value. `|isr| < cf` is no refusal, although no row yields it: a lost copy leaves such a value, and
-/// refusing it would lose the partition's metadata.
+/// the committed history really led to the value. Neither `|isr| < cf` nor an owner outside `isr` under a committed start is refused, although no
+/// row yields either: a lost copy leaves such a value, and refusing it would lose the partition's metadata.
 final class PartitionMetaTransitions {
     private PartitionMetaTransitions() {}
 
     /// Why a backed-up value may not be installed by a restore: each constant is one rule every reachable value keeps. A value is *started* when
-    /// its `epoch` has a committed start; before that the owner may be outside the ISR (it just moved) and so may the active owner (shrunk away).
+    /// its `epoch` has a committed start. No rule asks for the owner or the active owner to be in the ISR: an owner that just moved, a copy that
+    /// shrank away and a lost copy each leave one outside it.
     enum RestoreRefusal implements Cause {
         CF_BELOW_ONE("cf is below 1", value -> value.cf() < 1),
         ISR_OUTSIDE_REPLICAS("isr holds a node that is not a replica",
@@ -61,9 +62,6 @@ final class PartitionMetaTransitions {
         STARTED_UNDER_ANOTHER_OWNER("the epoch has a committed start but activeOwner is not the owner",
                                     value -> hasStartForCurrentEpoch(value) && !value.activeOwner()
                                                                                      .equals(value.owner())),
-        STARTED_OWNER_OUTSIDE_ISR("the epoch has a committed start but the owner is not in isr",
-                                  value -> hasStartForCurrentEpoch(value) && !value.isr()
-                                                                                   .contains(value.owner())),
         START_EPOCHS_NOT_RISING("epochStarts epochs do not strictly rise",
                                 value -> !startEpochsRise(value.epochStarts())),
         START_OFFSETS_DECREASE("epochStarts offsets decrease or start below 0",
