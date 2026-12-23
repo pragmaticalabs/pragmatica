@@ -25,6 +25,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -125,6 +126,25 @@ class SliceTargetWriterOrderingTest {
             assertThat(committedTarget().map(SliceTargetValue::effectivePlacement)).as("the stale read does not win")
                                                                                     .isEqualTo(Option.some(REPUBLISHED_PLACEMENT));
             assertThat(committedTarget().map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
+        }
+
+        /// The target moves before every commit, so the applier refuses each submission on its witness until the fence gives up.
+        @Test
+        void start_targetMovesUnderEverySubmission_refusedAsContended_writesNothing() {
+            var submissions = SliceTargetFence.MAX_REBUILDS + 1;
+            var started = async(this::start);
+
+            var committed = node.commitUntilDone(started,
+                                                 SliceTargetWriterOrderingTest.this::moveTargetPlacement,
+                                                 submissions + 3);
+
+            assertThat(committed).as("the retry is bounded").isEqualTo(submissions);
+            assertThat(failure(started.join())).isInstanceOfSatisfying(SliceTargetFenceError.Contended.class,
+                                                                       cause -> assertThat(cause.submissions()).isEqualTo(submissions));
+            assertThat(committedTarget().map(SliceTargetValue::currentVersion)).as("the target is not moved")
+                      .isEqualTo(Option.some(V1));
+            assertThat(store.snapshot().keySet()).as("no deployment record is written")
+                      .noneMatch(DeploymentKey.class::isInstance);
         }
 
         private Result<Deployment> start() {
@@ -314,6 +334,15 @@ class SliceTargetWriterOrderingTest {
                                                                           .withPlacement(REPUBLISHED_PLACEMENT)));
     }
 
+    private void moveTargetPlacement() {
+        var current = committedTarget().unwrap();
+        var next = current.effectivePlacement().equals(REPUBLISHED_PLACEMENT)
+                   ? PLACEMENT
+                   : REPUBLISHED_PLACEMENT;
+
+        commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, current.withPlacement(next)));
+    }
+
     // ---- helpers ----
 
     private Option<SliceTargetValue> committedTarget() {
@@ -388,6 +417,25 @@ class SliceTargetWriterOrderingTest {
             var entry = held.removeFirst();
 
             entry.promise().succeed(store.<Object> process(store.createBatch(entry.batch())));
+        }
+
+        /// Commits each held write after running `race`, until `writer` completes; returns the number committed. Stops at `limit`, so an
+        /// unbounded retry fails the caller's count instead of hanging it.
+        int commitUntilDone(CompletableFuture<?> writer, Runnable race, int limit) {
+            var deadline = System.currentTimeMillis() + 5_000;
+            var committed = 0;
+
+            while (!writer.isDone() && committed < limit && System.currentTimeMillis() < deadline) {
+                if (heldCount() > 0) {
+                    race.run();
+                    commitOldest();
+                    committed++;
+                } else {
+                    sleep();
+                }
+            }
+
+            return committed;
         }
 
         /// Commits the held writes, then each one the commits lead to (rebuilds, next steps), until none arrives for a while.
