@@ -65,8 +65,9 @@ but each states the gap rather than omitting it silently.
 **Files are processed in parallel.** `check`, `lint`, `score`, `format --check` and `format --dry-run`
 work on several files at the same time: 4, or the number of processors when that is lower. `--threads <n>`
 changes it (`--threads 1` processes one file at a time); a value below 1 is refused with exit code 2.
-The output does not depend on the count, and files are reported in path order. `format` without
-`--check` or `--dry-run` writes files and always processes one at a time.
+The output does not depend on the count. Files found in a directory are reported in path order; files given
+as arguments keep the order of the arguments. `format` without `--check` or `--dry-run` writes files and
+always processes one at a time.
 
 ### `jbct skeleton`
 
