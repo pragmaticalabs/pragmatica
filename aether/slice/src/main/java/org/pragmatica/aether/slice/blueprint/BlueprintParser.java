@@ -20,7 +20,11 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.io.FileOps.readString;
 import static org.pragmatica.lang.Option.none;
@@ -37,13 +41,104 @@ public interface BlueprintParser {
     Fn1<Cause, String> INVALID_SLICE = Causes.forOneValue("Invalid slice definition: %s");
     Fn1<Cause, String> MISSING_ARTIFACT = Causes.forOneValue("Missing artifact for slice: %s");
     Fn1<Cause, String> INVALID_ARTIFACT = Causes.forOneValue("Invalid artifact format: %s");
+    Logger log = LoggerFactory.getLogger(BlueprintParser.class);
+    Set<String> SECURITY_LEVELS = Set.of("public", "optional", "authenticated", "api_key", "bearer_token");
+    String ROLE_PREFIX = "role:";
 
+    /// A `[deployment]` or `[security]` value a submitted blueprint wrote that parsing would ignore or replace.
+    record UnappliableValue(String key, String expected) implements Cause {
+        static UnappliableValue unappliableValue(String key, String expected) {
+            return new UnappliableValue(key, expected);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint value '" + key + "' cannot be applied, expected " + expected;
+        }
+    }
+
+    /// Reads a blueprint being submitted (publish, validate): a value that cannot be applied is refused.
     static Result<Blueprint> parse(String dsl) {
+        return tomlDocument(dsl).flatMap(doc -> parseDocument(doc).flatMap(blueprint -> requireApplicable(doc).map(_ -> blueprint)));
+    }
+
+    /// Re-reads an already published blueprint: the refusals of [#parse] are only logged, so a stored artifact
+    /// stays readable.
+    static Result<Blueprint> parseStored(String dsl) {
+        return tomlDocument(dsl).flatMap(doc -> parseDocument(doc).onSuccess(_ -> requireApplicable(doc).onFailure(cause -> log.warn("Stored blueprint: {}",
+                                                                                                                                     cause.message()))));
+    }
+
+    private static Result<TomlDocument> tomlDocument(String dsl) {
         return option(dsl).filter(s -> !s.isBlank())
                      .toResult(MISSING_ID)
-                     .flatMap(content -> TomlParser.parse(content)
-                                                   .mapError(cause -> cause("TOML parse error: " + cause.clientMessage()))
-                                                   .flatMap(BlueprintParser::parseDocument));
+                     .flatMap(content -> TomlParser.parse(content).mapError(cause -> cause("TOML parse error: " + cause.clientMessage())));
+    }
+
+    private static Result<Unit> requireApplicable(TomlDocument written) {
+        var doc = expandDeploymentInlineTables(written);
+        var refusals = new ArrayList<Cause>();
+
+        written.rawValue("", "deployment")
+               .filter(value -> !(value instanceof Map<?, ?>))
+               .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment", "a table")));
+        written.rawValue("", "security")
+               .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("security", "a [security] section")));
+        doc.rawValue("deployment", "canary")
+           .filter(value -> !(value instanceof Map<?, ?>))
+           .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary", "a table")));
+        doc.rawValue("deployment.canary", "stages")
+           .filter(value -> !isTableList(value))
+           .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary.stages", "a list of tables")));
+        collectStageRefusals(doc, refusals);
+        doc.rawValue("security", "overrides")
+           .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("security.overrides",
+                                                                          "a [security.overrides] section")));
+        doc.getSection("security.overrides")
+           .forEach((route, level) -> {
+                        if (!isSecurityLevel(level)) {
+                            refusals.add(UnappliableValue.unappliableValue("security.overrides." + route,
+                                                                           "one of: public, optional, authenticated, api_key, bearer_token, role:<name>"));
+                        }
+                    });
+        // Read unconditionally: [#parseDeploymentConfig] skips them when the table has no strategy or schema_required.
+        var _ = doc.getDouble("deployment", "max_error_rate");
+        var _ = doc.getLong("deployment", "max_latency_ms");
+        var _ = doc.getLong("deployment", "drain_timeout_ms");
+
+        return Result.allOf(Stream.concat(refusals.stream().map(Cause::<Unit> result),
+                                          Stream.of(doc.requireNoTypeMismatches().mapToUnit()))
+                                  .toList()).mapToUnit();
+    }
+
+    private static void collectStageRefusals(TomlDocument doc, List<Cause> refusals) {
+        var stages = doc.getTableArray("deployment.canary.stages").orElse(() -> inlineCanaryStages(doc)).or(List.of());
+
+        for (int index = 0; index < stages.size(); index++) {
+            for (var key : List.of("traffic_percent", "observation_minutes")) {
+                var value = stages.get(index).get(key);
+
+                if (value != null && !isInt(value)) {
+                    refusals.add(UnappliableValue.unappliableValue("deployment.canary.stages[" + index + "]." + key,
+                                                                   "an integer"));
+                }
+            }
+        }
+    }
+
+    private static boolean isInt(Object value) {
+        return value instanceof Integer || value instanceof Long number && number == number.intValue();
+    }
+
+    private static boolean isTableList(Object value) {
+        return value instanceof List<?> list && list.stream()
+                                                    .allMatch(Map.class::isInstance);
+    }
+
+    private static boolean isSecurityLevel(String value) {
+        var level = value.strip().toLowerCase(Locale.ROOT);
+
+        return SECURITY_LEVELS.contains(level) || level.startsWith(ROLE_PREFIX) && level.length() > ROLE_PREFIX.length();
     }
 
     static Result<Blueprint> parseFile(Path path) {
@@ -152,7 +247,7 @@ public interface BlueprintParser {
     @SuppressWarnings("unchecked")
     private static Option<List<Map<String, Object>>> inlineCanaryStages(TomlDocument doc) {
         return doc.rawValue("deployment.canary", "stages")
-                  .filter(value -> value instanceof List<?>)
+                  .filter(BlueprintParser::isTableList)
                   .map(value -> (List<Map<String, Object>>) value);
     }
 
