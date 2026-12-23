@@ -33,8 +33,8 @@ class CtmTenureCaptureOnceTest {
     void swimFaulty_acrossReactivation_noChainInTheNewTenure() {
         var passes = world.faultyAcrossReactivation();
 
-        assertThat(passes).as("the decision ran on its captured epoch e: at most its own first pass is logged, and its first "
-                             + "re-check finds holds(e) false and drops out; no chain runs under e+1")
-                         .isLessThanOrEqualTo(1L);
+        assertThat(passes).as("the decision ran on the tenure e it captured and the attempt it took under e: the activation renewed that attempt, so no "
+                             + "pass runs; no chain runs under e+1 either")
+                         .isZero();
     }
 }

@@ -18,6 +18,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
@@ -107,6 +109,10 @@ final class CtmTenureWorld implements AutoCloseable {
     private static final String REFUSED_DROP = "refused reap of ";
     /// `recheckDeferredReap`'s fence (the decision of `onSwimFaulty` across a reactivation).
     private static final String DEFERRED_DROP = "deferred reap of ";
+    /// The line of the attempt comparison ([MarkRecords#continued]), which a step meets before its next tenure fence once the activation renewed the attempt.
+    private static final String ENDED_DROP = "a step of the reap of ";
+    /// The INFO line of the replay that found life in a node after its second read, before the terminate.
+    private static final String ORPHAN_LIVE_LINE = "shows life after its second read";
     /// `reconcileWorkerTopologyIn`'s fence (chains D1-D3); its subject is the tenure, not a node.
     private static final String WORKER_DROP = "continuation of the worker reconcile of tenure ";
     /// The margin an effect that follows a hook IMMEDIATELY on the same thread is awaited for, while the next tenure's own timer is parked.
@@ -125,6 +131,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// R4-1: a one-shot act run inside the raw-SWIM liveness call for its node ([#swimAliveOf]), the re-check's last call before its per-node act. Inert
     /// unless a row arms it.
     private final Map<NodeId, Runnable> atLivenessCheck = new ConcurrentHashMap<>();
+    /// One-shot, per thread: runs when the last piece of the evidence of life (the replacements in flight) is read, after every other piece answered.
+    private final ThreadLocal<Runnable> atEndOfLifeRead = ThreadLocal.withInitial(() -> () -> {});
 
     private final AtomicReference<Runnable> betweenGuardAndCapture = new AtomicReference<>(() -> {});
 
@@ -253,16 +261,16 @@ final class CtmTenureWorld implements AutoCloseable {
     /// SWIM FAULTY for the parked node, with the tenure replaced (`deactivate`, `activate`) between `onSwimFaulty`'s guard and its capture.
     /// SWIM still shows `PEER_D` alive afterwards, so every pass of a reap chain that starts logs `DEFERRED` (or `ABANDONED` on the last one).
     /// Returns the number of passes logged after the hook: the chain of the NEW tenure runs 13 (the first pass and 12 re-checks); a decision
-    /// that stayed in the old tenure runs its own first pass and its first re-check drops out, so 1.
+    /// that stayed in the old tenure finds its attempt renewed by the activation and runs none.
     long faultyAcrossReactivation() {
         var passesAtHook = new AtomicLong(-1);
         var tenureBefore = ctm.drainTenure();
         var tenureAfter = new AtomicLong();
-        var dropsBefore = dropLines(DEFERRED_DROP, PEER_D);
+        var dropsBefore = dropLines(ENDED_DROP, PEER_D);
 
         betweenGuardAndCapture.set(() -> replaceTenure(passesAtHook, tenureAfter));
         ctm.onSwimFaulty(PEER_D);
-        awaitDrop(DEFERRED_DROP, PEER_D, dropsBefore);
+        awaitDrop(ENDED_DROP, PEER_D, dropsBefore);
         assertThat(passesAtHook.get()).as("the hook did not fire: the log line between the guard and the capture changed")
                   .isNotNegative();
         assertThat(tenureAfter.get()).as("the hook must have replaced the tenure")
@@ -270,6 +278,27 @@ final class CtmTenureWorld implements AutoCloseable {
                   .isNotEqualTo(tenureBefore);
 
         return chainPasses() - passesAtHook.get();
+    }
+
+    /// `node` is removed while SWIM shows it alive, and the manager is deactivated, not activated again, while the first pass reads the evidence of life. The
+    /// attempt is not renewed, so the tenure fence of the re-check is what stops the chain. Returns the passes logged from the deactivation on.
+    long passesAfterDeactivationDuringTheDeferral(NodeId node) {
+        var passesAtHook = new AtomicLong(-1);
+        var dropsBefore = dropLines(DEFERRED_DROP, node);
+
+        swimAlive.set(Set.of(node));
+        atLivenessCheck.put(node, () -> deactivateCounting(passesAtHook));
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        awaitDrop(DEFERRED_DROP, node, dropsBefore);
+        assertThat(passesAtHook.get()).as("the evidence of life was not read").isNotNegative();
+
+        return chainPasses() - passesAtHook.get();
+    }
+
+    @Contract
+    private void deactivateCounting(AtomicLong passesAtHook) {
+        passesAtHook.set(chainPasses());
+        ctm.deactivate();
     }
 
     /// Activates the manager for the drain chains: a drain of an unremarkable node is neither refused nor held by a hierarchy write.
@@ -316,13 +345,13 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     /// Chain B1 (G21): the tenure is replaced right after the deferred re-check's fence (`recheckDeferredReap`'s `holds(epoch)`) and SWIM has cleared,
-    /// so `reapUnlessLive` goes on to the act (`terminateDeparted`). Returns the lifecycle calls recorded for `node`: 0 when the act stayed on the
+    /// so only the attempt comparison of `reapUnlessLive` stands before the act (`terminateDeparted`). Returns the lifecycle calls recorded for `node`: 0 when the act stayed on the
     /// tenure the fence checked and found gone.
     long actsAfterReplacementAtDeferredRecheck(NodeId node) {
         swimAlive.set(Set.of(node));
 
         return actsAfterReplacement(node,
-                                    DEPARTED_DROP,
+                                    ENDED_DROP,
                                     this::swimClearedAndReactivated,
                                     () -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                     "recheckDeferredReap");
@@ -433,6 +462,80 @@ final class CtmTenureWorld implements AutoCloseable {
                   .isNotEqualTo(tenureAtArming.get());
 
         return actsOn(node);
+    }
+
+    /// The replay's second read finds `node` without life, and the node joins right after the last piece of that evidence was read, before the terminate asks
+    /// its attempt (#4363). Returns the lifecycle calls recorded for `node` once the replay has stopped for it, or acted.
+    long actsAfterAJoinBehindTheSecondOrphanRead(NodeId node) {
+        var joined = new AtomicBoolean(false);
+
+        lendOrphan(node, () -> joinBehindTheLifeRead(node, joined));
+        reactivate();
+        await("the replay stopped for the joined node, or acted on it").atMost(Duration.ofSeconds(10))
+             .until(() -> linesContaining(ORPHAN_LIVE_LINE) > 0 || actsOn(node) > 0);
+        assertThat(joined).as("the node must have joined behind the read").isTrue();
+
+        return actsOn(node);
+    }
+
+    /// The replay finds `node` protected by SWIM life alone, and the node joins right after the last piece of that evidence was read, before the replay asks
+    /// the attempt it parks under (#4363). The new incarnation then shows no life, and SWIM reports it FAULTY, 25 times over half a second. Returns the lifecycle
+    /// calls recorded for `node`: a reap parked for the earlier incarnation would be re-armed by a FAULTY and act.
+    long actsOfFaultyAfterAJoinBehindTheReplaysPark(NodeId node) {
+        var joined = new AtomicBoolean(false);
+        var edges = new AtomicLong();
+
+        swimAlive.set(Set.of(node));
+        lendOrphan(node, () -> {});
+        joinBehindTheLifeRead(node, joined);
+        reactivate();
+        await().atMost(Duration.ofSeconds(10)).until(joined::get);
+        swimAlive.set(Set.of());
+        coreCounted.set(QUORUM);
+        await().pollInterval(Duration.ofMillis(20))
+             .atMost(Duration.ofSeconds(10))
+             .until(() -> faultyActs(node) > 0 || edges.incrementAndGet() >= 25);
+
+        return actsOn(node);
+    }
+
+    private long faultyActs(NodeId node) {
+        ctm.onSwimFaulty(node);
+
+        return actsOn(node);
+    }
+
+    /// The control of the row above: no join, so the reap the replay parked is re-armed by the FAULTY and acts.
+    void replayParkedReapRunsToTheAct(NodeId node) {
+        swimAlive.set(Set.of(node));
+        lendOrphan(node, () -> {});
+        reactivate();
+        await().atMost(Duration.ofSeconds(10)).until(() -> linesContaining("parked, re-armed by the next SWIM FAULTY") > 0);
+        swimAlive.set(Set.of());
+        ctm.onSwimFaulty(node);
+        awaitActsOn(node);
+    }
+
+    @Contract
+    private void joinBehindTheLifeRead(NodeId node, AtomicBoolean joined) {
+        atLivenessCheck.put(node, () -> atEndOfLifeRead.set(() -> join(node, joined)));
+    }
+
+    /// The production order of a join: the membership counts the node, then the decision reaches the manager.
+    @Contract
+    private void join(NodeId node, AtomicBoolean joined) {
+        coreCounted.set(Stream.concat(QUORUM.stream(), Stream.of(node)).collect(Collectors.toSet()));
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(node, List.of(SELF, node)));
+        joined.set(true);
+    }
+
+    private Set<NodeId> noneInFlight() {
+        var hook = atEndOfLifeRead.get();
+
+        atEndOfLifeRead.remove();
+        hook.run();
+
+        return Set.of();
     }
 
     /// Chain D1 (G21), the control: with a placement reconciler installed, the periodic worker poll runs a pass (the reconciler is reached). Proves the
@@ -558,22 +661,25 @@ final class CtmTenureWorld implements AutoCloseable {
     /// The fences of the F3 pairs: a tenure read on the FIRST line of a method, and the act that method then performs on the epoch it read.
     enum Fence {
         /// `reapDrainedNode`: the acts are `terminateDrained` and, for a refused reap, `parkRefusedReap`.
-        DRAINED_NODE("reapDrainedNode", CONFIRMED_DROP),
+        DRAINED_NODE("reapDrainedNode", CONFIRMED_DROP, REFUSED_DROP),
         /// `surplusTrimGraceExpired`: the act is `reapUnlessLive`.
-        SURPLUS_TRIM("surplusTrimGraceExpired", DEPARTED_DROP),
-        /// `terminateDeparted`: the acts are `terminateRetired` and, for a refused reap, `parkRefusedReap`.
-        DEPARTED("terminateDeparted", CONFIRMED_DROP);
+        SURPLUS_TRIM("surplusTrimGraceExpired", DEPARTED_DROP, REFUSED_DROP),
+        /// `terminateDeparted`: the acts are `terminateRetired` and, for a refused reap, `parkRefusedReap`. The chain asked its attempt before the fence, and the
+        /// activation renews it, so both acts end at the attempt comparison, ahead of the tenure fences the two rows above reach.
+        DEPARTED("terminateDeparted", ENDED_DROP, ENDED_DROP);
         private final String method;
         private final String drop;
-        Fence(String method, String drop) {
+        private final String refusedDrop;
+        Fence(String method, String drop, String refusedDrop) {
             this.method = method;
             this.drop = drop;
+            this.refusedDrop = refusedDrop;
         }
 
-        /// The drop line of the fence the stale act meets next: `drop`, or, for a refused act, the fence of the refused-reap retry.
+        /// The drop line of what stops the stale act next: `drop`, or `refusedDrop` for a refused act.
         private String drop(boolean refused) {
             return refused
-                   ? REFUSED_DROP
+                   ? refusedDrop
                    : drop;
         }
     }
@@ -604,7 +710,7 @@ final class CtmTenureWorld implements AutoCloseable {
     /// As [#actsAfterReplacementAt] for a refused act, with a reap attempt of `rival` asking for its own refusal while the refusal of `node` is being armed
     /// (#4324): the control's reap of `rival` is never confirmed (the double lists nothing), so its retries keep asking on the scheduler thread, and one of
     /// them can ask at that point. The refusal is for the act on `node` alone; an attempt of `rival` that took it would leave the act on `node` unrefused,
-    /// so nothing would be parked and the drop line of the refused-reap retry could never come.
+    /// so nothing would be parked and the drop line of the refused act could never come.
     long actsAfterReplacementAtWhileRivalAsks(Fence fence, NodeId node, NodeId rival) {
         var rivalAnswer = new AtomicReference<>("the rival never asked: refused");
 
@@ -2816,7 +2922,7 @@ final class CtmTenureWorld implements AutoCloseable {
                                                      Set::of,
                                                      this::swimAliveOf,
                                                      _ -> false,
-                                                     Set::of,
+                                                     this::noneInFlight,
                                                      () -> 5,
                                                      _ -> Option.none());
     }

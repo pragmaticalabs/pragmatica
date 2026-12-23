@@ -93,6 +93,34 @@ class CtmTenureInterleavingTest {
     }
 
     @Test
+    void chainB1_deactivatedDuringTheDeferral_theRecheckRunsNoPass() {
+        var passes = world.passesAfterDeactivationDuringTheDeferral(PEER_D);
+
+        assertThat(passes).as("the pass that was reading the evidence of life ends its own way; its re-check finds the tenure gone and runs no pass")
+                  .isEqualTo(1);
+    }
+
+    @Test
+    void chainB2_nodeJoinedBetweenTheSecondReadAndTheTerminate_noActOnTheNewIncarnation() {
+        world.orphanReplayRunsToTheAct(PEER_E);
+        var acts = world.actsAfterAJoinBehindTheSecondOrphanRead(PEER_D);
+
+        assertThat(acts).as("the second read was of the earlier incarnation; the terminate must not act on the one that joined since. "
+                           + "Control: an undisturbed replay of the same shape terminated the orphan")
+                  .isZero();
+    }
+
+    @Test
+    void chainB2_nodeJoinedBetweenTheLifeReadAndThePark_faultyOfTheNewIncarnationStartsNoReap() {
+        world.replayParkedReapRunsToTheAct(PEER_E);
+        var acts = world.actsOfFaultyAfterAJoinBehindTheReplaysPark(PEER_D);
+
+        assertThat(acts).as("the park was decided for the earlier incarnation; a FAULTY of the one that joined since must not start its reap. "
+                           + "Control: without the join the parked reap was re-armed and acted")
+                  .isZero();
+    }
+
+    @Test
     void chainC1_tenureReplacedBetweenConfirmedReapFenceAndReapRetiredAct_noActInTheNewTenure() {
         world.confirmedReapRunsToTheAct(PEER_E);
         var acts = world.actsAfterReplacementAtConfirmedReap(PEER_D);
