@@ -143,7 +143,7 @@ class SliceTargetWriterOrderingTest {
                                                                        cause -> assertThat(cause.submissions()).isEqualTo(submissions));
             assertThat(committedTarget().map(SliceTargetValue::currentVersion)).as("the target is not moved")
                       .isEqualTo(Option.some(V1));
-            assertThat(store.snapshot().keySet()).as("no deployment record is written")
+            assertThat(List.<Object> copyOf(store.snapshot().keySet())).as("no deployment record is written")
                       .noneMatch(DeploymentKey.class::isInstance);
         }
 
