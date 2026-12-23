@@ -141,15 +141,11 @@ class CrossBlueprintDependencyTest {
         assertNothingOfPaymentsRuns();
     }
 
-    /// A blueprint stored without deploying declares its slices but owns none. Red when: its rollout takes the slice another blueprint
-    /// deployed in the meantime.
+    /// A blueprint stored without deploying never passed the cluster's own check of a deploy. Red when: its rollout takes a slice another
+    /// blueprint owns.
     @Test
-    void rolloutStart_ofABlueprintOnlyRegistered_isRefusedOnceAnotherBlueprintOwnsItsSlice() throws IOException {
-        emptyCluster();
-        service.publishFromArtifact(PAYMENTS, true).await().onFailure(cause -> Assertions.fail(cause.message()));
-        h.drain();
-        publish(SHOP, ORDERS);
-        assertThat(ownerOf(ORDERS)).as("control: the shop owns ORDERS").isEqualTo(Option.some(blueprintId(SHOP)));
+    void rolloutStart_ofABlueprintOnlyRegistered_isRefused() {
+        storePaymentsAsBeforeTheRule(true);
 
         assertConflict(start(PAYMENTS));
         assertNothingOfPaymentsRuns();
@@ -225,8 +221,12 @@ class CrossBlueprintDependencyTest {
 
     /// The payments records as a publish wrote them before publishes were refused: a cluster can hold them after an upgrade.
     private void storePaymentsAsBeforeTheRule() {
+        storePaymentsAsBeforeTheRule(false);
+    }
+
+    private void storePaymentsAsBeforeTheRule(boolean registerOnly) {
         LcSupport.publish(h,
-                          blueprint(PAYMENTS, false, "attempt-p", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS))));
+                          blueprint(PAYMENTS, registerOnly, "attempt-p", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS))));
         assertThat(storedSlices(PAYMENTS)).as("control: the payments blueprint is stored").containsExactly(ORDERS, BILLING);
     }
 
