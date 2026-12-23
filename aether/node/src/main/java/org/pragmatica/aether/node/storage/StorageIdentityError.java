@@ -128,7 +128,8 @@ public sealed interface StorageIdentityError extends Cause {
         private static String remedy(Request request, Path directory) {
             return request.mode() == Mode.REQUIRED
                    ? "To keep the data, stop the node and run this on it as the node's user, never copying one id to two nodes: " + mintCommand(request)
-                   : "Restore the volume's id file, or delete " + directory.toAbsolutePath() + " if its data is not needed";
+                   : "Restore the volume's id file, or delete " + directory.toAbsolutePath()
+                    + " if its data is not needed";
         }
 
         // `set -C` refuses to replace an existing id; the file and its directory are both forced. The paths are absolute: the
@@ -142,7 +143,7 @@ public sealed interface StorageIdentityError extends Cause {
                  + "printf %s \"$id\" > \"" + idFile
                  + "\" && sync \"" + idFile
                  + "\" && sync \"" + request.volume()
-                                                    .toAbsolutePath()
+                                            .toAbsolutePath()
                  + "\"'";
         }
 
