@@ -134,7 +134,8 @@ Code-quality goals: `jbct:format`, `jbct:format-check`, `jbct:lint`, `jbct:check
 `jbct:check`, `jbct:lint`, `jbct:score` and `jbct:format-check` process files in parallel; `-Djbct.threads=<n>`
 (or `<threads>` in the plugin configuration) sets how many, with the same default as the CLI, and a value below 1
 fails the build. The count applies to each module's goal execution, so a parallel Maven build (`-T`) multiplies it.
-`jbct:format` and `jbct:process` write files, always process one at a time and ignore the value.
+`jbct:format` and `jbct:process` write files and always process one at a time, but a value below 1 fails them
+like every other goal.
 
 Slice and blueprint goals: `jbct:process`, `jbct:collect-slice-deps`, `jbct:verify-slice`,
 `jbct:package-slices`, `jbct:install-slices`, `jbct:deploy-slices`, `jbct:generate-blueprint`,
