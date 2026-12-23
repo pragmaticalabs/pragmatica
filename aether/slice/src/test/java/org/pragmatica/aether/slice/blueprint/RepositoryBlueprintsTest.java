@@ -33,8 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// - a blueprint written inside a shell fence, or inside a shell script under a `docs` directory.
 ///
 /// A snippet gets a slice added when it has none, and an `id` when it has none. A Terra blueprint is read by Terra,
-/// which makes `id` optional and has no instance floor, so those two are brought to what Aether requires before its
-/// names are checked. Nothing else is altered, apart from `${VERSION}` in shell text.
+/// which leaves `id` optional and free-form and has no instance floor, so those two are brought to what Aether requires
+/// before its names are checked. Nothing else is altered, apart from `${VERSION}` in shell text.
 class RepositoryBlueprintsTest {
     private static final Set<String> SKIPPED_DIRECTORIES = Set.of("target", "node_modules");
 
@@ -45,7 +45,7 @@ class RepositoryBlueprintsTest {
 
     private static final Set<String> SHELL_LANGUAGES = Set.of("bash", "sh", "shell");
     private static final Pattern SLICES = Pattern.compile("(?m)^\\s*\\[\\[slices]]");
-    private static final Pattern ID = Pattern.compile("(?m)^\\s*id\\s*=");
+    private static final Pattern ID = Pattern.compile("(?m)^\\s*id\\s*=.*$");
     private static final Pattern BELOW_FLOOR = Pattern.compile("(?m)^(?<key>\\s*instances\\s*=\\s*)[12]\\b");
     private static final Pattern TABLE = Pattern.compile("(?m)^\\s*\\[\\[?\\s*([^\\]]+?)\\s*]]?\\s*(#.*)?$");
 
@@ -217,7 +217,9 @@ class RepositoryBlueprintsTest {
     }
 
     private static String asAetherRequires(String terra) {
-        return BELOW_FLOOR.matcher(withId(terra)).replaceAll("${key}3");
+        var aetherId = PLACEHOLDER_ID + ID.matcher(terra).replaceAll("");
+
+        return BELOW_FLOOR.matcher(aetherId).replaceAll("${key}3");
     }
 
     private static boolean within(String path, String directory) {
