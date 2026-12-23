@@ -482,7 +482,7 @@ public sealed interface DhtAssembly {
                                                          (List) results))
                .onFailure(cause -> sendFailureResponse(clusterNode,
                                                        request,
-                                                       cause));
+                                                       (Cause) cause));
     }
 
     @SuppressWarnings({"rawtypes"})
