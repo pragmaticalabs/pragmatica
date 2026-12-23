@@ -9,8 +9,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.StopReport;
 import org.pragmatica.consensus.NodeId;
@@ -23,12 +21,16 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.Result.success;
 import static org.pragmatica.lang.Unit.unit;
 import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3923: once a cluster's `stop()` has succeeded, no node of that cluster is running and none can start running: a node that is being
 /// constructed while the stop runs is waited for and stopped, one asked for later is refused until the next `start()`, and a node whose
@@ -52,7 +54,9 @@ class EmberClusterStopAdmissionTest {
         harness.holdConstruction();
         var added = Promise.<NodeId> promise();
 
-        Thread.ofPlatform().start(() -> harness.cluster().relaunchNode(HELD_NODE, true).onResult(added::resolve));
+        Thread.ofPlatform().start(() -> harness.cluster()
+                                               .relaunchNode(HELD_NODE, true)
+                                               .onResult(added::resolve));
         harness.constructing().await(SETTLED).unwrap();
         var outcome = harness.cluster().stop();
 
@@ -62,8 +66,10 @@ class EmberClusterStopAdmissionTest {
         harness.release().succeed(unit());
         added.await(SETTLED);
         assertThat(outcome.await(SETTLED)).isEqualTo(success(unit()));
-        assertThat(resolvedWhileConstructing).as("the stop succeeded while a node was still being constructed").isFalse();
-        assertThat(harness.stopsOf(HELD_NODE)).as("stops of the killed node and of the one constructed during the stop").isEqualTo(2);
+        assertThat(resolvedWhileConstructing).as("the stop succeeded while a node was still being constructed")
+                  .isFalse();
+        assertThat(harness.stopsOf(HELD_NODE)).as("stops of the killed node and of the one constructed during the stop")
+                  .isEqualTo(2);
         assertThat(harness.cluster().allNodes()).isEmpty();
     }
 
@@ -73,7 +79,8 @@ class EmberClusterStopAdmissionTest {
         var harness = Harness.created();
 
         harness.holdConstruction();
-        Thread.ofPlatform().start(() -> harness.cluster().start());
+        Thread.ofPlatform().start(() -> harness.cluster()
+                                               .start());
         harness.constructing().await(SETTLED).unwrap();
         var outcome = harness.cluster().stop();
 
@@ -82,10 +89,11 @@ class EmberClusterStopAdmissionTest {
 
         harness.release().succeed(unit());
         assertThat(outcome.await(SETTLED)).isEqualTo(success(unit()));
-        assertThat(resolvedWhileConstructing).as("the stop succeeded while the nodes were still being constructed").isFalse();
+        assertThat(resolvedWhileConstructing).as("the stop succeeded while the nodes were still being constructed")
+                  .isFalse();
         assertThat(harness.stopCounts().values()).as("stops of every constructed node")
-                                                .hasSize(3)
-                                                .allSatisfy(stops -> assertThat(stops.get()).isPositive());
+                  .hasSize(3)
+                  .allSatisfy(stops -> assertThat(stops.get()).isPositive());
         assertThat(harness.cluster().allNodes()).isEmpty();
     }
 
@@ -115,7 +123,8 @@ class EmberClusterStopAdmissionTest {
         assertThat(harness.cluster().start().await(SETTLED).isFailure()).as("a start during the stop").isTrue();
         lastStop.succeed(unit());
         assertThat(outcome.await(SETTLED)).isEqualTo(success(unit()));
-        assertThat(harness.cluster().start().await(SETTLED)).as("control: a start after the stop").isEqualTo(success(unit()));
+        assertThat(harness.cluster().start().await(SETTLED)).as("control: a start after the stop")
+                  .isEqualTo(success(unit()));
         harness.cluster().killNode(HELD_NODE).await(SETTLED).unwrap();
         assertThat(harness.cluster().relaunchNode(HELD_NODE, true).await(SETTLED).isSuccess()).as("control: a relaunch on the restarted cluster")
                   .isTrue();
@@ -129,10 +138,10 @@ class EmberClusterStopAdmissionTest {
 
         harness.cluster().killNode(HELD_NODE).await(SETTLED).unwrap();
         harness.holdConstruction();
-        Thread.ofPlatform().start(() -> harness.cluster().relaunchNode(HELD_NODE, true));
+        Thread.ofPlatform().start(() -> harness.cluster()
+                                               .relaunchNode(HELD_NODE, true));
         harness.constructing().await(SETTLED).unwrap();
         harness.cluster().nodeTimeoutForTest(SHORT_BOUND);
-
         assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains(HELD_NODE);
         harness.release().succeed(unit());
     }
@@ -148,8 +157,53 @@ class EmberClusterStopAdmissionTest {
 
         harness.adopt("admit-late", STOP_FAILED.promise());
         firstStop.succeed(unit());
-
         assertThat(messageOf(outcome.await(SETTLED))).contains("admit-late").doesNotContain("admit-first");
+    }
+
+    /// A node held back while the stop runs never started, but it holds its storage from its construction on.
+    @Test
+    @Timeout(60)
+    void stop_aNodeIsHeldBackDuringTheStop_stopsItToo() {
+        var harness = Harness.created();
+        var firstStop = Promise.<Unit> promise();
+        var heldStops = new AtomicInteger();
+
+        harness.adopt("admit-first", firstStop);
+        var outcome = harness.cluster().stop();
+
+        harness.cluster()
+               .adoptHeldBackNode("admit-held",
+                                  fakeNode("admit-held",
+                                           Promise.promise(),
+                                           Promise.success(unit()),
+                                           heldStops));
+        firstStop.succeed(unit());
+        assertThat(outcome.await(SETTLED)).isEqualTo(success(unit()));
+        assertThat(heldStops.get()).as("stops of the node held back during the stop").isEqualTo(1);
+    }
+
+    /// Two constructions under one id would leave the registry holding one of the two nodes, and no stop would reach the other.
+    @Test
+    @Timeout(60)
+    void relaunchNode_whileTheSameNodeIsBeingConstructed_isRefusedWithoutConstructingASecondOne() {
+        var harness = Harness.started();
+
+        harness.cluster().killNode(HELD_NODE).await(SETTLED).unwrap();
+        harness.holdConstruction();
+        var added = Promise.<NodeId> promise();
+
+        Thread.ofPlatform().start(() -> harness.cluster()
+                                               .relaunchNode(HELD_NODE, true)
+                                               .onResult(added::resolve));
+        harness.constructing().await(SETTLED).unwrap();
+        var constructed = harness.constructions().get();
+        var second = harness.cluster().relaunchNode(HELD_NODE, true).await(SETTLED);
+
+        harness.release().succeed(unit());
+        assertThat(second.isFailure()).as("the second relaunch of the same node").isTrue();
+        assertThat(harness.constructions().get()).as("nodes constructed").isEqualTo(constructed);
+        assertThat(added.await(SETTLED).isSuccess()).as("control: the first relaunch").isTrue();
+        assertThat(harness.cluster().stop().await(SETTLED)).isEqualTo(success(unit()));
     }
 
     /// The start failure is what the aborted start reports, so the node it could not stop is the next stop's to report.
@@ -162,10 +216,10 @@ class EmberClusterStopAdmissionTest {
         harness.cluster().nodeTimeoutForTest(SHORT_BOUND);
         harness.adopt("admit-stuck", stuckStop);
         harness.cluster().abortStart(Causes.cause("start failed"), Map.of()).await(SETTLED);
-
         assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains("admit-stuck");
         stuckStop.succeed(unit());
-        assertThat(harness.cluster().stop().await(SETTLED)).as("control: the node has stopped").isEqualTo(success(unit()));
+        assertThat(harness.cluster().stop().await(SETTLED)).as("control: the node has stopped")
+                  .isEqualTo(success(unit()));
     }
 
     @Test
@@ -174,9 +228,12 @@ class EmberClusterStopAdmissionTest {
         var harness = Harness.created();
 
         harness.cluster().nodeTimeoutForTest(SHORT_BOUND);
-        harness.cluster().adoptHeldBackNode("admit-held", fakeNode("admit-held", Causes.cause("start failed").promise(), Promise.promise()));
+        harness.cluster()
+               .adoptHeldBackNode("admit-held",
+                                  fakeNode("admit-held",
+                                           Causes.cause("start failed").promise(),
+                                           Promise.promise()));
         assertThat(harness.cluster().startHeldBackNodes().await(SETTLED).isFailure()).isTrue();
-
         assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains("admit-held");
     }
 
@@ -218,7 +275,8 @@ class EmberClusterStopAdmissionTest {
         }
 
         int stopsOf(String id) {
-            return stopCounts.get(id).get();
+            return stopCounts.get(id)
+                             .get();
         }
 
         void adopt(String id, Promise<Unit> stop) {
