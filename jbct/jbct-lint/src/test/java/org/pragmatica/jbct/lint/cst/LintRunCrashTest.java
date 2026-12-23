@@ -136,8 +136,7 @@ class LintRunCrashTest {
                                                                              .endsWith("Empty.java")).toList(),
                          invocation::toString);
             assertEquals(List.of(), result.unanalysed(), invocation::toString);
-            assertTrue(result.verdict().executionSuccessful(),
-                       () -> invocation + ": " + result.verdict());
+            assertTrue(result.executionSuccessful(), () -> invocation + ": " + result.verdict());
             assertEquals(content, Files.readString(empty));
         }
     }
