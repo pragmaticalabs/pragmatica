@@ -85,6 +85,10 @@ public final class IncarnationGate {
     private final Map<NodeId, Integer> inFlight = new HashMap<>();
     /// Nodes whose ticket's call answered in this tenure, success or failure, until their departure is learned ((A2), C-4305-P1B Q2).
     private final Set<NodeId> kept = new HashSet<>();
+    /// Departures learned per node while a call of it is in flight. A call whose number changed between its issue and its answer is older than
+    /// a departure, so its answer is not kept. The entry goes with the node's last call in flight, and with nothing else: a join does not make
+    /// the departure older than the call.
+    private final Map<NodeId, Integer> departures = new HashMap<>();
     private final LongSupplier nanoClock;
     private final MetricSink metrics;
     private final Supplier<OperatorWarningSink> warnings;
@@ -141,11 +145,15 @@ public final class IncarnationGate {
         tenure++;
     }
 
-    /// The departure of `node` was learned after its terminate answered: a later join of the id is a new node, not a join after issue.
+    /// The departure of `node` was learned: a later join of the id is a new node, not a join after issue. That holds for a terminate that
+    /// answered already and for one still in flight, whose late answer is then not kept; a call issued after this departure counts.
     /// The incarnation is kept: [#bump] and [#clear] are the only mutators of it, so a ticket minted before stays refused.
     @Contract
     public synchronized void forget(NodeId node) {
         kept.remove(node);
+        if (inFlight.containsKey(node)) {
+            departures.merge(node, 1, Integer::sum);
+        }
     }
 
     /// The critical section of I-T: `call` runs inside the monitor only when the ticket's tenure and incarnation are the gate's.
@@ -167,6 +175,7 @@ public final class IncarnationGate {
 
     private Promise<Unit> admitted(ReapTicket ticket, Supplier<Promise<Unit>> call) {
         var started = nanoClock.getAsLong();
+        var departuresAtIssue = departuresOf(ticket.node());
 
         inFlight.merge(ticket.node(), 1, Integer::sum);
         var answer = call.get();
@@ -174,16 +183,19 @@ public final class IncarnationGate {
         metrics.record(GATE_HOLD_SECONDS,
                        (double)(nanoClock.getAsLong() - started) / TimeUnit.SECONDS.toNanos(1));
 
-        return answer.withResult(_ -> answered(ticket));
+        return answer.withResult(_ -> answered(ticket, departuresAtIssue));
     }
 
     /// A failed answer counts too: a provider timeout may follow a VM that did stop, and that terminate raced the join all the same.
     @Contract
-    private synchronized void answered(ReapTicket ticket) {
-        inFlight.merge(ticket.node(), -1, Integer::sum);
-        inFlight.remove(ticket.node(), 0);
-        if (ticket.tenure() == tenure) {
+    private synchronized void answered(ReapTicket ticket, int departuresAtIssue) {
+        if (ticket.tenure() == tenure && departuresOf(ticket.node()) == departuresAtIssue) {
             kept.add(ticket.node());
+        }
+
+        inFlight.merge(ticket.node(), -1, Integer::sum);
+        if (inFlight.remove(ticket.node(), 0)) {
+            departures.remove(ticket.node());
         }
     }
 
@@ -194,6 +206,11 @@ public final class IncarnationGate {
                                       node.id(),
                                       "Node {} joined again while its terminate was in flight; the member may have been terminated",
                                       node.id());
+    }
+
+    /// The departures of `node` learned while a call of it is in flight: `0` when none is.
+    synchronized int departuresOf(NodeId node) {
+        return Option.option(departures.get(node)).or(0);
     }
 
     /// The incarnation of `node` this tenure is on: `0` until a join of it was learned.

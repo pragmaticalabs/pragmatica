@@ -358,6 +358,25 @@ class IncarnationGateTest {
         assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).as("the new tenure's answer").isEqualTo(1.0);
     }
 
+    /// #4284: the departure is remembered only while a call of the node is in flight.
+    @Test
+    void departure_isRememberedOnlyWhileACallIsInFlight() {
+        var first = Promise.<Unit>promise();
+        var second = Promise.<Unit>promise();
+
+        gate.forget(NODE);
+        assertThat(gate.departuresOf(NODE)).as("no call in flight").isZero();
+
+        var issuedFirst = issuePending(first);
+        var issuedSecond = issuePending(second);
+        gate.forget(NODE);
+        answer(first, issuedFirst);
+        assertThat(gate.departuresOf(NODE)).as("one call still in flight").isEqualTo(1);
+
+        answer(second, issuedSecond);
+        assertThat(gate.departuresOf(NODE)).as("the last call answered").isZero();
+    }
+
     private Promise<Unit> issuePending(Promise<Unit> pending) {
         return gate.decide(NODE, Option.none()).issue(() -> pending);
     }
