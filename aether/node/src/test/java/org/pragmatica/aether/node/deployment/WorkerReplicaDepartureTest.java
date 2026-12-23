@@ -34,6 +34,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.FrameworkCodecs;
@@ -66,7 +67,7 @@ class WorkerReplicaDepartureTest {
             var workerRouter = MessageRouter.mutable();
             var core = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), codec, codec, ReplicaFilter.replicaFilter(), ReplicaIncarnationSource.replicaIncarnationSource(), CommitRing.DEFAULT_BUDGET_BYTES);
             var worker = new KVStore<AetherKey, AetherValue>(workerRouter, codec, codec, ReplicaFilter.replicaFilter(), ReplicaIncarnationSource.replicaIncarnationSource(), CommitRing.DEFAULT_BUDGET_BYTES);
-            var applier = ReplicaApplier.replicaApplier(worker, 1 << 20);
+            var applier = ReplicaApplier.replicaApplier(worker, 1 << 20, SubmissionIds.submissionIds());
             var registry = EndpointRegistry.endpointRegistry();
             var builder = KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class);
 
@@ -112,7 +113,7 @@ class WorkerReplicaDepartureTest {
         var snapshot = core.captureReplicaSnapshot(ReplicaFilter.replicaFilter()).unwrap();
 
         applier.beginBuffering();
-        applier.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor()).unwrap();
+        applier.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor(), snapshot.highestStamp()).unwrap();
         applier.beginLive();
     }
 }

@@ -89,7 +89,9 @@ public sealed interface ReplicaClientAssembly {
         var limits = ReplicaClientLimits.DEFAULT;
         var serial = serialExecutor();
         var installer = DirectoryInstaller.directoryInstaller(in.heldDirectory(), in.directoryInstall());
-        var applier = ReplicaApplier.replicaApplier(in.kvStore(), limits.bufferBytes());
+        var applier = ReplicaApplier.replicaApplier(in.kvStore(),
+                                                    limits.bufferBytes(),
+                                                    in.clusterNode().submissionIds());
         var readiness = ReplicaReadiness.replicaReadiness(System::nanoTime,
                                                           applier::position,
                                                           () -> assignedWorker(in.kvStore(), in.self()),

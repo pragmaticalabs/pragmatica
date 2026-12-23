@@ -170,7 +170,7 @@ class WorkerForwardIncarnationTest {
     void submissionAfterTheFeedPositionWasDiscarded_carriesTheTagOfTheContent() {
         adopt(workerStore, OLD);
         adopt(coreStore, OLD);
-        var applier = ReplicaApplier.replicaApplier(workerStore, 1_024L);
+        var applier = ReplicaApplier.replicaApplier(workerStore, 1_024L, worker.submissionIds());
 
         assertThat(applier.discardPosition().tag()).isEqualTo(IncarnationTag.NONE);
 

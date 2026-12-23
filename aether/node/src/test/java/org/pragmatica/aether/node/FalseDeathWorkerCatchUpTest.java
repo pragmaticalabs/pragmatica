@@ -22,6 +22,7 @@ import org.pragmatica.aether.node.deployment.EngineMarkerGuard;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.aether.http.HttpRoutePublisher;
 import org.pragmatica.aether.invoke.InvocationHandler;
@@ -101,7 +102,7 @@ class FalseDeathWorkerCatchUpTest {
 
         core = newStore(MessageRouter.mutable());
         worker = newStore(router);
-        applier = ReplicaApplier.replicaApplier(worker, 1 << 20);
+        applier = ReplicaApplier.replicaApplier(worker, 1 << 20, SubmissionIds.submissionIds());
         sliceStore = new TestSliceStore();
         clusterNode = new TestClusterNode();
         publisher = Mockito.mock(HttpRoutePublisher.class, FalseDeathWorkerCatchUpTest::answerPromisesAndOptions);
@@ -171,7 +172,7 @@ class FalseDeathWorkerCatchUpTest {
         tag = snapshot.tag();
         subSeq = 0L;
         applier.beginBuffering();
-        applier.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor()).unwrap();
+        applier.install(snapshot.bytes(), snapshot.tag(), snapshot.revision(), snapshot.anchor(), snapshot.highestStamp()).unwrap();
         applier.beginLive();
     }
 
@@ -428,7 +429,7 @@ class FalseDeathWorkerCatchUpTest {
         var router = MessageRouter.mutable();
 
         worker = newStore(router);
-        applier = ReplicaApplier.replicaApplier(worker, 1 << 20);
+        applier = ReplicaApplier.replicaApplier(worker, 1 << 20, SubmissionIds.submissionIds());
         var wiring = productionWiring = DeploymentWiring.deploymentWiring(DeploymentEngine.LEGACY,
                                                        true,
                                                        new SimpleMeterRegistry(),
