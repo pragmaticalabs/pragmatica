@@ -564,6 +564,15 @@ class StreamsPartitionMetaValueGuardTest {
         assertThat(admits(moved(), meta(B, A, E2, Set.of(A, B), List.of(start(E1, 0)), fence(A), 2))).as("e1 started the term of e2").isTrue();
     }
 
+    @Test
+    void isrExpand_atAnEpochWithoutItsStart_isRefusedAlthoughTheTermIsStarted() {
+        var starts = List.of(start(E1, 0));
+        var from = advance(begun(meta(A, A, E1, AB, starts, Option.none(), 1)), meta(B, A, E2, AB, starts, fence(A), 1));
+
+        assertRefused(from, meta(B, A, E2, ABC, starts, fence(A), 1), "e1 started the term, but e2 has no start");
+        assertThat(admits(from, meta(B, A, E2, Set.of(B), starts, fence(A), 1))).as("a shrink needs only the term's start").isTrue();
+    }
+
     //----- the first write and the no-op
     @Test
     void firstWrite_ofAnActiveOwnerAlone_isAdmitted() {
