@@ -69,6 +69,7 @@ class BlueprintUnappliableValueRefusalTest {
         new Case("[deployment]\nstrategy = \"canary\"\ncanary = 5", "deployment.canary"),
         new Case("[[deployment.canary.stages]]\ntraffic_percent = \"10\"", "deployment.canary.stages[0].traffic_percent"),
         new Case("[[deployment.canary.stages]]\nobservation_minutes = 1.5", "deployment.canary.stages[0].observation_minutes"),
+        new Case("[[deployment.canary.stages]]\ntraffic_percent = 4294967306", "deployment.canary.stages[0].traffic_percent"),
         new Case("[deployment]\nmax_error_rate = \"low\"", "deployment.max_error_rate"),
         new Case("[deployment]\nmax_latency_ms = \"slow\"", "deployment.max_latency_ms"),
         new Case("[deployment]\ndrain_timeout_ms = \"soon\"", "deployment.drain_timeout_ms"),
