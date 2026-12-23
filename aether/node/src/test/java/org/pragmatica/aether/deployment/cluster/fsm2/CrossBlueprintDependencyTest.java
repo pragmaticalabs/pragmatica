@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.deployment.cluster.fsm2;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.jar.Attributes;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+
+import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.deployment.cluster.BlueprintService;
+import org.pragmatica.aether.slice.SliceManifest;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.repository.Location;
+import org.pragmatica.aether.slice.repository.Repository;
+import org.pragmatica.aether.update.CleanupPolicy;
+import org.pragmatica.aether.update.Deployment;
+import org.pragmatica.aether.update.DeploymentManager;
+import org.pragmatica.aether.update.DeploymentStrategy;
+import org.pragmatica.aether.update.HealthThresholds;
+import org.pragmatica.aether.update.StrategyConfig;
+import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// #4395: a slice of one blueprint never runs against a slice version that another blueprint owns, because every way to start it is
+/// refused. BILLING is compiled against ORDERS 1.0.0, which the shop blueprint deploys.
+///
+/// Faked: consensus, and the nodes that would run the slices. The blueprints go through the production `BlueprintService` (slice jars with
+/// a dependency file), the rollouts through the production `DeploymentManager`, both over the store the production cluster FSM reads.
+class CrossBlueprintDependencyTest {
+    private static final String SHOP = "org.example:shop:1.0.0";
+    private static final String SHOP_V2 = "org.example:shop:2.0.0";
+    private static final String PAYMENTS = "org.example:payments:1.0.0";
+    private static final Set<NodeId> CORES = Set.of(CORE_1, CORE_2, CORE_3);
+
+    @TempDir
+    Path tempDir;
+
+    private FsmHarness h;
+    private ClusterNode<KVCommand<AetherKey>> cluster;
+    private BlueprintService service;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        var jars = new HashMap<Artifact, Path>(Map.of(ORDERS, jar(ORDERS, ""),
+                                                      ORDERS_V2, jar(ORDERS_V2, ""),
+                                                      BILLING, jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n")));
+        Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jars.get(artifact).toUri().toURL())
+                                                  .flatMap(url -> Location.location(artifact, url))
+                                                  .async();
+
+        h = LcSupport.active();
+        cluster = new StoreNode();
+        service = BlueprintService.blueprintService(cluster, h.store, repository, true);
+        publish(SHOP, ORDERS);
+        assertThat(targetOf(ORDERS)).as("control: the shop runs").isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    /// Red when: the cluster accepts a blueprint whose slice is compiled against a slice another blueprint owns.
+    @Test
+    void publish_ofASliceCompiledAgainstAnotherBlueprintsSlice_deploysNothing() {
+        publish(PAYMENTS, BILLING);
+
+        assertThat(storedSlices(PAYMENTS)).as("the callee is part of the dependent's own blueprint").containsExactly(ORDERS, BILLING);
+        assertThat(h.warns("blueprint-rejected")).hasSize(1);
+        assertNothingOfPaymentsRuns();
+    }
+
+    /// Red when: a rollout starts the slices of the blueprint the cluster refused at publish.
+    @Test
+    void rolloutStart_ofTheRefusedBlueprint_isRefused() {
+        publish(PAYMENTS, BILLING);
+
+        start(PAYMENTS).onSuccess(_ -> Assertions.fail("the rollout of the refused blueprint started; goals: " + goals()));
+        h.drain();
+        assertNothingOfPaymentsRuns();
+    }
+
+    /// The ticket's failure, end to end. Red when: completing the shop's rollout unloads ORDERS 1.0.0 while BILLING still runs against it.
+    @Test
+    void rolloutCompletion_neverUnloadsAVersionARunningSliceIsCompiledAgainst() {
+        publish(PAYMENTS, BILLING);
+        start(PAYMENTS).onSuccess(this::finish);
+        h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
+               blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
+        h.drain();
+        start(SHOP_V2).onSuccess(this::finish).onFailure(cause -> Assertions.fail("control: " + cause.message()));
+
+        assertThat(goals(ORDERS).contains(SliceGoal.UNLOADED) && !goals(BILLING).isEmpty()).as("goals after the shop's rollout: " + goals())
+                  .isFalse();
+    }
+
+    /// Red when: a new leader deploys the blueprint the previous leader refused.
+    @Test
+    void leaderChange_doesNotDeployTheRefusedBlueprint() {
+        publish(PAYMENTS, BILLING);
+        h.deliver(new ClusterInput.Deactivate());
+        h.commitLeader(FsmHarness.SELF, 2L);
+        h.drain();
+        h.activate();
+        h.advanceBySeconds(120);
+
+        assertNothingOfPaymentsRuns();
+    }
+
+    private void assertNothingOfPaymentsRuns() {
+        assertThat(targetOf(BILLING)).as("target of the dependent; goals: " + goals()).isEqualTo(Option.none());
+        assertThat(goals(BILLING)).isEmpty();
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
+    }
+
+    private void publish(String id, Artifact slice) {
+        service.publish("id = \"" + id + "\"\n\n[[slices]]\nartifact = \"" + slice.asString() + "\"\ninstances = 3\n")
+               .await()
+               .onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+    }
+
+    private DeploymentManager manager() {
+        var manager = DeploymentManager.deploymentManager(cluster, h.store);
+
+        manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
+
+        return manager;
+    }
+
+    private Result<Deployment> start(String blueprint) {
+        var started = manager().start(blueprint,
+                                      artifact(blueprint).version(),
+                                      DeploymentStrategy.BLUE_GREEN,
+                                      new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
+                                      HealthThresholds.DEFAULT,
+                                      CleanupPolicy.IMMEDIATE,
+                                      3);
+
+        h.drain();
+
+        return started;
+    }
+
+    private void finish(Deployment started) {
+        var manager = manager();
+
+        manager.promote(started.deploymentId())
+               .flatMap(_ -> manager.complete(started.deploymentId()))
+               .onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+    }
+
+    private List<Artifact> storedSlices(String blueprint) {
+        return h.store.getTyped(new AppBlueprintKey(blueprintId(blueprint)), AppBlueprintValue.class)
+                      .map(value -> value.blueprint().loadOrder().stream().map(ResolvedSlice::artifact).toList())
+                      .or(List.of());
+    }
+
+    private Option<SliceTargetValue> target(Artifact artifact) {
+        return h.store.getTyped(new SliceTargetKey(artifact.base()), SliceTargetValue.class);
+    }
+
+    private Option<Version> targetOf(Artifact artifact) {
+        return target(artifact).map(SliceTargetValue::currentVersion);
+    }
+
+    private Option<BlueprintId> ownerOf(Artifact artifact) {
+        return target(artifact).flatMap(SliceTargetValue::owningBlueprint);
+    }
+
+    private List<SliceGoal> goals(Artifact artifact) {
+        return CORES.stream()
+                    .flatMap(core -> h.store.getTyped(new SliceDesiredKey(core, artifact), SliceDesiredValue.class).stream())
+                    .map(SliceDesiredValue::goal)
+                    .toList();
+    }
+
+    private String goals() {
+        return Stream.of(ORDERS, ORDERS_V2, BILLING).map(artifact -> artifact.asString() + "=" + goals(artifact)).toList().toString();
+    }
+
+    private Path jar(Artifact artifact, String dependencies) throws IOException {
+        var name = artifact.artifactId().id() + "-" + artifact.version().withQualifier();
+        var sliceClass = "org.example.Slice";
+        var manifest = new Manifest();
+        var attributes = manifest.getMainAttributes();
+
+        attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, artifact.asString());
+        attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, sliceClass);
+        attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
+
+        var target = tempDir.resolve(name + ".jar");
+
+        try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
+            out.putNextEntry(new ZipEntry("META-INF/dependencies/" + sliceClass));
+            out.write(dependencies.getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+
+        return target;
+    }
+
+    /// Applies each batch into the harness's store; the FSM reads the notifications at the next drain.
+    private final class StoreNode implements ClusterNode<KVCommand<AetherKey>> {
+        @Override
+        public NodeId self() {
+            return FsmHarness.SELF;
+        }
+
+        @Override
+        public TopologyManager topologyManager() {
+            return null;
+        }
+
+        @Override
+        public Promise<Unit> start() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Unit> stop() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
+            return Promise.success(h.store.process(h.store.createBatch(batch)));
+        }
+    }
+}
