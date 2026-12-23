@@ -12,6 +12,11 @@ import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
+import org.pragmatica.aether.worker.health.CommunityHealthIndex;
+import org.pragmatica.aether.worker.health.CommunityMemberDirectory;
+import org.pragmatica.aether.worker.health.GovernorCandidateHealth;
+import org.pragmatica.aether.worker.health.GovernorRecovery;
+import org.pragmatica.cluster.metrics.MetricObservation;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -20,6 +25,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.hlc.HlcClock;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -29,8 +35,10 @@ import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +48,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class GovernorAuthorityTest {
     private static final TimeSpan UNBATCHED = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan BOUND = TimeSpan.timeSpan(5).seconds();
+    private static final TimeSpan ABSENCE = TimeSpan.timeSpan(20).seconds();
     private static final NodeId CORE = new NodeId("core");
     private static final NodeId A = new NodeId("worker-a");
     private static final NodeId B = new NodeId("worker-b");
@@ -102,6 +111,105 @@ class GovernorAuthorityTest {
         members.set(List.of(B));
         assertThat(request(B, 1).authority().unwrap().communityTerm()).isEqualTo(2);
         assertThat(request(A, 1).authority().unwrap().governorId()).isEqualTo(B);
+    }
+
+    /// The evidence a new leader starts with: none about anybody, on a clock the test moves.
+    private final AtomicLong clock = new AtomicLong(1);
+    private final GovernorCandidateHealth evidence = GovernorCandidateHealth.governorCandidateHealth(_ -> Option.some("c"), clock::get, ABSENCE, 8);
+    private final GovernorAuthority successor = GovernorAuthority.governorAuthority(CORE, cluster, store,
+        () -> true, _ -> members.get(), evidence::isEligible, () -> Epoch.ZERO, HlcClock.hlcClock(CORE), UNBATCHED, 1);
+
+    private void prove(NodeId worker, long sequence) {
+        assertThat(evidence.request(worker, "c")).isTrue();
+        assertThat(evidence.recordPong(worker, "READY", new MetricObservation(1, sequence, System.currentTimeMillis(), Map.of()))).isTrue();
+    }
+
+    private GovernorAnnouncementValue nominateToSuccessor(NodeId worker, long expected, boolean refresh) {
+        return successor.handle(new GovernorAuthorityMessage.Request(worker, "c", 7, expected, "host:9", refresh)).await().unwrap().authority().unwrap();
+    }
+
+    /// #4408 (H12, H-T06): a new leader knows nothing about the incumbent yet; a peer's nomination is not evidence against it.
+    @Test
+    void newLeaderWithoutEvidenceOfTheIncumbent_doesNotGrantAPeerNomination() {
+        leader(CORE, 1);
+        var incumbent = request(A, 0).authority().unwrap();
+
+        leader(CORE, 2);
+        prove(B, 1);
+        assertThat(evidence.isEligible(A)).isFalse();
+        var answer = nominateToSuccessor(B, incumbent.communityTerm(), false);
+
+        assertThat(answer.governorId()).isEqualTo(A);
+        assertThat(answer.communityTerm()).isEqualTo(incumbent.communityTerm());
+    }
+
+    /// The same new leader replaces the incumbent once the absence window has passed, and only through recovery.
+    @Test
+    void newLeaderWithoutEvidenceOfTheIncumbent_recoveryGrantsThePeerAtTheNextTermAfterTheWindow() {
+        leader(CORE, 1);
+        var incumbent = request(A, 0).authority().unwrap();
+        var directory = CommunityMemberDirectory.communityMemberDirectory();
+        directory.put(A, AetherValue.ActivationDirectiveValue.worker("c", ""));
+        directory.put(B, AetherValue.ActivationDirectiveValue.worker("c", ""));
+        var reports = CommunityHealthIndex.communityHealthIndex(CORE, _ -> store.getTyped(KEY, GovernorAnnouncementValue.class),
+            directory::assignment, clock::get, ABSENCE, 100);
+        var recovery = GovernorRecovery.governorRecovery(directory, reports, evidence, _ -> store.getTyped(KEY, GovernorAnnouncementValue.class),
+            successor, () -> true, _ -> Option.some("b:9"), _ -> {}, clock::get, ABSENCE, TimeSpan.timeSpan(1).seconds());
+
+        leader(CORE, 2);
+        recovery.poll();
+        clock.addAndGet(ABSENCE.nanos() - 1);
+        prove(B, 1);
+        recovery.poll();
+        assertThat(nominateToSuccessor(B, incumbent.communityTerm(), false)).as("inside the window").isEqualTo(incumbent);
+
+        clock.incrementAndGet();
+        assertThat(nominateToSuccessor(B, incumbent.communityTerm(), false)).as("the request path never decides on absence").isEqualTo(incumbent);
+        recovery.poll();
+
+        var replacement = store.getTyped(KEY, GovernorAnnouncementValue.class).unwrap();
+        assertThat(replacement.governorId()).isEqualTo(B);
+        assertThat(replacement.communityTerm()).isEqualTo(incumbent.communityTerm() + 1);
+    }
+
+    /// An incumbent that has left the roster has no window to wait for.
+    @Test
+    void incumbentOutOfTheRoster_isReplacedAtOnce() {
+        leader(CORE, 1);
+        var incumbent = request(A, 0).authority().unwrap();
+
+        leader(CORE, 2);
+        prove(B, 1);
+        members.set(List.of(B));
+        var answer = nominateToSuccessor(B, incumbent.communityTerm(), false);
+
+        assertThat(answer.governorId()).isEqualTo(B);
+        assertThat(answer.communityTerm()).isEqualTo(incumbent.communityTerm() + 1);
+    }
+
+    /// Refreshing the incumbent grants nothing new, so it needs no evidence either; the term stays.
+    @Test
+    void newLeaderWithoutEvidenceOfTheIncumbent_commitsItsRefreshAtTheSameTerm() {
+        leader(CORE, 1);
+        var incumbent = request(A, 0).authority().unwrap();
+        var commitsAfterGrant = commits.get();
+
+        leader(CORE, 2);
+        var answer = nominateToSuccessor(A, incumbent.communityTerm(), true);
+
+        assertThat(commits.get()).isEqualTo(commitsAfterGrant + 1);
+        assertThat(answer.governorId()).isEqualTo(A);
+        assertThat(answer.communityTerm()).isEqualTo(incumbent.communityTerm());
+    }
+
+    /// Control: naming a FIRST governor still takes direct proof, and skips a member without it.
+    @Test
+    void firstGovernor_isTheLowestMemberWithEvidence() {
+        leader(CORE, 1);
+        prove(B, 1);
+
+        assertThat(successor.handle(new GovernorAuthorityMessage.Request(A, "c", 7, 0, "host:9", false)).await().unwrap().authority().isEmpty()).isTrue();
+        assertThat(nominateToSuccessor(B, 0, false).governorId()).isEqualTo(B);
     }
 
     @Test
