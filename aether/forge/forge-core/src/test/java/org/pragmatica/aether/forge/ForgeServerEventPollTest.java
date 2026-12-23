@@ -8,17 +8,20 @@ import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.pragmatica.aether.api.ClusterEvent.Severity;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterEventView;
+import org.pragmatica.aether.forge.api.ForgeApiResponses.ForgeEvent;
 import org.pragmatica.aether.ember.EmberConfig;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.http.JdkHttpOperations;
 import org.pragmatica.http.routing.JsonCodecAdapter;
+import org.pragmatica.http.routing.RequestRouter;
 import org.pragmatica.lang.Option;
 import org.pragmatica.portbind.HeldPort;
 
@@ -89,6 +92,34 @@ class ForgeServerEventPollTest {
         forge.pollNodeEvents();
         assertThat(queries).hasSize(2);
         assertThat(sinceOf(queries.get(1))).isEqualTo(Instant.ofEpochMilli(BASE_MILLIS + 4));
+    }
+
+    /// `summary` is free text (a deployment failure reason, an alert message), so the wire form carries it escaped.
+    @Test
+    void poll_ofAnEventWithEscapedSummary_showsTheTextTheNodeHolds() throws ReflectiveOperationException {
+        var summary = "slice \"orders\" failed at C:\\tmp\\\nsecond line\tcolumn \001 end";
+        var timeline = installTimeline();
+
+        batch = serialize(injected("ALERT_INJECTED", BASE_MILLIS + 1, summary));
+        assertThat(batch).contains("\\\"orders", "\\\\tmp", "\\n", "\\t", "\\u0001");
+        forge.pollNodeEvents();
+        assertThat(timeline).extracting(ForgeEvent::message)
+                  .containsExactly(summary);
+    }
+
+    /// The server builds its handler only when it starts the cluster, so the test installs a real one and reads its
+    /// timeline.
+    @SuppressWarnings("unchecked")
+    private Deque<ForgeEvent> installTimeline() throws ReflectiveOperationException {
+        var handler = ForgeApiHandler.forgeApiHandler(RequestRouter.with(), JsonCodecAdapter.defaultCodec());
+        var installed = ForgeServer.class.getDeclaredField("apiHandler");
+        var events = ForgeApiHandler.class.getDeclaredField("events");
+
+        installed.setAccessible(true);
+        installed.set(forge, Option.some(handler));
+        events.setAccessible(true);
+
+        return (Deque<ForgeEvent>) events.get(handler);
     }
 
     /// Both injected kinds carry a `details.timestamp` in epoch millis.
