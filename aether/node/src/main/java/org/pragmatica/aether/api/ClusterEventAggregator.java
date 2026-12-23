@@ -123,6 +123,9 @@ import org.slf4j.LoggerFactory;
 /// locally, a non-replica read-forwards (automatic via `PartitionedStreamAccess` once the replica
 /// registry is populated by the `ReplicaSetController`).
 ///
+/// **Serving-node facts (#2503).** API-originated events exist on one node only and pass no gate:
+/// [#raisedOnServingNodeOnly].
+///
 /// **Owner-gated emit (folds B3).** The owner observes the same consensus-derived facts on every
 /// node, so an un-gated `emit` would write the same event once per node → duplicated, racy log. The
 /// aggregator therefore publishes ONLY when this node is the OWNER of
@@ -231,6 +234,14 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     /// A recovery is published exactly when its key is here, so it never appears without the warning it closes and is
     /// never throttled away from one an operator saw. Bounded by the (code, subject) pairs the node can raise.
     private final Set<String> openRecoverable = ConcurrentHashMap.newKeySet();
+
+    /// Event types whose fact exists on the serving node only, see [#raisedOnServingNodeOnly].
+    private static final Set<Class<? extends ClusterEvent>> SERVING_NODE_ONLY = Set.of(ClusterEvent.ConfigChanged.class,
+                                                                                       ClusterEvent.BlueprintDeployed.class,
+                                                                                       ClusterEvent.BlueprintDeleted.class,
+                                                                                       ClusterEvent.AccessDenied.class,
+                                                                                       ClusterEvent.AlertInjected.class,
+                                                                                       ClusterEvent.TraceInjected.class);
 
     /// The codes whose subject is an UNAUTHENTICATED value, and which therefore get the cap below. Any other recoverable code keeps every subject
     /// it raises: dropping a legitimate operator event is the worse failure, and only these subjects can be forged.
@@ -660,8 +671,16 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     /// cannot yet be determined (bootstrap window) the owner-check returns false and the event is
     /// dropped+logged. If the publisher is not yet bound (bootstrap window) the event is likewise
     /// logged rather than dropped silently — spec §13.3.
+    ///
+    /// Events [raised on the serving node only][#raisedOnServingNodeOnly] pass neither gate (#2503).
     @Contract
     public void emit(ClusterEvent event) {
+        if (raisedOnServingNodeOnly(event)) {
+            publishSafely(event);
+
+            return;
+        }
+
         if (replayingCheck.getAsBoolean()) {
             LOG.debug("ClusterEventAggregator: snapshot/resync replay in progress — suppressing side-effect emit of {}",
                       event);
@@ -750,6 +769,17 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     private Option<NodeId> committedLeaderNow() {
         return committedLeader.get()
                               .orElse(committedLeaderLookup);
+    }
+
+    /// #2503: the fact behind these events exists on one node, the one that served the API request. No other
+    /// node raises it, so the owner gate would lose it on a non-owner, and it is never a product of replay.
+    /// The serving node publishes it; the publisher forwards the write to the partition owner.
+    ///
+    /// Guarantee: one publish per accepted request, redelivered on failure and read once by `eventId`
+    /// ([ClusterEventRedelivery]). The redelivery queue is in memory and bounded, so the event is lost if this
+    /// node dies, or the redelivery drops it (overflow, expiry, permanent failure), before the write lands.
+    private static boolean raisedOnServingNodeOnly(ClusterEvent event) {
+        return SERVING_NODE_ONLY.contains(event.getClass());
     }
 
     /// Split the owner-gate's two falses (#957) so the loud one is actually loud.

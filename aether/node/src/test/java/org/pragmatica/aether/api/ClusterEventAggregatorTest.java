@@ -618,7 +618,7 @@ class ClusterEventAggregatorTest {
                               .containsExactlyInAnyOrder("same-put", "next-put", "refusal");
     }
 
-    // --- owner-gated emit (operational events: config/deploy/scale/blueprint stay owner-gated) -----
+    // --- owner-gated emit (facts every node computes for itself) ----------------------------------
 
     @Test
     void owner_emits() {
