@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.storage;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -41,6 +43,7 @@ class AhsePartitionStorageReadGapTest {
     private static final int TIER_BYTES = 32 << 20;
     /// With this many 1 MiB records the log's file is past its compaction threshold (8 MiB).
     private static final int COMPACTING = 9;
+    private static final int FRAME_BYTES = 24 + 4;
 
     @TempDir
     Path root;
@@ -112,16 +115,16 @@ class AhsePartitionStorageReadGapTest {
 
     @Test
     void tailRead_atAGapBelowTheEnd_isDamage() {
-        appendDurable(storage, 5);
-        writePastAGap(7);
+        appendDurable(storage, 8);
+        loseFrames(5, 6);
 
         assertThat(failureOf(storage.read(5, ALL, BYTES).await())).isEqualTo(TailGap.tailGap(5, 7));
     }
 
     @Test
     void tailRead_acrossAGap_endsBeforeIt() {
-        appendDurable(storage, 5);
-        writePastAGap(7);
+        appendDurable(storage, 8);
+        loseFrames(5, 6);
 
         var slice = read(3);
 
@@ -133,7 +136,7 @@ class AhsePartitionStorageReadGapTest {
     @Test
     void sealedRead_whoseBlockIsReclaimedBeforeTheGet_isCursorExpired() {
         sealTwoBlocks();
-        fixture.getOverride = once(real -> reclaimedFirst(5, real));
+        fixture.getOverride = once(_ -> missingAfter(storage.reclaimBefore(5).await().mapToUnit()));
 
         assertThat(failureOf(storage.read(2, ALL, BYTES).await())).isEqualTo(CursorExpired.cursorExpired(2, 5));
     }
@@ -208,14 +211,6 @@ class AhsePartitionStorageReadGapTest {
         return real -> entered.compareAndSet(false, true) ? () -> answer.apply(real) : real;
     }
 
-    private Promise<Option<byte[]>> reclaimedFirst(long floor, Supplier<Promise<Option<byte[]>>> real) {
-        storage.reclaimBefore(floor).await().unwrap();
-        var found = real.get().await().unwrap();
-
-        assertThat(found.isEmpty()).as("control: the reclaim deleted the block").isTrue();
-        return Promise.success(found);
-    }
-
     private Promise<Option<byte[]>> reclaimedAfter(Supplier<Promise<Option<byte[]>>> real) {
         var found = real.get().await().unwrap();
 
@@ -223,6 +218,8 @@ class AhsePartitionStorageReadGapTest {
         return Promise.success(found);
     }
 
+    /// The block is gone once `step` is over. A reclaim drops the block's ref and the bytes go later, so the test answers for the
+    /// storage that has already deleted them.
     private static Promise<Option<byte[]>> missingAfter(Result<Unit> step) {
         step.unwrap();
         return Promise.success(Option.none());
@@ -257,11 +254,16 @@ class AhsePartitionStorageReadGapTest {
         storage.sync(writeSeq).await().unwrap();
     }
 
-    /// Writes a record at `offset` straight into the log, which only refuses an offset that goes back: the offsets skipped are lost.
-    private void writePastAGap(long offset) {
-        var key = OwnerEpochKeys.keyOf(epoch(1, 1)).unwrap();
+    /// Cuts the frames of `[first, last]` out of the log's file, each one a header and the 4 payload bytes of [StreamsFixture#appendDurable]:
+    /// the damage a log cannot see by itself, because the frames left are whole and in order.
+    private void loseFrames(int first, int last) {
+        var file = root.resolve("logs").resolve(StreamNames.logName(BlockFixtures.UID, StreamsFixture.PARTITION).unwrap() + ".wal");
+        var bytes = Result.lift(() -> Files.readAllBytes(file)).unwrap();
+        var kept = new ByteArrayOutputStream();
 
-        fixture.log().write(offset, BlockFixtures.payloadOf(offset, 4), BlockFixtures.timestampOf(offset), key, OwnerEpochKeys.ORDER).unwrap();
+        kept.write(bytes, 0, first * FRAME_BYTES);
+        kept.write(bytes, (last + 1) * FRAME_BYTES, bytes.length - (last + 1) * FRAME_BYTES);
+        Result.lift(() -> Files.write(file, kept.toByteArray())).unwrap();
     }
 
     // ---- answers
