@@ -37,8 +37,19 @@ import static org.pragmatica.lang.Unit.unit;
 /// volume at the critical watermark, one seal is written, the log it sealed is compacted down to a suffix of at most one
 /// block, and the room of one more seal is still left.
 ///
-/// Space is reclaimed by one log at a time: a seal, its anchor write and the compaction after it take the volume's one
-/// [ReclaimTurn], which reads the volume again as it ends.
+/// The volume is short of space ([#isShort]) while an ordinary write may not fit above the critical watermark: one maximum
+/// block, or a larger write that was refused. That begins above the watermark, because a write is refused there already when it
+/// would cross it, and nothing would free space otherwise. The size of a refused ordinary write is remembered until it would
+/// fit, so the state ends without a retry; it is remembered up to the distance between the low and the critical watermark
+/// (one maximum block if that is more), so the state ends at the low watermark at the latest. A write still refused there is too
+/// large for the volume: each attempt is refused with a [StorageError.StorageFull] that names its size.
+///
+/// While the volume is short, space is reclaimed by one log at a time: a seal, its anchor write and the compaction after it
+/// are one [ReclaimTurn], which reads the volume again as it ends. Otherwise they run in parallel, and those still running when
+/// the volume becomes short finish: the ledger and the floors cover them, so one that does not fit is refused.
+///
+/// A maximum block is counted in its size on disk, here and in the floors and the band: with encryption on, the content and the
+/// frame around it; with several storage instances on the volume, the largest of theirs. The caller of the factory passes it.
 ///
 /// One guard serves one volume: every log and tier on it is given the same instance. Two guards on one volume each count only
 /// their own writes, and nothing here detects that.
@@ -219,9 +230,10 @@ public final class AhseDiskGuard {
         }
     }
 
-    /// The volume's one turn at reclaiming space (#4212): the seal of a log, its anchor write and the compaction that follows,
-    /// or a compaction alone. While one turn is held no other begins, so the band has to hold one seal and one compaction,
-    /// not one per log. Taken with [#tryReclaimTurn] or [#inReclaimTurn].
+    /// A turn at reclaiming space (#4212): the seal of a log, its anchor write and the compaction that follows, or a compaction
+    /// alone. Of the turns asked for while the volume is short of space one is held at a time, so the band has to hold one seal and
+    /// one compaction, not one per log. A turn asked for otherwise waits for none and holds off none. Taken with
+    /// [#tryReclaimTurn] or [#inReclaimTurn].
     public static final class ReclaimTurn {
         private final AhseDiskGuard guard;
         private final Promise<Unit> ended = Promise.promise();
@@ -240,20 +252,39 @@ public final class AhseDiskGuard {
             return guard == volumeGuard && !ended.isResolved();
         }
 
+        /// Begins `work`, whose result resolves `outcome` after this turn has ended. An `outcome` resolved otherwise, by its caller's
+        /// timeout, ends this turn too; resolved before the turn began, it leaves `work` undone.
+        private <T> Unit begin(Fn1<Promise<T>, ReclaimTurn> work, Promise<T> outcome) {
+            outcome.onResultRun(this::end);
+
+            return outcome.isResolved()
+                   ? unit()
+                   : run(work, outcome);
+        }
+
+        private <T> Unit run(Fn1<Promise<T>, ReclaimTurn> work, Promise<T> outcome) {
+            work.apply(this).withResult(this::endWith).onResult(outcome::resolve);
+
+            return unit();
+        }
+
         /// The volume is read again before the next turn begins, so that turn is admitted against what this one freed. FER: when
         /// it cannot be read the turn ends all the same, and the next [#admit] whose reading is due reads it again.
         private Unit end() {
-            return guard.refresh(guard.ledger.get())
-                        .onResultRun(() -> ended.succeed(unit()))
-                        .or(unit());
+            return ended.isResolved()
+                   ? unit()
+                   : guard.refresh(guard.ledger.get())
+                          .onResultRun(() -> ended.succeed(unit()))
+                          .or(unit());
         }
     }
 
     /// What the guard knows of the volume: the last reading, the bytes admitted and still in flight, the bytes of writes
-    /// completed since the reading, when the reading was taken, and a generation that orders readings.
-    private record Ledger(long reading, long reserved, long consumed, long readAtNanos, long generation) {
+    /// completed since the reading, the largest refused ordinary write that would not fit yet (0 for none), when the reading was
+    /// taken, and a generation that orders readings.
+    private record Ledger(long reading, long reserved, long consumed, long refused, long readAtNanos, long generation) {
         static Ledger ledger(long reading, long readAtNanos) {
-            return new Ledger(reading, 0, 0, readAtNanos, 0);
+            return new Ledger(reading, 0, 0, 0, readAtNanos, 0);
         }
 
         long available() {
@@ -265,7 +296,7 @@ public final class AhseDiskGuard {
         }
 
         Ledger withReserved(long bytes) {
-            return new Ledger(reading, reserved + bytes, consumed, readAtNanos, generation);
+            return new Ledger(reading, reserved + bytes, consumed, refused, readAtNanos, generation);
         }
 
         Ledger withReleased(long bytes, boolean written) {
@@ -274,6 +305,7 @@ public final class AhseDiskGuard {
                               written
                               ? consumed + bytes
                               : consumed,
+                              refused,
                               readAtNanos,
                               generation);
         }
@@ -281,7 +313,21 @@ public final class AhseDiskGuard {
         /// A completed write counted before `usable` was read is in it; one counted after may be in it too and stays
         /// counted, which only overstates what the volume holds.
         Ledger refreshed(long usable, long consumedSeen, long nowNanos) {
-            return new Ledger(usable, reserved, consumed - consumedSeen, nowNanos, generation + 1);
+            return new Ledger(usable, reserved, consumed - consumedSeen, refused, nowNanos, generation + 1);
+        }
+
+        /// The larger of the refused size known and `bytes`, forgotten if it fits above `floor`.
+        Ledger withRefused(long bytes, long floor) {
+            var largest = Math.max(refused, bytes);
+
+            return new Ledger(reading,
+                              reserved,
+                              consumed,
+                              fits(largest, floor)
+                              ? 0
+                              : largest,
+                              readAtNanos,
+                              generation);
         }
     }
 
@@ -289,8 +335,8 @@ public final class AhseDiskGuard {
     private final LongSupplier nanoClock;
     private final Watermarks watermarks;
     private final PressureListener listener;
-    private final long maxBlockBytes;
-    private final long sealReserveBytes;  // one seal: a maximum block and a maximum anchor write
+    private final long maxBlockBytes;  // on disk
+    private final long maxAnchorWriteBytes;
     private final AtomicReference<Ledger> ledger;
     private final AtomicReference<ReclaimTurn> lastTurn = new AtomicReference<>(new ReclaimTurn(this));
     private final AtomicReference<Pressure> pressure = new AtomicReference<>(Pressure.CLEAR);
@@ -300,19 +346,21 @@ public final class AhseDiskGuard {
                           Watermarks watermarks,
                           PressureListener listener,
                           long maxBlockBytes,
-                          long sealReserveBytes,
+                          long maxAnchorWriteBytes,
                           long initialReading) {
         this.reading = reading;
         this.nanoClock = nanoClock;
         this.watermarks = watermarks;
         this.listener = listener;
         this.maxBlockBytes = maxBlockBytes;
-        this.sealReserveBytes = sealReserveBytes;
+        this.maxAnchorWriteBytes = maxAnchorWriteBytes;
         this.ledger = new AtomicReference<>(Ledger.ledger(initialReading, nanoClock.getAsLong()));
         this.lastTurn.get().ended.succeed(unit());
     }
 
     /// The guard of the volume holding `volume`, reading its usable space through [java.nio.file.FileStore#getUsableSpace].
+    /// `maxBlockBytes` is the size of a maximum block on disk, the encryption frame included where encryption is on, and the
+    /// largest over the storage instances on the volume.
     public static Result<AhseDiskGuard> ahseDiskGuard(Path volume,
                                                       Watermarks watermarks,
                                                       long maxBlockBytes,
@@ -341,7 +389,7 @@ public final class AhseDiskGuard {
                                                           watermarks,
                                                           listener,
                                                           maxBlockBytes,
-                                                          maxBlockBytes + maxAnchorWriteBytes,
+                                                          maxAnchorWriteBytes,
                                                           initial))
                         .onSuccess(AhseDiskGuard::publishPressure);
     }
@@ -362,59 +410,88 @@ public final class AhseDiskGuard {
     /// class's floor. The caller settles the returned reservation with the write's outcome. Fails with the reading's
     /// cause when the reading is due and the volume cannot be read.
     public Result<Reservation> admit(WriteClass writeClass, long bytes) {
-        return current().flatMap(_ -> reserve(floorOf(writeClass), bytes));
+        return current().flatMap(_ -> reserve(floorOf(writeClass), bytes, rememberedIfRefused(writeClass, bytes)));
     }
 
-    /// Whether an ordinary write may be refused for space now: one of a maximum block would go below the critical watermark. A
-    /// log then compacts whatever its size (#4212). One block wider than [Pressure#CRITICAL], because just above the watermark
-    /// ordinary writes are refused already, and the logs' own waste may be all that holds the volume there. A volume that
-    /// cannot be read now is judged by its last reading; the next [#admit] reports the failure.
-    boolean isShortForOrdinaryWrites() {
-        return current().map(_ -> lacksRoomForOneBlock())
-                      .or(this::lacksRoomForOneBlock);
+    /// Whether the volume is short of space: an ordinary write of one maximum block, or of the largest refused size remembered,
+    /// would not fit, on the reading and the ledger [#admit] decides by. The one limit for what is done differently then (#4212):
+    /// space is reclaimed in turns, and a log compacts whatever its size. A volume that cannot be read now is judged by its last
+    /// reading; the next [#admit] reports the failure.
+    boolean isShort() {
+        return current().map(_ -> isShort(ledger.get()))
+                      .or(() -> isShort(ledger.get()));
     }
 
-    private boolean lacksRoomForOneBlock() {
-        return ! ledger.get()
-                       .fits(maxBlockBytes,
-                             watermarks.criticalBytes());
+    private boolean isShort(Ledger known) {
+        return ! known.fits(Math.max(maxBlockBytes, known.refused()),
+                            watermarks.criticalBytes());
     }
 
-    /// The volume's reclaim turn, or none while another holds it. The holder ends it with [ReclaimTurn#endWith]. For a caller
-    /// that cannot wait and has a later occasion: a compaction outside a seal.
+    /// A reclaim turn, or none while the volume is short of space and another holds its turn. The holder ends it with
+    /// [ReclaimTurn#endWith]. For a caller that cannot wait and has a later occasion: a compaction outside a seal.
     Option<ReclaimTurn> tryReclaimTurn() {
-        var last = lastTurn.get();
-        var next = new ReclaimTurn(this);
+        var turn = new ReclaimTurn(this);
 
-        return last.ended.isResolved() && lastTurn.compareAndSet(last, next)
-               ? Option.some(next)
+        return isShort()
+               ? takeIfFree(turn)
+               : Option.some(turn);
+    }
+
+    private Option<ReclaimTurn> takeIfFree(ReclaimTurn turn) {
+        var last = lastTurn.get();
+
+        return last.ended.isResolved() && lastTurn.compareAndSet(last, turn)
+               ? Option.some(turn)
                : Option.none();
     }
 
-    /// Runs `work` in the volume's reclaim turn, once every turn asked for before has ended, and ends the turn when the promise
-    /// `work` returns resolves, before the returned one does. For a seal: `work` writes the block and the anchor and then calls
-    /// [AppendLog#truncate(long, ReclaimTurn)] with the turn it is given, so the compaction runs in this turn. `work` must not
-    /// ask for another turn of this guard and wait for it, and a promise it never resolves keeps the turn.
+    /// Runs `work` in a reclaim turn: at once unless the volume is short of space, otherwise once every turn asked for while it
+    /// was short has ended. For a seal: `work` writes the block and the anchor and then calls
+    /// [AppendLog#truncate(long, ReclaimTurn)] with the turn it is given, so the compaction runs in this turn.
+    ///
+    /// The turn ends on every end: when the promise `work` returns resolves, with success or failure, before the returned one
+    /// does; and when the returned promise is resolved by its caller's [Promise#timeout], although `work` may still be running
+    /// then. A caller that timed out while queued has its `work` never begun. The guard sets no limit of its own: without a
+    /// timeout, a promise `work` never resolves keeps the turn. `work` must not wait for another turn of this guard.
     public <T> Promise<T> inReclaimTurn(Fn1<Promise<T>, ReclaimTurn> work) {
         var turn = new ReclaimTurn(this);
-        var previous = lastTurn.getAndSet(turn);
+        var outcome = Promise.<T> promise();
 
-        return previous.ended.flatMap(_ -> work.apply(turn))
-                             .withResult(turn::endWith);
+        turnBefore(turn).onResultRun(() -> turn.begin(work, outcome));
+
+        return outcome;
+    }
+
+    /// Resolved once `turn` may begin.
+    private Promise<Unit> turnBefore(ReclaimTurn turn) {
+        return isShort()
+               ? lastTurn.getAndSet(turn).ended
+               : Promise.unitPromise();
     }
 
     private long floorOf(WriteClass writeClass) {
         return switch (writeClass) {
             case Normal _ -> watermarks.criticalBytes();
             case ReclaimProgress _ -> watermarks.hardFloorBytes();
-            case LogRewrite _ -> watermarks.hardFloorBytes() + sealReserveBytes;
+            case LogRewrite _ -> watermarks.hardFloorBytes() + maxBlockBytes + maxAnchorWriteBytes;
         };
     }
 
-    private Result<Reservation> reserve(long floor, long bytes) {
+    /// The size to remember when a write is refused: an ordinary write's, up to what fits at the low watermark or one maximum
+    /// block. A refused seal or log rewrite is retried by the reclaim itself and says nothing about ordinary writes.
+    private long rememberedIfRefused(WriteClass writeClass, long bytes) {
+        return switch (writeClass) {
+            case Normal _ -> Math.min(bytes,
+                                      Math.max(maxBlockBytes,
+                                               watermarks.lowBytes() - watermarks.criticalBytes()));
+            case ReclaimProgress _, LogRewrite _ -> 0;
+        };
+    }
+
+    private Result<Reservation> reserve(long floor, long bytes, long refusedBytes) {
         var before = ledger.getAndUpdate(current -> current.fits(bytes, floor)
                                                     ? current.withReserved(bytes)
-                                                    : current);
+                                                    : current.withRefused(refusedBytes, watermarks.criticalBytes()));
 
         return before.fits(bytes, floor)
                ? Result.success(new Reservation(this, bytes))
@@ -443,7 +520,11 @@ public final class AhseDiskGuard {
         var now = nanoClock.getAsLong();
 
         ledger.updateAndGet(current -> current.generation() == seen.generation()
-                                       ? current.refreshed(usable, seen.consumed(), now)
+                                       ? current.refreshed(usable,
+                                                           seen.consumed(),
+                                                           now)
+                                                .withRefused(0,
+                                                             watermarks.criticalBytes())
                                        : current);
 
         return unit();
@@ -469,7 +550,9 @@ public final class AhseDiskGuard {
     }
 
     private Unit release(long bytes, boolean written) {
-        ledger.updateAndGet(current -> current.withReleased(bytes, written));
+        ledger.updateAndGet(current -> current.withReleased(bytes, written)
+                                              .withRefused(0,
+                                                           watermarks.criticalBytes()));
 
         return unit();
     }

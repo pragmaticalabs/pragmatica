@@ -192,6 +192,83 @@ class AhseDiskGuardTest {
         }
     }
 
+    /// #4212: the volume is short of space while a maximum block, or a larger ordinary write that was refused, would not fit
+    /// above the critical watermark.
+    @Nested
+    class Short {
+        private static final long LARGE = 5 * BLOCK;
+        private static final long TOO_LARGE = LOW - CRITICAL + 1;
+
+        @Test
+        void isShort_withNothingRefused_beginsOneByteBelowABlockAboveCritical() {
+            var volume = new Volume(CRITICAL + BLOCK);
+            var guard = volume.guard();
+
+            assertThat(guard.isShort()).isFalse();
+            volume.change(-1);
+            assertThat(guard.isShort()).isTrue();
+        }
+
+        /// A refused anchor larger than a block makes the volume short until the anchor would fit. Its size is then forgotten: the
+        /// same usable space is not short again.
+        @Test
+        void isShort_afterARefusedLargeAnchor_endsWithoutARetryOnceItWouldFit() {
+            var volume = new Volume(CRITICAL + LARGE - 1);
+            var guard = volume.guard();
+
+            assertThat(guard.isShort()).as("control: nothing refused").isFalse();
+            assertThat(failureOf(guard.admit(AhseDiskGuard.NORMAL, LARGE))).isInstanceOf(StorageError.StorageFull.class);
+            assertThat(guard.isShort()).isTrue();
+            volume.change(1);
+            assertThat(guard.isShort()).as("it would fit").isFalse();
+            volume.change(-1);
+            assertThat(guard.isShort()).as("forgotten").isFalse();
+        }
+
+        /// The bytes a failed write gives back count as freed space: the refused size is forgotten with them, before any reading.
+        @Test
+        void isShort_whenAFailedWriteGivesBackTheRoom_forgetsTheRefusedSize() {
+            var volume = new Volume(CRITICAL + LARGE);
+            var guard = volume.guard();
+            var inFlight = guard.admit(AhseDiskGuard.NORMAL, 1).unwrap();
+
+            assertThat(failureOf(guard.admit(AhseDiskGuard.NORMAL, LARGE))).isInstanceOf(StorageError.StorageFull.class);
+            assertThat(guard.isShort()).isTrue();
+            inFlight.settle(StorageError.WriteError.writeError("injected").result());
+            volume.change(-1);
+            assertThat(guard.isShort()).isFalse();
+        }
+
+        /// A write larger than the distance between the low and the critical watermark keeps the volume short up to the low
+        /// watermark, not longer. It is still refused there, by an error that names its size.
+        @Test
+        void isShort_afterARefusedWriteTooLargeForTheVolume_endsAtTheLowWatermark() {
+            var volume = new Volume(CRITICAL + BLOCK);
+            var guard = volume.guard();
+
+            assertThat(failureOf(guard.admit(AhseDiskGuard.NORMAL, TOO_LARGE))).isInstanceOf(StorageError.StorageFull.class);
+            volume.change(LOW - CRITICAL - BLOCK - 1);
+            assertThat(guard.isShort()).as("one byte below the low watermark").isTrue();
+            volume.change(1);
+            assertThat(guard.isShort()).as("at the low watermark").isFalse();
+            assertThat(failureOf(guard.admit(AhseDiskGuard.NORMAL, TOO_LARGE))).isEqualTo(new StorageError.StorageFull(LOW, TOO_LARGE, CRITICAL));
+            assertThat(guard.isShort()).as("nor does the refusal there begin it again").isFalse();
+            volume.change(-1);
+            assertThat(guard.isShort()).as("nor later").isFalse();
+        }
+
+        /// Only ordinary writes are remembered: a refused seal is retried by the reclaim itself.
+        @Test
+        void isShort_afterARefusedSeal_isDecidedByOneBlock() {
+            var volume = new Volume(HARD_FLOOR + BLOCK);
+            var guard = volume.guard();
+
+            assertThat(failureOf(guard.admit(new AhseDiskGuard.ReclaimProgress(), LARGE))).isInstanceOf(StorageError.StorageFull.class);
+            volume.change(CRITICAL - HARD_FLOOR);
+            assertThat(guard.isShort()).isFalse();
+        }
+    }
+
     @Nested
     class Startup {
         /// Must-fail (vi): the band must hold three maximum blocks plus two maximum anchor writes; one byte less is refused.
