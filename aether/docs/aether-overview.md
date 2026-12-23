@@ -104,15 +104,15 @@ The runtime resolves artifacts, loads slices, distributes instances across nodes
 
 ### Deployments
 
-Zero-downtime deployments with multiple strategies:
+Rollouts run the old and new versions side by side. They do not split traffic by percentage yet ([what a rollout does to traffic](guides/deploy-guide.md#what-a-rollout-does-to-traffic)):
 
 ```bash
 aether deploy org.example:order-processor:2.0.0 --rolling -n 3
-aether deploy promote <id>           # shift to next traffic stage
-aether deploy complete <id>          # 100% to v2, drain v1
+aether deploy promote <id>           # record v2 as 100 % (not a traffic switch)
+aether deploy complete <id>          # finalize, keeping v2
 ```
 
-Supports canary (`--canary`), blue-green (`--blue-green`), and rolling (`--rolling`) strategies. Health-based guardrails: if the new version's error rate exceeds thresholds, rollback is one command away (`aether deploy rollback <id>`).
+Supports canary (`--canary`), blue-green (`--blue-green`), and rolling (`--rolling`) strategies. Health thresholds are stored with a rollout but not evaluated: watch the new version yourself; rollback is one command (`aether deploy rollback <id>`).
 
 ### Scaling
 
@@ -208,7 +208,7 @@ Quorum requires `(N/2) + 1` nodes. A 5-node cluster tolerates 2 simultaneous fai
 
 Microservices solved the monolith scaling problem but created an operational one. A typical microservices deployment requires: container orchestration (Kubernetes), service mesh (Istio/Linkerd), API gateway, service discovery (Consul/etcd), distributed tracing (Jaeger), circuit breakers (Resilience4j), configuration management, and CI/CD pipelines for each service. The operational surface area grows with every new service.
 
-Aether collapses this stack. The runtime provides service discovery, load balancing, retry logic, health checking, traffic routing, zero-downtime deployments, metrics, and scaling — all built in. Your team manages one artifact (the Aether cluster) instead of dozens of infrastructure components.
+Aether collapses this stack. The runtime provides service discovery, load balancing, retry logic, health checking, traffic routing, side-by-side rollouts, metrics, and scaling — all built in. Your team manages one artifact (the Aether cluster) instead of dozens of infrastructure components.
 
 ### Competitive Position
 
@@ -216,7 +216,7 @@ Aether collapses this stack. The runtime provides service discovery, load balanc
 |------------|--------|---------------------------|---------|--------------|
 | Deployment unit | Slice (interface) | Container (full service) | Grain (actor) | Actor |
 | Service discovery | Built-in | External (etcd/Consul) | Built-in | Built-in |
-| Rolling updates | Built-in with traffic control | Manual or Argo/Flux | Manual | Manual |
+| Rolling updates | Built-in, side by side (no percentage traffic split yet) | Manual or Argo/Flux | Manual | Manual |
 | Scaling | Reactive | HPA (reactive only) | Manual | Manual |
 | Retry/resilience | Built-in fabric | Service mesh required | Built-in | Built-in |
 | Version compatibility | Built-in | Contract discipline | No built-in | No built-in |
@@ -347,7 +347,7 @@ No polling. No periodic reconciliation loops for core state.
 | **Invocation** | Local-first routing, remote invocation with KSUID correlation, retry with exponential backoff, node failover on departure |
 | **Consensus** | Rabia CFT protocol, KV-Store state machine, leader election (local + consensus modes), state sync/snapshot |
 | **Storage** | DHT with consistent hashing, quorum reads/writes, 3 replication modes, 64KB chunked artifact storage with integrity verification |
-| **Deployment** | Blueprint-based (TOML), unified deploy command (canary, blue-green, rolling) with weighted routing, health-based guardrails |
+| **Deployment** | Blueprint-based (TOML), unified deploy command (canary, blue-green, rolling); no percentage traffic split or automatic health gating yet |
 | **Scaling** | Decision tree controller (1s reactive), configurable per-blueprint thresholds and cooldowns |
 | **Observability** | Push-based metrics (1s), per-method invocation tracking with P50/P95/P99, Prometheus export, WebSocket live feeds, dynamic aspects, EMA latency smoothing |
 | **Alerts** | Configurable thresholds per metric, persistent via consensus, warning + critical levels |
