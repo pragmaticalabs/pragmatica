@@ -2022,6 +2022,7 @@ public interface AetherNode extends ManageableNode {
                           Option<ProjectionNodeSupport> projectionNodeSupport,
                           StreamNamespacesService streamNamespacesService,
                           Map<String, StorageFactory.StorageSetup> storageSetups,
+                          Option<StorageIdentityLock> storageLock,
                           StorageMaintenanceDriver storageMaintenanceDriver,
                           ClusterTopologyManager clusterTopologyManagerInstance,
                           EventLoopMetricsCollector eventLoopMetricsCollector,
@@ -2328,47 +2329,21 @@ public interface AetherNode extends ManageableNode {
                        : stopCompletion;
             }
 
+            /// #3565, #3923: one invariant, kept by NodeStopSequence. Once the stop begins, every step below runs exactly once, whatever any
+            /// earlier step returned or threw, the prologue included: a throw in it used to escape stop(), whose promise then never completed.
+            /// The promise stop() returns waits for all of them, so "stopped" means those components are inactive. Every failure is logged there
+            /// and carried by the StopReport the stop succeeds with; #1612: that includes a failed HTTP listener stop (a timed-out close or
+            /// termination).
             private Promise<StopReport> runStop() {
                 log.info("Stopping Aether node {}", self());
-                // D1-react (KVStore dispatcher design §3.5.1 "Gate predicate"): the stopping flag is set FIRST, so a reaction
-                // still queued on a react executor cannot restart what the steps below cancel (#642).
-                reactors.markStopping();
-                // #499 zombie fix: cancel this node's periodic SharedScheduler tasks FIRST — the
-                // scheduler is JVM-global, so anything left armed keeps firing against torn-down
-                // state after stop (the killed-node zombie backfill loop). cancel(false) inside:
-                // an in-flight tick finishes benignly; no new tick starts. Also discards any
-                // still-unarmed thunks and refuses a late arm() (#644): a cluster-formation promise
-                // resolving after this line must not schedule work for a torn-down node.
-                periodicTasks.cancel();
-                // #1968: first, while the cluster-event layer can still carry the recovery of a backup-config-missing alert.
-                backupCoordinatorStop.run();
-                // Know 3b01e624f1: a GRACEFUL stop flushes the KV backup first (bounded); the stop below waits for it. Know 6ee3dc3f0d: every
-                // full-state node flushes, leader or not; a worker (partial replica) only stops.
-                var backupFlushed = kvBackupService.map(this::backupStopped).or(Promise.unitPromise());
-                // B13 (design 7, 2a/2b): PASSIVE, then the FSM2 node's SUSPEND drain (a no-op under LEGACY), then the quiesce.
-                // #2688: the passive notification ends in LeaderChange(none), which the FSM routes onto the LeaderManager react
-                // executor (D1-react), so the leader-toggled components deactivate on that thread, after route() has returned.
-                // The quiesce (a quiesced router drops that reaction) waits, bounded, for that deactivation to have been delivered
-                // (LeaderDeactivation), and everything below runs after the quiesce, in rc5's order: the FSM2 close, the components'
-                // stops (stopNodeComponents), the backup and sealer flushes, then NodeStopSequence. The promise stop() returns
-                // waits for all of it, so "stopped" means those components are inactive.
-                var quorumLeft = deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),
-                                                              () -> leaderDeactivation.delivered(reactors.executor("LeaderManager"),
-                                                                                                 LEADER_DEACTIVATION_BOUND),
-                                                              router::quiesce);
-                // #642: the cluster-deployment FSM's fixed-rate reconcile timer is cancelled only by
-                // Active.onExit, which nothing reached at shutdown — a stopped node kept running full
-                // deployment reconciles. deactivate() is the same designed path a leader loss takes.
-                //
-                // #3565: one invariant, kept by NodeStopSequence — once the stop begins, every step below runs exactly once,
-                // whatever any earlier step returned (a failed leaveQuorum no longer skips the FSM2 close, the components' stops,
-                // the listeners and the cluster node, which a flatMap chain did). The promise stop() returns carries the FIRST
-                // failure; all of them are logged there and carried by the StopReport the stop succeeds with.
-                //
-                // #1612: that includes a failed HTTP listener stop (a timed-out close or termination).
-                return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> quorumLeft,
+                // Until the prologue has started the flush there is none to wait for, and none when it threw before that.
+                var backupFlushed = new AtomicReference<>(Promise.unitPromise());
+
+                return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> stopPrologue(backupFlushed),
+                                                                         this::leaveQuorum,
                                                                          this::stopDeploymentWiring,
-                                                                         () -> stopNodeComponents(backupFlushed),
+                                                                         () -> stopNodeComponents(backupFlushed.get()),
+                                                                         this::stopStreamStorage,
                                                                          this::releaseWatchesThenDeactivate,
                                                                          () -> listenerStopped(components.managementServer()
                                                                                                          .stopped(this::stopManagementServer)),
@@ -2382,6 +2357,44 @@ public interface AetherNode extends ManageableNode {
                                        .onSuccess(report -> log.info("Aether node {} stopped{}",
                                                                      self(),
                                                                      report.logSuffix()));
+            }
+
+            /// What ends before the node leaves the quorum, in this order; a throw in one does not skip the next.
+            private Promise<Unit> stopPrologue(AtomicReference<Promise<Unit>> backupFlushed) {
+                // D1-react (KVStore dispatcher design §3.5.1 "Gate predicate"): the stopping flag is set FIRST, so a reaction
+                // still queued on a react executor cannot restart what the steps below cancel (#642).
+                // #499 zombie fix: cancel this node's periodic SharedScheduler tasks next: the
+                // scheduler is JVM-global, so anything left armed keeps firing against torn-down
+                // state after stop (the killed-node zombie backfill loop). cancel(false) inside:
+                // an in-flight tick finishes benignly; no new tick starts. Also discards any
+                // still-unarmed thunks and refuses a late arm() (#644): a cluster-formation promise
+                // resolving after this line must not schedule work for a torn-down node.
+                // #1968: the coordinator's stop comes while the cluster-event layer can still carry the recovery of a backup-config-missing alert.
+                return NodeStopSequence.inOrder("Stop prologue",
+                                                List.of(reactors::markStopping,
+                                                        periodicTasks::cancel,
+                                                        backupCoordinatorStop,
+                                                        () -> startBackupFlush(backupFlushed)))
+                                       .async();
+            }
+
+            /// Know 3b01e624f1: a GRACEFUL stop flushes the KV backup first (bounded); the components' step waits for it. Know 6ee3dc3f0d: every
+            /// full-state node flushes, leader or not; a worker (partial replica) only stops.
+            @Contract
+            private void startBackupFlush(AtomicReference<Promise<Unit>> backupFlushed) {
+                backupFlushed.set(kvBackupService.map(this::backupStopped).or(Promise.unitPromise()));
+            }
+
+            /// B13 (design 7, 2a/2b): PASSIVE, then the FSM2 node's SUSPEND drain (a no-op under LEGACY), then the quiesce.
+            /// #2688: the passive notification ends in LeaderChange(none), which the FSM routes onto the LeaderManager react
+            /// executor (D1-react), so the leader-toggled components deactivate on that thread, after route() has returned.
+            /// The quiesce (a quiesced router drops that reaction) waits, bounded, for that deactivation to have been delivered
+            /// (LeaderDeactivation), and every later step runs after the quiesce, in rc5's order.
+            private Promise<Unit> leaveQuorum() {
+                return deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),
+                                                    () -> leaderDeactivation.delivered(reactors.executor("LeaderManager"),
+                                                                                       LEADER_DEACTIVATION_BOUND),
+                                                    router::quiesce);
             }
 
             /// B13: the FSM2 interpreters close, after the quiesce that follows the delivery of the passive notification's `LeaderChange` reaction (#2688).
@@ -2426,10 +2439,9 @@ public interface AetherNode extends ManageableNode {
                 // #2201 C-02 / #1875, know 73fd8d9759: a GRACEFUL stop seals what the sealer holds (each partition's seal
                 // in flight and the backlog behind it), bounded by SEALER_STOP_FLUSH_BOUND, which reports what is left
                 // unsealed; then it closes the sealer so no age timer or retry outlives the node. The seals read the WALs,
-                // so the partition manager closes them only after (inline here when nothing is pending); the stop below
-                // waits for it, as for the backup.
-                var streamsStopped = streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND)
-                                                        .map(this::closeStreamPartitions);
+                // so the partition manager closes them only in the next step (stopStreamStorage), which waits for this
+                // flush, as for the backup's.
+                var streamsStopped = streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND);
 
                 components.certRenewalScheduler().stoppedNow(this::stopCertRenewal);
                 swimHealthDetector.stop();
@@ -2496,14 +2508,18 @@ public interface AetherNode extends ManageableNode {
                 reactors.close();
             }
 
-            /// After the stop seal: the partition manager closes the WALs, then (#932) the replication shutdown runs, after the
-            /// partition manager, whose close can still be answered by a backfill already in flight, and before the cluster
-            /// node, which the controller's reconcile reads.
-            private Unit closeStreamPartitions(Unit sealed) {
-                streamPartitionManager.close();
-                streamReplicationShutdown.run();
-
-                return Unit.unit();
+            /// #3923: the stream storage closes as a step of its own, so a component stop that throws does not keep the volume. The sealer is closed
+            /// again for a stop whose components threw before its flush (nothing new after a flush), then the partition manager closes the WALs,
+            /// then (#932) the replication shutdown runs, after the partition manager, whose close can still be answered by a backfill already in
+            /// flight, and before the cluster node, which the controller's reconcile reads. The volume is given up last, whatever those did:
+            /// no new writer is admitted, and the claim is released when the last one admitted is done, which this step does not wait for.
+            private Promise<Unit> stopStreamStorage() {
+                return NodeStopSequence.closeThenRelease("Stream storage",
+                                                         List.of(streamSegmentSealer::close,
+                                                                 streamPartitionManager::close,
+                                                                 streamReplicationShutdown),
+                                                         () -> storageLock.onPresent(StorageIdentityLock::release))
+                                       .async();
             }
 
             /// #4232: an HTTP listener's stop, cut at [#HTTP_LISTENER_STOP_BOUND]. The cut is reported as that listener's failure and the stop
@@ -4269,6 +4285,7 @@ public interface AetherNode extends ManageableNode {
                                   Option.some(projectionNodeSupport),
                                   streamNamespacesService,
                                   storageSetups,
+                                  storageIdentity.lock(),
                                   storageMaintenanceDriver,
                                   clusterTopologyManager,
                                   eventLoopMetricsCollector,
