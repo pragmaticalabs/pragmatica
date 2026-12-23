@@ -4,6 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.update;
 
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import org.pragmatica.aether.artifact.ArtifactBase;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
@@ -56,6 +61,42 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         @Override
         public HttpStatus httpStatus() {
             return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — the blueprint declares slices that other blueprints own (#4395): it would deploy them a second time, and a rollout of the
+    /// owner would then unload the version this blueprint's slices are compiled against. Answered by the publish, before anything is stored,
+    /// and by the start of a rollout. `owners` maps each such slice to the blueprint that owns it.
+    record SliceOwnershipConflict(BlueprintId rejected, Map<ArtifactBase, BlueprintId> owners) implements DeploymentError {
+        public SliceOwnershipConflict {
+            owners = Map.copyOf(owners);
+        }
+
+        public static SliceOwnershipConflict sliceOwnershipConflict(BlueprintId rejected,
+                                                                    Map<ArtifactBase, BlueprintId> owners) {
+            return new SliceOwnershipConflict(rejected, owners);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + rejected.asString()
+                 + "' rejected: it declares slices other blueprints own: " + owned()
+                 + ". Deploy these slices from one blueprint, or delete the blueprint that owns them.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+
+        private String owned() {
+            return owners.entrySet()
+                         .stream()
+                         .map(entry -> entry.getKey()
+                                            .asString() + " (owned by " + entry.getValue()
+                                                                               .asString() + ")")
+                         .sorted()
+                         .collect(Collectors.joining(", "));
         }
     }
 

@@ -25,6 +25,8 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -38,6 +40,7 @@ import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
+import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentStrategy;
 import org.pragmatica.aether.update.HealthThresholds;
@@ -46,6 +49,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -83,9 +87,16 @@ class CrossBlueprintDependencyTest {
 
     @BeforeEach
     void setUp() throws IOException {
+        emptyCluster();
+        publish(SHOP, ORDERS);
+        assertThat(targetOf(ORDERS)).as("control: the shop runs").isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    private void emptyCluster() throws IOException {
         var jars = new HashMap<Artifact, Path>(Map.of(ORDERS, jar(ORDERS, ""),
                                                       ORDERS_V2, jar(ORDERS_V2, ""),
-                                                      BILLING, jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n")));
+                                                      BILLING, jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n"),
+                                                      artifact(PAYMENTS), blueprintJar(PAYMENTS, BILLING)));
         Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jars.get(artifact).toUri().toURL())
                                                   .flatMap(url -> Location.location(artifact, url))
                                                   .async();
@@ -93,16 +104,30 @@ class CrossBlueprintDependencyTest {
         h = LcSupport.active();
         cluster = new StoreNode();
         service = BlueprintService.blueprintService(cluster, h.store, repository, true);
-        publish(SHOP, ORDERS);
-        assertThat(targetOf(ORDERS)).as("control: the shop runs").isEqualTo(Option.some(ORDERS.version()));
     }
 
-    /// Red when: the cluster accepts a blueprint whose slice is compiled against a slice another blueprint owns.
+    /// Red when: a publish of the blueprint text stores a blueprint that declares a slice another blueprint owns.
     @Test
-    void publish_ofASliceCompiledAgainstAnotherBlueprintsSlice_deploysNothing() {
-        publish(PAYMENTS, BILLING);
+    void publish_ofASliceCompiledAgainstAnotherBlueprintsSlice_isRefusedAndStoresNothing() {
+        assertRefusedAndNotStored(service.publish(dsl(PAYMENTS, BILLING)).await());
+    }
 
-        assertThat(storedSlices(PAYMENTS)).as("the callee is part of the dependent's own blueprint").containsExactly(ORDERS, BILLING);
+    /// Red when: a publish of a blueprint artifact stores a blueprint that declares a slice another blueprint owns.
+    @Test
+    void publishFromArtifact_ofASliceCompiledAgainstAnotherBlueprintsSlice_isRefusedAndStoresNothing() {
+        assertRefusedAndNotStored(service.publishFromArtifact(PAYMENTS).await());
+    }
+
+    /// Both publishes read the store before either target exists, so both are stored. Red when: the slice ends up with no owner, or the
+    /// second blueprint deploys.
+    @Test
+    void twoPublishesAtOnce_leaveTheSliceWithOneOwner() throws IOException {
+        emptyCluster();
+        publishWithoutDraining(SHOP, ORDERS);
+        publishWithoutDraining(PAYMENTS, BILLING);
+        h.drain();
+
+        assertThat(storedSlices(PAYMENTS)).as("control: both publishes passed the check").containsExactly(ORDERS, BILLING);
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
         assertNothingOfPaymentsRuns();
     }
@@ -110,17 +135,16 @@ class CrossBlueprintDependencyTest {
     /// Red when: a rollout starts the slices of the blueprint the cluster refused at publish.
     @Test
     void rolloutStart_ofTheRefusedBlueprint_isRefused() {
-        publish(PAYMENTS, BILLING);
+        storePaymentsAsBeforeTheRule();
 
-        start(PAYMENTS).onSuccess(_ -> Assertions.fail("the rollout of the refused blueprint started; goals: " + goals()));
-        h.drain();
+        assertConflict(start(PAYMENTS));
         assertNothingOfPaymentsRuns();
     }
 
     /// The ticket's failure, end to end. Red when: completing the shop's rollout unloads ORDERS 1.0.0 while BILLING still runs against it.
     @Test
     void rolloutCompletion_neverUnloadsAVersionARunningSliceIsCompiledAgainst() {
-        publish(PAYMENTS, BILLING);
+        storePaymentsAsBeforeTheRule();
         nodesFollowTheirGoals();
         assertThat(running(ORDERS)).as("control: the shop runs").containsExactlyInAnyOrderElementsOf(CORES);
         start(PAYMENTS).onSuccess(this::finish);
@@ -137,7 +161,7 @@ class CrossBlueprintDependencyTest {
     /// Red when: a new leader deploys the blueprint the previous leader refused.
     @Test
     void leaderChange_doesNotDeployTheRefusedBlueprint() {
-        publish(PAYMENTS, BILLING);
+        storePaymentsAsBeforeTheRule();
         h.deliver(new ClusterInput.Deactivate());
         h.commitLeader(FsmHarness.SELF, 2L);
         h.drain();
@@ -153,11 +177,44 @@ class CrossBlueprintDependencyTest {
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
     }
 
-    private void publish(String id, Artifact slice) {
-        service.publish("id = \"" + id + "\"\n\n[[slices]]\nartifact = \"" + slice.asString() + "\"\ninstances = 3\n")
-               .await()
-               .onFailure(cause -> Assertions.fail(cause.message()));
+    private void assertRefusedAndNotStored(Result<?> published) {
         h.drain();
+        assertConflict(published);
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS)))).as("blueprint record").isEqualTo(Option.none());
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
+        assertThat(h.store.get(new DeploymentOutcomeKey(blueprintId(PAYMENTS)))).as("outcome record").isEqualTo(Option.none());
+        assertNothingOfPaymentsRuns();
+    }
+
+    private void assertConflict(Result<?> refused) {
+        refused.onSuccess(_ -> Assertions.fail("not refused; goals: " + goals()))
+               .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(SliceOwnershipConflict.class, this::assertNamesOrdersAndTheShop));
+    }
+
+    private void assertNamesOrdersAndTheShop(SliceOwnershipConflict conflict) {
+        assertThat(conflict.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(conflict.owners()).isEqualTo(Map.of(ORDERS.base(), blueprintId(SHOP)));
+        assertThat(conflict.message()).contains(PAYMENTS, ORDERS.base().asString(), SHOP);
+    }
+
+    /// The payments records as a publish wrote them before publishes were refused: a cluster can hold them after an upgrade.
+    private void storePaymentsAsBeforeTheRule() {
+        LcSupport.publish(h,
+                          blueprint(PAYMENTS, false, "attempt-p", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS))));
+        assertThat(storedSlices(PAYMENTS)).as("control: the payments blueprint is stored").containsExactly(ORDERS, BILLING);
+    }
+
+    private void publish(String id, Artifact slice) {
+        publishWithoutDraining(id, slice);
+        h.drain();
+    }
+
+    private void publishWithoutDraining(String id, Artifact slice) {
+        service.publish(dsl(id, slice)).await().onFailure(cause -> Assertions.fail(cause.message()));
+    }
+
+    private static String dsl(String id, Artifact slice) {
+        return "id = \"" + id + "\"\n\n[[slices]]\nartifact = \"" + slice.asString() + "\"\ninstances = 3\n";
     }
 
     private DeploymentManager manager() {
@@ -270,6 +327,18 @@ class CrossBlueprintDependencyTest {
         try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
             out.putNextEntry(new ZipEntry("META-INF/dependencies/" + sliceClass));
             out.write(dependencies.getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+
+        return target;
+    }
+
+    private Path blueprintJar(String id, Artifact slice) throws IOException {
+        var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id() + ".jar");
+
+        try (var out = new JarOutputStream(Files.newOutputStream(target))) {
+            out.putNextEntry(new ZipEntry("META-INF/blueprint.toml"));
+            out.write(dsl(id, slice).getBytes(StandardCharsets.UTF_8));
             out.closeEntry();
         }
 

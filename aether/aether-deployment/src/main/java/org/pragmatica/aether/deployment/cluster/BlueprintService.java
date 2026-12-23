@@ -69,6 +69,7 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.slice.topology.SliceTopology;
 import org.pragmatica.aether.slice.topology.TopologyParser;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
+import org.pragmatica.aether.update.SliceOwnershipCheck;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
@@ -675,7 +676,8 @@ class BlueprintServiceInstance implements BlueprintService {
         var expanded = preflighted.expanded();
 
         return ensureMigrationOwnership(expanded.id(),
-                                        migrations).flatMap(_ -> ensureNoUndoneReapplied(migrations, force))
+                                        migrations).flatMap(_ -> SliceOwnershipCheck.ensureMayOwnSlices(store, expanded))
+                                       .flatMap(_ -> ensureNoUndoneReapplied(migrations, force))
                                        .flatMap(_ -> StreamResourceValidator.ensureHonourableConsistency(resourcesConfig))
                                        .flatMap(_ -> replicationContext())
                                        .flatMap(replication -> streamBindings(expanded.id(),
@@ -1273,6 +1275,7 @@ class BlueprintServiceInstance implements BlueprintService {
         var expanded = preflighted.expanded();
 
         return sliceStreamBindings(expanded).map(bindings -> bindings.withWarnings(preflighted.replicationWarnings()))
+                                  .ensureWith(_ -> SliceOwnershipCheck.ensureMayOwnSlices(store, expanded).async())
                                   .flatMap(bindings -> storeBlueprintWithKey(AetherKey.AppBlueprintKey.appBlueprintKey(expanded.id()),
                                                                              expanded,
                                                                              preflighted.declaredRoutes(),
