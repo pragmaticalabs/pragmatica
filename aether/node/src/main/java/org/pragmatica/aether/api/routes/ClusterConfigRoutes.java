@@ -473,7 +473,7 @@ public final class ClusterConfigRoutes implements RouteSource {
     ///
     /// This used to issue a bare `KVCommand.Put` and map the apply result to a success response
     /// unconditionally. The RFC-0018 successor fence in the applier rejects a stale put SILENTLY —
-    /// invisible in the apply result under batch merging, exactly the trap [#storeFencedConfig]
+    /// invisible in the apply result, exactly the trap [#storeFencedConfig]
     /// exists to close — so a rejected first store answered the operator with a config version and a
     /// timestamp for a write that never landed. Sharing the one write path means a rejection can
     /// only surface as a failure, and there is no second place for the trap to reappear.

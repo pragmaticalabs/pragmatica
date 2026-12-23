@@ -634,7 +634,7 @@ class ClusterDeploymentStateCommunityGrowthTest {
             kvStore.put(CommunityKey.communityKey(id), new CommunityValue(SOURCE, "WORKER", 2, state, 1L, Option.none()));
         }
 
-        /// Results of other submitters' transactions that a merged batch carries beside this join's own result.
+        /// Results of other transactions listed beside this join's own result.
         void foreignResults(boolean... accepted) {
             var results = new ArrayList<KVCommand.TransactionResult>();
 

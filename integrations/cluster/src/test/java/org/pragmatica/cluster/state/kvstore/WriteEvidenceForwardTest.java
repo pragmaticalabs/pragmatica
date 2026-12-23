@@ -26,6 +26,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.net.tcp.Server;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,7 +68,8 @@ class WriteEvidenceForwardTest {
     }
 
     private void reply(long correlation, List<?> results, Option<String> error) {
-        node.onForwardApplyResponse(new ForwardApplyResponse<>(CORE, correlation, new ArrayList<>(results), error));
+        node.onForwardApplyResponse(error.fold(() -> ForwardApplyResponse.forwardApplyResponse(CORE, correlation, new ArrayList<Object>(results)),
+                                               message -> ForwardApplyResponse.forwardApplyResponse(CORE, correlation, Causes.cause(message))));
     }
 
     /// Cuts every pending forward and leaves a node that forwards again: a stopped one refuses new writes instead of sending them.

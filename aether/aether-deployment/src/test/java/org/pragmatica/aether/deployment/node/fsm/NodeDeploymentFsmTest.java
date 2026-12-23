@@ -31,6 +31,7 @@ import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumDisappeared;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumEstablished;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.Shutdown;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
@@ -532,6 +533,11 @@ class NodeDeploymentFsmTest {
 
             @Override public Promise<Unit> stop() {
                 return Promise.unitPromise();
+            }
+
+            @Override
+            public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+                return apply(commands);
             }
 
             @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
