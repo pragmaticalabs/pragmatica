@@ -192,7 +192,7 @@ class AhsePartitionStorageTest {
         appendDurable(storage, 5);
         var before = storage.bounds();
 
-        assertThat(storage.truncateFrom(3).unwrap()).isEqualTo(3L);
+        assertThat(storage.truncateFrom(3).await().unwrap()).isEqualTo(3L);
 
         var after = storage.bounds();
 
@@ -205,7 +205,7 @@ class AhsePartitionStorageTest {
     void truncateFrom_insideTheSealedRange_isCutBelowSealed() {
         sealTwoBlocks();
 
-        assertThat(failureOf(storage.truncateFrom(9))).isInstanceOf(CutBelowSealed.class);
+        assertThat(failureOf(storage.truncateFrom(9).await())).isInstanceOf(CutBelowSealed.class);
     }
 
     // ---- row 6: recovery

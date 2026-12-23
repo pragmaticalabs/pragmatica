@@ -30,7 +30,7 @@ public interface PartitionStorage extends AutoCloseable {
     /// Up to `maxRecords` records, or `maxBytes` of payload, starting at `fromOffset`.
     Promise<ReadSlice> read(long fromOffset, int maxRecords, int maxBytes);
     /// Cuts the log from `fromOffset` (inclusive) up; resolves with the new high offset.
-    Result<Long> truncateFrom(long fromOffset);
+    Promise<Long> truncateFrom(long fromOffset);
     /// Reclaims sealed data below `floorOffset`; resolves with the new low offset.
     Promise<Long> reclaimBefore(long floorOffset);
     /// An atomic snapshot of the six bounds: `(lowOffset, sealedOffset, durableOffset, highOffset, lastEpoch,

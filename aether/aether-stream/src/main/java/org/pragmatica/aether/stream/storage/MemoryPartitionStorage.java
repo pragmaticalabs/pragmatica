@@ -159,8 +159,8 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     /// Cuts the unsealed tail only: sealed blocks are immutable, so a cut below the sealed offset is refused. A cut at or
     /// above the high offset cuts nothing and leaves the cut generation alone.
     @Override
-    public Result<Long> truncateFrom(long fromOffset) {
-        return locked(() -> openLog().flatMap(current -> cutAt(current, fromOffset)));
+    public Promise<Long> truncateFrom(long fromOffset) {
+        return locked(() -> openLog().flatMap(current -> cutAt(current, fromOffset))).async();
     }
 
     /// Releases the blocks that end below `floorOffset`: a block is dropped whole or kept whole, so the new low offset

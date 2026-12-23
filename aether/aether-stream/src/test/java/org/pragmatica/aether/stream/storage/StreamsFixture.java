@@ -19,6 +19,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
@@ -45,6 +46,11 @@ final class StreamsFixture {
     volatile Supplier<Promise<BlockId>> sealOverride;
     /// Answers a block `get` instead of the instance; it is handed the real `get` to call when it wants the real answer.
     volatile UnaryOperator<Supplier<Promise<Option<byte[]>>>> getOverride = UnaryOperator.identity();
+    /// Run before a `seal`, and before a `putAnchor`, reaches the instance or its override: the window in which a test calls a second operation.
+    volatile Runnable beforeSeal = () -> {};
+    volatile Runnable beforeAnchor = () -> {};
+    /// The instance writes the anchor and the storage is told that it did not: a failed write a restart still finds.
+    volatile boolean anchorAnswerLost;
     /// How many block `get` calls the storage made.
     final AtomicInteger gets = new AtomicInteger();
     private volatile AppendLog openedLog;
@@ -124,9 +130,17 @@ final class StreamsFixture {
                      ? overridden
                      : delegate(real, method, args);
 
-        return method.getName().equals("openLog")
-               ? remembered(result)
-               : result;
+        return switch (method.getName()) {
+            case "openLog" -> remembered(result);
+            case "putAnchor" -> answered((Promise<?>) result);
+            default -> result;
+        };
+    }
+
+    private Promise<?> answered(Promise<?> written) {
+        return anchorAnswerLost
+               ? written.flatMap(_ -> Causes.cause("anchor answer lost").promise())
+               : written;
     }
 
     private Object remembered(Object opened) {
@@ -146,11 +160,13 @@ final class StreamsFixture {
     private Object recordedAnchor(Object[] args) {
         events.add("putAnchor");
         anchorVersions.add((Long) args[1]);
+        beforeAnchor.run();
         return anchorOverride == null ? null : anchorOverride.get();
     }
 
     private Object recordedSeal() {
         events.add("seal");
+        beforeSeal.run();
         return sealOverride == null ? null : sealOverride.get();
     }
 

@@ -77,6 +77,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     private final Object appendLock = new Object();
     private volatile Supplier<Result<Unit>> tailWindowProbe = Result::unitResult;  // test seam: runs between a read's look at the extent and its scan of the log tail
+    private volatile Supplier<Result<Unit>> epochWindowProbe = Result::unitResult;  // test seam: runs between a scan of the log and the look at its records' epochs
 
     private AhsePartitionStorage(StorageInstance storage,
                                  AppendLog log,
@@ -121,10 +122,11 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     @Override
-    public Result<Long> truncateFrom(long fromOffset) {
+    public Promise<Long> truncateFrom(long fromOffset) {
         return Verify.ensure(fromOffset, Verify.Is::nonNegative, OFFSET_BELOW_ZERO)
                      .flatMap(this::aboveSealed)
-                     .flatMap(this::cut);
+                     .flatMap(this::cut)
+                     .async();
     }
 
     long anchorVersion() {
@@ -192,6 +194,11 @@ public final class AhsePartitionStorage implements PartitionStorage {
     @Contract
     void tailWindowProbe(Supplier<Result<Unit>> probe) {
         tailWindowProbe = probe;
+    }
+
+    @Contract
+    void epochWindowProbe(Supplier<Result<Unit>> probe) {
+        epochWindowProbe = probe;
     }
 
     /// The records of the block that holds `fromOffset`, from there on; none when the index or the storage has no such block.
@@ -276,7 +283,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     private Result<List<StoredRecord>> storedRecords(List<WalRecord> records) {
-        return Result.allOf(records.stream().map(this::storedRecord));
+        return epochWindowProbe.get()
+                               .flatMap(_ -> Result.allOf(records.stream().map(this::storedRecord)));
     }
 
     private Result<StoredRecord> storedRecord(WalRecord record) {
