@@ -456,7 +456,9 @@ class CloseAndOverrunProbeTest {
         var closed = probe.closeWithin(300L);
 
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isBetween(Duration.ofMillis(200), Duration.ofSeconds(5));
-        assertThat(closed.fold(cause -> cause.message(), _ -> "closed")).contains("deploy-fsm-probe").contains("300 ms");
+        String outcome = closed.fold(cause -> cause.message(), _ -> "closed");
+
+        assertThat(outcome).contains("deploy-fsm-probe").contains("300 ms");
         assertThat(probe.closeWithin(0L).isFailure()).as("0 waits for nothing").isTrue();
         probe.release.countDown();
         await().atMost(Duration.ofSeconds(5)).until(() -> probe.closingRan);

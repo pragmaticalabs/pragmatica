@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.function.Function;
@@ -23,7 +24,9 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.testlogging.LogCapture;
 
@@ -33,8 +36,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
@@ -80,7 +85,7 @@ class AetherNodeStopWedgeBootTest {
     /// close's own thread has ended when `stop()` returns, and the report names the wiring.
     @Test
     @Timeout(value = 120, unit = SECONDS)
-    void stop_withAStalledNodeFsmConsumer_leavesNoWiringCloseBehind_andNamesTheWiring() throws InterruptedException {
+    void stop_withAStalledNodeFsmConsumer_leavesNoWiringCloseBehind_andNamesTheWiring() {
         bootAndStart();
         stallConsumer(system -> system.nodeInterpreter().drain());
 
@@ -97,7 +102,7 @@ class AetherNodeStopWedgeBootTest {
     /// release). Neither waits the interpreter's own `FsmRuntime.STOP_WAIT_MS`, which no term of the budget covers.
     @Test
     @Timeout(value = 120, unit = SECONDS)
-    void stop_withAStalledClusterFsmConsumer_neverWaitsTheInterpretersOwnBound() throws InterruptedException {
+    void stop_withAStalledClusterFsmConsumer_neverWaitsTheInterpretersOwnBound() {
         bootAndStart();
         stallConsumer(system -> system.clusterInterpreter().drain());
 
@@ -110,23 +115,25 @@ class AetherNodeStopWedgeBootTest {
         }
     }
 
-    /// Stalls the consumer that resolves `marker`: a transformation of the marker's promise runs on the thread that resolves it.
-    private void stallConsumer(Function<Fsm2System, Promise<Unit>> marker) throws InterruptedException {
+    /// Stalls the consumer that resolves `marker`: a transformation of the marker's promise runs on the thread that resolves it. A marker the consumer
+    /// reached before the transformation was attached runs it here instead and is passed over, so another one is queued.
+    private void stallConsumer(Function<Fsm2System, Promise<Unit>> marker) {
         var stalled = new CountDownLatch(1);
+        var system = node.deploymentWiring().system().unwrap();
 
-        marker.apply(node.deploymentWiring().system().unwrap()).map(unit -> stall(stalled, unit));
+        await().alias("an FSM consumer is stalled inside an item").atMost(Duration.ofSeconds(20)).until(() -> {
+            marker.apply(system).map(unit -> stallOnConsumer(stalled, unit));
 
-        assertThat(stalled.await(20, SECONDS)).as("an FSM consumer is stalled inside an item").isTrue();
+            return stalled.await(50, MILLISECONDS);
+        });
     }
 
-    private Unit stall(CountDownLatch stalled, Unit unit) {
-        assertThat(Thread.currentThread().getName()).startsWith("deploy-fsm-");
-        stalled.countDown();
-        try {
-            held.await();
-        } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
+    private Unit stallOnConsumer(CountDownLatch stalled, Unit unit) {
+        if (Thread.currentThread().getName().startsWith("deploy-fsm-")) {
+            stalled.countDown();
+            Result.lift(Causes::fromThrowable, () -> held.await()).onFailure(cause -> fail(cause.message()));
         }
+
         return unit;
     }
 

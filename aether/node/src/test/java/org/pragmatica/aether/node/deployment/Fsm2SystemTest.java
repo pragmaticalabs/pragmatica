@@ -761,7 +761,9 @@ class Fsm2SystemTest {
                 var stopped = system.stop(STOP_BOUND);
 
                 assertThat(Duration.ofNanos(System.nanoTime() - started)).as("bounded by the stop's bound").isLessThan(Duration.ofSeconds(5));
-                assertThat(stopped.fold(cause -> cause.message(), _ -> "closed")).contains("deploy-fsm-node").doesNotContain("deploy-fsm-cluster");
+                String outcome = stopped.fold(cause -> cause.message(), _ -> "closed");
+
+                assertThat(outcome).contains("deploy-fsm-node").doesNotContain("deploy-fsm-cluster");
                 assertThat(system.deactivateCluster().isSuccess()).as("the healthy cluster interpreter had closed").isTrue();
             } finally {
                 release.countDown();
