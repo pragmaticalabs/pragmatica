@@ -73,8 +73,8 @@ class SystemCodecPinningTest {
     /// 0..127 is pinned, 0..20 are the primitives, and a retired tag is never reused).
     ///
     /// `BatchCommitted` (#2045) is exempt like the refusals: a voter sends it only when its committed-batch ledger refuses a
-    /// proposal, none in steady state, and no one-byte slot is free to give it. `CommittedOutcome` (#4333) is exempt with it: it
-    /// travels only inside a `BatchCommitted`.
+    /// proposal, none in steady state, and no one-byte slot is free to give it. `CommittedOutcome` (#4333) is exempt with it, as are
+    /// the [#SUBMISSION_OUTCOME] types that carry it.
     /// The transaction refusal (#3303 RA-2: `Refusal` and its `RefusalKind`) is exempt because no one-byte slot is free to give it
     /// (every slot 0..127 is pinned, the one unpinned slot 85 sits in the worker block, and two are needed). Its cost, stated: it
     /// rides a `TransactionResult` only when the leader REFUSED the transaction (an accepted one carries an empty Option, one byte),
@@ -85,6 +85,12 @@ class SystemCodecPinningTest {
     /// `FencedWrite` (#3885 M1) is exempt: #3885 chose a two-byte tag for it (the one-byte window is full, 127 is
     /// `TransactionResult`). Exactly this full name; never a prefix.
     private static final Set<String> KV_FENCED_WRITE = Set.of("org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
+
+    /// The outcome of a decided submission and the refusal inside it (#4334) are exempt like `BatchCommitted`: no one-byte slot is free,
+    /// and they travel only in a `BatchCommitted` or in a `ForwardApplyResponse` that reports a committed or refused submission. The
+    /// response to an applied forward carries an empty Option instead, so a write that succeeds pays nothing for them.
+    private static final Set<String> SUBMISSION_OUTCOME = Set.of("org.pragmatica.consensus.rabia.SubmissionOutcome",
+                                                                 "org.pragmatica.cluster.state.kvstore.StaleSubmission");
 
     /// The `provenance` package (#1596: `ProvenanceEntry` and its `ProvenanceEpoch` kinds) is exempt like the
     /// refusals: history entries, carried only by a replica catch-up answer (a handful per catch-up, none on any other read, and an empty list encodes no element tag),
@@ -248,6 +254,7 @@ class SystemCodecPinningTest {
                                                   && !STREAM_RPC_TYPES.contains(entry.getKey())
                                                   && !KV_TRANSACTION_REFUSAL.contains(entry.getKey())
                                                   && !KV_FENCED_WRITE.contains(entry.getKey())
+                                                  && !SUBMISSION_OUTCOME.contains(entry.getKey())
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.provenance.")
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.forward.ReadRefusal"))
                                  .filter(entry -> !RETIRED_IN_HOT_PACKAGES.contains(entry.getKey()))
