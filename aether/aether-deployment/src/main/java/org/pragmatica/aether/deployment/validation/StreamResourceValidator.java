@@ -380,17 +380,19 @@ public sealed interface StreamResourceValidator {
                                                                             + ": the partition count of an existing stream cannot change"));
     }
 
-    /// The same comparison and the same text as the activation refusal ([ReplicationFactors#sameAsCommitted]).
+    /// Refused when the declared factors are not the committed ones, in either direction.
     private static Option<StreamValidationFailure> factorsFailure(String field,
                                                                   StreamConfig declared,
                                                                   StreamConfig committed) {
         return declared.replication()
-                       .sameAsCommitted("stream '" + committed.name() + "'",
-                                        committed.replication())
-                       .fold(cause -> Option.some(StreamValidationFailure.streamValidationFailure(field,
-                                                                                                  RULE_FACTORS_IMMUTABLE,
-                                                                                                  cause.message())),
-                             _ -> Option.none());
+                       .equals(committed.replication())
+               ? Option.none()
+               : Option.some(StreamValidationFailure.streamValidationFailure(field,
+                                                                             RULE_FACTORS_IMMUTABLE,
+                                                                             "stream '" + committed.name()
+                                                                            + "' is committed with " + committed.replication()
+                                                                            + " and is now declared with " + declared.replication()
+                                                                            + "; the factors of an existing stream cannot change: destroy the stream and create it again"));
     }
 
     private static Option<StreamValidationFailure> truncationFailure(String field,
