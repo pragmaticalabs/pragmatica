@@ -247,6 +247,18 @@ class ReplicaFeedClientGuardsTest {
         assertThat(net.installs.get()).isZero();
     }
 
+    /// #4334: a snapshot whose highest stamp cannot be read would leave the replica minting below it. Mutation: read an unreadable stamp as `NIL`.
+    @Test
+    void aSnapshotWithAnUnreadableHighestStamp_isNeverInstalled() {
+        var net = heldSnapshot();
+        var c = net.heldChunks.removeFirst();
+
+        net.client.onSnapshotChunk(new ReplicaSnapshotChunk(c.sender(), c.requestId(), c.tag(), c.revision(), c.anchor(), "", c.hash(), c.total(), c.offset(), c.bytes()));
+        net.pump();
+
+        assertThat(net.installs.get()).isZero();
+    }
+
     /// Mutation: drop the `Integer.MAX_VALUE` guard in `startTransfer`: a length that wraps to the real one would install.
     @Test
     void anAnnouncedLengthBeyondTheIntRange_isNeverInstalled() {

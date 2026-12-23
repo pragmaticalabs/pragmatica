@@ -168,4 +168,17 @@ class ReplicaFeedMintFloorTest {
 
         assertThat(worker.mint()).isGreaterThan(lastStamp());
     }
+
+    /// The newest write of the image removed its key: the stamp stands on the marker, not on a value.
+    @Test
+    void snapshotServedByARestoredCore_carriesTheStampOfARemoval() {
+        FeedFixtures.commit(core, 2, ClientFixtures.remove("a"));
+        var restored = ClientFixtures.store();
+        restored.restoreCommittedSnapshot(core.makeSnapshot().unwrap(), 3).unwrap();
+        var worker = new Worker();
+
+        worker.install(imageOf(restored));
+
+        assertThat(worker.mint()).isGreaterThan(lastStamp());
+    }
 }
