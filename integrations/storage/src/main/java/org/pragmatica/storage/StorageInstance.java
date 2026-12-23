@@ -1032,6 +1032,7 @@ final class DefaultStorageInstance implements StorageInstance {
         return Promise.success(id)
                       .map(this::announceDelete)
                       .flatMap(_ -> deleteFromAllTiers(id, 0))
+                      .withFailure(_ -> metadataStore.doubtBytes(id))
                       .withSuccess(_ -> removeLifecycleMetadata(id, "deleted from all tiers"))
                       .withResult(_ -> deletesInFlight.remove(id));
     }
@@ -1130,11 +1131,19 @@ final class DefaultStorageInstance implements StorageInstance {
     private Promise<Boolean> collected(BlockLifecycle orphan, Promise<Unit> done, Result<Unit> result) {
         var id = orphan.blockId();
 
-        result.onFailure(_ -> metadataStore.claimBlock(id, orphan));
+        result.onFailure(_ -> putBackInDoubt(orphan));
         finishCollecting(id, done);
         result.onSuccess(_ -> log.debug("Block {} deleted from private tiers; shared copy retained", id));
 
         return resolved(result.map(_ -> true));
+    }
+
+    /// The failed delete may have removed the block from an earlier tier, so the record comes back in doubt (#4427). The doubt
+    /// is raised first: no put can find the record without it.
+    @Contract
+    private void putBackInDoubt(BlockLifecycle orphan) {
+        metadataStore.doubtBytes(orphan.blockId());
+        metadataStore.claimBlock(orphan.blockId(), orphan);
     }
 
     private void finishCollecting(BlockId id, Promise<Unit> done) {
