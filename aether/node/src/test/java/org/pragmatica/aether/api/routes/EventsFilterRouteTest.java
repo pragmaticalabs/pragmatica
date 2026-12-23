@@ -5,6 +5,7 @@
 package org.pragmatica.aether.api.routes;
 
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +36,7 @@ import org.pragmatica.http.Headers;
 import org.pragmatica.http.HttpMethod;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.QueryParams;
+import org.pragmatica.http.routing.JsonCodecAdapter;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.server.ResponseWriter;
@@ -156,7 +158,9 @@ class EventsFilterRouteTest {
     void since_readsAnOffsetAsTheSameInstant() {
         emitAroundTheBoundary();
 
-        assertThat(codesOf(Map.of("since", List.of("2000-01-01T02:00:00+02:00")))).isEqualTo(codesOf(Map.of("since", List.of(BOUNDARY))));
+        assertThat(codesOf(Map.of("since", List.of("2000-01-01T02:00:00+02:00")))).contains("after-boundary")
+                                                                                  .doesNotContain("before-boundary", "at-boundary")
+                                                                                  .hasSize(4);
     }
 
     @Test
@@ -182,6 +186,23 @@ class EventsFilterRouteTest {
 
         assertThat(failure).isInstanceOf(ManagementServerError.InvalidRequest.class);
         assertThat(problemStatus(failure)).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    /// The wire form management-api.md documents: a poller derives its next `since` from `at.packed`.
+    @Test
+    void eventView_carriesItsTimeAsPackedUnderAt() {
+        var view = new ClusterEventView("NODE_JOINED",
+                                        new HlcTimestamp(HlcTimestamp.pack(BOUNDARY_MILLIS, 0), SELF),
+                                        Severity.INFO,
+                                        "joined",
+                                        Map.of());
+
+        var json = JsonCodecAdapter.defaultCodec()
+                                   .serialize(view)
+                                   .map(buffer -> buffer.toString(StandardCharsets.UTF_8))
+                                   .unwrap();
+
+        assertThat(json).contains("\"at\":{\"packed\":" + BOUNDARY_MILLIS * 65536 + ",\"nodeId\":{\"id\":\"" + SELF.id() + "\"}}");
     }
 
     private void emitAroundTheBoundary() {
