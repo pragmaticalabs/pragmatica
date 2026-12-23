@@ -242,7 +242,7 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     /// The production order of events up to a parked reap: activate, SWIM keeps `PEER_D` alive, `NodeRemoved` for it, and the re-checks run
-    /// out (`ABANDONED`, parked in `abandonedReaps`). Returns once that is logged.
+    /// out (`ABANDONED`, parked in its mark record). Returns once that is logged.
     void armAbandonedReap() {
         swimAlive.set(Set.of(PEER_D));
         ctm.activate();

@@ -25,6 +25,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 /// - `attested`: an operator cleared the mark, so an empty listing is the end of the instance and not a doubt. A listing that shows one ends it.
 /// - `confirmed`: the instances listed are confirmed gone.
 /// - `retryDue`, `refusalPending`: a retry of a failed or of a refused reap is scheduled. A clear keeps both: they are owed work, not the mark.
+/// - `parked`: a reap stopped or held, which the next SWIM FAULTY of the node starts again. It ends with a join (the record goes) and with the activation.
 record MarkRecord(Attempt attempt,
                   long opened,
                   long closed,
@@ -38,6 +39,7 @@ record MarkRecord(Attempt attempt,
                   boolean confirmed,
                   boolean retryDue,
                   boolean refusalPending,
+                  boolean parked,
                   Set<String> instances) {
     /// The activation and a number the manager never reuses. No attempt is ever issued with number 0.
     record Attempt(long tenure, long number) {
@@ -60,12 +62,14 @@ record MarkRecord(Attempt attempt,
                                                   false,
                                                   false,
                                                   false,
+                                                  false,
                                                   Set.of());
 
     static MarkRecord markRecord(Attempt attempt) {
         return new MarkRecord(attempt,
                               attempt.number(),
                               attempt.number() - 1,
+                              false,
                               false,
                               false,
                               false,
@@ -152,6 +156,24 @@ record MarkRecord(Attempt attempt,
         return copy(attempt, closed, attested, confirmed, retryDue, pending, instances);
     }
 
+    MarkRecord withParked(boolean parked) {
+        return new MarkRecord(attempt,
+                              opened,
+                              closed,
+                              marked,
+                              clearing,
+                              adopted,
+                              stored,
+                              seen,
+                              absent,
+                              attested,
+                              confirmed,
+                              retryDue,
+                              refusalPending,
+                              parked,
+                              instances);
+    }
+
     /// A listing answered. `seenBefore` is what its caller knew of the instance.
     MarkRecord listed(List<InstanceInfo> listing, boolean seenBefore) {
         return listing.isEmpty()
@@ -212,7 +234,8 @@ record MarkRecord(Attempt attempt,
                                                                    confirmed,
                                                                    false,
                                                                    false,
-                                                                   instances);
+                                                                   instances)
+                    .withParked(false);
     }
 
     /// The activation read `mark` from the store.
@@ -246,6 +269,7 @@ record MarkRecord(Attempt attempt,
                               confirmed,
                               retryDue,
                               refusalPending,
+                              parked,
                               instances);
     }
 
@@ -269,6 +293,7 @@ record MarkRecord(Attempt attempt,
                               confirmed,
                               retryDue,
                               refusalPending,
+                              parked,
                               instances);
     }
 }

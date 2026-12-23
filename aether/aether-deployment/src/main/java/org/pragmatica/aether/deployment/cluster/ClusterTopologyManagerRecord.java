@@ -135,7 +135,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicBoolean workerReconcileInFlight,
                                     AtomicBoolean workerReconcilePending,
                                     MembershipLiveness liveness,
-                                    Set<NodeId> abandonedReaps,
                                     Set<NodeId> heldReaps,
                                     Set<NodeId> directedReaps,
                                     ConcurrentHashMap<NodeId, NodeRole> provisionedRoleIntents,
@@ -336,7 +335,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicBoolean(false),
                                                 new AtomicBoolean(false),
                                                 liveness,
-                                                ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
                                                 new ConcurrentHashMap<>(),
@@ -623,12 +621,17 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     public void onSwimFaulty(NodeId nodeId) {
         var e = tenure.current();
 
-        if (e == 0 || !abandonedReaps.remove(nodeId)) {
+        if (e == 0) {
             return;
         }
 
+        marks.takeParked(nodeId, e).onPresent(carried -> rearmParkedReap(nodeId, e, carried));
+    }
+
+    @Contract
+    private void rearmParkedReap(NodeId nodeId, long epoch, Attempt carried) {
         log.info("CTM: SWIM reported {} FAULTY — re-arming the abandoned reap", nodeId);
-        reapUnlessLive(nodeId, e, REAP_LIVENESS_RECHECKS);
+        reapUnlessLive(nodeId, epoch, carried, REAP_LIVENESS_RECHECKS);
     }
 
     @Contract
@@ -661,8 +664,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void handleNodeJoined(NodeJoined joined) {
         log.info("CTM: Node {} joined", joined.nodeId());
         // A rejoin under the same id ends the parked episode: the new incarnation's death, if it comes, arrives
-        // as its own `NodeRemoved` (verify-1057-r3 NIT-1 — a stale park would run a second chain beside it).
-        abandonedReaps.remove(joined.nodeId());
+        // as its own `NodeRemoved` (verify-1057-r3 NIT-1 — a stale park would run a second chain beside it). The park goes with the mark record
+        // ([#forgetIncarnation]), and a chain of the earlier incarnation cannot park again: its attempt is gone.
         closeHeldAsRejoined(joined.nodeId());
         forgetIncarnation(joined.nodeId());
         // #689: `NodeJoined` is the CORE channel and carries no role — read the role the FSM classified
@@ -840,7 +843,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// propagated, so this stays a pure notification side effect of the membership-decision handler.
     @Contract
     private void reapDepartedNode(NodeId departedNodeId, long e) {
-        reapUnlessLive(departedNodeId, e, REAP_LIVENESS_RECHECKS);
+        reapUnlessLive(departedNodeId, e, asked(departedNodeId, e), REAP_LIVENESS_RECHECKS);
     }
 
     /// Close every source's breaker (a change of circumstance that is not tied to one source: new activation, phase NORMAL, an operator
@@ -3002,13 +3005,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
             return unit();
         }
-
-        if (knowledge == DroppedInstance.LISTED) {
-            asked(node, epoch, MarkRecord::asSeen);
-        }
-
+        // The attempt is read before the lookup, so a node that joins during it is not reaped by the answer.
+        UnaryOperator<MarkRecord> known = knowledge == DroppedInstance.LISTED
+                                          ? MarkRecord::asSeen
+                                          : UnaryOperator.identity();
+        var carried = asked(node, epoch, known).attempt();
         var generation = incarnation(node);
-        var start = (Runnable)() -> reapUnlessLive(node, epoch, REAP_LIVENESS_RECHECKS);
+        var start = (Runnable)() -> reapUnlessLive(node, epoch, carried, REAP_LIVENESS_RECHECKS);
 
         Option.option(replacementSources.get(node))
               .orElse(() -> lifecycleManager.sourceOf(node))
@@ -3354,6 +3357,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
             return;
         }
+        // The attempt is read before the verdict, as in every reap ([#terminateDeparted]).
+        var carried = asked(targetNodeId, e);
 
         markDirected(targetNodeId, drainReason);
         if (drainReason == DrainReason.JOIN_GRACE_REAP) {
@@ -3363,15 +3368,21 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         retirementRefusal.get()
                          .apply(targetNodeId)
-                         .onPresent(reason -> parkRefusedReap(targetNodeId, reason, e))
-                         .onEmpty(() -> terminateDrained(targetNodeId, e));
+                         .onPresent(reason -> parkRefusedReap(targetNodeId, reason, e, carried))
+                         .onEmpty(() -> terminateDrained(targetNodeId, e, carried));
     }
 
     @Contract
-    private void terminateDrained(NodeId targetNodeId, long e) {
+    private void terminateDrained(NodeId targetNodeId, long e, Attempt carried) {
         log.info("CTM v2: drain grace expired for {} — reaping container + clearing DRAIN command", targetNodeId);
+        marks.continued(targetNodeId, carried, _ -> true, held -> held)
+             .onPresent(attempt -> startDrainGraceChain(targetNodeId, e, attempt));
+    }
+
+    @Contract
+    private void startDrainGraceChain(NodeId targetNodeId, long e, Attempt carried) {
         drainGraceChains.add(targetNodeId);
-        confirmedReap(targetNodeId, e, asked(targetNodeId, e), FAILED_REAP_RETRIES);
+        confirmedReap(targetNodeId, e, carried, FAILED_REAP_RETRIES);
     }
 
     /// #1038: a retirement an operator or the replacement protocol asked for is a directed reap, not the cluster acting on its own, and is the
@@ -3402,7 +3413,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             log.info("CTM v2: drain grace expired for {} (reason={}) — target not live, reaping container + clearing DRAIN command",
                      targetNodeId,
                      reason);
-            reapUnlessLive(targetNodeId, e, REAP_LIVENESS_RECHECKS);
+            reapUnlessLive(targetNodeId, e, asked(targetNodeId, e), REAP_LIVENESS_RECHECKS);
         } else {
             logReapSkipped(targetNodeId,
                            reason,
@@ -3516,24 +3527,31 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// ([MembershipLiveness#demonstrablyLive]). A genuinely departed node is reaped on the first check, adding
     /// no delay to a real death whose evidence has already cleared. Evidence of life defers the reap (WARN,
     /// with the evidence) and re-checks it, bounded by [#REAP_LIVENESS_RECHECKS]. A node still live when the
-    /// re-checks run out is left alone — ABANDONED, and parked in `abandonedReaps` so the next SWIM FAULTY for it
+    /// re-checks run out is left alone — ABANDONED, and parked ([#park]) so the next SWIM FAULTY for it
     /// ([#onSwimFaulty]) re-arms the reap; a live node is never terminated. `epoch` is the activation the chain
-    /// belongs to; a re-check finding another activation drops out ([#recheckDeferredReap]).
+    /// belongs to; a re-check finding another activation drops out ([#recheckDeferredReap]). `carried` is the attempt the chain began under: a
+    /// chain whose attempt was ended (the node joined again) neither terminates nor parks ([MarkRecords#continued]).
     @Contract
-    private void reapUnlessLive(NodeId nodeId, long epoch, int rechecksLeft) {
-        abandonedReaps.remove(nodeId);
+    private void reapUnlessLive(NodeId nodeId, long epoch, Attempt carried, int rechecksLeft) {
+        marks.continued(nodeId,
+                        carried,
+                        _ -> true,
+                        held -> held.withParked(false))
+             .onPresent(attempt -> reapOrDefer(nodeId, epoch, attempt, rechecksLeft))
+             .onEmpty(() -> logEnded(nodeId));
+    }
+
+    /// The attempt is compared before the evidence of life is read, so a join in between shows as life.
+    @Contract
+    private void reapOrDefer(NodeId nodeId, long epoch, Attempt carried, int rechecksLeft) {
         if (!liveness.demonstrablyLive(nodeId)) {
-            terminateDeparted(nodeId, epoch);
+            terminateDeparted(nodeId, epoch, carried);
 
             return;
         }
 
         if (rechecksLeft <= 0) {
-            abandonedReaps.add(nodeId);
-            log.warn("CTM: reap of {} ABANDONED — still showing life after {} re-checks ({}); a live node is never terminated; re-armed by the next SWIM FAULTY for it",
-                     nodeId,
-                     REAP_LIVENESS_RECHECKS,
-                     liveness.evidence(nodeId));
+            park(nodeId, carried).onPresent(_ -> logAbandoned(nodeId));
 
             return;
         }
@@ -3542,14 +3560,33 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                  nodeId,
                  liveness.evidence(nodeId),
                  reapRecheckInterval().millis());
-        SharedScheduler.schedule(() -> recheckDeferredReap(nodeId, epoch, rechecksLeft - 1), reapRecheckInterval());
+        SharedScheduler.schedule(() -> recheckDeferredReap(nodeId, epoch, carried, rechecksLeft - 1),
+                                 reapRecheckInterval());
+    }
+
+    @Contract
+    private void logAbandoned(NodeId nodeId) {
+        log.warn("CTM: reap of {} ABANDONED — still showing life after {} re-checks ({}); a live node is never terminated; re-armed by the next SWIM FAULTY for it",
+                 nodeId,
+                 REAP_LIVENESS_RECHECKS,
+                 liveness.evidence(nodeId));
+    }
+
+    /// Leaves the reap to the next SWIM FAULTY of the node ([#onSwimFaulty]). Nothing is parked for a node that joined since the chain began.
+    private Option<Attempt> park(NodeId nodeId, Attempt carried) {
+        return marks.continued(nodeId, carried, _ -> true, held -> held.withParked(true));
+    }
+
+    @Contract
+    private static void logEnded(NodeId nodeId) {
+        log.debug("CTM: a step of the reap of {} ignored — its attempt was ended meanwhile", nodeId);
     }
 
     /// A deferred re-check stops once this CTM is deactivated, or re-activated since the chain began (N2 of
     /// verify-1057-r2: a deferral must not survive deactivate→activate and run beside the new activation's replay).
     /// A deposed view never reaps; the next activation's replay ([#scheduleActivationReplay]) owns the instance.
     @Contract
-    private void recheckDeferredReap(NodeId nodeId, long epoch, int rechecksLeft) {
+    private void recheckDeferredReap(NodeId nodeId, long epoch, Attempt carried, int rechecksLeft) {
         if (!tenure.holds(epoch)) {
             log.debug("CTM: deferred reap of {} dropped — deactivated or re-activated since; the current activation's replay owns the instance",
                       nodeId);
@@ -3557,7 +3594,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return;
         }
 
-        reapUnlessLive(nodeId, epoch, rechecksLeft);
+        reapUnlessLive(nodeId, epoch, carried, rechecksLeft);
     }
 
     private TimeSpan reapRecheckInterval() {
@@ -3570,8 +3607,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     ///
     /// #1038: this is where AUTOMATIC deletion starts (the departed reap and the orphan sweep both pass through it), so a disabled
     /// auto-heal holds it at the sink ([#confirmedReap]). Operator-requested retirement does not come through here.
+    ///
+    /// The verdict takes time: `carried` was read before it, and what the verdict starts is for that attempt only.
     @Contract
-    private void terminateDeparted(NodeId nodeId, long e) {
+    private void terminateDeparted(NodeId nodeId, long e, Attempt carried) {
         if (!tenure.holds(e)) {
             log.debug("CTM: continuation of the departed reap of {} dropped — the tenure was replaced before its act",
                       nodeId);
@@ -3582,16 +3621,16 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         directedReaps.remove(nodeId);
         retirementRefusal.get()
                          .apply(nodeId)
-                         .onPresent(reason -> parkRefusedReap(nodeId, reason, e))
-                         .onEmpty(() -> terminateRetired(nodeId, e));
+                         .onPresent(reason -> parkRefusedReap(nodeId, reason, e, carried))
+                         .onEmpty(() -> terminateRetired(nodeId, e, carried));
     }
 
     /// #1038: whether an AUTOMATIC deletion of `nodeId` may go ahead. Auto-heal enabled: it may, and a reap this leader held earlier is
     /// announced as released. Disabled: it may not, the reap is held ([#holdReap]). Every automatic deletion path asks here, so disabling
     /// auto-heal stops the cluster acting on a dead node's VM as well as minting its replacement.
-    private boolean reapMayProceed(NodeId nodeId, String path) {
+    private boolean reapMayProceed(NodeId nodeId, Attempt carried, String path) {
         if (!isAutoHealEnabled()) {
-            holdReap(nodeId, path);
+            park(nodeId, carried).onPresent(_ -> holdReap(nodeId, path));
 
             return false;
         }
@@ -3614,7 +3653,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// disabled, not that the event is visible on a leader change (see [OperatorWarningCode#INSTANCE_REAP_RELEASED]).
     @Contract
     private void holdReap(NodeId nodeId, String path) {
-        abandonedReaps.add(nodeId);
         if (heldReaps.add(nodeId)) {
             OperatorWarnings.raise(log,
                                    warningSink.get(),
@@ -3658,16 +3696,24 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// Every retirement reap is a CONFIRMED reap ([#confirmedReap]): a failed or refused attempt is retried, bounded, and the bound being spent ends in
     /// the operator event ([#markUnconfirmed]) rather than a log line. The activation replay stays the backstop for a leader that dies mid-chain.
     /// Guarantee earned: the failure is visible and the VM is terminated only once a listing shows it gone, not that every reap succeeds.
+    ///
+    /// The verdict that led here was asked for `carried`: if that attempt was ended meanwhile (the node joined again), nothing is reaped.
     @Contract
-    private void terminateRetired(NodeId nodeId, long e) {
-        abandonedReaps.remove(nodeId);
-        drainGraceChains.remove(nodeId);
-        // The reap that starts here takes over whatever a scheduled retry of an earlier one still owed.
-        var carried = asked(nodeId,
-                            e,
-                            held -> held.withRetryDue(false)
-                                        .withRefusalPending(false)).attempt();
+    private void terminateRetired(NodeId nodeId, long e, Attempt carried) {
+        // The reap that starts here takes over whatever a scheduled retry of an earlier one, or a parked one, still owed.
+        marks.continued(nodeId,
+                        carried,
+                        _ -> true,
+                        held -> held.withParked(false)
+                                    .withRetryDue(false)
+                                    .withRefusalPending(false))
+             .onPresent(attempt -> startRetiredChain(nodeId, e, attempt))
+             .onEmpty(() -> logEnded(nodeId));
+    }
 
+    @Contract
+    private void startRetiredChain(NodeId nodeId, long e, Attempt carried) {
+        drainGraceChains.remove(nodeId);
         confirmedReap(nodeId, e, carried, FAILED_REAP_RETRIES);
     }
 
@@ -3715,7 +3761,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// disable that lands between two attempts holds the next one. Only a directed reap ([#markDirected]) is exempt.
     @Contract
     private void gatedReap(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
-        if (!directedReaps.contains(nodeId) && !reapMayProceed(nodeId, reapPath(nodeId))) {
+        if (!directedReaps.contains(nodeId) && !reapMayProceed(nodeId, carried, reapPath(nodeId))) {
             return;
         }
 
@@ -3842,30 +3888,27 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     private void reapAfterClear(NodeId nodeId, long epoch, Attempt carried) {
         marks.askedAfterClear(nodeId, carried, _ -> true, held -> held)
-             .onPresent(_ -> reapAgain(nodeId, epoch))
+             .onPresent(attempt -> reapAgain(nodeId, epoch, attempt))
              .onEmpty(() -> log.debug("CTM: an answer about the reap of {} ignored — its attempt was ended meanwhile",
                                       nodeId));
     }
 
     @Contract
-    private void reapAgain(NodeId nodeId, long epoch) {
+    private void reapAgain(NodeId nodeId, long epoch, Attempt carried) {
         if (!tenure.holds(epoch)) {
             return;
         }
 
         if (liveness.replayProtected(nodeId)) {
-            abandonRefusedReap(nodeId);
+            abandonRefusedReap(nodeId, carried);
 
             return;
         }
 
         retirementRefusal.get()
                          .apply(nodeId)
-                         .onPresent(reason -> parkRefusedReap(nodeId, reason, epoch))
-                         .onEmpty(() -> confirmedReap(nodeId,
-                                                      epoch,
-                                                      asked(nodeId, epoch),
-                                                      FAILED_REAP_RETRIES));
+                         .onPresent(reason -> parkRefusedReap(nodeId, reason, epoch, carried))
+                         .onEmpty(() -> confirmedReap(nodeId, epoch, carried, FAILED_REAP_RETRIES));
     }
 
     /// The attempt an ask carries ([MarkRecords#asked]). A record an earlier tenure left is adopted first, as the activation adopts it, so an ask made between
@@ -4691,7 +4734,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
         // #1038: the re-check terminates the instance again. It is held like any automatic deletion unless the reap it repeats was directed
         // (the origin is carried in memory, so a re-check under a new leader holds it); the mark's own warning stays open meanwhile.
-        if (!directedReaps.contains(nodeId) && !reapMayProceed(nodeId, "re-check of an unconfirmed termination")) {
+        if (!directedReaps.contains(nodeId) && !reapMayProceed(nodeId, carried, "re-check of an unconfirmed termination")) {
             return;
         }
 
@@ -5140,7 +5183,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                   carried,
                                   MarkRecord::retryDue,
                                   held -> held.withRetryDue(false))
-                 .onPresent(_ -> reapAgain(nodeId, epoch));
+                 .onPresent(attempt -> reapAgain(nodeId, epoch, attempt));
 
             return;
         }
@@ -5160,14 +5203,18 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// FAULTY and marked unconfirmed, so the operator is told; a later confirmation, or the node's rejoin, closes the warning. The drain-grace chain
     /// is never here: its node is a drained node that did not exit, alive by definition, and its retries are not gated.
     private void parkAndMarkLive(NodeId nodeId, Attempt carried) {
-        abandonedReaps.add(nodeId);
-        log.warn("CTM: retry of the confirmed reap of {} stopped — it shows life ({}); a live node is never terminated by a retry; re-armed by the next SWIM FAULTY for it",
-                 nodeId,
-                 liveness.evidence(nodeId));
+        park(nodeId, carried).onPresent(_ -> logLiveStop(nodeId));
         raiseMark(nodeId,
                   carried,
                   "the node shows life (" + liveness.evidence(nodeId)
                  + ") after a failed reap; a live node is not terminated by a retry");
+    }
+
+    @Contract
+    private void logLiveStop(NodeId nodeId) {
+        log.warn("CTM: retry of the confirmed reap of {} stopped — it shows life ({}); a live node is never terminated by a retry; re-armed by the next SWIM FAULTY for it",
+                 nodeId,
+                 liveness.evidence(nodeId));
     }
 
     private TimeSpan failedReapInterval() {
@@ -5181,19 +5228,25 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// activation replay's own protection, [MembershipLiveness#replayProtected]), the activation ends, or
     /// [#REFUSED_REAP_RETRIES] ticks are spent. A refusal arriving while a chain is pending only logs.
     @Contract
-    private void parkRefusedReap(NodeId nodeId, String reason, long epoch) {
+    private void parkRefusedReap(NodeId nodeId, String reason, long epoch, Attempt carried) {
         log.warn("CTM: reap of {} REFUSED — {}; retrying every {}ms", nodeId, reason, activationReplayGrace().millis());
-        refusalPending(nodeId, epoch, REFUSED_REAP_RETRIES);
+        refusalPending(nodeId, epoch, carried, REFUSED_REAP_RETRIES);
+    }
+
+    /// Schedules the next tick for the attempt the refused verdict was asked for. If that attempt was ended meanwhile (the node joined again), or a tick is
+    /// already pending, nothing is scheduled.
+    @Contract
+    private void refusalPending(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
+        marks.continued(nodeId,
+                        carried,
+                        held -> !held.refusalPending(),
+                        held -> held.withRefusalPending(true))
+             .onPresent(attempt -> scheduleRefusedRetry(nodeId, epoch, attempt, retriesLeft));
     }
 
     @Contract
-    private void refusalPending(NodeId nodeId, long epoch, int retriesLeft) {
-        var asked = asked(nodeId, epoch, held -> held.withRefusalPending(true));
-
-        if (!asked.before().refusalPending()) {
-            SharedScheduler.schedule(() -> retryRefusedReap(nodeId, epoch, asked.attempt(), retriesLeft),
-                                     activationReplayGrace());
-        }
+    private void scheduleRefusedRetry(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
+        SharedScheduler.schedule(() -> retryRefusedReap(nodeId, epoch, carried, retriesLeft), activationReplayGrace());
     }
 
     /// One tick of a refused-reap chain. A chain whose retry is no longer due (a reap started meanwhile) or whose attempt was ended stops, unless an
@@ -5202,20 +5255,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// life stops the chain and parks the reap for the next SWIM FAULTY, exactly as [#reapUnlessLive] abandons.
     @Contract
     void retryRefusedReap(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
-        var current = marks.answered(nodeId,
-                                     carried,
-                                     held -> held.withRefusalPending(false))
-                           .filter(MarkRecord::refusalPending)
-                           .map(_ -> carried)
-                           .orElse(() -> marks.askedAfterClear(nodeId,
-                                                               carried,
-                                                               MarkRecord::refusalPending,
-                                                               held -> held.withRefusalPending(false)));
+        marks.continued(nodeId,
+                        carried,
+                        MarkRecord::refusalPending,
+                        held -> held.withRefusalPending(false))
+             .onPresent(attempt -> refusedReapDue(nodeId, epoch, attempt, retriesLeft));
+    }
 
-        if (current.isEmpty()) {
-            return;
-        }
-
+    @Contract
+    private void refusedReapDue(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
         if (!tenure.holds(epoch)) {
             log.debug("CTM: refused reap of {} dropped — deactivated or re-activated since; the current activation's replay owns the instance",
                       nodeId);
@@ -5224,19 +5272,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
 
         if (liveness.replayProtected(nodeId)) {
-            abandonRefusedReap(nodeId);
+            abandonRefusedReap(nodeId, carried);
 
             return;
         }
         // #1038: a retry of a refusal is an automatic deletion; the sink ([#confirmedReap]) holds it.
         retirementRefusal.get()
                          .apply(nodeId)
-                         .onPresent(reason -> continueRefusedReap(nodeId,
-                                                                  epoch,
-                                                                  current.or(carried),
-                                                                  retriesLeft,
-                                                                  reason))
-                         .onEmpty(() -> terminateRetired(nodeId, epoch));
+                         .onPresent(reason -> continueRefusedReap(nodeId, epoch, carried, retriesLeft, reason))
+                         .onEmpty(() -> terminateRetired(nodeId, epoch, carried));
     }
 
     @Contract
@@ -5250,12 +5294,16 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
 
         log.warn("CTM: reap of {} still REFUSED — {}; {} retries left", nodeId, reason, retriesLeft);
-        refusalPending(nodeId, epoch, retriesLeft - 1);
+        refusalPending(nodeId, epoch, carried, retriesLeft - 1);
     }
 
     @Contract
-    private void abandonRefusedReap(NodeId nodeId) {
-        abandonedReaps.add(nodeId);
+    private void abandonRefusedReap(NodeId nodeId, Attempt carried) {
+        park(nodeId, carried).onPresent(_ -> logRefusedStop(nodeId));
+    }
+
+    @Contract
+    private void logRefusedStop(NodeId nodeId) {
         log.warn("CTM: refused reap of {} stopped — it is protected ({}, tracked={}, inFlight={}); a live, tracked or booting node is never terminated; re-armed by the next SWIM FAULTY for it",
                  nodeId,
                  liveness.evidence(nodeId),
@@ -5350,7 +5398,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // leader left is inherited ([#adoptPersistedMarks]) and closed by whichever leader confirms.
         // The sweep listed an instance under the id at both reads: evidence for a confirmed node's reap to look again ([#reuseEvidence]).
         reuseEvidence.add(nodeId);
-        terminateDeparted(nodeId, epoch);
+        terminateDeparted(nodeId, epoch, asked(nodeId, epoch));
     }
 
     /// The unprotected core instances of THIS cluster, or none when the read must not act: a stale activation,
@@ -5358,7 +5406,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// is logged and yields none — the next periodic pass retries without treating failure as absence.
     private Promise<Set<NodeId>> replayCandidates(long epoch) {
         return replayMayAct(epoch)
-               ? resolveClusterName().fold(() -> Promise.success(Set.<NodeId> of()), this::unprotectedCoreInstances)
+               ? resolveClusterName().fold(() -> Promise.success(Set.<NodeId> of()),
+                                           clusterName -> unprotectedCoreInstances(epoch, clusterName))
                : Promise.success(Set.of());
     }
 
@@ -5367,24 +5416,24 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                  liveness.configuredCoreCount().getAsInt());
     }
 
-    private Promise<Set<NodeId>> unprotectedCoreInstances(ClusterName clusterName) {
+    private Promise<Set<NodeId>> unprotectedCoreInstances(long epoch, ClusterName clusterName) {
         return lifecycleManager.listInstances(Map.of("aether-cluster",
                                                      clusterName.value(),
                                                      "aether-role",
                                                      CORE_ROLE_LABEL))
-                               .map(this::unprotectedNodeIds)
+                               .map(instances -> unprotectedNodeIds(epoch, instances))
                                .onFailure(cause -> log.warn("CTM: activation replay inventory listing failed — nothing replayed this activation: {}",
                                                             cause.message()))
                                .fold(result -> Promise.success(result.or(Set.of())));
     }
 
-    private Set<NodeId> unprotectedNodeIds(List<InstanceInfo> instances) {
+    private Set<NodeId> unprotectedNodeIds(long epoch, List<InstanceInfo> instances) {
         var pairedAndLive = nodeReplacements.get().retirementProtected();
 
         return nodeIdsOf(instances).filter(nodeId -> !nodeId.equals(observer.self().id()))
                         // #1543 E: a live pairing protects its replacement (possibly still booting on a new leader) and its original
                         .filter(nodeId -> !pairedAndLive.contains(nodeId))
-                        .filter(this::unprotectedOrParked)
+                        .filter(nodeId -> unprotectedOrParked(epoch, nodeId))
                         .collect(Collectors.toSet());
     }
 
@@ -5393,12 +5442,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// parked it (`deactivate()`), and the new leader's own SWIM can still hold the dead node SUSPECTED at its first
     /// read, so the FAULTY edge that follows would otherwise re-arm nothing until the next activation. Parking here
     /// closes that window; the reap it re-arms is still evidence-gated. Nothing else is parked.
-    private boolean unprotectedOrParked(NodeId nodeId) {
+    private boolean unprotectedOrParked(long epoch, NodeId nodeId) {
         if (!liveness.replayProtected(nodeId)) {
             return true;
         }
 
-        if (liveness.swimOnlyProtected(nodeId) && abandonedReaps.add(nodeId)) {
+        if (liveness.swimOnlyProtected(nodeId) && !asked(nodeId, epoch, held -> held.withParked(true)).before().parked()) {
             log.info("CTM: activation replay — instance of {} is protected only by SWIM life ({}); parked, re-armed by the next SWIM FAULTY for it",
                      nodeId,
                      liveness.evidence(nodeId));
@@ -5571,9 +5620,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
 
         transitionTo(new NodeReconcilerState.Inactive("deactivated (not leader)"));
-        // A deposed view never reaps: parked (abandoned) reaps die with the activation. The next activation's
-        // replay re-parks any such instance its own SWIM still reports alive (SF-1) and reaps the rest.
-        abandonedReaps.clear();
+        // A deposed view never reaps: parked (abandoned) reaps die with the activation ([MarkRecords#takeParked] compares the tenure). The next
+        // activation's replay re-parks any such instance its own SWIM still reports alive (SF-1) and reaps the rest.
         // The held mark is this leader's: the next leader's sweep finds the instance again and holds it under its own mark.
         heldReaps.clear();
         heldScaling.clear();

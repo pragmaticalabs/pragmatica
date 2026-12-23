@@ -15,13 +15,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.apache.logging.log4j.Level;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
-
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.EnvironmentError;
@@ -58,10 +51,18 @@ import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
+import org.apache.logging.log4j.Level;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
 
 /// #4363: what the answer of a reap does when the unconfirmed-termination mark it was asked under has changed meanwhile. Public behaviour only:
 /// the provider calls, the operator events and the committed marks. An operator's forced clear does not stop a reap that is under way: the
@@ -79,6 +80,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     /// For a test that needs the whole bound of a refused reap: its retries take 3.6 s.
     private static final long REFUSAL_WINDOW_MILLIS = 60;
     private static final String OPERATOR_ONLY = "the cluster will not re-check";
+
     private static final Cause ANSWER_LOST = EnvironmentError.operationNotSupported("the answer of the store was lost");
 
     /// The committed delete of a mark reaches the manager as a notification, before or after the answer to the operator who asked for it.
@@ -93,21 +95,28 @@ class ClusterTopologyManagerMarkAnswersTest {
     private final AtomicInteger listings = new AtomicInteger();
     private final AtomicInteger reads = new AtomicInteger();
     private final AtomicBoolean listingsFail = new AtomicBoolean(false);
+
     /// One-shot: the next call of the kind is answered by the test.
     private final AtomicReference<Option<Promise<List<InstanceInfo>>>> heldListing = new AtomicReference<>(Option.none());
+
     private final AtomicReference<Option<Promise<List<InstanceInfo>>>> heldRead = new AtomicReference<>(Option.none());
+
     private final AtomicReference<Option<Promise<Unit>>> heldTerminate = new AtomicReference<>(Option.none());
+
     /// A terminate is accepted and the instance stays listed, so every reap fails for good.
     private final AtomicBoolean terminatesDeleteNothing = new AtomicBoolean(false);
-
     private final Map<NodeId, UnconfirmedTerminationValue> marks = new ConcurrentHashMap<>();
     private final AtomicBoolean storeRefuses = new AtomicBoolean(false);
     /// One-shot: the next delete of a mark is refused, its answer is given by the test, or both.
     private final AtomicBoolean nextDeleteRefused = new AtomicBoolean(false);
+
     private final AtomicReference<Option<Promise<Unit>>> heldDeleteAnswer = new AtomicReference<>(Option.none());
+
     /// One-shot: the next write of a mark reaches the store, and is answered, when the test says so.
     private final AtomicReference<Option<Promise<Unit>>> heldMarkWrite = new AtomicReference<>(Option.none());
+
     private final AtomicReference<DeleteNotice> notice = new AtomicReference<>(DeleteNotice.BEFORE_THE_ANSWER);
+
     private final AtomicReference<Runnable> onNextMarksRead = new AtomicReference<>(() -> {});
 
     private final Set<NodeId> live = ConcurrentHashMap.newKeySet();
@@ -148,7 +157,6 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         clear(order);
         listing.succeed(List.of(instance("i-1")));
-
         assertTerminatedOnceInSilence();
     }
 
@@ -160,7 +168,6 @@ class ClusterTopologyManagerMarkAnswersTest {
         clear(order);
         showNothing();
         listing.succeed(List.of(instance("i-1")));
-
         assertListedAgainInSilence(1);
     }
 
@@ -168,10 +175,8 @@ class ClusterTopologyManagerMarkAnswersTest {
     @EnumSource(DeleteNotice.class)
     void forcedClear_retryPending_listed_terminatedOnce(DeleteNotice order) {
         adoptedMarkWithAFailedReap();
-
         clear(order);
         listingsFail.set(false);
-
         assertTerminatedOnceInSilence();
     }
 
@@ -179,12 +184,11 @@ class ClusterTopologyManagerMarkAnswersTest {
     @EnumSource(DeleteNotice.class)
     void forcedClear_retryPending_gone_noTerminateNoWarning(DeleteNotice order) {
         adoptedMarkWithAFailedReap();
-
         clear(order);
         showNothing();
         var before = listings.get();
-        listingsFail.set(false);
 
+        listingsFail.set(false);
         assertListedAgainInSilence(before);
     }
 
@@ -192,10 +196,8 @@ class ClusterTopologyManagerMarkAnswersTest {
     @EnumSource(DeleteNotice.class)
     void forcedClear_refusedReapPending_listed_terminatedOnce(DeleteNotice order) {
         adoptedMarkWithARefusedReap();
-
         clear(order);
         refusal.set(Option.none());
-
         assertTerminatedOnceInSilence();
     }
 
@@ -203,12 +205,11 @@ class ClusterTopologyManagerMarkAnswersTest {
     @EnumSource(DeleteNotice.class)
     void forcedClear_refusedReapPending_gone_noTerminateNoWarning(DeleteNotice order) {
         adoptedMarkWithARefusedReap();
-
         clear(order);
         showNothing();
         var before = listings.get();
-        refusal.set(Option.none());
 
+        refusal.set(Option.none());
         assertListedAgainInSilence(before);
     }
 
@@ -217,12 +218,11 @@ class ClusterTopologyManagerMarkAnswersTest {
     @EnumSource(DeleteNotice.class)
     void forcedClear_thenRejoin_noTerminate(DeleteNotice order) {
         adoptedMarkWithAFailedReap();
-
         clear(order);
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
         var before = listings.get();
-        listingsFail.set(false);
 
+        listingsFail.set(false);
         settle();
         assertThat(terminated).as("instances terminated").isEmpty();
         assertThat(listings.get()).as("listings after the join").isEqualTo(before);
@@ -239,16 +239,16 @@ class ClusterTopologyManagerMarkAnswersTest {
         live.add(LOST);
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
-
         live.remove(LOST);
         show("i-2");
         lost();
-
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED) > 0);
         settle();
         assertThat(terminated).as("instances terminated").containsExactly("i-1", "i-2");
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events)
+                  .isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events)
+                  .isEqualTo(1);
     }
 
     /// The node is removed after the new tenure began and before that tenure read the committed marks: the read of the marks is where it lands.
@@ -262,12 +262,11 @@ class ClusterTopologyManagerMarkAnswersTest {
         listingsFail.set(false);
         var before = listings.get();
         var listing = holdNext(heldListing);
-        onNextMarksRead.set(this::lost);
 
+        onNextMarksRead.set(this::lost);
         ctm.activate();
         assertThat(listings.get()).as("the reap was asked while the tenure was starting").isEqualTo(before + 1);
         listing.succeed(List.of(instance("i-1")));
-
         awaitUntil(() -> !terminated.isEmpty());
         settle();
         assertThat(terminated).as("instances terminated").containsExactly("i-1");
@@ -282,14 +281,14 @@ class ClusterTopologyManagerMarkAnswersTest {
         adoptMark();
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 1);
         var terminate = holdNext(heldTerminate);
+
         ctm.drainNode(LOST, DrainReason.REPLACED);
         awaitUntil(() -> !terminated.isEmpty());
-
         clear(order);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED)).as("released before the instance is gone").isZero();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED)).as("released before the instance is gone")
+                  .isZero();
         showNothing();
         terminate.succeed(Unit.unit());
-
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED) > 0);
         settle();
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED)).as("RELEASED events: %s", events).isEqualTo(1);
@@ -303,13 +302,12 @@ class ClusterTopologyManagerMarkAnswersTest {
     void listingAnsweredAfterAConfirmation_showsANewInstance_theNewInstanceIsTerminated() {
         ctm.activate();
         var listing = holdNext(heldListing);
+
         lost();
         awaitUntil(() -> listings.get() == 1);
         confirmFirstReap();
-
         show("i-2");
         listing.succeed(List.of(instance("i-2")));
-
         assertTerminated("i-1", "i-2");
     }
 
@@ -321,14 +319,13 @@ class ClusterTopologyManagerMarkAnswersTest {
         show("i-2");
         var before = reads.get();
         var read = holdNext(heldRead);
+
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
         awaitUntil(() -> reads.get() == before + 1);
         lost();
         assertTerminated("i-1", "i-2");
-
         show("i-3");
         read.succeed(List.of(instance("i-3")));
-
         assertTerminated("i-1", "i-2", "i-3");
     }
 
@@ -339,6 +336,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         openWarning();
         notice.set(order);
         var clear = clearWithItsDeleteInFlight();
+
         assertThat(marks).as("committed marks after the delete").isEmpty();
         var givenUp = startFailingReap("i-2");
 
@@ -350,7 +348,8 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitReapGivenUp(givenUp);
         assertWarnedAndMarked(2);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events)
+                  .isEqualTo(1);
     }
 
     /// The same with the delete refused: the first warning is still open and its mark still stands, so nothing is said again.
@@ -363,7 +362,6 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         clear.answer().succeed(Unit.unit());
         assertClearFailed(clear.outcome());
-
         awaitReapGivenUp(givenUp);
         assertWarnedAndMarked(1);
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isZero();
@@ -374,12 +372,11 @@ class ClusterTopologyManagerMarkAnswersTest {
     void clearInFlight_confirmedAndRaisedAgain_oldDeleteCommitted_staysMarked() {
         openWarning();
         var clear = clearWithItsDeleteInFlight();
+
         confirmReap("i-2");
         warnWhileTheNodeShowsLife(2);
-
         clear.answer().succeed(Unit.unit());
         assertThat(clear.outcome().await().isSuccess()).as("the clear succeeded").isTrue();
-
         awaitReapGivenUp(startFailingReap("i-3"));
         assertWarnedAndMarked(2);
     }
@@ -390,12 +387,11 @@ class ClusterTopologyManagerMarkAnswersTest {
         openWarning();
         nextDeleteRefused.set(true);
         var clear = clearWithItsDeleteInFlight();
+
         confirmReap("i-2");
         assertThat(marks).as("committed marks after the confirmation").isEmpty();
-
         clear.answer().succeed(Unit.unit());
         assertClearFailed(clear.outcome());
-
         warnWhileTheNodeShowsLife(2);
     }
 
@@ -405,12 +401,11 @@ class ClusterTopologyManagerMarkAnswersTest {
         openWarning();
         nextDeleteRefused.set(true);
         var clear = clearWithItsDeleteInFlight();
+
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
         assertThat(marks).as("committed marks after the join").isEmpty();
-
         clear.answer().succeed(Unit.unit());
         assertClearFailed(clear.outcome());
-
         awaitReapGivenUp(startFailingReap("i-2"));
         assertWarnedAndMarked(2);
     }
@@ -424,12 +419,13 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         clear.answer().fail(ANSWER_LOST);
         assertClearFailed(clear.outcome());
-
         awaitReapGivenUp(givenUp);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events)
+                  .isEqualTo(1);
         assertThat(forcedClear().await().isSuccess()).as("the retry of the clear succeeded").isTrue();
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED) > 0);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events)
+                  .isEqualTo(1);
     }
 
     /// The delivered delete of an adopted mark is the proof the lost answer would have been.
@@ -442,7 +438,6 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         clear.answer().fail(ANSWER_LOST);
         assertClearFailed(clear.outcome());
-
         awaitReapGivenUp(startFailingReap("i-1"));
         assertWarnedAndMarked(1);
     }
@@ -452,13 +447,13 @@ class ClusterTopologyManagerMarkAnswersTest {
     void clearInFlight_confirmedAfterTheCommit_answerLost_theWarningIsClosed() {
         openWarning();
         var clear = clearWithItsDeleteInFlight();
+
         assertThat(marks).as("committed marks after the delete").isEmpty();
         confirmReap("i-2");
-
         clear.answer().fail(ANSWER_LOST);
         assertClearFailed(clear.outcome());
-
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events)
+                  .isEqualTo(1);
     }
 
     /// A reap that fails for good while the delete is in flight is announced: the first warning is on its way out.
@@ -469,7 +464,6 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitReapGivenUp(startFailingReap("i-2"));
         assertWarnedAndMarked(2);
-
         clear.answer().succeed(Unit.unit());
         assertThat(clear.outcome().await().isSuccess()).as("the clear succeeded").isTrue();
         assertWarnedAndMarked(2);
@@ -486,7 +480,6 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertWarnedAndMarked(2);
         clear.answer().succeed(Unit.unit());
         assertThat(clear.outcome().await().isSuccess()).as("the clear succeeded").isTrue();
-
         awaitReapGivenUp(startFailingReap("i-3"));
         assertWarnedAndMarked(2);
     }
@@ -496,9 +489,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     void clearRefusedByTheProvider_staysMarkedNoSecondWarning() {
         openWarning();
         show("i-2");
-
         assertClearFailed(ctm.clearUnconfirmed(LOST, "alice", "unknown", false));
-
         awaitReapGivenUp(startFailingReap("i-2"));
         assertWarnedAndMarked(1);
     }
@@ -513,15 +504,14 @@ class ClusterTopologyManagerMarkAnswersTest {
         manageWithin(SHORT_WINDOW_MILLIS);
         ctm.activate();
         var listing = holdNext(heldListing);
+
         lost();
         awaitUntil(() -> listings.get() == 1);
         listingsFail.set(true);
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
         ctm.onMembershipDecision(MembershipDecision.nodeDecommissioned(LOST, List.of(SELF)));
         awaitUntil(() -> warned("retries left"));
-
         listing.succeed(List.of());
-
         awaitUntil(() -> marks.containsKey(LOST));
         assertWarnedAndMarked(1);
         assertThat(marks.get(LOST).absent()).as("the mark says a listing showed no instance").isFalse();
@@ -535,24 +525,26 @@ class ClusterTopologyManagerMarkAnswersTest {
         manageWithin(SHORT_WINDOW_MILLIS);
         ctm.activate();
         var listing = holdNext(heldListing);
+
         lost();
         awaitUntil(() -> listings.get() == 1);
         listingsFail.set(true);
         lost();
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
-
         listing.succeed(List.of(instance("i-1")));
         // Twice the settling time is longer than the retries of the first reap, whose listings after the terminate all fail.
         settle();
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events before a listing succeeds").isZero();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events before a listing succeeds")
+                  .isZero();
         showNothing();
         listingsFail.set(false);
-
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED) > 0 || warned(OPERATOR_ONLY));
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events)
+                  .isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events)
+                  .isEqualTo(1);
         assertThat(marks).as("committed marks").isEmpty();
     }
 
@@ -561,19 +553,21 @@ class ClusterTopologyManagerMarkAnswersTest {
     void chainG6_oldConfirmation_doesNotCloseANewerWarning() {
         ctm.activate();
         var terminate = holdNext(heldTerminate);
+
         lost();
-        awaitUntil(() -> heldTerminate.get().isEmpty());
+        awaitUntil(() -> heldTerminate.get()
+                                      .isEmpty());
         lost();
         assertTerminated("i-1", "i-1");
         warnWhileTheNodeShowsLife(1);
         var before = listings.get();
 
         terminate.succeed(Unit.unit());
-
         awaitUntil(() -> listings.get() > before);
         settle();
         assertWarnedAndMarked(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isZero();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events)
+                  .isZero();
     }
 
     /// The caller's listing is answered after the drain's own reap confirmed the node, and shows only the instance that reap deleted.
@@ -582,12 +576,11 @@ class ClusterTopologyManagerMarkAnswersTest {
         ctm.activate();
         var listing = holdNext(heldListing);
         var answer = ctm.reapRetired(LOST, SourceName.DEFAULT, false);
+
         awaitUntil(() -> listings.get() == 1);
         ctm.drainNode(LOST, DrainReason.REPLACED);
         assertTerminated("i-1");
-
         listing.succeed(List.of(instance("i-1")));
-
         assertThat(answer.await().isSuccess()).as("the caller hears that the instance is gone").isTrue();
         assertTerminated("i-1");
     }
@@ -601,6 +594,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         showNothing();
         listingsFail.set(true);
         var write = holdNext(heldMarkWrite);
+
         lost();
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
         clear(DeleteNotice.BEFORE_THE_ANSWER);
@@ -611,7 +605,8 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitUntil(() -> listings.get() > before);
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events)
+                  .isEqualTo(1);
         assertThat(marks).as("committed marks").isEmpty();
     }
 
@@ -626,12 +621,13 @@ class ClusterTopologyManagerMarkAnswersTest {
         awaitAtOnce(() -> logged("REFUSED — still an installed voter; retrying every") == 1);
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
         var before = logged("still REFUSED");
+
         lost();
         awaitAtOnce(() -> logged("REFUSED — still an installed voter; retrying every") == 2);
-
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) > 0);
         settle();
-        assertThat(logged("still REFUSED") - before).as("refused retries after the rejoin").isEqualTo(ClusterTopologyManagerRecord.REFUSED_REAP_RETRIES);
+        assertThat(logged("still REFUSED") - before).as("refused retries after the rejoin")
+                  .isEqualTo(ClusterTopologyManagerRecord.REFUSED_REAP_RETRIES);
         assertWarnedAndMarked(1);
         assertThat(terminated).as("instances terminated").isEmpty();
     }
@@ -642,19 +638,21 @@ class ClusterTopologyManagerMarkAnswersTest {
     void refusedReap_rejoinedWhileATickReadsTheVerdict_swimFaultyTerminatesNothing() {
         manageWithin(SHORT_WINDOW_MILLIS);
         var heldVerdict = new AtomicReference<Option<Promise<Unit>>>(Option.none());
+
         ctm.setRetirementRefusal(_ -> verdictAfter(heldVerdict));
         refusal.set(Option.some("still an installed voter"));
         ctm.activate();
         lost();
         awaitUntil(() -> logged("still REFUSED") == 1);
         var verdict = holdNext(heldVerdict);
-        awaitUntil(() -> heldVerdict.get().isEmpty());
+
+        awaitUntil(() -> heldVerdict.get()
+                                    .isEmpty());
         show("i-2");
         live.add(LOST);
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
         verdict.succeed(Unit.unit());
         settle();
-
         refusal.set(Option.none());
         live.remove(LOST);
         ctm.onSwimFaulty(LOST);
@@ -666,6 +664,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     void refusedReap_control_rejoinedBetweenTicks_swimFaultyTerminatesNothing() {
         manageWithin(SHORT_WINDOW_MILLIS);
         var heldVerdict = new AtomicReference<Option<Promise<Unit>>>(Option.none());
+
         ctm.setRetirementRefusal(_ -> verdictAfter(heldVerdict));
         refusal.set(Option.some("still an installed voter"));
         ctm.activate();
@@ -675,7 +674,6 @@ class ClusterTopologyManagerMarkAnswersTest {
         live.add(LOST);
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
         settle();
-
         refusal.set(Option.none());
         live.remove(LOST);
         ctm.onSwimFaulty(LOST);
@@ -688,17 +686,19 @@ class ClusterTopologyManagerMarkAnswersTest {
     void refusedReap_rejoinedWhileATickReadsTheVerdict_noLongerRefused_terminatesNothing() {
         manageWithin(SHORT_WINDOW_MILLIS);
         var heldVerdict = new AtomicReference<Option<Promise<Unit>>>(Option.none());
+
         ctm.setRetirementRefusal(_ -> verdictAfter(heldVerdict));
         refusal.set(Option.some("still an installed voter"));
         ctm.activate();
         lost();
         awaitUntil(() -> logged("still REFUSED") == 1);
         var verdict = holdNext(heldVerdict);
-        awaitUntil(() -> heldVerdict.get().isEmpty());
+
+        awaitUntil(() -> heldVerdict.get()
+                                    .isEmpty());
         rejoinedAs("i-2");
         refusal.set(Option.none());
         verdict.succeed(Unit.unit());
-
         settle();
         assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
     }
@@ -707,14 +707,16 @@ class ClusterTopologyManagerMarkAnswersTest {
     @Test
     void departedReap_rejoinedWhileItsFirstVerdictIsRead_terminatesNothing() {
         var heldVerdict = new AtomicReference<Option<Promise<Unit>>>(Option.none());
+
         ctm.setRetirementRefusal(_ -> verdictAfter(heldVerdict));
         ctm.activate();
         var verdict = holdNext(heldVerdict);
+
         Thread.startVirtualThread(this::lost);
-        awaitUntil(() -> heldVerdict.get().isEmpty());
+        awaitUntil(() -> heldVerdict.get()
+                                    .isEmpty());
         rejoinedAs("i-2");
         verdict.succeed(Unit.unit());
-
         settle();
         assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
     }
@@ -728,7 +730,6 @@ class ClusterTopologyManagerMarkAnswersTest {
         awaitAtOnce(() -> logged("DEFERRED") == 1);
         rejoinedAs("i-2");
         live.remove(LOST);
-
         settle();
         settle();
         assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
@@ -744,7 +745,6 @@ class ClusterTopologyManagerMarkAnswersTest {
         awaitAtOnce(() -> logged("DEFERRED") == 1);
         rejoinedAs("i-2");
         await().pollDelay(Duration.ofMillis(2 * SHORT_WINDOW_MILLIS)).atMost(PATIENCE).until(() -> true);
-
         live.remove(LOST);
         ctm.onSwimFaulty(LOST);
         settle();
@@ -756,12 +756,13 @@ class ClusterTopologyManagerMarkAnswersTest {
     void droppedReplacement_joinedWhileItsInstanceIsLookedUp_terminatesNothing() {
         ctm.activate();
         var listing = holdNext(heldListing);
+
         ctm.reapDroppedReplacement(LOST, "test", ClusterTopologyManager.DroppedInstance.LISTED);
-        awaitUntil(() -> heldListing.get().isEmpty());
+        awaitUntil(() -> heldListing.get()
+                                    .isEmpty());
         rejoinedAs("i-2");
         live.remove(LOST);
         listing.succeed(List.of(instance("i-2")));
-
         settle();
         assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
     }
@@ -798,7 +799,8 @@ class ClusterTopologyManagerMarkAnswersTest {
         var answer = holdNext(heldDeleteAnswer);
         var outcome = forcedClear();
 
-        awaitUntil(() -> heldDeleteAnswer.get().isEmpty());
+        awaitUntil(() -> heldDeleteAnswer.get()
+                                         .isEmpty());
 
         return new ClearInFlight(outcome, answer);
     }
@@ -816,7 +818,8 @@ class ClusterTopologyManagerMarkAnswersTest {
         lost();
         awaitUntil(() -> terminated.contains(instanceId));
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events)
+                  .isEqualTo(1);
     }
 
     /// Returns the number of reaps given up before this one, once this one has asked for its first terminate.
@@ -827,7 +830,8 @@ class ClusterTopologyManagerMarkAnswersTest {
         terminatesDeleteNothing.set(true);
         show(instanceId);
         lost();
-        awaitUntil(() -> terminated.size() > before && terminated.getLast().equals(instanceId));
+        awaitUntil(() -> terminated.size() > before && terminated.getLast()
+                                                                 .equals(instanceId));
 
         return givenUp;
     }
@@ -839,11 +843,15 @@ class ClusterTopologyManagerMarkAnswersTest {
     }
 
     private long reapsGivenUp() {
-        return log.messages().stream().filter(message -> message.contains("; 1 retries left") && message.contains(LOST.id())).count();
+        return log.messages()
+                  .stream()
+                  .filter(message -> message.contains("; 1 retries left") && message.contains(LOST.id()))
+                  .count();
     }
 
     private void assertWarnedAndMarked(int warnings) {
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(warnings);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events)
+                  .isEqualTo(warnings);
         assertThat(marks).as("committed marks").containsOnlyKeys(LOST);
     }
 
@@ -892,12 +900,10 @@ class ClusterTopologyManagerMarkAnswersTest {
 
     private void clear(DeleteNotice order) {
         notice.set(order);
-
         ctm.clearUnconfirmed(LOST, "alice", "unknown", true)
            .await()
            .onFailure(cause -> org.junit.jupiter.api.Assertions.fail(cause.message()));
         assertThat(marks).as("committed marks after the clear").isEmpty();
-
         if (order == DeleteNotice.AFTER_THE_ANSWER) {
             deliverDelete(LOST);
         }
@@ -918,9 +924,12 @@ class ClusterTopologyManagerMarkAnswersTest {
     }
 
     private void assertOnlyTheClearWasAnnounced() {
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isEqualTo(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isZero();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isZero();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events)
+                  .isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events)
+                  .isZero();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events)
+                  .isZero();
         assertThat(marks).as("committed marks").isEmpty();
     }
 
@@ -945,7 +954,10 @@ class ClusterTopologyManagerMarkAnswersTest {
     }
 
     private long eventsOf(OperatorWarningCode code) {
-        return events.stream().filter(event -> event.code() == code && event.subject().equals(LOST.id())).count();
+        return events.stream()
+                     .filter(event -> event.code() == code && event.subject()
+                                                                   .equals(LOST.id()))
+                     .count();
     }
 
     private boolean warned(String fragment) {
@@ -953,7 +965,10 @@ class ClusterTopologyManagerMarkAnswersTest {
     }
 
     private long logged(String fragment) {
-        return log.messages().stream().filter(message -> message.contains(fragment) && message.contains(LOST.id())).count();
+        return log.messages()
+                  .stream()
+                  .filter(message -> message.contains(fragment) && message.contains(LOST.id()))
+                  .count();
     }
 
     /// As [#awaitUntil], for a state the test must act on well within one retry interval.
@@ -984,11 +999,13 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         return delete
                ? decided(transaction, true)
-               : heldMarkWrite.getAndSet(Option.none()).fold(() -> decided(transaction, false),
-                                                             write -> write.flatMap(_ -> decided(transaction, false)));
+               : heldMarkWrite.getAndSet(Option.none())
+                              .fold(() -> decided(transaction, false),
+                                    write -> write.flatMap(_ -> decided(transaction, false)));
     }
 
-    private Promise<List<Object>> decided(KVCommand.LeaderTransaction<AetherKey, AetherValue> transaction, boolean delete) {
+    private Promise<List<Object>> decided(KVCommand.LeaderTransaction<AetherKey, AetherValue> transaction,
+                                          boolean delete) {
         var refused = storeRefuses.get() || (delete && nextDeleteRefused.getAndSet(false));
         var accepted = !refused && transaction.mutations().stream().allMatch(this::expectationHolds);
 
@@ -999,33 +1016,36 @@ class ClusterTopologyManagerMarkAnswersTest {
         var answer = List.<Object> of(new KVCommand.TransactionResult(transaction.transactionId(), accepted));
 
         return delete
-               ? heldDeleteAnswer.getAndSet(Option.none()).or(Promise::unitPromise).map(_ -> answer)
+               ? heldDeleteAnswer.getAndSet(Option.none())
+                                 .or(Promise::unitPromise)
+                                 .map(_ -> answer)
                : Promise.success(answer);
     }
 
     private boolean expectationHolds(KVCommand.Mutation<AetherKey, AetherValue> mutation) {
-        return mutation.key() instanceof UnconfirmedTerminationKey key
-               && mutation.expected().equals(Option.option(marks.get(key.nodeId())));
+        return mutation.key() instanceof UnconfirmedTerminationKey key && mutation.expected()
+                                                                                  .equals(Option.option(marks.get(key.nodeId())));
     }
 
     private void applyMutation(KVCommand.Mutation<AetherKey, AetherValue> mutation) {
         var node = ((UnconfirmedTerminationKey) mutation.key()).nodeId();
 
         mutation.replacement()
-                .onPresent(mark -> marks.put(node, (UnconfirmedTerminationValue) mark))
+                .onPresent(mark -> marks.put(node,
+                                             (UnconfirmedTerminationValue) mark))
                 .onEmpty(() -> removeCommitted(node));
     }
 
     private void removeCommitted(NodeId node) {
         marks.remove(node);
-
         if (notice.get() == DeleteNotice.BEFORE_THE_ANSWER) {
             deliverDelete(node);
         }
     }
 
     private void deliverDelete(NodeId node) {
-        ctm.onUnconfirmedMarkRemove(new ValueRemove<>(new KVCommand.Remove<>(new UnconfirmedTerminationKey(node)), Option.none()));
+        ctm.onUnconfirmedMarkRemove(new ValueRemove<>(new KVCommand.Remove<>(new UnconfirmedTerminationKey(node)),
+                                                      Option.none()));
     }
 
     private static InstanceInfo instance(String instanceId) {
@@ -1040,10 +1060,15 @@ class ClusterTopologyManagerMarkAnswersTest {
 
     private ClusterTopologyManager newCtm(long windowMillis) {
         var snapshotSource = new StubSnapshotSource();
-        var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
+        var self = NodeInfo.nodeInfo(SELF,
+                                     NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var config = new TopologyConfig(SELF, 3, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self));
         var router = MessageRouter.mutable();
-        var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
+        var observer = TopologyObserver.topologyObserver(config,
+                                                         router,
+                                                         snapshotSource,
+                                                         TopologyObserver.NEVER_DECOMMISSIONED,
+                                                         router).unwrap();
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(windowMillis).millis()).unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
                                                              Set::of,
@@ -1061,7 +1086,8 @@ class ClusterTopologyManagerMarkAnswersTest {
                                                              () -> Option.<ClusterConfigValue> none(),
                                                              _ -> Promise.success(List.<Object> of()),
                                                              () -> AetherValue.ClusterPhase.NORMAL,
-                                                             DrainSink.synchronous(_ -> {}, _ -> {}),
+                                                             DrainSink.synchronous(_ -> {},
+                                                                                   _ -> {}),
                                                              _ -> {},
                                                              this::autoHealState,
                                                              liveness);
@@ -1079,21 +1105,24 @@ class ClusterTopologyManagerMarkAnswersTest {
 
             return listingsFail.get()
                    ? EnvironmentError.operationNotSupported("transient listing failure").promise()
-                   : heldListing.getAndSet(Option.none()).or(() -> Promise.success(shown.get()));
+                   : heldListing.getAndSet(Option.none())
+                                .or(() -> Promise.success(shown.get()));
         }
 
         @Override
         public Promise<List<InstanceInfo>> readInstancesForNode(NodeId node, SourceName source) {
             reads.incrementAndGet();
 
-            return heldRead.getAndSet(Option.none()).or(() -> Promise.success(shown.get()));
+            return heldRead.getAndSet(Option.none())
+                           .or(() -> Promise.success(shown.get()));
         }
 
         @Override
         public Promise<Unit> terminateNode(NodeId node, SourceName source) {
             shown.get().forEach(instance -> terminated.add(instance.id().value()));
 
-            return heldTerminate.getAndSet(Option.none()).or(this::deleted);
+            return heldTerminate.getAndSet(Option.none())
+                                .or(this::deleted);
         }
 
         private Promise<Unit> deleted() {

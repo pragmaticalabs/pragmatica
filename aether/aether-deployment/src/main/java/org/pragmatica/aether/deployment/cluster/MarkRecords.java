@@ -104,6 +104,25 @@ record MarkRecords(ConcurrentHashMap<NodeId, MarkRecord> records, AtomicLong num
                        taken).map(MarkRecord::attempt);
     }
 
+    /// The step of a chain after a wait: `taken` is applied under the attempt the chain carries, or under the one held now if only an operator clear ended that.
+    /// Returns the attempt to go on with; nothing if the attempt was ended otherwise (a join, a decommission, a confirmation) or the work is not `owed`.
+    Option<Attempt> continued(NodeId node,
+                              Attempt carried,
+                              Predicate<MarkRecord> owed,
+                              UnaryOperator<MarkRecord> taken) {
+        return answered(node, carried, taken).filter(owed)
+                       .map(_ -> carried)
+                       .orElse(() -> askedAfterClear(node, carried, owed, taken));
+    }
+
+    /// Takes the parked reap of the node, if this tenure parked one, with the attempt it goes on under.
+    Option<Attempt> takeParked(NodeId node, long tenure) {
+        return changed(node,
+                       held -> held.parked() && held.attempt()
+                                                    .tenure() == tenure,
+                       held -> held.withParked(false)).map(MarkRecord::attempt);
+    }
+
     /// A join ends everything known of the earlier incarnation.
     MarkRecord forget(NodeId node) {
         return Option.option(records.remove(node)).or(MarkRecord.NONE);
