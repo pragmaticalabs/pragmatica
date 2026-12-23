@@ -70,7 +70,7 @@ class GlobalBlockStoreTest {
     private static final long GUARD_BLOCK = 1_000;
     private static final long GUARD_ANCHOR = 100;
     private static final long GUARD_HARD_FLOOR = 10_000;
-    private static final long GUARD_CRITICAL = GUARD_HARD_FLOOR + GUARD_BLOCK + GUARD_ANCHOR;
+    private static final long GUARD_CRITICAL = GUARD_HARD_FLOOR + 3 * GUARD_BLOCK + 2 * GUARD_ANCHOR;
     private static final long GUARD_LOW = 50_000;
 
     @TempDir

@@ -21,12 +21,12 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 
 /// #4197, C-STR-Q10: the guard's floors per write class, the ledger of in-flight writes, the startup refusal of a band
-/// too small for one seal, and the pressure signal.
+/// too small for a seal and the compaction after it, and the pressure signal.
 class AhseDiskGuardTest {
     static final long BLOCK = 1_000;
-    private static final long ANCHOR = 100;
+    static final long ANCHOR = 100;
     static final long HARD_FLOOR = 10_000;
-    static final long CRITICAL = HARD_FLOOR + BLOCK + ANCHOR;
+    static final long CRITICAL = HARD_FLOOR + 3 * BLOCK + 2 * ANCHOR;
     private static final long LOW = 50_000;
 
     /// A volume whose usable space the test sets, and a clock the test moves.
@@ -90,6 +90,17 @@ class AhseDiskGuardTest {
             var guard = new Volume(HARD_FLOOR + BLOCK - 1).guard();
 
             assertThat(failureOf(guard.admit(new AhseDiskGuard.ReclaimProgress(), BLOCK))).isInstanceOf(StorageError.StorageFull.class);
+        }
+
+        /// A log's own rewrite uses the band below critical and stops one seal (a block and an anchor) above the hard floor;
+        /// a seal is admitted into exactly what it left.
+        @Test
+        void admit_logRewrite_stopsOneSealAboveTheHardFloor() {
+            var guard = new Volume(HARD_FLOOR + BLOCK + ANCHOR + 10).guard();
+
+            assertThat(failureOf(guard.admit(new AhseDiskGuard.LogRewrite(), 11))).isInstanceOf(StorageError.StorageFull.class);
+            assertThat(guard.admit(new AhseDiskGuard.LogRewrite(), 10).isSuccess()).isTrue();
+            assertThat(guard.admit(new AhseDiskGuard.ReclaimProgress(), BLOCK + ANCHOR).isSuccess()).as("the next seal").isTrue();
         }
     }
 
@@ -183,18 +194,21 @@ class AhseDiskGuardTest {
 
     @Nested
     class Startup {
-        /// The band must hold one maximum block plus one maximum anchor write.
+        /// Must-fail (vi): the band must hold three maximum blocks plus two maximum anchor writes; one byte less is refused.
         @Test
-        void ahseDiskGuard_bandSmallerThanOneSeal_isRefused() {
-            var tooNarrow = AhseDiskGuard.Watermarks.watermarks(LOW, HARD_FLOOR + BLOCK + ANCHOR - 1, HARD_FLOOR).unwrap();
-            var refused = AhseDiskGuard.ahseDiskGuard(() -> Result.success(LOW * 2),
-                                                      () -> 0L,
-                                                      tooNarrow,
-                                                      BLOCK,
-                                                      ANCHOR,
-                                                      (_, _) -> unit());
+        void ahseDiskGuard_bandSmallerThanASealItsCompactionAndTheNextSeal_isRefused() {
+            assertThat(failureOf(guardWithBand(3 * BLOCK + 2 * ANCHOR - 1))).isEqualTo(new AhseDiskGuard.GuardError.BandTooSmall(3 * BLOCK + 2 * ANCHOR - 1,
+                                                                                                                                 3 * BLOCK + 2 * ANCHOR));
+            assertThat(guardWithBand(3 * BLOCK + 2 * ANCHOR).isSuccess()).isTrue();
+        }
 
-            assertThat(failureOf(refused)).isInstanceOf(AhseDiskGuard.GuardError.BandTooSmall.class);
+        private static Result<AhseDiskGuard> guardWithBand(long band) {
+            return AhseDiskGuard.ahseDiskGuard(() -> Result.success(LOW * 2),
+                                               () -> 0L,
+                                               AhseDiskGuard.Watermarks.watermarks(LOW, HARD_FLOOR + band, HARD_FLOOR).unwrap(),
+                                               BLOCK,
+                                               ANCHOR,
+                                               (_, _) -> unit());
         }
 
         @Test

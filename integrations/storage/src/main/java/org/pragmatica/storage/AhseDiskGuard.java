@@ -25,19 +25,24 @@ import static org.pragmatica.lang.Unit.unit;
 /// depends on the write's [WriteClass]:
 ///   - [#NORMAL] writes stop at the critical watermark;
 ///   - [ReclaimProgress] writes -- a seal's block put, the only writes that free space by letting the log truncate -- may
-///     use the band between the critical watermark and the hard floor. The band is at least one maximum block plus one
-///     maximum anchor write, refused at construction otherwise, so one seal fits while nothing else has used the band since
-///     the reading (a second seal, an unadmitted AHSE write or a foreign writer may have). A seal that does not fit is
-///     refused whole and retried; it is never torn.
+///     use the band between the critical watermark and the hard floor. A seal that does not fit is refused whole and
+///     retried; it is never torn;
+///   - [LogRewrite] writes -- the temporary file of a log's compaction and the rewrite of its epoch sidecar -- may use the
+///     same band down to the hard floor plus one seal (a maximum block and a maximum anchor write), so what they take is
+///     never the room the next seal needs.
+///
+/// The band is at least three maximum blocks plus two maximum anchor writes, refused at construction otherwise: with the
+/// volume at the critical watermark, one seal is written, the log it sealed is compacted down to a suffix of at most one
+/// block, and the room of one more seal is still left.
 ///
 /// Deletes need no admission. The usable space is read again at most once per second ([#REFRESH_NANOS]), at the first
 /// admission after the reading turned a second old, and a changed [Pressure] level is handed to the listener then. The
 /// cost of reading lazily (C-A3-1 (b)): a volume with no writes emits no pressure signal until the next write.
 ///
 /// What the guard provides, exactly (D2): AHSE's own ADMITTED writes -- the log's frames, the tier's block puts and anchor
-/// puts -- never take the volume below the hard floor minus what writers outside AHSE consumed within one refresh
-/// interval. Two AHSE writes are not admitted and so are outside D2: the log compaction's temporary file of surviving
-/// records, and the rewrite of the epoch sidecar. Writes by other processes are not seen until the next reading, so
+/// puts, the log compaction's temporary file and the rewrite of the epoch sidecar -- never take the volume below the hard
+/// floor minus what writers outside AHSE consumed within one refresh interval. The log's other small files (the acked
+/// marker, the tail index, the fail-stop mark) are not admitted and so are outside D2. Writes by other processes are not seen until the next reading, so
 /// ENOSPC is not prevented: when a foreign writer fills the volume, a tier write that meets it fails with the ordinary
 /// storage write error and the block is not torn (the partial-then-rename write applies as before), and a log write
 /// that meets it fail-stops the log. Thread-safe: the ledger is one atomically replaced value.
@@ -52,9 +57,9 @@ public final class AhseDiskGuard {
     private static final long CRITICAL_BYTES = GIB;
 
     /// The class of a write, which picks its floor in [#admit].
-    public sealed interface WriteClass permits Normal, ReclaimProgress {}
+    public sealed interface WriteClass permits Normal, ReclaimProgress, LogRewrite {}
 
-    /// Every write that is not a seal's: stops at the critical watermark. Its one instance is [#NORMAL].
+    /// Every write that is neither a seal's nor a log's own rewrite: stops at the critical watermark. Its one instance is [#NORMAL].
     public static final class Normal implements WriteClass {
         private Normal() {}
     }
@@ -66,7 +71,14 @@ public final class AhseDiskGuard {
         ReclaimProgress() {}
     }
 
-    /// The write class of every write that is not a seal's.
+    /// The capability of a log to write the temporary file of its compaction, and to rewrite its epoch sidecar, in the band
+    /// below the critical watermark, down to the hard floor plus one seal. Constructed only by [AppendLog] (package-private
+    /// constructor; a reference test pins the one creation site).
+    public static final class LogRewrite implements WriteClass {
+        LogRewrite() {}
+    }
+
+    /// The write class of every write that is neither a seal's nor a log's own rewrite.
     public static final WriteClass NORMAL = new Normal();
 
     /// How full the volume is, against the watermarks, at the last reading.
@@ -135,8 +147,9 @@ public final class AhseDiskGuard {
             }
         }
 
-        /// The band between the critical watermark and the hard floor cannot hold one seal: a maximum block plus a maximum
-        /// anchor write. Below the critical watermark no seal could then free space, and reclaim would deadlock.
+        /// The band between the critical watermark and the hard floor cannot hold a seal, the compaction that follows it and
+        /// the next seal: three maximum blocks plus two maximum anchor writes. Below the critical watermark a seal could then
+        /// use the room its log's compaction needs, and no space would come back.
         record BandTooSmall(long bandBytes, long requiredBytes) implements GuardError {
             static BandTooSmall bandTooSmall(long bandBytes, long requiredBytes) {
                 return new BandTooSmall(bandBytes, requiredBytes);
@@ -145,8 +158,8 @@ public final class AhseDiskGuard {
             @Override
             public String message() {
                 return "Disk guard band (critical watermark minus hard floor) is " + bandBytes
-                     + " bytes; a seal needs at least " + requiredBytes
-                     + " (maximum block plus maximum anchor write)";
+                     + " bytes; a seal and the compaction after it need at least " + requiredBytes
+                     + " (three maximum blocks plus two maximum anchor writes)";
             }
         }
 
@@ -238,6 +251,7 @@ public final class AhseDiskGuard {
     private final LongSupplier nanoClock;
     private final Watermarks watermarks;
     private final PressureListener listener;
+    private final long sealReserveBytes;  // one seal: a maximum block and a maximum anchor write
     private final AtomicReference<Ledger> ledger;
     private final AtomicReference<Pressure> pressure = new AtomicReference<>(Pressure.CLEAR);
 
@@ -245,11 +259,13 @@ public final class AhseDiskGuard {
                           LongSupplier nanoClock,
                           Watermarks watermarks,
                           PressureListener listener,
+                          long sealReserveBytes,
                           long initialReading) {
         this.reading = reading;
         this.nanoClock = nanoClock;
         this.watermarks = watermarks;
         this.listener = listener;
+        this.sealReserveBytes = sealReserveBytes;
         this.ledger = new AtomicReference<>(Ledger.ledger(initialReading, nanoClock.getAsLong()));
     }
 
@@ -268,7 +284,7 @@ public final class AhseDiskGuard {
     }
 
     /// Variant with an injected reading of the usable space and an injected nanosecond clock, for tests. Refused with
-    /// [GuardError.BandTooSmall] when the band cannot hold `maxBlockBytes + maxAnchorWriteBytes`, and with the reading's
+    /// [GuardError.BandTooSmall] when the band cannot hold `3 * maxBlockBytes + 2 * maxAnchorWriteBytes`, and with the reading's
     /// failure when the volume cannot be read now.
     public static Result<AhseDiskGuard> ahseDiskGuard(Fn0<Result<Long>> reading,
                                                       LongSupplier nanoClock,
@@ -276,14 +292,19 @@ public final class AhseDiskGuard {
                                                       long maxBlockBytes,
                                                       long maxAnchorWriteBytes,
                                                       PressureListener listener) {
-        return checkBand(watermarks, maxBlockBytes + maxAnchorWriteBytes).flatMap(_ -> reading.apply())
-                        .map(initial -> new AhseDiskGuard(reading, nanoClock, watermarks, listener, initial))
+        return checkBand(watermarks, 3 * maxBlockBytes + 2 * maxAnchorWriteBytes).flatMap(_ -> reading.apply())
+                        .map(initial -> new AhseDiskGuard(reading,
+                                                          nanoClock,
+                                                          watermarks,
+                                                          listener,
+                                                          maxBlockBytes + maxAnchorWriteBytes,
+                                                          initial))
                         .onSuccess(AhseDiskGuard::publishPressure);
     }
 
     /// A guard that admits every write: the default of a log or tier built without one.
     public static AhseDiskGuard unguarded() {
-        return new AhseDiskGuard(() -> Result.success(UNBOUNDED), () -> 0L, Watermarks.NONE, (_, _) -> unit(), UNBOUNDED);
+        return new AhseDiskGuard(() -> Result.success(UNBOUNDED), () -> 0L, Watermarks.NONE, (_, _) -> unit(), 0, UNBOUNDED);
     }
 
     /// Admits a write of `bytes` of class `writeClass`, reserving them in the ledger, or refuses it with
@@ -298,6 +319,7 @@ public final class AhseDiskGuard {
         return switch (writeClass) {
             case Normal _ -> watermarks.criticalBytes();
             case ReclaimProgress _ -> watermarks.hardFloorBytes();
+            case LogRewrite _ -> watermarks.hardFloorBytes() + sealReserveBytes;
         };
     }
 
