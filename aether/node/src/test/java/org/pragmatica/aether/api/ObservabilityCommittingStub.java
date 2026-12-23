@@ -11,7 +11,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ObservabilityConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ObservabilityConfigValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -32,7 +32,7 @@ final class ObservabilityCommittingStub {
     @SuppressWarnings("unchecked")
     static ObservabilityConfigRegistry registry(KVStore<AetherKey, AetherValue> kvStore, ObservabilityBaseline baseline) {
         var holder = new AtomicReference<ObservabilityConfigRegistry>();
-        RabiaNode<KVCommand<AetherKey>> node = Mockito.mock(RabiaNode.class);
+        ClusterNode<KVCommand<AetherKey>> node = Mockito.mock(ClusterNode.class);
 
         Mockito.when(node.apply(Mockito.anyList()))
                .thenAnswer(invocation -> commit(holder.get(), invocation.getArgument(0)));
