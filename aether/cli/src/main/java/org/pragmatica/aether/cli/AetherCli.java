@@ -97,7 +97,9 @@ public class AetherCli implements Runnable {
     @CommandLine.Option(names = "--api-key", description = "API key for authenticated access (prefer AETHER_API_KEY env var to avoid process list exposure)")
     private String apiKey;
 
-    @CommandLine.Option(names = {"-k", "--tls-skip-verify"}, description = "Skip TLS certificate verification (insecure)")
+    /// The explicit default is what `-k` is the opposite of. Without it picocli takes the field's value at its first parse,
+    /// which [#start] has already set to `true`, so `-k` would turn TLS off and send the key over plain http (#2745).
+    @CommandLine.Option(names = {"-k", "--tls-skip-verify"}, defaultValue = "false", description = "Skip TLS certificate verification (insecure)")
     private boolean tlsSkipVerify;
 
     @CommandLine.Option(names = {"--request-timeout"}, description = "Per-request timeout in seconds (default 130, must exceed server-side max of 120). 0 disables.")
