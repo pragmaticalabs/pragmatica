@@ -106,6 +106,12 @@ final class DrainE4World {
     /// is empty, so only the test's own ticks ([#tick], [#heldTick], the reap's hook) read. [#timerLive] opens it for the test of the production
     /// timer path.
     private final AtomicBoolean timerQuiet = new AtomicBoolean(true);
+    /// #4414: how many by-id reads had been issued at each provider listing of a reap.
+    private final List<Integer> readsAtListings = new CopyOnWriteArrayList<>();
+    /// #4414: set by [#holdFirstListing]; the first listing answers when the test says so.
+    private final AtomicReference<Option<Promise<List<InstanceInfo>>>> heldListing = new AtomicReference<>(Option.none());
+    /// #4414: set by [#holdReapHook], taken by the first reap hook that reads the ledger.
+    private final AtomicReference<Option<HookGate>> hookGate = new AtomicReference<>(Option.none());
     private final ClusterTopologyManagerRecord ctm;
 
     private DrainE4World(boolean wireSubmit, boolean wireLiveness, boolean wireReader) {
@@ -156,6 +162,11 @@ final class DrainE4World {
     }
 
     private Option<DrainLedger> ledgerSeenBy() {
+        if (onReapHook()) {
+            hookGate.getAndSet(Option.none())
+                    .onPresent(HookGate::hold);
+        }
+
         return timerQuiet.get() && onRecheckTimer()
                ? Option.none()
                : ledger.get();
@@ -382,6 +393,47 @@ final class DrainE4World {
         return Promise.unitPromise();
     }
 
+    // ---- #4414: the reap chain's order ----
+
+    /// The reap's listing stays open until the test answers it, so the chain is pending when the E4 hook is attached, as it is with a real
+    /// provider. A later listing (a retry's) never answers.
+    Promise<List<InstanceInfo>> holdFirstListing() {
+        var first = Promise.<List<InstanceInfo>>promise();
+
+        heldListing.set(Option.some(first));
+
+        return first;
+    }
+
+    /// The reap hook stops at its ledger read, before it issues anything, until the test releases it.
+    HookGate holdReapHook() {
+        var gate = new HookGate(Promise.promise(), Promise.promise());
+
+        hookGate.set(Option.some(gate));
+
+        return gate;
+    }
+
+    List<Integer> readsAtListings() {
+        return readsAtListings;
+    }
+
+    /// Like [#readsSeenByRetirement], but every retirement of the reap is kept: a confirmed provider reap retires in-chain and again in its
+    /// terminal handler.
+    List<Integer> readsAtEveryRetirement() {
+        var seen = new CopyOnWriteArrayList<Integer>();
+
+        ctm.setTerminationRetirements(_ -> appendReads(seen), TerminationRetirement.NONE);
+
+        return seen;
+    }
+
+    private Promise<Unit> appendReads(List<Integer> seen) {
+        seen.add(reads.size());
+
+        return Promise.unitPromise();
+    }
+
     // ---- the outputs ----
 
     /// The ledger the manager's reader answers (E5 applies the recorded input to it).
@@ -550,10 +602,22 @@ final class DrainE4World {
                                                                          ActivationTenure.activationTenure());
     }
 
+    record HookGate(Promise<Unit> entered, Promise<Unit> release) {
+        private void hold() {
+            entered.succeed(Unit.unit());
+            release.await(timeSpan(SETTLE.toSeconds()).seconds());
+        }
+    }
+
     private record HeldRead(Promise<InstanceInfo> promise, AtomicBoolean done) {
         static HeldRead heldRead() {
             return new HeldRead(Promise.promise(), new AtomicBoolean());
         }
+    }
+
+    private static boolean onReapHook() {
+        return StackWalker.getInstance()
+                          .walk(frames -> frames.anyMatch(frame -> frame.getMethodName().equals("e4AfterReap")));
     }
 
     /// Never provisions. Records every by-id read and every termination; `instancesForNode` answers the scripted listing (the reap's own listings).
@@ -579,7 +643,13 @@ final class DrainE4World {
 
         @Override
         public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId) {
-            return Promise.success(listing.get());
+            readsAtListings.add(reads.size());
+
+            return heldListing.get()
+                              .fold(() -> Promise.success(listing.get()),
+                                    held -> readsAtListings.size() == 1
+                                            ? held
+                                            : Promise.promise());
         }
 
         @Override

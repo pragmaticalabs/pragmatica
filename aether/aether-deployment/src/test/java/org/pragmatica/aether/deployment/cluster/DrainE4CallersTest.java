@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +26,7 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.KIND;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.T0;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.T1;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.info;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// The callers of E4 and the epoch rows (#3413 P13a, lane A): R3, R8, R10, R12 (the reap hook of caller (iii) and the tick of caller (iv)) and
 /// R15 row 23 arms (a) to (d) (a read that straddles a re-activation).
@@ -31,6 +34,10 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.info;
 /// Caller (iii) is driven by the production trigger, `onMembershipDecision(nodeRemoved(A))`, with A not shown live (L1-L3 false) and the lifecycle
 /// double's `instancesForNode` answering the scripted listing. [verified: R3's first enable on host (ticket 1795980440588916037-3582845): the drive reaches `reapOf`'s end for a node the observer never saw, once the world wires the retirement check; R12 drives caller (iv) because an auto-heal-disabled reap is held before `reapOf`.]
 class DrainE4CallersTest {
+    private static final Duration SETTLE = Duration.ofSeconds(10);
+    /// How long a held hook is watched for a terminal handler that overtakes it.
+    private static final Duration HELD = Duration.ofSeconds(1);
+
     private DrainE4World world;
 
     @BeforeEach
@@ -69,6 +76,65 @@ class DrainE4CallersTest {
 
         await().atMost(Duration.ofSeconds(10)).until(() -> readsAtRetirement.get() >= 0);
         assertThat(readsAtRetirement.get()).as("the hook is ahead of reapConfirmed: its read was issued before the retirement ran").isEqualTo(1);
+    }
+
+    // ---- #4414: the read is ISSUED before a terminal handler runs, on a chain that is still pending when the hook is attached ----
+
+    @Test
+    void r3c_confirmedReap_theTerminalHandlerDoesNotOvertakeTheHook() {
+        var retirements = world.readsAtEveryRetirement();
+        var listed = world.holdFirstListing();
+        var hook = world.holdReapHook();
+        world.answerFound(InstanceStatus.TERMINATED, false);
+
+        world.nodeRemoved(A);
+        answerFromAnotherThread(listed, Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
+
+        awaitEntered(hook);
+        await().during(HELD).atMost(SETTLE).until(() -> retirements.size() == 1);
+        hook.release().succeed(Unit.unit());
+        await().atMost(SETTLE).until(() -> retirements.size() == 2);
+        assertThat(retirements).as("in-chain retirement, then reapConfirmed's in the terminal handler, after the read").containsExactly(0, 1);
+    }
+
+    @Test
+    void r3d_failedReap_theTerminalHandlerDoesNotOvertakeTheHook() {
+        var listed = world.holdFirstListing();
+        var hook = world.holdReapHook();
+        world.answerFound(InstanceStatus.RUNNING, false);
+
+        world.nodeRemoved(A);
+        answerFromAnotherThread(listed, Causes.cause("listing failed").result());
+
+        awaitEntered(hook);
+        // reapUnconfirmed's effect is the retry it schedules, and the retry lists again.
+        await().during(HELD).atMost(SETTLE).until(() -> world.readsAtListings().size() == 1);
+        hook.release().succeed(Unit.unit());
+        await().atMost(SETTLE).until(() -> world.readsAtListings().size() == 2);
+        assertThat(world.readsAtListings()).as("the retry of reapUnconfirmed starts after the read").containsExactly(0, 1);
+    }
+
+    @Test
+    void r3e_aReadThatNeverAnswersDoesNotHoldUpTheReap() {
+        var retirements = world.readsAtEveryRetirement();
+        var listed = world.holdFirstListing();
+        world.answerHeld();
+
+        world.nodeRemoved(A);
+        answerFromAnotherThread(listed, Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
+
+        await().atMost(SETTLE).until(() -> retirements.size() == 2);
+        assertThat(world.heldReads()).as("the read was issued and is still unanswered").isEqualTo(1);
+        assertThat(world.ctm().e4Issues()).containsKey(A);
+        assertThat(world.ctm().failedReaps()).as("the reap ended confirmed, not failed").isEmpty();
+    }
+
+    private static <T> void answerFromAnotherThread(Promise<T> promise, Result<T> answer) {
+        Thread.ofVirtual().start(() -> promise.resolve(answer));
+    }
+
+    private static void awaitEntered(DrainE4World.HookGate hook) {
+        assertThat(hook.entered().await(timeSpan(10).seconds()).isSuccess()).as("the reap hook ran").isTrue();
     }
 
     // ---- R8, R12: AWS shutting-down, then the by-id read answers terminated ----
