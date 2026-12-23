@@ -153,6 +153,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicReference<LastProvisionFailure> inventoryWaitRef,
                                     Set<NodeId> unconfirmedReaps,
                                     Set<NodeId> adoptedMarks,
+                                    Set<NodeId> storedMarks,
                                     Set<NodeId> seenInstances,
                                     Set<NodeId> confirmedReaps,
                                     Set<NodeId> listedAbsent,
@@ -359,6 +360,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicBoolean(false),
                                                 new AtomicLong(0L),
                                                 new AtomicReference<>(),
+                                                ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
@@ -3804,12 +3806,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     public Unit markUnconfirmed(NodeId nodeId, String cause) {
         if (unconfirmedReaps.add(nodeId)) {
             adoptedMarks.remove(nodeId);
+            storedMarks.remove(nodeId);
             var seen = seenInstances.contains(nodeId);
             var absent = !seen && listedAbsent.contains(nodeId);
 
             raiseUnconfirmedEvent(nodeId, cause, seen, absent);
-            writeMark(nodeId,
-                      Option.some(new AetherValue.UnconfirmedTerminationValue(cause, seen, absent)));
+            storeMark(nodeId, persistedMark(nodeId), new AetherValue.UnconfirmedTerminationValue(cause, seen, absent));
         }
 
         return unit();
@@ -4454,24 +4456,45 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                      .collect(Collectors.toUnmodifiableSet());
     }
 
-    /// Writes (or, with an empty value, removes) the replicated mark for `nodeId`. A failed write is logged: the in-memory mark and the event stand,
-    /// and the next tenure simply does not inherit it (its activation replaces `unconfirmedReaps` from the committed marks).
-    private void writeMark(NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> value) {
-        commitMark(nodeId,
-                   Option.option(persistedMarks.get().get().get(nodeId)).map(mark -> (AetherValue) mark),
-                   value);
+    /// Removes the replicated mark for `nodeId`. A failed removal is logged, and the mark stays for the next tenure to adopt.
+    private void removeMark(NodeId nodeId) {
+        commitMark(nodeId, persistedMark(nodeId), Option.none());
+    }
+
+    private Option<AetherValue.UnconfirmedTerminationValue> persistedMark(NodeId nodeId) {
+        return Option.option(persistedMarks.get().get().get(nodeId));
+    }
+
+    /// Writes the replicated mark for `nodeId`; once the write is known to have committed, the entry is STORED (#4363, [#recheckUnconfirmed]). A failed write is
+    /// logged: the in-memory mark and the event stand, and the next tenure simply does not inherit it (its activation replaces `unconfirmedReaps` from the
+    /// committed marks). A failed or lost answer leaves the entry not stored.
+    private Promise<Unit> storeMark(NodeId nodeId,
+                                    Option<AetherValue.UnconfirmedTerminationValue> existing,
+                                    AetherValue.UnconfirmedTerminationValue mark) {
+        var generation = incarnation(nodeId);
+
+        return commitMark(nodeId, existing, Option.some(mark)).map(_ -> markStored(nodeId, generation));
+    }
+
+    /// An answer that arrives after the node rejoined describes the mark of the previous incarnation: it says nothing about the mark of an entry raised since.
+    private Unit markStored(NodeId nodeId, long generation) {
+        if (sameIncarnation(nodeId, generation)) {
+            storedMarks.add(nodeId);
+        }
+
+        return unit();
     }
 
     /// The write carries the value the caller READ as its expected previous value: a mark cleared (or replaced) since fails the commit instead of being
     /// re-created or overwritten by a decision made on a stale read. The answer is for a caller whose next act depends on the commit.
     private Promise<Unit> commitMark(NodeId nodeId,
-                                     Option<AetherValue> existing,
+                                     Option<AetherValue.UnconfirmedTerminationValue> existing,
                                      Option<AetherValue.UnconfirmedTerminationValue> value) {
         var key = new AetherKey.UnconfirmedTerminationKey(nodeId);
 
         return hierarchyWriter.get()
                               .commit(List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key,
-                                                                                             existing,
+                                                                                             existing.map(mark -> (AetherValue) mark),
                                                                                              value.map(mark -> (AetherValue) mark))),
                                       List.of())
                               .onFailure(cause -> log.warn("CTM: the unconfirmed-termination mark of {} was not persisted: {}",
@@ -4497,10 +4520,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var nodes = new java.util.HashSet<>(tracked);
 
         nodes.addAll(persisted.keySet());
-        // C-4186-F1: an ADOPTED entry whose mark this read finds gone is skipped. Every write of an adopted mark is a compare-and-set on the value read from
-        // the store ([#operatorWarned] carries the re-check's read; a clear deletes against its own read), so only a committed delete empties it: the
-        // clear's delete has committed and its ValueRemove ([#onUnconfirmedMarkRemove]) is on its way. Re-checking it would re-create the cleared mark.
-        nodes.removeIf(nodeId -> adoptedMarks.contains(nodeId) && !persisted.containsKey(nodeId));
+        // C-4186-F1, #4363: a STORED entry whose mark this read finds gone was cleared, so it is skipped: neither warned about nor written. Stored is an entry
+        // ADOPTED from the store, or one whose mark this manager wrote and knows committed ([#storeMark]). Every later write of such a mark is a compare-and-set
+        // on a value read from the store, so only a committed delete empties it, and the clear's own end ([#forgotten]) or the delivered delete
+        // ([#onUnconfirmedMarkRemove]) is on its way. An entry never known stored is re-checked: its mark may never have been written.
+        nodes.removeIf(nodeId -> storedMarks.contains(nodeId) && !persisted.containsKey(nodeId));
         nodes.forEach(nodeId -> recheckMarked(epoch,
                                               nodeId,
                                               Option.option(persisted.get(nodeId)),
@@ -4560,11 +4584,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return whileCurrent(epoch, REAP_CHAIN, nodeId, () -> operatorWarned(epoch, nodeId, persisted, generation));
     }
 
-    /// #4363: three steps, in this order. (1) A compare-and-set that leaves the mark as this re-check READ it: it commits only while that mark stands, so a mark
-    /// whose delete has committed is neither warned about nor written again. (2) The warning. (3) The rewrite of the mark as `absent`, which tells every later
-    /// tenure not to warn. The warning stays BEFORE (3): a leader that stops between any two steps leaves a mark that is not `absent`, and the next leader warns
-    /// (a repeated warning, never a lost one). A delete that commits between (1) and (2) and is not yet delivered here is not seen by (2); (3) is then refused.
-    /// FER: a refused (1) drops the listing evidence, so the next re-check lists again and decides on a fresh read.
+    /// #4363: a mark this re-check READ is warned about behind a compare-and-set ([#warnedOnceConfirmed]); an entry whose mark it did not find is warned about
+    /// first and written after ([#warnedThenStored]).
     private Promise<Unit> operatorWarned(long epoch,
                                          NodeId nodeId,
                                          Option<AetherValue.UnconfirmedTerminationValue> persisted,
@@ -4575,17 +4596,47 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return Promise.unitPromise();
         }
 
-        var standing = persisted.or(() -> new AetherValue.UnconfirmedTerminationValue("a listing succeeded and showed no instance",
-                                                                                      false,
-                                                                                      false));
+        return persisted.fold(() -> warnedThenStored(nodeId),
+                              standing -> warnedOnceConfirmed(epoch, nodeId, standing, generation));
+    }
 
-        return commitMark(nodeId,
-                          persisted.map(mark -> (AetherValue) mark),
-                          Option.some(standing)).onFailure(_ -> listedAbsent.remove(nodeId))
-                         .flatMap(_ -> whileCurrent(epoch,
-                                                    REAP_CHAIN,
-                                                    nodeId,
-                                                    () -> warnedOfStanding(nodeId, standing, generation)));
+    /// An entry this tenure RAISED whose mark is not known to be stored: the warning first, then the mark, put only if absent. The warning waits for no write, so a
+    /// store that refuses does not silence it; a refused put is not repeated (the listing evidence stays, so no later re-check of this tenure asks again), and a
+    /// mark that stands after all is not `absent`, so the next leader warns again (a repeated warning, never a lost one).
+    /// An entry that became STORED after the re-check read the marks is not decided on that read: the listing evidence is dropped, and the next re-check lists
+    /// again and decides on a fresh read, which skips the entry if its mark was cleared and warns if it stands.
+    /// Limit: while the answer of this tenure's own mark write is lost or in flight, the entry is not known stored. A clear that deletes that mark can then still
+    /// be followed by one warning and by this put.
+    private Promise<Unit> warnedThenStored(NodeId nodeId) {
+        if (storedMarks.contains(nodeId)) {
+            listedAbsent.remove(nodeId);
+
+            return Promise.unitPromise();
+        }
+
+        var mark = new AetherValue.UnconfirmedTerminationValue("a listing succeeded and showed no instance", false, true);
+
+        raiseUnconfirmedEvent(nodeId, mark.cause(), false, true);
+
+        return storeMark(nodeId, Option.none(), mark);
+    }
+
+    /// Three steps, in this order. (1) A compare-and-set that leaves the mark as this re-check READ it: it commits only while that mark stands, so a mark
+    /// whose delete has committed is neither warned about nor written again. (2) The warning. (3) The rewrite of the mark as `absent`, which tells every later
+    /// tenure not to warn. The warning stays BEFORE (3): a leader that stops between any two steps leaves a mark that is not `absent`, and the next leader warns
+    /// (a repeated warning, never a lost one). A delete that commits between (1) and (2) and is not yet delivered here is not seen by (2); (3) is then refused.
+    /// FER: a refused (1) drops the listing evidence, so the next re-check lists again and decides on a fresh read.
+    private Promise<Unit> warnedOnceConfirmed(long epoch,
+                                              NodeId nodeId,
+                                              AetherValue.UnconfirmedTerminationValue standing,
+                                              long generation) {
+        return storeMark(nodeId,
+                         Option.some(standing),
+                         standing).onFailure(_ -> listedAbsent.remove(nodeId))
+                        .flatMap(_ -> whileCurrent(epoch,
+                                                   REAP_CHAIN,
+                                                   nodeId,
+                                                   () -> warnedOfStanding(nodeId, standing, generation)));
     }
 
     private Promise<Unit> warnedOfStanding(NodeId nodeId,
@@ -4597,9 +4648,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         raiseUnconfirmedEvent(nodeId, standing.cause(), false, true);
 
-        return commitMark(nodeId,
-                          Option.some(standing),
-                          Option.some(new AetherValue.UnconfirmedTerminationValue(standing.cause(), false, true)));
+        return storeMark(nodeId,
+                         Option.some(standing),
+                         new AetherValue.UnconfirmedTerminationValue(standing.cause(), false, true));
     }
 
     /// The node is still unconfirmed in the incarnation the re-check listed, and no listing has ever shown its instance although one succeeded.
@@ -4621,6 +4672,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var marks = persistedMarks.get().get();
 
         adoptedMarks.clear();
+        storedMarks.clear();
         unconfirmedReaps.retainAll(marks.keySet());
         marks.forEach(this::adoptMark);
         SharedScheduler.schedule(() -> recheckUnconfirmed(epoch),
@@ -4631,6 +4683,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void adoptMark(NodeId nodeId, AetherValue.UnconfirmedTerminationValue mark) {
         unconfirmedReaps.add(nodeId);
         adoptedMarks.add(nodeId);
+        storedMarks.add(nodeId);
         if (mark.seen()) {
             seenInstances.add(nodeId);
         }
@@ -4649,8 +4702,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// remains, from that check to the end of the reap chain that tick starts: a delete delivered inside it is not seen, because no later step of the chain reads
     /// the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] only the tenure); the chain's listing if not yet issued,
     /// its terminate and its re-list still run for the cleared node (no mark is re-created: [#operatorWarned] returns once the node is no longer unconfirmed, and
-    /// [#reapClosed] only deletes). Only an ADOPTED entry drops: an entry this tenure RAISED has its own mark write still in flight, and the
-    /// delete does not describe it. A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
+    /// [#reapClosed] only deletes). Only an ADOPTED entry drops, not every STORED one: a delete is delivered apart from the answers of the
+    /// writes, so for an entry this tenure RAISED it may be the late delete of an earlier mark, and dropping the entry would lose the warning of the mark that stands. A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
     /// its expected previous value, so it commits only while that mark stands, and a delete committed after it is a clear of that mark. Origin is memory only.
     /// Synchronized with the adoption so that a delete delivered while the adoption runs is applied after it. No async step, no other effect: the tenure's own
     /// clear keeps [#forgotten], and no second CLEARED event is raised here.
@@ -4827,7 +4880,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var persisted = persistedMarks.get().get().containsKey(nodeId);
 
         if (persisted) {
-            writeMark(nodeId, Option.none());
+            removeMark(nodeId);
         }
 
         if (marked || persisted) {
@@ -4859,7 +4912,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var persisted = persistedMarks.get().get().containsKey(nodeId);
 
         if (persisted) {
-            writeMark(nodeId, Option.none());
+            removeMark(nodeId);
         }
 
         if (marked || persisted) {
