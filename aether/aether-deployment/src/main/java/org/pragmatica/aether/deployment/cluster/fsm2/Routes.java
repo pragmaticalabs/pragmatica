@@ -381,6 +381,7 @@ public sealed interface Routes {
 
     private static boolean declares(ClusterModel m, BlueprintId id, DeclaredRouteKey key) {
         return m.blueprints.get(id)
+                           .filter(_ -> !Blueprints.isRefused(m, id))
                            .map(value -> declaredKeys(value,
                                                       key.artifact()).contains(key))
                            .or(false);

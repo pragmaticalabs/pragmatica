@@ -65,7 +65,7 @@ public sealed interface Indexer {
     static ClusterModel indexPut(ClusterModel m, Ctx ctx, AetherKey key, AetherValue value) {
         return switch (key) {
             case AppBlueprintKey k -> value instanceof AppBlueprintValue v
-                                      ? indexBlueprint(m, k.blueprintId(), v)
+                                      ? Blueprints.admit(m, k.blueprintId(), v)
                                       : m;
             case SliceTargetKey k -> value instanceof SliceTargetValue v
                                      ? indexTarget(m, k, v)
@@ -198,6 +198,14 @@ public sealed interface Indexer {
         return m;
     }
 
+    /// The record alone: a refused blueprint ([Blueprints#isRefused]) claims no slice.
+    static ClusterModel indexRefused(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        removeBlueprint(m, id);
+        m.blueprints = m.blueprints.put(id, value);
+
+        return m;
+    }
+
     private static ClusterModel indexSlice(ClusterModel m, BlueprintId id, ResolvedSlice slice) {
         var artifact = slice.artifact();
 
@@ -228,6 +236,7 @@ public sealed interface Indexer {
         return m;
     }
 
+    /// The dependencies belong to the artifact, so they stay while another blueprint declares it.
     private static ClusterModel unindexSlice(ClusterModel m, BlueprintId id, ResolvedSlice slice) {
         var artifact = slice.artifact();
 
@@ -235,8 +244,10 @@ public sealed interface Indexer {
         m.ownerByBase.get(artifact.base())
                      .filter(id::equals)
                      .onPresent(_ -> m.ownerByBase = m.ownerByBase.remove(artifact.base()));
-        m.dependencies = m.dependencies.remove(artifact);
-        slice.dependencies().forEach(dependency -> m.dependents = Idx.remove(m.dependents, dependency, artifact));
+        if (!m.blueprintsByArtifact.containsKey(artifact)) {
+            m.dependencies = m.dependencies.remove(artifact);
+            slice.dependencies().forEach(dependency -> m.dependents = Idx.remove(m.dependents, dependency, artifact));
+        }
 
         return m;
     }

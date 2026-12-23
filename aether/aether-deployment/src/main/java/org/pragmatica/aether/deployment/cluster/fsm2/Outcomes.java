@@ -226,7 +226,7 @@ public sealed interface Outcomes {
     private static ClusterModel succeedIfComplete(ClusterModel m, Ctx ctx, BlueprintId id) {
         var apply = m.applies.get(id);
 
-        if (apply.isEmpty() || !isDeployed(m, id) || succeededInFlight(m, id)) {
+        if (apply.isEmpty() || Blueprints.isRefused(m, id) || !isDeployed(m, id) || succeededInFlight(m, id)) {
             return m;
         }
 
@@ -466,6 +466,11 @@ public sealed interface Outcomes {
     /// BEST_EFFORT: the apply that never resolved is closed FAILED with the slices that are not ACTIVE, in one transaction with the apply
     /// record's removal; nothing is rolled back. The outcome of an open apply is IN_PROGRESS or absent, so no earlier failure needs merging.
     static ClusterModel failOnDeadline(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing) {
+        return fail(m, ctx, id, failing, Deadlines.EXCEEDED);
+    }
+
+    /// Closes the open apply of `id` FAILED with `cause`, in one transaction with the apply record's removal.
+    static ClusterModel fail(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
         var apply = m.applies.get(id);
         var outcomeKey = new DeploymentOutcomeKey(id);
 
@@ -475,7 +480,7 @@ public sealed interface Outcomes {
 
         var committed = m.outcomes.get(id);
         var outcome = DeploymentOutcomeValue.failed(failing,
-                                                    Deadlines.EXCEEDED,
+                                                    cause,
                                                     ctx.nowMs(),
                                                     successorVersion(committed),
                                                     apply.map(DeploymentApplyValue::attemptId).or(""));

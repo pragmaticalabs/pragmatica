@@ -8,12 +8,15 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.lang.Option;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.KvPut;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Snapshot;
 import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.NodePhase;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.consensus.NodeId;
@@ -74,9 +77,10 @@ public sealed interface Lifecycle {
         m.leader = snapshot.leader();
         m.seams = snapshot.seams();
         snapshot.admissions().forEach((node, admission) -> m.admissions = m.admissions.put(node, admission));
-        snapshot.entries().forEach(entry -> Indexer.indexPut(m, ctx, entry.key(), entry.value()));
+        index(m, ctx, snapshot.entries());
         m.membership = m.membership.withLeader(snapshot.leader());
         Warnings.inherit(m, ctx);
+        Blueprints.warnRefusedApplies(m, ctx);
         m.inherited = inheritedAtRebuild(m);
         m.announcementSeenAt = PMap.empty(m.scans);
         m.absentSince = PMap.empty(m.scans);
@@ -102,6 +106,31 @@ public sealed interface Lifecycle {
         Reconcile.request(m, ctx);
 
         return Warnings.clean(m, ctx);
+    }
+
+    /// The blueprints come last, in [Blueprints#admissionOrder]: whether one may own its slices is read from the targets, the applies and the
+    /// outcomes.
+    private static ClusterModel index(ClusterModel m, Ctx ctx, List<KvPut> entries) {
+        entries.stream()
+               .filter(entry -> !(entry.key() instanceof AppBlueprintKey))
+               .forEach(entry -> Indexer.indexPut(m,
+                                                  ctx,
+                                                  entry.key(),
+                                                  entry.value()));
+        var blueprints = entries.stream()
+                                .filter(entry -> entry.key() instanceof AppBlueprintKey)
+                                .collect(Collectors.toMap(entry -> ((AppBlueprintKey) entry.key()).blueprintId(),
+                                                          KvPut::value));
+
+        blueprints.keySet()
+                  .stream()
+                  .sorted(Blueprints.admissionOrder(m))
+                  .forEach(id -> Indexer.indexPut(m,
+                                                  ctx,
+                                                  new AppBlueprintKey(id),
+                                                  blueprints.get(id)));
+
+        return m;
     }
 
     /// C17r (#2937): one synthesised removal input per id in local membership's current DEAD set, `NodeRemoved` for a core and

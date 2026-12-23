@@ -34,6 +34,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
 
@@ -45,6 +46,8 @@ public sealed interface Blueprints {
     String PLACEMENT_DEFAULT = "CORE_ONLY";
     String AWAITING_TARGET = "slice-start-awaiting-target";
     String DEFERRAL_ENDED = "slice-start-deferral-ended";
+    /// The warning code of a refused blueprint and the cause its deployment is closed with.
+    String REJECTED = "blueprint-rejected";
 
     // -- the committed-target predicate ----------------------------------------------------------------------------
     /// `CommittedSliceTarget.permits`: the committed target names this exact version, or, during a rolling update, a
@@ -80,8 +83,8 @@ public sealed interface Blueprints {
     static ClusterModel onBlueprintPut(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         var expanded = value.blueprint();
 
-        if (conflictingOwner(m, id, expanded).isPresent()) {
-            return rejected(m, ctx, id, expanded);
+        if (!foreignOwners(m, expanded).isEmpty()) {
+            return rejected(m, ctx, id, value);
         }
 
         var put = Routes.classify(m, id, value);
@@ -99,26 +102,164 @@ public sealed interface Blueprints {
         return declare(m, ctx, id, expanded, true);
     }
 
-    /// C2: another blueprint (of a different base) already owns a slice of this one.
-    static Option<BlueprintId> conflictingOwner(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
-        return expanded.loadOrder()
-                       .stream()
-                       .flatMap(slice -> m.ownerByBase.get(slice.artifact().base())
-                                                      .stream())
-                       .filter(owner -> !owner.base()
-                                              .equals(id.base()))
-                       .findFirst()
-                       .map(Option::some)
-                       .orElse(Option.none());
+    /// C2: the slices of `expanded` that a blueprint of another base owns, each with its owner. The same rule as a publish and a rollout start
+    /// ([SliceOwnership]), so they and a rebuild agree.
+    static Map<ArtifactBase, BlueprintId> foreignOwners(ClusterModel m, ExpandedBlueprint expanded) {
+        return SliceOwnership.foreignOwners(expanded, base -> ownerOf(m, base));
     }
 
-    private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
-        ctx.warn("blueprint-rejected",
+    /// The owner the committed target names; while no target names one, the blueprint whose declaration the mirror holds.
+    private static Option<BlueprintId> ownerOf(ClusterModel m, ArtifactBase base) {
+        return m.targets.get(base)
+                        .flatMap(SliceTargetValue::owningBlueprint)
+                        .orElse(() -> deployingOwner(m, base));
+    }
+
+    /// `ownerByBase` holds the blueprint that last indexed the base. A `registerOnly` blueprint deploys nothing, so it owns nothing: behind it
+    /// stands any other blueprint that declares the base and deploys it (all of them are versions of one blueprint, C2).
+    private static Option<BlueprintId> deployingOwner(ClusterModel m, ArtifactBase base) {
+        return m.ownerByBase.get(base)
+                            .flatMap(last -> deploys(m, last, base)
+                                             ? Option.some(last)
+                                             : otherDeployer(m, base));
+    }
+
+    private static Option<BlueprintId> otherDeployer(ClusterModel m, ArtifactBase base) {
+        return Option.from(m.blueprints.keys()
+                                       .stream()
+                                       .filter(id -> deploys(m, id, base))
+                                       .min(Comparator.comparing(BlueprintId::asString)));
+    }
+
+    private static boolean deploys(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return m.blueprints.get(id)
+                           .filter(value -> !value.registerOnly())
+                           .map(value -> value.blueprint()
+                                              .loadOrder()
+                                              .stream()
+                                              .map(ResolvedSlice::artifact)
+                                              .anyMatch(artifact -> artifact.base()
+                                                                            .equals(base) && indexed(m, artifact, id)))
+                           .or(false);
+    }
+
+    private static boolean indexed(ClusterModel m, Artifact artifact, BlueprintId id) {
+        return Idx.members(m.blueprintsByArtifact, artifact).contains(id);
+    }
+
+    /// The mirror holds the record of `id` without its slices ([Indexer#indexRefused]): it declares a slice another blueprint owns, so it claims
+    /// nothing, deploys nothing and declares no route. It stays so until it is published again, or a target names it as the owner.
+    static boolean isRefused(ClusterModel m, BlueprintId id) {
+        return m.blueprints.get(id)
+                           .map(value -> value.blueprint()
+                                              .loadOrder()
+                                              .stream()
+                                              .anyMatch(slice -> !indexed(m,
+                                                                          slice.artifact(),
+                                                                          id)))
+                           .or(false);
+    }
+
+    /// A blueprint the mirror already holds with its slices keeps them: they run, and the committed targets name it.
+    private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
+        warnRejected(m, ctx, id, value);
+
+        return m.blueprints.containsKey(id) && !isRefused(m, id)
+               ? m
+               : Indexer.indexRefused(m, id, value);
+    }
+
+    private static ClusterModel warnRejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
+        ctx.warn(REJECTED,
                  id.asString(),
                  "Blueprint '" + id.asString()
-                + "' rejected: a slice is already owned by blueprint '" + conflictingOwner(m, id, expanded).map(BlueprintId::asString)
-                                                                                          .or("")
-                + "'");
+                + "' rejected: slices already owned by another blueprint: " + foreignOwners(m, value.blueprint()));
+
+        return m;
+    }
+
+    // -- admission without a notification: the rebuild and a refusal reindex ---------------------------------------
+    /// The rule of C2 for a blueprint read from the committed state. A refusal that is already closed is read from its outcome record: with the
+    /// apply record gone, nothing else tells it from a blueprint that deployed long ago.
+    static ClusterModel admit(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        return refusalCommitted(m, id, value) || !foreignOwners(m, value.blueprint()).isEmpty()
+               ? Indexer.indexRefused(m, id, value)
+               : Indexer.indexBlueprint(m, id, value);
+    }
+
+    private static boolean refusalCommitted(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        return m.outcomes.get(id)
+                         .filter(outcome -> outcome.describesAttempt(value.attemptId()))
+                         .filter(outcome -> REJECTED.equals(outcome.cause()))
+                         .isPresent() && !ownsTarget(m, id, value.blueprint());
+    }
+
+    private static boolean ownsTarget(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
+        return expanded.loadOrder()
+                       .stream()
+                       .anyMatch(slice -> m.targets.get(slice.artifact().base())
+                                                   .flatMap(SliceTargetValue::owningBlueprint)
+                                                   .map(owner -> owner.base()
+                                                                      .equals(id.base()))
+                                                   .or(false));
+    }
+
+    /// The order in which a rebuild admits the blueprints: by the time their apply opened, then by id, never the order they are read in. A
+    /// blueprint without an apply record finished its deployment, so it comes first.
+    static Comparator<BlueprintId> admissionOrder(ClusterModel m) {
+        return Comparator.comparingLong((BlueprintId id) -> openedAt(m, id)).thenComparing(BlueprintId::asString);
+    }
+
+    private static long openedAt(ClusterModel m, BlueprintId id) {
+        return m.applies.get(id)
+                        .map(DeploymentApplyValue::openedAt)
+                        .or(Long.MIN_VALUE);
+    }
+
+    /// The rebuild tells the operator of a refusal that is still to be closed; [#redrive] closes it.
+    static ClusterModel warnRefusedApplies(ClusterModel m, Ctx ctx) {
+        m.blueprints.entries()
+                    .stream()
+                    .filter(entry -> hasRefusedApply(m,
+                                                     entry.getKey()))
+                    .sorted(Comparator.comparing(entry -> entry.getKey()
+                                                               .asString()))
+                    .forEach(entry -> warnRejected(m,
+                                                   ctx,
+                                                   entry.getKey(),
+                                                   entry.getValue()));
+
+        return m;
+    }
+
+    /// The open apply belongs to the refused record: the apply of a republish is notified before its blueprint and is not refused by the old one.
+    private static boolean hasRefusedApply(ClusterModel m, BlueprintId id) {
+        return hasOpenApply(m, id)
+               && isRefused(m, id)
+               && m.applies.get(id)
+                           .map(DeploymentApplyValue::attemptId)
+                           .equals(Option.some(Outcomes.attemptOf(m, id)));
+    }
+
+    private static List<String> foreignSlices(ClusterModel m, BlueprintId id) {
+        return m.blueprints.get(id)
+                           .map(value -> foreignOwners(m,
+                                                       value.blueprint()))
+                           .or(Map.of())
+                           .keySet()
+                           .stream()
+                           .map(ArtifactBase::asString)
+                           .toList();
+    }
+
+    /// A rollout may start a refused blueprint once the owner of its slices is gone; the target it commits names the blueprint.
+    private static ClusterModel admitOwner(ClusterModel m, SliceTargetValue target) {
+        target.owningBlueprint()
+              .filter(id -> isRefused(m, id))
+              .flatMap(m.blueprints::get)
+              .onPresent(value -> admit(m,
+                                        value.blueprint().id(),
+                                        value));
 
         return m;
     }
@@ -325,6 +466,7 @@ public sealed interface Blueprints {
         var base = key.artifactBase();
 
         Indexer.indexTarget(m, key, value);
+        admitOwner(m, value);
         m.pendingTargetPuts.get(base)
                            .filter(pending -> pending.currentVersion()
                                                      .equals(value.currentVersion()))
@@ -535,7 +677,7 @@ public sealed interface Blueprints {
     }
 
     /// An open apply whose blueprint is committed but whose targets are not all committed gets C4's batch again, at most
-    /// once per bound per blueprint.
+    /// once per bound per blueprint. The open apply of a refused blueprint is closed instead.
     static ClusterModel redrive(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget() * 1_000_000L;
 
@@ -560,6 +702,10 @@ public sealed interface Blueprints {
                                            BlueprintId id,
                                            DeploymentApplyValue apply,
                                            long boundNs) {
+        if (hasRefusedApply(m, id)) {
+            return Outcomes.fail(m, ctx, id, foreignSlices(m, id), REJECTED);
+        }
+
         var throttled = m.redriveAt.get(id).map(at -> ctx.monoNs() - at < boundNs).or(false);
 
         if (!throttled) {

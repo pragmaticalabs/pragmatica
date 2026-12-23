@@ -728,13 +728,15 @@ public sealed interface Outbox {
     }
 
     /// The refusal carries the values the applier saw: the ones the mirror lags behind are indexed again. A blueprint attempt the mirror learns here
-    /// has had no put notification, so it is noted for [Routes#classify] (#3864).
+    /// has had no put notification, so it is noted for [Routes#classify] (#3864). The blueprints come last: whether one may own its slices is read
+    /// from the targets.
     private static ClusterModel reindex(ClusterModel m, Ctx ctx, Settlement.Refused refused) {
         refused.values()
                .entrySet()
                .stream()
                .filter(entry -> !mirrored(m,
                                           entry.getKey()).equals(entry.getValue()))
+               .sorted(Comparator.comparing(entry -> entry.getKey() instanceof AetherKey.AppBlueprintKey))
                .forEach(entry -> entry.getValue()
                                       .fold(() -> Indexer.indexRemove(m,
                                                                       ctx,
