@@ -127,10 +127,13 @@ public final class EmberCluster {
     /// `start()` was DEFERRED, keyed by their stable node id. Held instances keep their identity, port
     /// and slot, so [#startHeldBackNodes] brings the SAME node up later. They are deliberately absent
     /// from [#nodes] while held: `nodes` is the RUNNING-node registry every accessor reads
-    /// ([#currentLeader], [#allNodes], [#stop]), and an unstarted entry there would
+    /// ([#currentLeader], [#allNodes]), and an unstarted entry there would
     /// let a leader lookup answer from a node that has no consensus state. Empty in every production
     /// and existing-test path (plain [#start] holds nothing back).
     private final Map<String, AetherNode> heldBackNodes = new ConcurrentHashMap<>();
+    /// The held-back ids whose `start()` is running. The node stays in [#heldBackNodes] until that start settles, so a teardown
+    /// meanwhile still finds it and stops it (#3923).
+    private final Set<String> startingHeldBack = ConcurrentHashMap.newKeySet();
     /// Initial node ids left out of the genesis roster: the ones [#start] holds back.
     private volatile Set<String> genesisExcluded = Set.of();
     private final Map<String, NodeInfo> nodeInfos = new ConcurrentHashMap<>();
@@ -1068,7 +1071,19 @@ public final class EmberCluster {
             var port = basePort + slot * portStride;
             var mgmtPort = baseMgmtPort + slot * portStride;
             var appHttpPort = baseAppHttpPort + slot * portStride;
-            var node = createNode(nodeInfo.id(), port, mgmtPort, appHttpPort, initialNodes, false);
+            var created = createNode(nodeInfo.id(), port, mgmtPort, appHttpPort, initialNodes, false);
+            // #3923: a refused node is a node whose start failed, so the abort below stops the ones already constructed.
+            if (created.isFailure()) {
+                startPromises.add(startAttempt(created.async().mapToUnit(),
+                                               nodeIdStr,
+                                               port,
+                                               mgmtPort,
+                                               startFailures,
+                                               firstFailure));
+                break;
+            }
+
+            var node = created.unwrap();
 
             if (heldBackNodeIds.contains(nodeIdStr)) {
                 heldBackNodes.put(nodeIdStr, node);
@@ -1077,17 +1092,8 @@ public final class EmberCluster {
             }
 
             nodes.put(nodeIdStr, node);
-            var recorded = recordFailureThenSignal(node.start(), nodeIdStr, startFailures, firstFailure);
-
+            startPromises.add(startAttempt(node.start(), nodeIdStr, port, mgmtPort, startFailures, firstFailure));
             signalOnMarkerRefusal(node.dhtMarkerCheck(), nodeIdStr, startFailures, firstFailure);
-            startPromises.add(recorded.map(_ -> NodeStartResult.nodeStartResult(nodeIdStr,
-                                                                                port,
-                                                                                mgmtPort,
-                                                                                Option.none()))
-                                      .recover(cause -> NodeStartResult.nodeStartResult(nodeIdStr,
-                                                                                        port,
-                                                                                        mgmtPort,
-                                                                                        Option.some(cause))));
         }
 
         var outcome = Promise.<Unit> promise();
@@ -1098,6 +1104,23 @@ public final class EmberCluster {
         firstFailure.onFailure(cause -> abortStart(cause, startFailures).onResult(outcome::resolve));
 
         return outcome;
+    }
+
+    /// One node's start as a [NodeStartResult] that never fails: a failure is recorded and signalled first, then carried in the result.
+    private static Promise<NodeStartResult> startAttempt(Promise<Unit> start,
+                                                         String nodeIdStr,
+                                                         int port,
+                                                         int mgmtPort,
+                                                         Map<String, String> startFailures,
+                                                         Promise<Unit> firstFailure) {
+        return recordFailureThenSignal(start, nodeIdStr, startFailures, firstFailure).map(_ -> NodeStartResult.nodeStartResult(nodeIdStr,
+                                                                                                                               port,
+                                                                                                                               mgmtPort,
+                                                                                                                               Option.none()))
+                                      .recover(cause -> NodeStartResult.nodeStartResult(nodeIdStr,
+                                                                                        port,
+                                                                                        mgmtPort,
+                                                                                        Option.some(cause)));
     }
 
     /// #1611: record the failing node, THEN signal the abort, in ONE `onFailure` handler. The abort
@@ -1186,16 +1209,8 @@ public final class EmberCluster {
         // #727 review B2: BEFORE the stops and the clear that follows them, while `nodes` and
         // `nodeInfos` still hold the attempt. Moving this below the stops empties the snapshot.
         captureStartFailure(startFailures);
-        var registered = registeredNow();
-        var stopPromises = nodes.values()
-                                .stream()
-                                .map(node -> stopped(node).timeout(nodeTimeout)
-                                                    .recover(_ -> Unit.unit()))
-                                .toList();
 
-        return clearThenSettle(settledWithLateArrivals(stopPromises, registered),
-                               this::clearClusterStateOnFailure,
-                               cause::promise);
+        return clearThenSettle(everyNodeStopped(), this::clearClusterStateOnFailure, cause::promise);
     }
 
     /// The registry clear between the stops settling and the outcome the caller sees (#913 contract:
@@ -1267,7 +1282,7 @@ public final class EmberCluster {
     /// the already-running cluster is attempted, because a held-back start failure is a probe-setup
     /// failure, not a formation failure.
     public Promise<Unit> startHeldBackNodes() {
-        var heldIds = List.copyOf(heldBackNodes.keySet());
+        var heldIds = heldBackNodes.keySet().stream().filter(startingHeldBack::add).toList();
 
         if (heldIds.isEmpty()) {
             return Promise.success(Unit.unit());
@@ -1280,7 +1295,7 @@ public final class EmberCluster {
     }
 
     private Promise<Unit> startHeldBackNode(String nodeIdStr) {
-        return Option.option(heldBackNodes.remove(nodeIdStr))
+        return Option.option(heldBackNodes.get(nodeIdStr))
                      .map(node -> startHeldBackInstance(nodeIdStr, node))
                      .or(() -> nodeNotFound(nodeIdStr));
     }
@@ -1296,11 +1311,23 @@ public final class EmberCluster {
     /// AFTER its dependent steps, so the outcome reached the caller first and `getNode` answered empty (the #1112 shape).
     private Promise<Unit> registerStartedHeldBackNode(String nodeIdStr, AetherNode node) {
         nodes.put(nodeIdStr, node);
+        if (!releasedFromHold(nodeIdStr, node)) {
+            nodes.remove(nodeIdStr, node);
+
+            return Causes.cause("Held-back node " + nodeIdStr + " was stopped while it was starting").promise();
+        }
         // After the put, so a refusal that lands at once finds the node to exit (#4216, C-D6-1.am4).
         failStopOnMarkerRefusal(nodeIdStr, node);
         log.info("Held-back node {} started and rejoined the cluster", nodeIdStr);
 
         return Promise.unitPromise();
+    }
+
+    /// False when a teardown has already taken the node (#3923).
+    private boolean releasedFromHold(String nodeIdStr, AetherNode node) {
+        startingHeldBack.remove(nodeIdStr);
+
+        return heldBackNodes.remove(nodeIdStr, node);
     }
 
     /// #1308: a held-back node enters [#nodes] only once its start SUCCEEDS, so on a start failure
@@ -1313,6 +1340,7 @@ public final class EmberCluster {
 
         return stopped(node).timeout(nodeTimeout)
                       .recover(_ -> Unit.unit())
+                      .map(_ -> releasedFromHold(nodeIdStr, node))
                       .flatMap(_ -> cause.promise());
     }
 
@@ -1335,7 +1363,6 @@ public final class EmberCluster {
     Promise<Unit> handleStartResults(List<Result<NodeStartResult>> results, Map<String, String> startFailures) {
         var nodeResults = results.stream().flatMap(Result::stream).toList();
         var failed = nodeResults.stream().filter(r -> !r.succeeded()).toList();
-        var succeeded = nodeResults.stream().filter(NodeStartResult::succeeded).toList();
         // Nodes ATTEMPTED, not configured: with the #509 held-back seam these differ.
         var attempted = nodeResults.size();
 
@@ -1363,15 +1390,8 @@ public final class EmberCluster {
         // #727 review B2: same reason as in `abortStart` — this path also clears the registries
         // before the caller sees the failure, so the snapshot must be taken here, not after.
         captureStartFailure(startFailures);
-        var registered = registeredNow();
-        var stopPromises = succeeded.stream()
-                                    .map(r -> Option.option(nodes.get(r.nodeId()))
-                                                    .map(node -> stopped(node).timeout(nodeTimeout)
-                                                                        .recover(_ -> Unit.unit()))
-                                                    .or(Promise.success(Unit.unit())))
-                                    .toList();
 
-        return clearThenSettle(settledWithLateArrivals(stopPromises, registered),
+        return clearThenSettle(everyNodeStopped(),
                                this::clearClusterStateOnFailure,
                                () -> failed.getFirst()
                                            .failure()
@@ -1379,11 +1399,22 @@ public final class EmberCluster {
                                            .or(Promise.success(Unit.unit())));
     }
 
+    /// The stop of every node this cluster constructed, the failed ones included: a failed start does not stop its node, and the clear
+    /// that follows forgets it (#3923). FER: a stop that fails or outlives [#nodeTimeout] does not replace the start failure the caller
+    /// is about to see.
+    private Promise<Unit> everyNodeStopped() {
+        var registered = registeredNow();
+        var stopPromises = registered.stream()
+                                     .map(node -> stopped(node).timeout(nodeTimeout)
+                                                         .recover(_ -> Unit.unit()))
+                                     .toList();
+
+        return settledWithLateArrivals(stopPromises, registered);
+    }
+
     private Unit clearClusterStateOnFailure(Unit unit) {
         releaseUnwritableStorageBase();
-        nodes.clear();
-        // Held-back instances were never started, so dropping the references disposes them fully.
-        heldBackNodes.clear();
+        clearNodes();
         nodeInfos.clear();
         instanceTags.clear();
         slotsByNodeId.clear();
@@ -1413,12 +1444,11 @@ public final class EmberCluster {
                                                                                                       flight.nodeId(),
                                                                                                       cause)))
                                    .toList();
-        var stopPromises = nodes.entrySet()
-                                .stream()
-                                .map(entry -> submitStop(entry.getValue()).recover(cause -> noteUnstopped(unstopped,
-                                                                                                          entry.getKey(),
-                                                                                                          cause)))
-                                .toList();
+        var stopPromises = registered.stream()
+                                     .map(node -> submitStop(node).recover(cause -> noteUnstopped(unstopped,
+                                                                                                  node.self().id(),
+                                                                                                  cause)))
+                                     .toList();
 
         return clearThenSettle(settledWithLateArrivals(Stream.concat(pending.stream(), stopPromises.stream()).toList(),
                                                        registered),
@@ -1443,10 +1473,13 @@ public final class EmberCluster {
                              + ", still running: " + unstopped).promise();
     }
 
-    /// The nodes in the registry right now, by identity: what a teardown is about to stop.
+    /// The nodes constructed and not yet stopped right now, by identity: what a teardown is about to stop. A held-back node counts although
+    /// it never started, because it holds its stream volume from its construction on (#3923). The held-back ones are read first, so a
+    /// node that moves to the registry meanwhile is still seen.
     private Set<AetherNode> registeredNow() {
         var registered = Collections.newSetFromMap(new IdentityHashMap<AetherNode, Boolean>());
 
+        registered.addAll(heldBackNodes.values());
         registered.addAll(nodes.values());
 
         return registered;
@@ -1545,11 +1578,18 @@ public final class EmberCluster {
                                         .findFirst());
     }
 
+    /// Forgets the nodes the teardown has stopped. The held-back ones go first: [#registerStartedHeldBackNode] registers a node before it
+    /// takes it from there, so a node whose start completes meanwhile is either cleared with the registry or withdrawn by that method.
+    @Contract
+    private void clearNodes() {
+        heldBackNodes.clear();
+        startingHeldBack.clear();
+        nodes.clear();
+    }
+
     private Unit clearClusterState(Unit unit) {
         releaseUnwritableStorageBase();
-        nodes.clear();
-        // Still-held instances were never started — nothing to stop, dropping them disposes them.
-        heldBackNodes.clear();
+        clearNodes();
         nodeInfos.clear();
         instanceTags.clear();
         slotsByNodeId.clear();
@@ -1682,7 +1722,8 @@ public final class EmberCluster {
         // hard kill does not wait for; the same-address relaunch takes the slot back directly.
         var slot = Option.option(lastSlotByNodeId.get(nodeIdStr))
                          .filter(_ -> sameAddress)
-                         .onPresent(availableSlots::remove);
+                         .map(last -> TakenSlot.takenSlot(last,
+                                                          availableSlots.remove(last)));
 
         if (sameAddress && slot.isEmpty()) {
             return EnvironmentError.operationNotSupported("No recorded slot for node: " + nodeIdStr).promise();
@@ -1695,7 +1736,9 @@ public final class EmberCluster {
         return addProvisionedNode(nodeId, labels, Option.none());
     }
 
-    private Promise<NodeId> addProvisionedNode(NodeId nodeId, Map<String, String> labels, Option<Integer> chosenSlot) {
+    private Promise<NodeId> addProvisionedNode(NodeId nodeId,
+                                               Map<String, String> labels,
+                                               Option<TakenSlot> chosenSlot) {
         return addProvisionedNode(nodeId, labels, chosenSlot, Option.none());
     }
 
@@ -1703,13 +1746,14 @@ public final class EmberCluster {
     /// means only those peers plus the node itself (see [#addCoreNode(String, Set)]).
     private Promise<NodeId> addProvisionedNode(NodeId nodeId,
                                                Map<String, String> labels,
-                                               Option<Integer> chosenSlot,
+                                               Option<TakenSlot> chosenSlot,
                                                Option<Set<String>> mintTimePeers) {
         if (nodes.containsKey(nodeId.id())) {
             return EnvironmentError.operationNotSupported("Node identity already exists: " + nodeId.id()).promise();
         }
 
-        var slotOpt = chosenSlot.orElse(() -> Option.option(availableSlots.poll()));
+        var slotOpt = chosenSlot.orElse(() -> Option.option(availableSlots.poll()).map(free -> TakenSlot.takenSlot(free,
+                                                                                                                   true)));
 
         if (slotOpt.isEmpty()) {
             log.warn("Slot pool exhausted — no available ports for new node");
@@ -1717,7 +1761,8 @@ public final class EmberCluster {
             return EnvironmentError.operationNotSupported("No available port slots for new node").promise();
         }
 
-        var slot = slotOpt.unwrap();
+        var taken = slotOpt.unwrap();
+        var slot = taken.slot();
         var port = basePort + slot * portStride;
         var mgmtPort = baseMgmtPort + slot * portStride;
         var appHttpPort = baseAppHttpPort + slot * portStride;
@@ -1731,8 +1776,31 @@ public final class EmberCluster {
         lastSlotByNodeId.put(nodeId.id(), slot);
         nodeInfos.put(nodeId.id(), info);
         var allNodes = configuredPeerList(nodeId, mintTimePeers);
-        var node = createNode(nodeId, port, mgmtPort, appHttpPort, allNodes, false);
 
+        return createNode(nodeId, port, mgmtPort, appHttpPort, allNodes, false).fold(cause -> refusedNode(nodeId,
+                                                                                                          taken,
+                                                                                                          cause),
+                                                                                     node -> startAddedNode(nodeId, node));
+    }
+
+    /// #3923: a node that could not be constructed has nothing to stop. BER: what was registered for it is undone, as [#removeAndStop]
+    /// does, so it is no peer of a later node and a slot it took from the pool is free again.
+    private Promise<NodeId> refusedNode(NodeId nodeId, TakenSlot taken, Cause cause) {
+        log.error("Node {} could not be created: {}", nodeId.id(), cause.message());
+        unregister(nodeId.id()).filter(_ -> taken.fromPool()).onPresent(availableSlots::offer);
+
+        return cause.promise();
+    }
+
+    /// The slot of a node being added. `fromPool` is false for a same-address relaunch that takes the slot before the killed node's stop has
+    /// given it back: that stop still does, so a refused relaunch must not give it back as well.
+    private record TakenSlot(int slot, boolean fromPool) {
+        static TakenSlot takenSlot(int slot, boolean fromPool) {
+            return new TakenSlot(slot, fromPool);
+        }
+    }
+
+    private Promise<NodeId> startAddedNode(NodeId nodeId, AetherNode node) {
         nodes.put(nodeId.id(), node);
         failStopOnMarkerRefusal(nodeId.id(), node);
 
@@ -1858,12 +1926,18 @@ public final class EmberCluster {
                  ? "Stopping"
                  : "Force-killing",
                  nodeIdStr);
-        nodeInfos.remove(nodeIdStr);
-        instanceTags.remove(nodeIdStr);
-        var slotOpt = Option.option(slotsByNodeId.remove(nodeIdStr));
+        var slotOpt = unregister(nodeIdStr);
 
         return Option.some(trackedStop(nodeIdStr, node).onSuccess(_ -> slotOpt.onPresent(availableSlots::offer))
                                       .onSuccess(_ -> log.info("Node {} removed from cluster", nodeIdStr)));
+    }
+
+    /// Drops the node's info, tags and slot assignment, and returns the slot, which the caller gives back once it is free.
+    private Option<Integer> unregister(String nodeIdStr) {
+        nodeInfos.remove(nodeIdStr);
+        instanceTags.remove(nodeIdStr);
+
+        return Option.option(slotsByNodeId.remove(nodeIdStr));
     }
 
     public int targetClusterSize() {
@@ -2081,12 +2155,13 @@ public final class EmberCluster {
                                   base.storageMaintenance());
     }
 
-    private AetherNode createNode(NodeId nodeId,
-                                  int port,
-                                  int mgmtPort,
-                                  int appHttpPort,
-                                  List<NodeInfo> coreNodes,
-                                  boolean activationGated) {
+    /// The constructed node, or why there is none: a refusal, or a throw out of the construction, which gives up what it had taken itself.
+    private Result<AetherNode> createNode(NodeId nodeId,
+                                          int port,
+                                          int mgmtPort,
+                                          int appHttpPort,
+                                          List<NodeInfo> coreNodes,
+                                          boolean activationGated) {
         var raised = raisedSwimTimeouts.get();
         var helloTimeout = raised
                            ? RAISED_HELLO_TIMEOUT
@@ -2164,11 +2239,11 @@ public final class EmberCluster {
         // cluster), do NOT halt the JVM (would kill all other in-process nodes). Record the exit code
         // the process would have exited with, then stop the node gracefully and remove it from the
         // cluster's registry instead.
-        return AetherNode.aetherNode(config,
-                                     code -> onNodeExit(nodeId.id(),
-                                                        code))
-                         .map(this::publicationHoldApplied)
-                         .unwrap();
+        return Result.lift(() -> AetherNode.aetherNode(config,
+                                                       code -> onNodeExit(nodeId.id(),
+                                                                          code)))
+                     .flatMap(created -> created)
+                     .map(this::publicationHoldApplied);
     }
 
     private AetherNode publicationHoldApplied(AetherNode node) {
