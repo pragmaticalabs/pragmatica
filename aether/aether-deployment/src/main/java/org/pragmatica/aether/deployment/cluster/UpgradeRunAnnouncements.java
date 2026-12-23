@@ -66,7 +66,9 @@ public final class UpgradeRunAnnouncements {
             }
             case COMPLETED -> out.add(new Announcement(OperatorWarningCode.UPGRADE_COMPLETED,
                                                        SUBJECT,
-                                                       "Rolling upgrade to " + after.targetVersion() + " completed: every node reports it"));
+                                                       "Rolling upgrade to " + after.targetVersion() + (after.reason().isEmpty()
+                                                                                                        ? " completed: every node reports it"
+                                                                                                        : " completed; " + after.reason())));
             case ABORTED -> {
                 if (prior == UpgradeRunState.PAUSED) {
                     out.add(new Announcement(OperatorWarningCode.UPGRADE_PAUSE_ENDED,

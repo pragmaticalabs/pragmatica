@@ -26,7 +26,10 @@ import org.pragmatica.lang.Option;
 /// `DONE` moves on; `ROLLED_BACK` or `FAILED_KEPT_BOTH` PAUSE the run (it never skips a node that could not be replaced). An operator's
 /// pause or abort takes effect only when the replacement in flight is terminal, never mid-phase, so no record is ever abandoned.
 /// A node is skipped once it is gone or already reports the target version; before COMPLETED the cluster is re-read, and any member
-/// still on another version (a node that joined during the run) is appended, so "COMPLETED" means every replaceable node reports the target.
+/// still on another version (a node that joined during the run) is appended, so "COMPLETED" means every replaceable node IN THE LEADER'S VIEW
+/// reports the target. A node of the order that was not in the view when the run passed it, or that counted as gone with no committed departure,
+/// is named in the `reason` of the ended run ([UpgradeRunUnseen]); it does not hold the run. An empty view is no membership state (the leader
+/// is always in its own view), and holds the run where it is.
 public sealed interface UpgradeRunPlanner {
     record unused() implements UpgradeRunPlanner {}
 
@@ -65,7 +68,7 @@ public sealed interface UpgradeRunPlanner {
     }
 
     static Plan plan(UpgradeRunValue run, Observation observation, long now) {
-        if (run.state() != UpgradeRunState.RUNNING) {
+        if (run.state() != UpgradeRunState.RUNNING || observation.members().isEmpty()) {
             return Plan.hold();
         }
 
@@ -87,15 +90,46 @@ public sealed interface UpgradeRunPlanner {
     }
 
     /// The replacement record is not there. If the original is gone the step is done; if it is still a member the record never
-    /// landed (or was removed), so the node is tried again.
+    /// landed (or was removed), so the node is tried again. Gone with no committed departure is only an absence: the run moves on and names it.
     private static Plan vanished(UpgradeRunValue run, NodeId original, Observation observation, long now) {
         return observation.members()
                           .containsKey(original)
                ? idle(run,
-                      run.with(run.index(), "", UpgradeRunState.RUNNING, run.stop(), "", now),
+                      run.with(run.index(),
+                               "",
+                               UpgradeRunState.RUNNING,
+                               run.stop(),
+                               UpgradeRunUnseen.reason("", run),
+                               now),
                       observation,
                       now)
-               : idle(run, advanced(run, now), observation, now);
+               : idle(run, advanced(gone(run, original, observation), now), observation, now);
+    }
+
+    private static UpgradeRunValue gone(UpgradeRunValue run, NodeId original, Observation observation) {
+        return observation.departed()
+                          .contains(original)
+               ? run
+               : unseen(run, original, "gone with no committed departure");
+    }
+
+    private static UpgradeRunValue unseen(UpgradeRunValue run, NodeId node, String why) {
+        return withReason(run,
+                          UpgradeRunUnseen.adding(run.reason(), node, why));
+    }
+
+    /// Progress inside one planning step, not a transition: the epoch moves when the step's result is built.
+    private static UpgradeRunValue withReason(UpgradeRunValue run, String reason) {
+        return new UpgradeRunValue(run.targetVersion(),
+                                   run.order(),
+                                   run.index(),
+                                   run.inFlight(),
+                                   run.state(),
+                                   run.stop(),
+                                   reason,
+                                   run.startedAtMs(),
+                                   run.updatedAtMs(),
+                                   run.epoch());
     }
 
     private static Plan judged(UpgradeRunValue run,
@@ -125,13 +159,18 @@ public sealed interface UpgradeRunPlanner {
                                       run.inFlight(),
                                       UpgradeRunState.ABORTED,
                                       UpgradeStop.NONE,
-                                      "aborted; " + reason,
+                                      UpgradeRunUnseen.reason("aborted; " + reason, run),
                                       now))
-               : Plan.commit(run.with(run.index(), run.inFlight(), UpgradeRunState.PAUSED, UpgradeStop.NONE, reason, now));
+               : Plan.commit(run.with(run.index(),
+                                      run.inFlight(),
+                                      UpgradeRunState.PAUSED,
+                                      UpgradeStop.NONE,
+                                      UpgradeRunUnseen.reason(reason, run),
+                                      now));
     }
 
     private static UpgradeRunValue advanced(UpgradeRunValue run, long now) {
-        return run.with(run.index() + 1, "", UpgradeRunState.RUNNING, run.stop(), "", now);
+        return run.with(run.index() + 1, "", UpgradeRunState.RUNNING, run.stop(), UpgradeRunUnseen.reason("", run), now);
     }
 
     /// No replacement in flight. `base` is the run as committed; `run` may already carry progress made in this planning step.
@@ -141,13 +180,15 @@ public sealed interface UpgradeRunPlanner {
                                                "",
                                                UpgradeRunState.ABORTED,
                                                UpgradeStop.NONE,
-                                               "aborted by an operator after " + run.index() + " of " + run.order().size() + " nodes",
+                                               UpgradeRunUnseen.reason("aborted by an operator after " + run.index() + " of " + run.order().size() + " nodes",
+                                                                       run),
                                                now));
             case PAUSE, UNKNOWN -> Plan.commit(run.with(run.index(),
                                                         "",
                                                         UpgradeRunState.PAUSED,
                                                         UpgradeStop.NONE,
-                                                        "paused by an operator after " + run.index() + " of " + run.order().size() + " nodes",
+                                                        UpgradeRunUnseen.reason("paused by an operator after " + run.index() + " of " + run.order().size() + " nodes",
+                                                                                run),
                                                         now));
             case NONE -> next(base, run, observation, now);
         };
@@ -155,9 +196,10 @@ public sealed interface UpgradeRunPlanner {
 
     private static Plan next(UpgradeRunValue base, UpgradeRunValue run, Observation observation, long now) {
         var position = firstNeeding(run, observation);
+        var passed = passing(run, position, observation);
 
         if (position >= run.order().size()) {
-            return finish(run, observation, now);
+            return finish(run, passed, observation, now);
         }
 
         var candidate = run.order().get(position);
@@ -170,15 +212,25 @@ public sealed interface UpgradeRunPlanner {
                                                         .equals(candidate)).findFirst();
 
         if (own.isPresent()) {
-            return Plan.commit(run.with(position, candidate.id(), UpgradeRunState.RUNNING, run.stop(), "", now));
+            return Plan.commit(passed.with(position,
+                                           candidate.id(),
+                                           UpgradeRunState.RUNNING,
+                                           run.stop(),
+                                           UpgradeRunUnseen.reason("", passed),
+                                           now));
         }
 
         if (!foreign.isEmpty()) {
-            return waiting(base, run, position, foreign.getFirst(), now);
+            return waiting(base, passed, position, foreign.getFirst(), now);
         }
 
         return Plan.begin(candidate,
-                          run.with(position, candidate.id(), UpgradeRunState.RUNNING, run.stop(), "", now));
+                          passed.with(position,
+                                      candidate.id(),
+                                      UpgradeRunState.RUNNING,
+                                      run.stop(),
+                                      UpgradeRunUnseen.reason("", passed),
+                                      now));
     }
 
     /// Another node's replacement holds the cluster's one slot. A running one ends by its own deadlines, so wait; one that waits for an
@@ -193,22 +245,29 @@ public sealed interface UpgradeRunPlanner {
                                         "",
                                         UpgradeRunState.PAUSED,
                                         UpgradeStop.NONE,
-                                        "replacement of " + other.getKey()
-                                                                 .id()
-                                       + " stopped with both nodes kept; settle it (POST /api/v1/nodes/replacements/settle/" + other.getKey()
-                                                                                                                                    .id()
-                                       + ") and resume",
+                                        UpgradeRunUnseen.reason("replacement of " + other.getKey()
+                                                                                         .id()
+                                                               + " stopped with both nodes kept; settle it (POST /api/v1/nodes/replacements/settle/" + other.getKey()
+                                                                                                                                                            .id()
+                                                               + ") and resume",
+                                                                run),
                                         now));
         }
 
         return position == base.index() && run == base
                ? Plan.hold()
-               : Plan.commit(run.with(position, "", UpgradeRunState.RUNNING, run.stop(), "", now));
+               : Plan.commit(run.with(position,
+                                      "",
+                                      UpgradeRunState.RUNNING,
+                                      run.stop(),
+                                      UpgradeRunUnseen.reason("", run),
+                                      now));
     }
 
     /// Everything on the list is done. Re-read the cluster: a member that joined during the run and is not on the target version is
-    /// added, so COMPLETED is a statement about the cluster, not about the list.
-    private static Plan finish(UpgradeRunValue run, Observation observation, long now) {
+    /// added, so COMPLETED is a statement about the cluster, not about the list. `passed` is `run` with the nodes passed in this step named; an
+    /// extended run keeps its index, passes them again on the next tick, and must not carry their names yet.
+    private static Plan finish(UpgradeRunValue run, UpgradeRunValue passed, Observation observation, long now) {
         var stragglers = observation.members()
                                     .entrySet()
                                     .stream()
@@ -224,12 +283,12 @@ public sealed interface UpgradeRunPlanner {
                                     .toList();
 
         if (stragglers.isEmpty()) {
-            return Plan.commit(run.with(run.order().size(),
-                                        "",
-                                        UpgradeRunState.COMPLETED,
-                                        UpgradeStop.NONE,
-                                        "",
-                                        now));
+            return Plan.commit(passed.with(run.order().size(),
+                                           "",
+                                           UpgradeRunState.COMPLETED,
+                                           UpgradeStop.NONE,
+                                           UpgradeRunUnseen.reason("", passed),
+                                           now));
         }
 
         var extended = new ArrayList<>(run.order());
@@ -250,6 +309,27 @@ public sealed interface UpgradeRunPlanner {
         }
 
         return position;
+    }
+
+    /// `run` with every node it passes on the way to `position` named, unless the node was in the view or its replacement to this target is DONE.
+    private static UpgradeRunValue passing(UpgradeRunValue run, int position, Observation observation) {
+        var named = run;
+
+        for (var node : run.order().subList(run.index(), position)) {
+            if (!observation.members().containsKey(node) && !replaced(run, observation, node)) {
+                named = unseen(named, node, "not in the leader's view when the run passed it");
+            }
+        }
+
+        return named;
+    }
+
+    private static boolean replaced(UpgradeRunValue run, Observation observation, NodeId node) {
+        return Option.option(observation.records().get(node))
+                     .filter(record -> record.phase() == NodeReplacementPhase.DONE)
+                     .filter(record -> run.targetVersion()
+                                          .equals(record.targetVersion()))
+                     .isPresent();
     }
 
     private static boolean needs(UpgradeRunValue run, Observation observation, NodeId node) {

@@ -15,6 +15,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.deployment.cluster.NodeReplacementService;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunAnnouncements;
@@ -24,10 +25,14 @@ import org.pragmatica.aether.deployment.cluster.UpgradeRunReconciler;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunReconciler.BeginResult;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunService;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunService.Refusal;
+import org.pragmatica.aether.deployment.cluster.UpgradeRunUnseen;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.UpgradeRunKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UpgradeRunState;
@@ -212,7 +217,24 @@ public final class UpgradeRunWiring {
         public UpgradeRunPlanner.Observation observe() {
             return new UpgradeRunPlanner.Observation(members(in),
                                                      in.replacements().all(),
-                                                     Set.of());
+                                                     departed());
+        }
+
+        /// The nodes of the run's order whose committed record says DEPARTED; an absent record or an ADMITTED one is no departure.
+        private Set<NodeId> departed() {
+            return run().stream()
+                      .flatMap(run -> run.order()
+                                         .stream())
+                      .filter(this::isDeparted)
+                      .collect(Collectors.toUnmodifiableSet());
+        }
+
+        private boolean isDeparted(NodeId node) {
+            return in.kvStore()
+                     .getTyped(new NodeDepartureKey(node),
+                               NodeDepartureValue.class)
+                     .filter(record -> record.state() == DepartureState.DEPARTED)
+                     .isPresent();
         }
 
         @Override
@@ -259,6 +281,11 @@ public final class UpgradeRunWiring {
             }
 
             var members = members(in);
+
+            if (members.isEmpty()) {
+                return new Refusal.MembershipUnknown().promise();
+            }
+
             var order = orderOf(members, targetVersion, in.self());
 
             if (order.isEmpty()) {
@@ -330,10 +357,11 @@ public final class UpgradeRunWiring {
                                                     "",
                                                     UpgradeRunState.ABORTED,
                                                     UpgradeStop.NONE,
-                                                    "aborted by an operator after " + run.index()
-                                                   + " of " + run.order()
-                                                                 .size()
-                                                   + " nodes",
+                                                    UpgradeRunUnseen.reason("aborted by an operator after " + run.index()
+                                                                           + " of " + run.order()
+                                                                                         .size()
+                                                                           + " nodes",
+                                                                            run),
                                                     now()))
                                   : change(run,
                                            run.with(run.index(),
@@ -358,7 +386,7 @@ public final class UpgradeRunWiring {
                                            retried(run),
                                            UpgradeRunState.RUNNING,
                                            UpgradeStop.NONE,
-                                           "",
+                                           UpgradeRunUnseen.reason("", run),
                                            now()));
         }
 
