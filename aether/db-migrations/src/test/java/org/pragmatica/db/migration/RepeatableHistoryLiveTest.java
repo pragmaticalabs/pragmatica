@@ -292,6 +292,24 @@ class RepeatableHistoryLiveTest {
             assertEvolved();
         }
 
+        /// The version is raised last: a key change that never ran is still owed to the next start.
+        @Test
+        void migrate_keyChangeNotRun_leavesTheVersionForTheNextRun() throws SQLException {
+            var first = mark("V1__first.sql", "v1");
+            var kept = mark("R__a.sql", "a");
+
+            oldTable(1, first, kept);
+            var stopped = SchemaHistoryRepository.schemaHistoryRepository()
+                                                 .bootstrap(refusing("ADD PRIMARY KEY", connector()))
+                                                 .await();
+            String outcome = stopped.fold(cause -> cause.message(), Object::toString);
+
+            assertThat(outcome).isEqualTo(STOP);
+            assertThat(scalar("SELECT schema_version FROM aether_schema_history_meta")).isEqualTo(1);
+            assertApplied(migrate(List.of(first, kept)), 0);
+            assertEvolved();
+        }
+
         /// A recorded name the key cannot hold is refused before the table is touched.
         @Test
         void migrate_recordedNameOverTheKeyLimit_isRefusedBeforeAnyChange() throws SQLException {
@@ -354,6 +372,18 @@ class RepeatableHistoryLiveTest {
             return (SqlConnector) Proxy.newProxyInstance(SqlConnector.class.getClassLoader(),
                                                          new Class<?>[]{SqlConnector.class},
                                                          (_, method, args) -> forward(delegate, marker, method, args));
+        }
+
+        private static SqlConnector refusing(String marker, SqlConnector delegate) {
+            return (SqlConnector) Proxy.newProxyInstance(SqlConnector.class.getClassLoader(),
+                                                         new Class<?>[]{SqlConnector.class},
+                                                         (_, method, args) -> refuseOrForward(delegate, marker, method, args));
+        }
+
+        private static Object refuseOrForward(SqlConnector delegate, String marker, Method method, Object[] args) throws Throwable {
+            return method.getName().equals("update") && ((String) args[0]).contains(marker)
+                   ? Causes.cause(STOP).promise()
+                   : method.invoke(delegate, args);
         }
 
         private static Object forward(SqlConnector delegate, String marker, Method method, Object[] args) throws Throwable {
