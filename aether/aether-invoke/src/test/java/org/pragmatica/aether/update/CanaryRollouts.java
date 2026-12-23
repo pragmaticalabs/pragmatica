@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
@@ -29,6 +30,7 @@ import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.B
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.OWNER;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.V1;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.V2;
+import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.ownerBlueprint;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.seed;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.seedLeaderAndOwner;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.stubDeserializer;
@@ -51,9 +53,11 @@ final class CanaryRollouts {
 
     private CanaryRollouts() {}
 
+    /// V1 runs, and the blueprint names V2 as the slice's new version.
     static KVStore<AetherKey, AetherValue> clusterStore() {
         var store = emptyStore();
 
+        seed(store, AppBlueprintKey.appBlueprintKey(OWNER), ownerBlueprint(V2));
         seed(store, SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V1, 3));
 
         return store;
