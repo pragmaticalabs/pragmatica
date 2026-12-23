@@ -15,6 +15,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.IncarnationMismatch;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -35,6 +36,8 @@ public interface GovernorAuthority {
     TimeSpan DEFAULT_COMMIT_WINDOW = TimeSpan.timeSpan(50).millis();
     /// A guess: one command list stays small enough to apply in one step; a window that fills is submitted at once.
     int DEFAULT_COMMIT_CAP = 16;
+    /// Fails with [IncarnationMismatch], before anything is read for the grant or written, when the request was decided under another cluster
+    /// incarnation than the one this core has committed (#4334). Not checked again when the transaction is applied.
     Promise<GovernorAuthorityMessage.Response> handle(GovernorAuthorityMessage.Request request);
 
     /// Core-initiated recovery after the reporting contract expires; no worker request is forged.
@@ -88,6 +91,14 @@ public interface GovernorAuthority {
                          GovernorCommitWindow commits) implements GovernorAuthority {
             @Override
             public Promise<GovernorAuthorityMessage.Response> handle(GovernorAuthorityMessage.Request request) {
+                return IncarnationMismatch.requireSameIncarnation(request.incarnation(),
+                                                                  store.incarnationTag(),
+                                                                  store.committedRevision())
+                                          .async()
+                                          .flatMap(_ -> answer(request));
+            }
+
+            private Promise<GovernorAuthorityMessage.Response> answer(GovernorAuthorityMessage.Request request) {
                 return grant(request.communityId(),
                              request.sender(),
                              request.expectedTerm(),
