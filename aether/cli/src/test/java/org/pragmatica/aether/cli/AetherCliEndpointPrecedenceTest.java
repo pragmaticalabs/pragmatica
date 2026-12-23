@@ -13,12 +13,14 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import org.pragmatica.lang.Option;
+import org.pragmatica.portbind.HeldPort;
+
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -34,27 +36,34 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// Precedence pinned here, through the REAL entrypoint (a child JVM running `AetherCli.main` under a
 /// redirected `user.home`, the only way `ClusterRegistry.DEFAULT_REGISTRY_PATH` — a static read of
 /// `user.home` — can be pointed at a scratch registry without touching the operator's):
-/// explicit `--connect`/`--endpoint` (and `--config`) > active cluster context > built-in localhost
-/// default. What is asserted is which listener received the request — the dialled host, not a log line.
+/// explicit `--connect`/`--endpoint` (and `--config`) > `AETHER_ENDPOINT` (#3936) > active cluster
+/// context > built-in localhost default. What is asserted is which listener received the request — the dialled host, not a log line.
 class AetherCliEndpointPrecedenceTest {
+    private static final String ONE_ACTIVE_KEY = "[{\"keyId\":\"ak_old\",\"status\":\"ACTIVE\",\"source\":\"cluster\"}]";
+    private static final String COORDINATES = "org.example:app:1.0.0";
+
     @TempDir
     Path home;
 
     private HttpServer context;
     private HttpServer explicit;
+    private HttpServer variable;
     private final List<String> contextRequests = new CopyOnWriteArrayList<>();
     private final List<String> explicitRequests = new CopyOnWriteArrayList<>();
+    private final List<String> variableRequests = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void listeners() throws IOException {
         context = listener(contextRequests);
         explicit = listener(explicitRequests);
+        variable = listener(variableRequests);
     }
 
     @AfterEach
     void stopListeners() {
         context.stop(0);
         explicit.stop(0);
+        variable.stop(0);
     }
 
     private static HttpServer listener(List<String> requests) throws IOException {
@@ -67,7 +76,8 @@ class AetherCliEndpointPrecedenceTest {
                                                              .getPath()
                                              + " key=" + exchange.getRequestHeaders()
                                                                  .getFirst("X-API-Key"));
-                                 var body = "{}".getBytes(StandardCharsets.UTF_8);
+                                 var body = responseFor(exchange.getRequestMethod(),
+                                                        exchange.getRequestURI().getPath()).getBytes(StandardCharsets.UTF_8);
 
                                  exchange.sendResponseHeaders(200, body.length);
                                  exchange.getResponseBody()
@@ -77,6 +87,12 @@ class AetherCliEndpointPrecedenceTest {
         server.start();
 
         return server;
+    }
+
+    private static String responseFor(String method, String path) {
+        return method.equals("GET") && path.endsWith("/cluster/keys")
+               ? ONE_ACTIVE_KEY
+               : "{}";
     }
 
     private String endpointOf(HttpServer server) {
@@ -101,6 +117,14 @@ class AetherCliEndpointPrecedenceTest {
     /// Runs the real entrypoint in a child JVM: `main` calls `System.exit`, and the registry path is a
     /// static read of `user.home`, so neither can be driven in-process.
     private String runCli(String... args) throws IOException, InterruptedException {
+        return runCliWithVariable(Option.empty(), args);
+    }
+
+    private String runCliWithVariable(String endpointVariable, String... args) throws IOException, InterruptedException {
+        return runCliWithVariable(Option.some(endpointVariable), args);
+    }
+
+    private String runCliWithVariable(Option<String> endpointVariable, String... args) throws IOException, InterruptedException {
         var command = new ArrayList<String>();
 
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -118,6 +142,9 @@ class AetherCliEndpointPrecedenceTest {
 
         builder.environment().put("PROBE_FRESH_KEY", "fresh-secret-123");
         builder.environment().remove("AETHER_API_KEY");
+        builder.environment().remove("AETHER_ENDPOINT");
+        endpointVariable.onPresent(value -> builder.environment()
+                                                   .put("AETHER_ENDPOINT", value));
         var process = builder.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null"))).start();
 
         if (!process.waitFor(60, TimeUnit.SECONDS)) {
@@ -205,5 +232,126 @@ class AetherCliEndpointPrecedenceTest {
         assertThat(explicitRequests.getFirst()).as("--cluster X carries X's key or nothing — never the context's")
                   .endsWith("key=null");
         assertThat(contextRequests).isEmpty();
+    }
+
+    @Test
+    void environmentEndpoint_winsOverTheActiveContext() throws Exception {
+        writeRegistry("fresh");
+        runCliWithVariable(endpointOf(variable), "cluster", "scale", "--count", "3", "--yes");
+        assertThat(variableRequests).isNotEmpty();
+        assertThat(variableRequests.getFirst()).as("the variable is not the context's endpoint, so no context credential")
+                  .endsWith("key=null");
+        assertThat(contextRequests).isEmpty();
+    }
+
+    @Test
+    void explicitConnect_winsOverTheEnvironmentEndpoint() throws Exception {
+        writeRegistry("fresh");
+        runCliWithVariable(endpointOf(variable), "--connect", endpointOf(explicit), "status");
+        assertThat(explicitRequests).isNotEmpty();
+        assertThat(variableRequests).isEmpty();
+        assertThat(contextRequests).isEmpty();
+    }
+
+    @Test
+    void missingConfigPath_neverRoutesToTheEnvironmentEndpoint() throws Exception {
+        writeRegistry("fresh");
+        runCliWithVariable(endpointOf(variable),
+                           "--config",
+                           home.resolve("does-not-exist.toml").toString(),
+                           "status");
+        assertThat(variableRequests).as("--config is above the variable, also when its file is missing").isEmpty();
+        assertThat(contextRequests).isEmpty();
+    }
+
+    @Test
+    void blankEnvironmentEndpoint_countsAsUnset() throws Exception {
+        writeRegistry("fresh");
+        runCliWithVariable("   ", "status");
+        assertThat(contextRequests).isNotEmpty();
+        assertThat(contextRequests.getFirst()).endsWith("key=fresh-secret-123");
+    }
+
+    @Test
+    void clusterFlag_winsOverTheEnvironmentEndpoint() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        runCliWithVariable(endpointOf(variable), "cluster", "scale", "--cluster", "other", "--count", "3", "--yes");
+        assertThat(explicitRequests).isNotEmpty();
+        assertThat(variableRequests).isEmpty();
+    }
+
+    @Test
+    void deploy_environmentEndpoint_printsEndpointAndSource() throws Exception {
+        writeRegistry("fresh");
+        var output = runCliWithVariable(endpointOf(variable), "deploy", COORDINATES);
+
+        assertThat(output).contains("Endpoint: " + endpointOf(variable) + " (from AETHER_ENDPOINT)");
+        assertThat(variableRequests).isNotEmpty();
+    }
+
+    @Test
+    void blueprintsDeploy_noFlags_printsEndpointAndContextSource() throws Exception {
+        writeRegistry("fresh");
+        var output = runCli("blueprints", "deploy", COORDINATES);
+
+        assertThat(output).contains("Endpoint: " + endpointOf(context) + " (from active cluster context)");
+    }
+
+    @Test
+    void artifactsDeploy_explicitConnect_printsEndpointAndFlagSource() throws Exception {
+        writeRegistry("fresh");
+        var jar = Files.writeString(home.resolve("app.jar"), "not really a jar");
+        var output = runCli("--connect",
+                            endpointOf(explicit),
+                            "artifacts",
+                            "deploy",
+                            jar.toString(),
+                            "-g",
+                            "org.example",
+                            "-a",
+                            "app",
+                            "-v",
+                            "1.0.0");
+
+        assertThat(output).contains("Endpoint: " + endpointOf(explicit) + " (from -c/--connect)");
+    }
+
+    @Test
+    void rotateKey_endpointFromTheVariable_isRefusedBeforeAnythingIsSent() throws Exception {
+        writeRegistry("fresh");
+        var output = runCliWithVariable(endpointOf(variable), "cluster", "rotate-key");
+
+        assertThat(output).contains("AETHER_ENDPOINT").contains("--cluster");
+        assertThat(variableRequests).isEmpty();
+        assertThat(contextRequests).isEmpty();
+        assertThat(keyFile("fresh")).doesNotExist();
+    }
+
+    @Test
+    void rotateKey_clusterFlag_savesTheNewKeyUnderThatCluster() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        runCli("cluster", "rotate-key", "--cluster", "other");
+        assertThat(explicitRequests).isNotEmpty();
+        assertThat(keyFile("other")).exists();
+        assertThat(keyFile("fresh")).as("the context's key file belongs to another cluster").doesNotExist();
+    }
+
+    private void addCluster(String name, HttpServer server) throws IOException {
+        var registry = home.resolve(".aether").resolve("clusters.toml");
+
+        Files.writeString(registry,
+                          Files.readString(registry)
+                         + "\n[clusters." + name
+                         + "]\nendpoint = \"" + endpointOf(server)
+                         + "\"\n");
+    }
+
+    private Path keyFile(String cluster) {
+        return home.resolve(".aether")
+                   .resolve("clusters")
+                   .resolve(cluster)
+                   .resolve("api-key");
     }
 }
