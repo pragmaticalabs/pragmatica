@@ -545,58 +545,43 @@ class ClusterTestPortsTest {
         }
     }
 
-    /// flk-ports: lock files are never deleted, so a second user on the host meets the first user's files, which it cannot open for
-    /// writing. A file nobody holds is not a held port: before the fix every such port read as taken, and on a host where the
-    /// other user's files covered most of the window all 200 draws of a call could be refused. Read-only mode stands in for
-    /// "owned by another user": both make the write-open fail.
+    /// #4377: a lock file this user cannot open is not a held port. Counted as held, it hid the cause: on a host where another
+    /// user's files covered most of the window the allocation failed and said only that 200 attempts had been made. Read-only
+    /// mode stands in for "owned by another user": both make the write-open fail.
     @Test
-    void unwritableLockFile_doesNotMakeItsPortUnissuable() {
+    void unopenableLockFile_isItsOwnReason_withCountPathAndError() {
         var port = portWithUnwritableLockFiles();
+        var skips = new ArrayList<ClusterTestPorts.Skip>();
 
-        assertThat(ClusterTestPorts.freeClusterPort(() -> port)).isEqualTo(port);
+        assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> port, skips))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("lock held 0")
+            .hasMessageContaining("lock not openable 200")
+            .hasMessageContaining(lockFile(port).toString())
+            .hasMessageContaining("AccessDeniedException");
+        assertThat(skips).hasSize(200).allSatisfy(skip -> assertThat(skip.cause().toString()).startsWith("LockUnopenable"));
     }
 
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void unwritableLockFile_stillExcludesASecondAllocatorThatCannotWriteIt() throws Exception {
-        var port = portWithUnwritableLockFiles();
-        var child = PortHolder.start("port", Integer.toString(port));
+    void heldLock_isCountedAsHeld_withTheWindowSize() {
+        var port = ClusterTestPorts.freeClusterPort();
 
-        try {
-            var skips = new ArrayList<ClusterTestPorts.Skip>();
-
-            assertThat(ClusterTestPorts.freeClusterPort(offering(port), skips)).isNotEqualTo(port);
-            assertSingleSkip(skips, port, ClusterTestPorts.SkipCause.LockRefused.class);
-            child.kill();
-            assertThat(ClusterTestPorts.freeClusterPort(() -> port)).as("after the child died").isEqualTo(port);
-        } finally {
-            child.kill();
-        }
+        assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> port))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("(" + ClusterTestPorts.WINDOW.size() + " ports)")
+            .hasMessageContaining("lock held 200")
+            .hasMessageContaining("lock not openable 0");
     }
 
-    /// The holder cannot write the files; the second JVM can, as their owner would.
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void allocatorThatCannotWriteALockFile_excludesOneThatCan() {
-        var port = portWithUnwritableLockFiles();
+    void busyProbes_areCountedPerProtocol() throws IOException {
+        var port = occupiableClusterCandidate(true);
 
-        assertThat(ClusterTestPorts.freeClusterPort(() -> port)).isEqualTo(port);
-        madeReadOnly.forEach(ClusterTestPortsTest::makeWritable);
-        assertThatThrownBy(() -> PortHolder.start("port", Integer.toString(port))).isInstanceOf(IllegalStateException.class);
-    }
-
-    /// The other direction: the holder can write the files, the second allocator cannot.
-    @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void allocatorThatCanWriteALockFile_excludesOneThatCannot() throws Exception {
-        var port = ownedUnlockedCandidate();
-        var child = PortHolder.start("port", Integer.toString(port));
-
-        try {
-            makeReadOnly(port);
-            assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> port)).isInstanceOf(IllegalStateException.class);
-        } finally {
-            child.kill();
+        try (var udp = new DatagramSocket(port);
+             var swim = new DatagramSocket(port + SWIM)) {
+            assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> port))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("probe busy: cluster UDP 200, cluster TCP 0, SWIM UDP 200");
         }
     }
 
@@ -613,6 +598,8 @@ class ClusterTestPortsTest {
 
         assertThat(Files.getPosixFilePermissions(lockFile(port))).contains(PosixFilePermission.GROUP_WRITE,
                                                                            PosixFilePermission.OTHERS_WRITE);
+        assertThat(Files.getPosixFilePermissions(ClusterTestPorts.LOCK_DIR)).contains(PosixFilePermission.GROUP_WRITE,
+                                                                                     PosixFilePermission.OTHERS_WRITE);
     }
 
     private int portWithUnwritableLockFiles() {
