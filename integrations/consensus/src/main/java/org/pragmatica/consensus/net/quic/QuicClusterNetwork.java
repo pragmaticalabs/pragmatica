@@ -1997,7 +1997,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     private boolean firstRefutation(QuicTransportError.IdentityMismatch mismatch) {
-        return refutedDials.computeIfAbsent(mismatch.expected(), _ -> ConcurrentHashMap.newKeySet())
+        return refutedDials.computeIfAbsent(mismatch.expected(),
+                                            _ -> ConcurrentHashMap.newKeySet())
                            .add(mismatch.address());
     }
 
@@ -3942,8 +3943,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// reconcile backoff stay mechanical and apply unchanged.
     @SuppressWarnings("JBCT-PAT-01")  // Iterate desired set, gate, dispatch
     private Unit reconcileAgainstDesired(Collection<NodeInfo> desired, Set<NodeId> connected, long nowMs) {
-        refutedDials.keySet()
-                    .retainAll(desired.stream().map(NodeInfo::id).collect(Collectors.toSet()));
+        refutedDials.keySet().retainAll(desired.stream().map(NodeInfo::id).collect(Collectors.toSet()));
         for (var nodeInfo : desired) {
             var peerId = nodeInfo.id();
 
@@ -4279,7 +4279,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
     @Contract
     private void reconcileDialPeer(NodeInfo peer, boolean forceInitiate) {
         // #1749: a refuted id is re-dialed on every backoff step, so its line drops to DEBUG.
-        log.atLevel(refutedDials.containsKey(peer.id()) ? Level.DEBUG : Level.INFO)
+        log.atLevel(refutedDials.containsKey(peer.id())
+                    ? Level.DEBUG
+                    : Level.INFO)
            .log("Missing-peer reconciler: re-dialing configured peer {} (phase={}, forceInitiate={})",
                 peer.id(),
                 Option.option(peers.get(peer.id())).map(PeerState::phase).map(Object::toString).or("ABSENT"),

@@ -927,7 +927,9 @@ final class QuicClusterClientInstance implements QuicClusterClient {
             // EVERY completed outbound handshake. A mismatch is repeated on every re-dial of a dead id, so it is DEBUG
             // here: the dial's failure is reported by `QuicClusterNetwork.onConnectFailed`, once per id and address
             // (#1749).
-            log.atLevel(hello.sender().equals(peerId) ? Level.INFO : Level.DEBUG)
+            log.atLevel(hello.sender().equals(peerId)
+                        ? Level.INFO
+                        : Level.DEBUG)
                .log("QUIC dialer Hello identity: dialed={} helloSender={} resolvedAddress={}",
                     peerId,
                     hello.sender(),
