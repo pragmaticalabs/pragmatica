@@ -60,7 +60,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.slice.stream.BlueprintStreamAddresses;
 import org.pragmatica.aether.stream.StreamAddressResolver;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
 import org.pragmatica.cluster.node.WorkerNode;
@@ -102,8 +101,8 @@ import static org.pragmatica.aether.node.AetherNode.configuredWorker;
 
 
 /// The slice runtime unit of the node assembly: the shared library loader and resource provider facade, the slice store,
-/// the invocation metrics and handler, the endpoint and subscription registries, the slice invoker with the A/B test
-/// manager and scheduled tasks, and the application HTTP server. Moved out of `AetherNode` without change; the root
+/// the invocation metrics and handler, the endpoint and subscription registries, the slice invoker with scheduled
+/// tasks, and the application HTTP server. Moved out of `AetherNode` without change; the root
 /// calls the phases in the order it always ran them.
 public sealed interface SliceRuntimeAssembly {
     /// What `resourceProviderFacade` reads from the assembly built so far.
@@ -293,11 +292,9 @@ public sealed interface SliceRuntimeAssembly {
                               OperatorWarningSink operatorWarningSink) {}
 
     /// What `sliceInvoker` hands back for the rest of the assembly.
-    record SliceInvokerOutputs(AbTestManager abTestManager,
-                               SliceInvoker sliceInvoker,
-                               ScheduledTaskManager scheduledTaskManager) {}
+    record SliceInvokerOutputs(SliceInvoker sliceInvoker, ScheduledTaskManager scheduledTaskManager) {}
 
-    /// The A/B test manager, the slice invoker bound into the deferred facade, the scheduled task manager and the runtime SPI extensions.
+    /// The slice invoker bound into the deferred facade, the scheduled task manager and the runtime SPI extensions.
     static SliceInvokerOutputs sliceInvoker(SliceInvokerInputs in) {
         var config = in.config();
         var delegateRouter = in.delegateRouter();
@@ -320,7 +317,6 @@ public sealed interface SliceRuntimeAssembly {
         var scheduledTaskDrainHookRef = in.scheduledTaskDrainHookRef();
         var deploymentManager = in.deploymentManager();
         var operatorWarningSink = in.operatorWarningSink();
-        var abTestManager = AbTestManager.abTestManager(clusterNode, kvStore, invocationMetrics);
         var sliceInvoker = SliceInvoker.sliceInvoker(config.self(),
                                                      clusterNode.network(),
                                                      endpointRegistry,
@@ -358,7 +354,7 @@ public sealed interface SliceRuntimeAssembly {
                                                                          operatorWarningSink,
                                                                          jwtSignerSource(config.appHttp())));
 
-        return new SliceInvokerOutputs(abTestManager, sliceInvoker, scheduledTaskManager);
+        return new SliceInvokerOutputs(sliceInvoker, scheduledTaskManager);
     }
 
     /// What `appHttpServer` reads from the assembly built so far.

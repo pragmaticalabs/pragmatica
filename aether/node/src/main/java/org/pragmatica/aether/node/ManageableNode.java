@@ -51,7 +51,6 @@ import org.pragmatica.aether.stream.StreamWriteRouter;
 import org.pragmatica.aether.stream.segment.SegmentIndex;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupRegistry;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -167,7 +166,6 @@ public interface ManageableNode {
     Epoch currentGenerationEpoch();
     InvocationMetricsCollector invocationMetrics();
     DeploymentManager deploymentManager();
-    AbTestManager abTestManager();
     AppHttpServer appHttpServer();
     HttpRouteRegistry httpRouteRegistry();
     ComprehensiveSnapshotCollector snapshotCollector();

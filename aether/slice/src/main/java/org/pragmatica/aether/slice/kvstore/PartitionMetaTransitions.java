@@ -21,6 +21,9 @@ import org.pragmatica.lang.Option;
 /// Every row names the components it changes; every other component must be equal to the committed one. A write that matches no row is
 /// refused, including a write equal to the committed value: a no-op is not a step of the model.
 ///
+/// The one component no row names is `revision`: EVERY row raises it by exactly one. That is not judged here but by the applier's successor
+/// fence, for which `PartitionMetaValue` is `VersionFenced`, so [#admits] alone does not say that a write will be applied.
+///
 /// | Step | Legal when |
 /// |---|---|
 /// | first write | `activeOwner == owner`, `owner` in `isr`, `isr` within `replicas`, `\|isr\| >= cf >= 1`, no `pendingFence`, `epochStarts` empty or the one start `(epoch, 0)` |

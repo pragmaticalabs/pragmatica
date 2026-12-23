@@ -105,7 +105,6 @@ How far each operation can take a running slice down (#1495):
 | Forced operator drain or shutdown (`--override-floor`, `?force=true`) | **none** for the slice floor; the core disruption budget still applies | admitted, and the breach is reported as an operator warning `slice-floor-breached-by-force` naming each slice, never silent |
 | `aether cluster destroy` | **none**, by definition: it drains and shuts down every node without undeploying | passes `force` on every drain and shutdown it sends, so each node's breach raises the warning |
 | Automatic rollback (#1573) | 3 when it has to create the slice target; otherwise the existing count | a missing target is written at `SliceSpec.MIN_INSTANCES` |
-| A/B test (#1721) | 3: the variant is written onto the slice's own target at `SliceSpec.MIN_INSTANCES`; the conclusion writes `max(minAvailable, 3)` | `AbTestManager.VARIANT_INSTANCES` |
 
 ### Topological Ordering
 
