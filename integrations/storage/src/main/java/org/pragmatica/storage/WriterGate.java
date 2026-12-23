@@ -138,17 +138,29 @@ public final class WriterGate {
     }
 
     /// Opens the log at `file` with `opener` under a permit that the log returns when it closes. The permit is taken first, so a
-    /// closed gate leaves the volume untouched. An open that fails or throws returns it here.
+    /// closed gate leaves the volume untouched. An open that does not succeed returns it here, whatever it throws.
     Result<AppendLog> openLog(Path file, Supplier<Result<AppendLog>> opener) {
         return permit(file.toString()).flatMap(permit -> openUnder(permit, opener));
     }
 
+    // `lift` rethrows a `VirtualMachineError`, so only `finally` sees every way an open ends without a log.
     private Result<AppendLog> openUnder(Permit permit, Supplier<Result<AppendLog>> opener) {
-        return Result.lift(Causes::fromThrowable, opener::get)
-                     .flatMap(opened -> opened)
-                     .onFailure(_ -> permit.giveBack())
-                     .flatMap(opened -> handOut(permit,
-                                                opened.holding(permit)));
+        var handedOut = false;
+
+        try {
+            var result = Result.lift(Causes::fromThrowable, opener::get)
+                               .flatMap(opened -> opened)
+                               .flatMap(opened -> handOut(permit,
+                                                          opened.holding(permit)));
+
+            handedOut = result.isSuccess();
+
+            return result;
+        } finally {
+            if (!handedOut) {
+                permit.giveBack();
+            }
+        }
     }
 
     private Result<AppendLog> handOut(Permit permit, AppendLog opened) {

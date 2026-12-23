@@ -522,11 +522,21 @@ public final class AppendLog implements AutoCloseable {
     }
 
     /// Runs one step of an open. A step that fails or throws ends the open, so `close` runs and no descriptor of the file is
-    /// left behind; a throw becomes the failure.
+    /// left behind; a throw becomes the failure, except a `VirtualMachineError`, which propagates after the close.
     private static Result<AppendLog> closingOnFailure(Runnable close, Supplier<Result<AppendLog>> step) {
-        return Result.lift(Causes::fromThrowable, step::get)
-                     .flatMap(opened -> opened)
-                     .onFailure(_ -> close.run());
+        var succeeded = false;
+
+        try {
+            var result = Result.lift(Causes::fromThrowable, step::get).flatMap(opened -> opened);
+
+            succeeded = result.isSuccess();
+
+            return result;
+        } finally {
+            if (!succeeded) {
+                close.run();
+            }
+        }
     }
 
     /// A log this call CREATES has acked nothing: it is born with a durable `-1` marker (know `6665558916`, S6), so a
