@@ -37,7 +37,7 @@ class CommittedBatchLedgerTest {
         var ledger = new CommittedBatchLedger(8);
         var committed = batch("a", C1);
 
-        ledger.record(committed.id(), committed.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(committed.id(), committed.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.unseen(batch("a", C1)).isEmpty()).isTrue();
     }
@@ -47,7 +47,7 @@ class CommittedBatchLedgerTest {
         var ledger = new CommittedBatchLedger(8);
         var committed = batch("a", C1);
 
-        ledger.record(committed.id(), committed.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(committed.id(), committed.correlationIds(), SubmissionOutcome.applied());
         var admitted = ledger.unseen(batch("a", C1, C2)).unwrap();
 
         assertThat(admitted.correlationIds()).containsExactly(C2);
@@ -60,7 +60,7 @@ class CommittedBatchLedgerTest {
         var ledger = new CommittedBatchLedger(8);
         var committed = batch("a", C1);
 
-        ledger.record(committed.id(), committed.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(committed.id(), committed.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.committedOf(batch("a", C1, C2)).unwrap()).containsExactly(C1);
     }
@@ -70,7 +70,7 @@ class CommittedBatchLedgerTest {
         var ledger = new CommittedBatchLedger(8);
         var committed = batch("a", C1);
 
-        ledger.record(committed.id(), committed.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(committed.id(), committed.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.committedOf(batch("a", C2)).isEmpty()).as("same batch id, another submission").isTrue();
         assertThat(ledger.committedOf(batch("b", C1)).isEmpty()).as("batch id never committed").isTrue();
@@ -83,9 +83,9 @@ class CommittedBatchLedgerTest {
         var b = batch("b", C1);
         var c = batch("c", C1);
 
-        ledger.record(a.id(), a.correlationIds(), CommittedOutcome.APPLIED);
-        ledger.record(b.id(), b.correlationIds(), CommittedOutcome.APPLIED);
-        ledger.record(c.id(), c.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(a.id(), a.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(b.id(), b.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(c.id(), c.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.sizeForTesting()).isEqualTo(2);
         assertThat(ledger.unseen(a).isPresent()).as("oldest evicted: no longer recognised").isTrue();
@@ -102,7 +102,7 @@ class CommittedBatchLedgerTest {
         for (var i = 0; i < 1_000; i++) {
             var repeated = batch("barrier", new CorrelationId("r" + i));
 
-            ledger.record(repeated.id(), repeated.correlationIds(), CommittedOutcome.APPLIED);
+            ledger.record(repeated.id(), repeated.correlationIds(), SubmissionOutcome.applied());
         }
 
         assertThat(ledger.sizeForTesting()).isEqualTo(1);
@@ -123,7 +123,7 @@ class CommittedBatchLedgerTest {
         for (var i = 0; i < 5; i++) {
             var repeated = batch("barrier", new CorrelationId("r" + i));
 
-            ledger.record(repeated.id(), repeated.correlationIds(), CommittedOutcome.APPLIED);
+            ledger.record(repeated.id(), repeated.correlationIds(), SubmissionOutcome.applied());
         }
 
         assertThat(ledger.unseen(batch("barrier", second)).isEmpty()).as("r1 is the oldest record in the window").isTrue();
@@ -139,8 +139,8 @@ class CommittedBatchLedgerTest {
         var records = List.of(batch("barrier", C1), batch("x", C2), batch("barrier", new CorrelationId("c3")),
                               batch("barrier", C1, new CorrelationId("c4")), batch("y", new CorrelationId("c5")));
 
-        records.forEach(b -> left.record(b.id(), b.correlationIds(), CommittedOutcome.APPLIED));
-        records.forEach(b -> right.record(b.id(), b.correlationIds(), CommittedOutcome.APPLIED));
+        records.forEach(b -> left.record(b.id(), b.correlationIds(), SubmissionOutcome.applied()));
+        records.forEach(b -> right.record(b.id(), b.correlationIds(), SubmissionOutcome.applied()));
 
         assertThat(left.stateForTesting()).isNotEmpty();
         assertThat(left.stateForTesting()).isEqualTo(right.stateForTesting());
@@ -155,9 +155,9 @@ class CommittedBatchLedgerTest {
         var other = batch("x", C2);
         var again = batch("barrier", C1);
 
-        ledger.record(first.id(), first.correlationIds(), CommittedOutcome.APPLIED);
-        ledger.record(other.id(), other.correlationIds(), CommittedOutcome.APPLIED);
-        ledger.record(again.id(), again.correlationIds(), CommittedOutcome.APPLIED);
+        ledger.record(first.id(), first.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(other.id(), other.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(again.id(), again.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.unseen(batch("barrier", C1)).isEmpty()).as("C1's latest record is inside the window").isTrue();
     }

@@ -13,6 +13,8 @@ public enum CommittedOutcome {
     /// The commands were handed to the state machine, once. Their results are not kept, so this does not say what each
     /// command did (a compare-and-set that did not match was applied too).
     APPLIED,
+    /// The state machine refused the whole submission (#4334): nothing of it was applied, and the same submission never will be.
+    REFUSED,
     /// Wire sentinel (#964): an ordinal this node cannot name decodes here instead of throwing. It never confirms that
     /// the commands were applied. Must stay LAST, as in [StateValue].
     UNKNOWN

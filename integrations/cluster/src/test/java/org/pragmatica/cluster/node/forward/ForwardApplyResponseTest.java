@@ -14,6 +14,7 @@ import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CommittedOutcome;
 import org.pragmatica.consensus.rabia.RabiaCodecs;
+import org.pragmatica.consensus.rabia.SubmissionOutcome;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -77,7 +78,7 @@ class ForwardApplyResponseTest {
     }
 
     private static Result<List<String>> answerWithOnly(CommittedOutcome outcome) {
-        return overTheWire(new ForwardApplyResponse<>(CORE, 1L, List.of("a"), Option.none(), Option.some(outcome), Option.none())).answer();
+        return overTheWire(new ForwardApplyResponse<>(CORE, 1L, List.of("a"), Option.none(), Option.some(new SubmissionOutcome(outcome, Option.none())), Option.none())).answer();
     }
 
     private static Cause answerTo(Cause cause) {

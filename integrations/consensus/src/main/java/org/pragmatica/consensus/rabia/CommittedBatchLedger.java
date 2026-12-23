@@ -22,7 +22,7 @@ import static org.pragmatica.lang.Option.some;
 
 
 /// #2011: remembers which submissions (batch id, correlation ids) a voter has already committed and with which
-/// [CommittedOutcome], so a `NewBatch`
+/// [SubmissionOutcome], so a `NewBatch`
 /// (or a proposal's batch) that arrives AFTER its slot's Decision cannot re-enter `pendingBatches`, be proposed
 /// again and be committed a second time.
 ///
@@ -68,7 +68,7 @@ final class CommittedBatchLedger {
     private long sequence;
 
     /// What is held for one correlation id: the position of its latest record and the outcome recorded there.
-    private record Committed(long sequence, CommittedOutcome outcome) {}
+    private record Committed(long sequence, SubmissionOutcome outcome) {}
 
     /// One record of the window: the correlation ids recorded under `batchId` with `entry`.
     private record Recorded(Committed entry, Id batchId, List<CorrelationId> correlationIds) {}
@@ -77,7 +77,7 @@ final class CommittedBatchLedger {
         this.capacity = capacity;
     }
 
-    synchronized Unit record(Id batchId, Iterable<CorrelationId> correlationIds, CommittedOutcome outcome) {
+    synchronized Unit record(Id batchId, Iterable<CorrelationId> correlationIds, SubmissionOutcome outcome) {
         var ids = new ArrayList<CorrelationId>();
         var latest = new Committed(++sequence, outcome);
 
@@ -110,11 +110,11 @@ final class CommittedBatchLedger {
 
     /// The outcome of the correlation ids of `incoming` already committed under its batch id; empty when none are.
     /// Ids recorded with different outcomes have no common one: [CommittedOutcome#UNKNOWN].
-    synchronized Option<CommittedOutcome> outcomeOf(Batch<?> incoming) {
+    synchronized Option<SubmissionOutcome> outcomeOf(Batch<?> incoming) {
         return Option.option(committed.get(incoming.id())).flatMap(known -> commonOutcome(incoming, known));
     }
 
-    private static Option<CommittedOutcome> commonOutcome(Batch<?> incoming, Map<CorrelationId, Committed> known) {
+    private static Option<SubmissionOutcome> commonOutcome(Batch<?> incoming, Map<CorrelationId, Committed> known) {
         return Option.from(incoming.correlationIds()
                                    .stream()
                                    .flatMap(id -> Option.option(known.get(id)).stream())
@@ -122,10 +122,10 @@ final class CommittedBatchLedger {
                                    .reduce(CommittedBatchLedger::sameOrUnknown));
     }
 
-    private static CommittedOutcome sameOrUnknown(CommittedOutcome first, CommittedOutcome second) {
-        return first == second
+    private static SubmissionOutcome sameOrUnknown(SubmissionOutcome first, SubmissionOutcome second) {
+        return first.equals(second)
                ? first
-               : CommittedOutcome.UNKNOWN;
+               : SubmissionOutcome.unknown();
     }
 
     private static <C extends Command> Option<Batch<C>> withoutCommitted(Batch<C> incoming, Set<CorrelationId> known) {

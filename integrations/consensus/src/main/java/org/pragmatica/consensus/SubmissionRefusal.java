@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.consensus;
+
+import org.pragmatica.lang.Cause;
+
+
+/// Why a [StateMachine] refused a whole committed submission: nothing of it was applied (#4334). The slot is consumed, and every replica
+/// refuses alike, so the refusal is kept as the submission's outcome and reaches every caller that submitted it. Terminal: the same submission
+/// is refused again, so the caller reads again, decides again and submits anew.
+///
+/// An implementation is a `@Codec` type: it travels in [org.pragmatica.consensus.rabia.SubmissionOutcome].
+public interface SubmissionRefusal extends Cause.Terminal {}

@@ -1027,13 +1027,15 @@ public interface SystemTags {
         pin(table, 3211, "org.pragmatica.aether.stream.rpc.ForwardRefusal");
         pin(table, 3212, "org.pragmatica.aether.stream.rpc.ForwardRefusal.Kind");
         // Rabia Wave 1 RG (C-RAB-SEQ-1.am1): the redesign's wire records, inside the rabia-w1 reservation 3300..3339 of
-        // wire-tag-ranges.txt only; 3305 is the outcome BatchCommitted carries (#4333); 3306..3339 are later Rabia types.
+        // wire-tag-ranges.txt only; 3305 and 3306 are the outcome BatchCommitted carries (#4333, #4334), 3307 the refusal inside it; 3308..3339 are later Rabia types.
         pin(table, 3300, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat");
         pin(table, 3301, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq");
         pin(table, 3302, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp");
         pin(table, 3303, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq");
         pin(table, 3304, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp");
         pin(table, 3305, "org.pragmatica.consensus.rabia.CommittedOutcome");
+        pin(table, 3306, "org.pragmatica.consensus.rabia.SubmissionOutcome");
+        pin(table, 3307, "org.pragmatica.cluster.state.kvstore.StaleSubmission");
         // #4226 P2a (I-EPOCH, I-ID): the admission epoch high-water key and value and the incarnation pair, inside the 3340..3343 reservation of
         // wire-tag-ranges.txt; 3343 is held for P3's ReapObservationKey.
         pin(table, 3340, "org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey");

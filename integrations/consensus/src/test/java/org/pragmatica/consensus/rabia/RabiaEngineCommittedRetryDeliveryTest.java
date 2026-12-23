@@ -191,7 +191,7 @@ class RabiaEngineCommittedRetryDeliveryTest {
     }
 
     private void learnCommitted(Batch<TestCommand> batch) {
-        engine.handleBatchCommitted(new BatchCommitted(NODE_2, batch.id(), batch.correlationIds(), CommittedOutcome.APPLIED));
+        engine.handleBatchCommitted(new BatchCommitted(NODE_2, batch.id(), batch.correlationIds(), SubmissionOutcome.applied()));
         settle();
     }
 

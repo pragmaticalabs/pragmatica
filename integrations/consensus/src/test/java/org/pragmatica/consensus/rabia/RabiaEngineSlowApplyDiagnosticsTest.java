@@ -286,7 +286,7 @@ class RabiaEngineSlowApplyDiagnosticsTest {
         emptySlot(8);
         emptySlot(9);
         assertThat(counter.getAsLong()).isEqualTo(2);
-        engine.handleBatchCommitted(new RabiaProtocolMessage.Asynchronous.BatchCommitted(NODE_2, z.id(), z.correlationIds(), CommittedOutcome.APPLIED));
+        engine.handleBatchCommitted(new RabiaProtocolMessage.Asynchronous.BatchCommitted(NODE_2, z.id(), z.correlationIds(), SubmissionOutcome.applied()));
         awaitIdle();
         assertThat(counter.getAsLong()).as("the queue emptied without a decision").isZero();
     }

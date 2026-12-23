@@ -239,6 +239,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     /// [#processCommitted] with the typed outcome (#4334): the results of the applied batch, or the [StaleSubmission] that refused all of it.
     /// The slot is consumed either way, so the revision and the ring advance alike on every replica.
+    @Override
     public <R> Result<List<R>> applyCommitted(Batch<KVCommand<K>> batch, long nextSlot) {
         return mutate(() -> commit(batch, nextSlot));
     }

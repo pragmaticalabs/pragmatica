@@ -2468,19 +2468,16 @@ public class RabiaEngine<C extends Command> {
     /// The answer waits for the state machine's pending notifications, as a commit's answer does: a caller that treats
     /// "applied" as success then reads its own write in every subscriber's view. When the state machine fails that wait (its
     /// delivery has stopped) the caller gets that cause instead: the write may never become visible here.
-    private void answerCommitted(Id batchId, CommittedOutcome outcome, Consumer<Cause> onRejected) {
+    private void answerCommitted(Id batchId, SubmissionOutcome outcome, Consumer<Cause> onRejected) {
+        failAfterDelivery(outcome.cause(self, batchId.id()), onRejected);
+    }
+
+    private void failAfterDelivery(Cause cause, Consumer<Cause> onRejected) {
         var delivered = Promise.<Unit> promise()
-                               .onSuccessRun(() -> onRejected.accept(committedCause(batchId, outcome)))
+                               .onSuccessRun(() -> onRejected.accept(cause))
                                .onFailure(onRejected);
 
         stateMachine.completeAfterDelivery(delivered, Unit.unit());
-    }
-
-    private Cause committedCause(Id batchId, CommittedOutcome outcome) {
-        return switch (outcome) {
-            case APPLIED -> new ConsensusError.AlreadyCommitted(self, batchId.id(), outcome);
-            case UNKNOWN -> new ConsensusError.CommittedOutcomeUnknown(self, batchId.id());
-        };
     }
 
     /// A retry of a submission that is still pending here merges into its batch and keeps its place in the queue.
@@ -2820,7 +2817,7 @@ public class RabiaEngine<C extends Command> {
                                                                                proposed.id(),
                                                                                committed,
                                                                                committedLedger.outcomeOf(proposed)
-                                                                                              .or(CommittedOutcome.UNKNOWN))));
+                                                                                              .or(SubmissionOutcome.unknown()))));
         learnProposedBatch(proposed);
     }
 
@@ -4755,20 +4752,28 @@ public class RabiaEngine<C extends Command> {
     @SuppressWarnings("unchecked")
     private void commitChanges(PhaseData<C> phaseData, Decision<C> decision) {
         log.trace("Node {} applies decision {}", self, decision);
-        var results = stateMachine.processCommitted(decision.value(),
-                                                    decision.phase().successor().value());
+        Result<List<Object>> outcome = stateMachine.applyCommitted(decision.value(),
+                                                                   decision.phase().successor().value());
         var decided = decision.value().correlationIds();
 
         stripSatisfied(decision.value().id(),
                        decided);
         committedLedger.record(decision.value().id(),
                                decided,
-                               CommittedOutcome.APPLIED);
+                               outcome.fold(SubmissionOutcome::notApplied, _ -> SubmissionOutcome.applied()));
         for (var correlationId : decided) {
             Option.option(correlationMap.remove(PendingAnswer.pendingAnswer(decision.value().id(),
-                                                                            correlationId))).onPresent(promise -> stateMachine.completeAfterDelivery(promise,
-                                                                                                                                                     results));
+                                                                            correlationId))).onPresent(promise -> answerDecided(promise,
+                                                                                                                             outcome));
         }
+    }
+
+    /// The caller waiting on a decided slot gets the results of the applied batch, or the refusal that kept all of it from being applied
+    /// (#4334). Both wait for the pending notifications.
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private void answerDecided(Promise waiting, Result<List<Object>> outcome) {
+        outcome.onSuccess(results -> stateMachine.completeAfterDelivery(waiting, results))
+               .onFailure(refusal -> failAfterDelivery(refusal, waiting::fail));
     }
 
     /// Removes `satisfied` from the pending batch `batchId`; the batch leaves the queue only when no correlation id is left.

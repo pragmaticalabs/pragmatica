@@ -59,6 +59,13 @@ public interface StateMachine<C extends Command> {
         return process(batch);
     }
 
+    /// [#processCommitted] with a typed outcome (#4334), and what the engine calls: the results of the applied batch, or the
+    /// [SubmissionRefusal] that refused all of it. The revision is published either way. A state machine that can refuse a submission
+    /// overrides this; one that wraps such a machine must pass it on, because the default reports every batch as applied.
+    default <R> Result<List<R>> applyCommitted(Batch<C> batch, long nextSlot) {
+        return Result.success(processCommitted(batch, nextSlot));
+    }
+
     /// Atomically restore snapshot content and its global next-slot revision.
     default Result<Unit> restoreCommittedSnapshot(byte[] snapshot, long nextSlot) {
         return restoreSnapshot(snapshot);
