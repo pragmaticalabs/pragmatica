@@ -90,6 +90,7 @@ public interface BlueprintParser {
            .filter(value -> !(value instanceof Map<?, ?>))
            .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary", "a table")));
         collectTableArrayRefusals(written, refusals);
+        collectQuotedKeyRefusals(written, refusals);
         doc.rawValue("deployment.canary", "stages")
            .filter(value -> !isTableList(value))
            .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary.stages", "a list of tables")));
@@ -121,6 +122,17 @@ public interface BlueprintParser {
 
     private static boolean isSectionOnly(String name) {
         return BlueprintSections.SECTIONS.contains(name) && !BlueprintSections.TABLE_ARRAYS.contains(name);
+    }
+
+    /// An unquoted dotted key lands in its section, so a root key holding a dot was quoted and names no section.
+    @Contract
+    private static void collectQuotedKeyRefusals(TomlDocument written, List<Cause> refusals) {
+        written.keys("")
+               .stream()
+               .filter(key -> key.contains("."))
+               .sorted()
+               .forEach(key -> refusals.add(UnappliableValue.unappliableValue("\"" + key + "\"",
+                                                                              "a section header or an unquoted dotted key")));
     }
 
     @Contract

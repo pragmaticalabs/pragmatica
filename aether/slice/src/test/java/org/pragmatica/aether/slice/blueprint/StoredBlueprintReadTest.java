@@ -70,8 +70,27 @@ class StoredBlueprintReadTest {
     }
 
     @Test
+    void parse_carries_unquotedDottedKeys() {
+        var written = """
+            deployment.strategy = "canary"
+            deployment.schema_required = false
+            deployment.canary = { stages = [{ traffic_percent = 10, observation_minutes = 2 }] }
+            security.override_policy = "full"
+            """;
+        var blueprint = BlueprintParser.parse(written + HEADER).unwrap();
+        var deployment = blueprint.deploymentConfig().unwrap();
+
+        assertThat(deployment.schemaRequired()).isFalse();
+        assertThat(deployment.canaryStages()).containsExactly(DeploymentConfig.CanaryStageConfig.canaryStageConfig(10, 2));
+        assertThat(blueprint.securityOverrides().policy()).isEqualTo(SecurityOverridePolicy.FULL);
+    }
+
+    @Test
     void parse_refusesRootSpellings_thatAreNotRead() {
-        for (var written : List.of("deployment = 5", "security = { override_policy = \"full\" }")) {
+        for (var written : List.of("deployment = 5",
+                                   "security = { override_policy = \"full\" }",
+                                   "\"security.overrides\" = { \"GET /x\" = \"role:admin\" }",
+                                   "\"deployment.canary\" = { stages = 1 }")) {
             var dsl = written + "\n" + HEADER;
             var key = written.substring(0, written.indexOf(' '));
 

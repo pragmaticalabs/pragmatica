@@ -45,9 +45,7 @@ record BlueprintAdditions(String text, int securityOverrides) {
     }
 
     private static List<String> offenders(TomlDocument doc) {
-        var keys = doc.keys("")
-                      .stream()
-                      .flatMap(name -> offender("key '" + name + "'", name, BlueprintSections.SECTIONS));
+        var keys = doc.keys("").stream().flatMap(BlueprintAdditions::keyOffender);
         var sections = doc.sectionNames()
                           .stream()
                           .filter(name -> !name.isEmpty())
@@ -60,6 +58,13 @@ record BlueprintAdditions(String text, int securityOverrides) {
                      .flatMap(offenders -> offenders)
                      .sorted()
                      .toList();
+    }
+
+    /// An unquoted dotted key lands in its section, so a root key holding a dot was quoted and names no section.
+    private static Stream<String> keyOffender(String name) {
+        return name.contains(".")
+               ? Stream.of("quoted key '" + name + "' names no section, use a section header or an unquoted dotted key")
+               : offender("key '" + name + "'", name, BlueprintSections.SECTIONS);
     }
 
     private static Stream<String> offender(String written, String name, Set<String> known) {

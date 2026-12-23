@@ -75,7 +75,9 @@ class BlueprintUnappliableValueRefusalTest {
         new Case("[[deployment]]\nschema_required = false", "[[deployment]]"),
         new Case("[[security]]\noverride_policy = \"full\"", "[[security]]"),
         new Case("[[security.overrides]]\n\"GET /a\" = \"role:admin\"", "[[security.overrides]]"),
-        new Case("[[deployment.canary]]\nstages = 1", "[[deployment.canary]]"));
+        new Case("[[deployment.canary]]\nstages = 1", "[[deployment.canary]]"),
+        new Case("\"security.overrides\" = { \"GET /x\" = \"role:admin\" }\n", "", "\"security.overrides\""),
+        new Case("'deployment.canary' = { stages = 1 }\n", "", "\"deployment.canary\""));
 
     @Test
     void bodyPublish_andValidate_refuseNamingTheKey() {

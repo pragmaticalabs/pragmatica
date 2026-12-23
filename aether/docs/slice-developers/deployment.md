@@ -139,7 +139,7 @@ schema_required = false
 "GET /api/orders/*" = "role:admin"
 ```
 
-The build checks form and section names, publishing checks the values. `id`, `version` and `slices` are generated and fail the build, as does a section a blueprint does not have. `-Djbct.blueprint.additions=<file>` names another file.
+The build checks form and section names, publishing checks the values. `id`, `version` and `slices` are generated and fail the build, as does a section a blueprint does not have or a quoted top-level key containing a dot (`"security.overrides" = ...`). `-Djbct.blueprint.additions=<file>` names another file.
 
 ## Blueprint Assembly from External Slices
 

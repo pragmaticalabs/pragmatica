@@ -84,6 +84,16 @@ class GenerateBlueprintAdditionsTest {
     }
 
     @Test
+    void execute_keepsUnquotedDottedKeys() throws Exception {
+        additions("deployment.schema_required = false\nsecurity.override_policy = \"full\"\n");
+
+        var doc = TomlParser.parse(packagedBlueprint()).unwrap();
+
+        assertThat(doc.getBoolean("deployment", "schema_required").unwrap()).isFalse();
+        assertThat(doc.getString("security", "override_policy").or("")).isEqualTo("full");
+    }
+
+    @Test
     void execute_logsTheNumberOfSecurityOverrides() throws Exception {
         additions(ADDITIONS);
         packagedBlueprint();
@@ -104,6 +114,8 @@ class GenerateBlueprintAdditionsTest {
             [[slices]]                          | [[slices]]
             schema_required = false             | key 'schema_required'
             [deploymnet]                        | [deploymnet]
+            "security.overrides" = { "GET /x" = "role:admin" } | quoted key 'security.overrides'
+            "deployment.canary" = { stages = 1 }               | quoted key 'deployment.canary'
             [security.override]                 | [security.override]
             [deployment.canry]                  | [deployment.canry]
             [[deployment.canary.stage]]         | [[deployment.canary.stage]]

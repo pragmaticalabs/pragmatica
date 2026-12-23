@@ -453,7 +453,7 @@ mvn jbct:generate-blueprint
 |-----------|----------|---------|-------------|
 | blueprintFile | `jbct.blueprint.output` | `target/blueprint.toml` | Output file path |
 | blueprintId | `jbct.blueprint.id` | Project GAV | Blueprint identifier |
-| additionsFile | `jbct.blueprint.additions` | `src/main/blueprint/additions.toml` | TOML written into the generated blueprint, for `[deployment]`, `[security]` and `[security.overrides]`; `id`, `version`, `slices` and unknown sections fail the build. A missing default file changes nothing; a named file must exist |
+| additionsFile | `jbct.blueprint.additions` | `src/main/blueprint/additions.toml` | TOML written into the generated blueprint, for `[deployment]`, `[security]` and `[security.overrides]`; `id`, `version`, `slices`, unknown sections and quoted top-level keys containing a dot fail the build. A missing default file changes nothing; a named file must exist |
 | skip | `jbct.skip` | `false` | Skip execution |
 
 For the additions file, the build checks form and section names, publishing checks the values.
