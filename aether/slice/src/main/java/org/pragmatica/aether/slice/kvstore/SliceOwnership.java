@@ -49,6 +49,23 @@ public sealed interface SliceOwnership {
         return foreignOwners(blueprint, base -> committedOwner(store, base));
     }
 
+    /// Whether `acting` may write another version or count into `target`: the target names a version of the same blueprint. A target that names
+    /// no blueprint answers false: its owner is unknown, so no blueprint may claim it here.
+    static boolean mayChange(SliceTargetValue target, BlueprintId acting) {
+        return target.owningBlueprint()
+                     .map(BlueprintId::base)
+                     .filter(acting.base()::equals)
+                     .isPresent();
+    }
+
+    /// Whether the removal of `acting` may remove `target`: the target names exactly this version of the blueprint. Another version may be the
+    /// one that runs, so the same base is not enough. A target that names no blueprint answers false.
+    static boolean mayRemove(SliceTargetValue target, BlueprintId acting) {
+        return target.owningBlueprint()
+                     .filter(acting::equals)
+                     .isPresent();
+    }
+
     private static Option<BlueprintId> committedOwner(KVStore<AetherKey, AetherValue> store, ArtifactBase base) {
         return SliceTargetFence.committedTarget(store,
                                                 SliceTargetKey.sliceTargetKey(base))
