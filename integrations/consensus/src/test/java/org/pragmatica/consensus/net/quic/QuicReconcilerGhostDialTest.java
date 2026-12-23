@@ -162,8 +162,8 @@ class QuicReconcilerGhostDialTest {
             tick(6);
             assertThat(aboutTheGhost(network, client, Level.WARN)).as("6 refuted dials, one WARN").hasSize(1);
             assertThat(aboutTheGhost(network, client, Level.INFO))
-                .as("the reconciler reports the first dial only, the client none")
-                .hasSize(1);
+                .as("only the first dial: re-dialing, attempt started, attempt failed")
+                .hasSize(3);
             assertThat(network.messages(Level.DEBUG).stream().filter(line -> line.startsWith("Failed to connect from")))
                 .as("control: the 5 repeats are there, at DEBUG")
                 .hasSize(5);

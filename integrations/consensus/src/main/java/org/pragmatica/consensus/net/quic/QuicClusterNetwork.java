@@ -1816,7 +1816,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
         // against any other identically; taken after beginConnecting succeeded, so each dial gets its own.
         var generation = state.nextDialGeneration();
 
-        log.info("Dial journal: attempt #{} to {} at {} started", attempt, peerId, address);
+        log.atLevel(dialLevel(peerId)).log("Dial journal: attempt #{} to {} at {} started", attempt, peerId, address);
         // Per-ATTEMPT dial timeout (H10, Wave 5): the timeout must NOT fail the dial promise —
         // `Promise.timeout` would race the Netty completion callbacks and DISCARD a late
         // handshake success (the established connection was orphaned, never attached, never
@@ -1896,7 +1896,11 @@ public class QuicClusterNetwork implements ClusterNetwork {
             return;
         }
 
-        log.info("Dial journal: attempt #{} to {} failed: {}", attempt, peer.id(), cause.message());
+        log.atLevel(dialLevel(peer.id()))
+           .log("Dial journal: attempt #{} to {} failed: {}",
+                attempt,
+                peer.id(),
+                cause.message());
         onConnectFailed(peer, cause);
     }
 
@@ -1994,6 +1998,14 @@ public class QuicClusterNetwork implements ClusterNetwork {
         }
 
         log.warn("Failed to connect from {} to {}: {}", self, peer, cause.message());
+    }
+
+    /// The level of the lines every dial writes: a refuted id is re-dialed on every backoff step, so its lines drop to
+    /// DEBUG (#1749).
+    private Level dialLevel(NodeId peerId) {
+        return refutedDials.containsKey(peerId)
+               ? Level.DEBUG
+               : Level.INFO;
     }
 
     private boolean firstRefutation(QuicTransportError.IdentityMismatch mismatch) {
@@ -4278,10 +4290,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
 
     @Contract
     private void reconcileDialPeer(NodeInfo peer, boolean forceInitiate) {
-        // #1749: a refuted id is re-dialed on every backoff step, so its line drops to DEBUG.
-        log.atLevel(refutedDials.containsKey(peer.id())
-                    ? Level.DEBUG
-                    : Level.INFO)
+        log.atLevel(dialLevel(peer.id()))
            .log("Missing-peer reconciler: re-dialing configured peer {} (phase={}, forceInitiate={})",
                 peer.id(),
                 Option.option(peers.get(peer.id())).map(PeerState::phase).map(Object::toString).or("ABSENT"),
