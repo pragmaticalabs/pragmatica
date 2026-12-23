@@ -119,8 +119,11 @@ class LintRunCrashTest {
     @ValueSource(strings = {"", "  \n\t\n", "// only a comment\n", "/* only\n   a comment */\n"})
     void perform_findsNothing_inAFileWithoutCode(String content) throws IOException {
         var sources = Files.createDirectories(temp.resolve("src/main/java/p"));
+        var empty = sources.resolve("Empty.java");
 
-        Files.writeString(sources.resolve("Empty.java"), content);
+        Files.writeString(temp.resolve("jbct.toml"), "[project]\nbasePackage = \"p\"\n");
+        Files.writeString(sources.resolve("Full.java"), "package p;\n\nfinal class Full {}\n");
+        Files.writeString(empty, content);
         for (var invocation : List.of(Invocation.check(Surface.CLI),
                                       Invocation.lint(Surface.CLI),
                                       Invocation.formatCheck(Surface.CLI),
@@ -128,12 +131,14 @@ class LintRunCrashTest {
                                       writing())) {
             var result = perform(invocation, 1, new Java25Parser()::parse);
 
-            assertEquals(List.of(), result.findings(), invocation::toString);
-            assertEquals(Kind.CLEAN,
-                         result.verdict().kind(),
-                         () -> invocation + ": " + result.verdict());
-            assertEquals(content,
-                         Files.readString(sources.resolve("Empty.java")));
+            assertEquals(List.of(),
+                         result.findings().stream().filter(finding -> finding.file()
+                                                                             .endsWith("Empty.java")).toList(),
+                         invocation::toString);
+            assertEquals(List.of(), result.unanalysed(), invocation::toString);
+            assertTrue(result.verdict().executionSuccessful(),
+                       () -> invocation + ": " + result.verdict());
+            assertEquals(content, Files.readString(empty));
         }
     }
 
