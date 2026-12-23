@@ -279,7 +279,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// window has long since passed.
     private final Map<NodeId, Long> firstObservedMissingMs = new ConcurrentHashMap<>();
     /// Refuted identities already reported at WARN: the addresses where a dial for the id was answered by another node
-    /// (#1749). An entry ends when its id leaves the desired set or is removed.
+    /// (#1749). An entry ends when its id answers as itself (a successful attach), leaves the desired set or is removed.
     private final Map<NodeId, Set<String>> refutedDials = new ConcurrentHashMap<>();
     private volatile LongSupplier wallClockMs = System::currentTimeMillis;
     private volatile LongSupplier reconcileTickOffsetMs = QuicClusterNetwork::drawReconcileTickOffsetMs;
@@ -2153,6 +2153,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
         // LATER disconnect+drop warns immediately, and bound `lastDropWarnNanos` to live/recent peers
         // (same connect-time lifecycle as the sibling maps above).
         lastDropWarnNanos.remove(peerId);
+        // #1749: the id answered as itself, so a later refutation is a new fault and is a WARN again.
+        refutedDials.remove(peerId);
         // Event-driven eviction: a genuine channel close now evicts immediately, independent
         // of any outbound traffic (an idle follower<->follower link never writes, so the
         // write-path evictor would never notice). Registered EXACTLY ONCE per successful
