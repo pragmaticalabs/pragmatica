@@ -404,7 +404,8 @@ public class AlertManager {
         Option.option(thresholds.get(metric)).onPresent(threshold -> evaluateThreshold(threshold, metric, nodeId, value));
     }
 
-    private void evaluateThreshold(Threshold threshold, String metric, NodeId nodeId, double value) {
+    /// Package-visible for the removal race: a tick holds the threshold it read while a removal commits.
+    void evaluateThreshold(Threshold threshold, String metric, NodeId nodeId, double value) {
         var alertKey = metric + ":" + nodeId.id();
         var existing = Option.option(derivedActiveAlerts.get(alertKey));
 
@@ -1408,7 +1409,7 @@ public class AlertManager {
                                             List<String> attemptedNodes,
                                             String lastError) {}
 
-    private record Threshold(double warning, double critical) {
+    record Threshold(double warning, double critical) {
         Option<String> severity(double value) {
             if (value >= critical) return Option.option(SEVERITY_CRITICAL);
 
