@@ -1434,6 +1434,86 @@ final class CtmTenureWorld implements AutoCloseable {
         return new LateAnswerOfAnEarlierIncarnation(markAtTheAnswer, operatorOnlyWarningsOf(node));
     }
 
+    /// #4363: what became of an entry raised while the store refused its write, once an answer or a mark of an EARLIER entry of the node could have made it read
+    /// as stored: the writes refused, the operator-only warnings and the confirmations.
+    record RaisedRefusedAfterAnEarlierMark(boolean markInTheStore, long refusedWrites, long operatorOnly, long confirmed) {}
+
+    /// #4363 (F6): tenure 1 raises, and its mark commits with the answer pending; another leader clears the mark; tenure 2 finds none, raises again and is refused;
+    /// only then does the answer of tenure 1's write arrive.
+    RaisedRefusedAfterAnEarlierMark answerOfAnEarlierTenuresWrite(NodeId node) {
+        serveTheStoreWithoutAMark(node);
+        reactivate();
+        var firstAnswer = scriptPendingCommit();
+
+        ctm.markUnconfirmed(node, "listing failed");
+        await("the first tenure's mark committed").atMost(Duration.ofSeconds(10)).until(() -> !storedMarkOf(node).isEmpty());
+        committedValues.remove(new AetherKey.UnconfirmedTerminationKey(node));
+        parkTheNextRecheck();
+
+        return raisedRefusedThen(node, () -> firstAnswer.succeed(Unit.unit()));
+    }
+
+    /// #4363 (F7): the first entry's mark is known stored, the node rejoins, and the entry raised since is refused by the store.
+    RaisedRefusedAfterAnEarlierMark storedThenRejoinedThenRaisedRefused(NodeId node) {
+        serveTheStoreWithoutAMark(node);
+        parkTheNextRecheck();
+        ctm.markUnconfirmed(node, "listing failed");
+        await("the first mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.marks().read(node).stored());
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(node, List.of(SELF, node)));
+        await("the rejoin removed the mark").atMost(Duration.ofSeconds(10)).until(() -> storedMarkOf(node).isEmpty());
+
+        return raisedRefusedThen(node, () -> {});
+    }
+
+    /// #4363: the first entry's mark commits with the answer pending, the operator clears it, the entry raised since is refused by the store, and only then does the
+    /// answer of the first write arrive.
+    RaisedRefusedAfterAnEarlierMark clearedAndRaisedAgain(NodeId node) {
+        serveTheStoreWithoutAMark(node);
+        parkTheNextRecheck();
+        providerShowsNoInstance(node);
+        var firstAnswer = scriptPendingCommit();
+
+        ctm.markUnconfirmed(node, "listing failed");
+        await("the first mark committed").atMost(Duration.ofSeconds(10)).until(() -> !storedMarkOf(node).isEmpty());
+        awaitAnswered(ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true));
+
+        return raisedRefusedThen(node, () -> firstAnswer.succeed(Unit.unit()));
+    }
+
+    /// Begins a tenure whose first re-check waits until the test releases it.
+    @Contract
+    private void parkTheNextRecheck() {
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
+        reactivate();
+        await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+    }
+
+    /// Raises the node while the store refuses every write, runs `lateAnswer`, and lets the re-checks run.
+    private RaisedRefusedAfterAnEarlierMark raisedRefusedThen(NodeId node, Runnable lateAnswer) {
+        var refusals = new AtomicLong();
+
+        ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> noAuthority(refusals),
+                                                                              key -> Option.option(committedValues.get(key)),
+                                                                              this::applyCommands));
+        ctm.markUnconfirmed(node, "listing failed");
+        Pause.pause(Duration.ofMillis(300));
+        var markInTheStore = !storedMarkOf(node).isEmpty();
+        var refusedWrites = refusals.get();
+
+        lateAnswer.run();
+        Pause.pause(Duration.ofMillis(300));
+        recheckReleased.set(true);
+        Pause.pause(Duration.ofMillis(2500));
+
+        return new RaisedRefusedAfterAnEarlierMark(markInTheStore, refusedWrites, operatorOnlyWarningsOf(node), confirmationsOf(node));
+    }
+
+    private long confirmationsOf(NodeId node) {
+        return infoMessages().stream()
+                           .filter(message -> message.contains(node.id()) && message.contains("is now confirmed"))
+                           .count();
+    }
+
     /// #4363: the rejoin deletes the mark of the first raise, the node is raised again and its second mark is STORED, and only then is the delete of the FIRST
     /// mark delivered. `secondStored` is the precondition, read before the delivery.
     record OldDeleteDeliveredLate(boolean secondStored, boolean entryKept, boolean markInTheStore, long operatorOnly) {}

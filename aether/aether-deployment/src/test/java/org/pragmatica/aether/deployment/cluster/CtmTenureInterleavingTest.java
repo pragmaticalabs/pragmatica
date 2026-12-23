@@ -662,6 +662,40 @@ class CtmTenureInterleavingTest {
         });
     }
 
+    /// #4363 (F6): as above across a tenure: the answer of the write an earlier tenure made says nothing about the entry this tenure raised.
+    @Test
+    void chainG6_answerOfAnEarlierTenuresWrite_doesNotSilenceTheEntry() {
+        assertRefusedRaiseIsWarnedOnce(world.answerOfAnEarlierTenuresWrite(PEER_D));
+    }
+
+    /// #4363 (F7): that the mark of the incarnation before the rejoin was stored says nothing about the entry raised since.
+    @Test
+    void chainG6_storedThenRejoinedThenRaisedRefused_warns() {
+        assertRefusedRaiseIsWarnedOnce(world.storedThenRejoinedThenRaisedRefused(PEER_D));
+    }
+
+    /// #4363: as the row of the earlier tenure, a clear between the two raises. The clear attested that the instance is gone, so the re-check that is not
+    /// silenced closes the second warning instead of asking for a hand; a silenced entry would leave it open for good.
+    @Test
+    void chainG6_clearedAndRaisedAgain_theEarlierWritesAnswerDoesNotSilenceIt() {
+        var run = world.clearedAndRaisedAgain(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.markInTheStore()).as("precondition: the entry raised since has no mark in the store").isFalse();
+            softly.assertThat(run.refusedWrites()).as("precondition: the second raise's write was refused").isEqualTo(1);
+            softly.assertThat(run.confirmed()).as("confirmations of the entry raised since").isEqualTo(1);
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings").isZero();
+        });
+    }
+
+    private static void assertRefusedRaiseIsWarnedOnce(CtmTenureWorld.RaisedRefusedAfterAnEarlierMark run) {
+        assertSoftly(softly -> {
+            softly.assertThat(run.markInTheStore()).as("precondition: the entry raised since has no mark in the store").isFalse();
+            softly.assertThat(run.refusedWrites()).as("the entry raised since asked for its own mark, once").isEqualTo(1);
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings of the entry raised since").isEqualTo(1);
+        });
+    }
+
     /// #4363: why the delivered delete drops an ADOPTED entry only, although the re-check skips every STORED one. The delete of the mark a rejoin removed is
     /// delivered after the node was raised again and its new mark stored: it does not describe the entry, which stays and is warned about.
     @Test
