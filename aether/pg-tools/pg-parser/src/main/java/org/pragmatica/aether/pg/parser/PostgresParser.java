@@ -105,6 +105,10 @@ public final class PostgresParser {
         return Option.present(operatorName(sql.substring(start, end))).filter(name -> !SUPPORTED_OPERATORS.contains(name));
     }
 
+    private static String unsupportedNotice(String operator) {
+        return ": operator '%s' is not supported".formatted(operator);
+    }
+
     private static boolean isOperatorChar(String sql, int index) {
         return index >= 0 && index < sql.length() && OPERATOR_CHARS.indexOf(sql.charAt(index)) >= 0;
     }
@@ -172,7 +176,7 @@ public final class PostgresParser {
                        : "";
 
             var unsupported = unsupportedOperator(input, first.offset())
-                                  .map(": operator '%s' is not supported"::formatted)
+                                  .map(PostgresParser::unsupportedNotice)
                                   .or("");
 
             return "%s at %d:%d%s%s".formatted(expected, at.line(), at.column(), more, unsupported);
