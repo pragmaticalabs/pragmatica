@@ -65,7 +65,10 @@ class DeploymentRecordFenceTest {
     private static final ArtifactBase BASE = SLICE.base();
     private static final Version NEXT = Version.version("3.0.0").unwrap();
     private static final Artifact SECOND_SLICE = Artifact.artifact("org.test:second-slice:2.0.0").unwrap();
+    private static final Artifact THIRD_SLICE = Artifact.artifact("org.test:third-slice:2.0.0").unwrap();
     private static final String BLUEPRINT = "org.test:my-app:1.0.0";
+    private static final String BLUEPRINT_NEXT = "org.test:my-app:1.1.0";
+    private static final String OTHER_BLUEPRINT = "org.test:other-app:1.0.0";
     private static final NodeId SUCCESSOR = NodeId.nodeId("node-2").unwrap();
 
     private final List<List<KVCommand<AetherKey>>> commandSets = new ArrayList<>();
@@ -409,6 +412,92 @@ class DeploymentRecordFenceTest {
             assertThat(causeOf(start())).isInstanceOf(DeploymentError.SameVersionDeployment.class);
             assertThat(activeRecords()).isEmpty();
         }
+
+        @Test
+        void start_anotherSliceMovesFirst_refusedNamingThatSliceAndItsVersion() {
+            commitTarget(SECOND_SLICE.base(), OLD);
+            publish(SLICE, SECOND_SLICE);
+            beforeNextCommit(() -> commitTarget(SECOND_SLICE.base(), NEXT));
+            var late = start();
+
+            assertThat(causeOf(late)).isInstanceOf(DeploymentError.StartBasisChanged.class);
+            assertThat(messageOf(late)).contains(SECOND_SLICE.base().asString(),
+                                                 NEXT.withQualifier());
+        }
+    }
+
+    /// Two starts of different blueprint coordinates overlap when they share a slice or are versions of one blueprint. In each race the
+    /// late start has passed its first check before the other one commits.
+    @Nested
+    class OverlappingStarts {
+        /// The shared slice already runs the version both blueprints name, so the first start leaves the late one's basis as it was.
+        @Test
+        void start_otherBlueprintSharingAnUnchangedSliceCommitsFirst_refusedNamingIt() {
+            shareAnUnchangedSliceWith(OTHER_BLUEPRINT);
+
+            assertLateStartRefusedFor(OTHER_BLUEPRINT, () -> {});
+        }
+
+        @Test
+        void start_otherVersionSharingAnUnchangedSliceCommitsFirst_refusedNamingIt() {
+            shareAnUnchangedSliceWith(BLUEPRINT_NEXT);
+
+            assertLateStartRefusedFor(BLUEPRINT_NEXT, () -> {});
+        }
+
+        @Test
+        void start_otherVersionWithOtherSlicesCommitsFirst_rebuildIsRefusedNamingIt() {
+            commitTarget(SECOND_SLICE.base(), OLD);
+            publish(BLUEPRINT_NEXT, SECOND_SLICE);
+
+            assertLateStartRefusedFor(BLUEPRINT_NEXT, () -> resizeTarget(5));
+        }
+
+        @Test
+        void start_otherVersionWithOtherSlicesCommitsFirst_refusedNamingIt() {
+            commitTarget(SECOND_SLICE.base(), OLD);
+            publish(BLUEPRINT_NEXT, SECOND_SLICE);
+
+            assertLateStartRefusedFor(BLUEPRINT_NEXT, () -> {});
+        }
+
+        @Test
+        void start_whileAnotherVersionWithOtherSlicesIsActive_refusedNamingIt() {
+            commitTarget(SECOND_SLICE.base(), OLD);
+            publish(BLUEPRINT_NEXT, SECOND_SLICE);
+            var holder = succeeded(start(BLUEPRINT_NEXT, NEW));
+
+            assertRefusedFor(start(), BLUEPRINT_NEXT);
+            assertThat(commandSets).as("refused before anything is submitted").hasSize(1);
+
+            succeeded(manager.complete(holder.deploymentId()));
+            succeeded(start());
+        }
+
+        private void shareAnUnchangedSliceWith(String otherBlueprint) {
+            commitTarget(SECOND_SLICE.base(), OLD);
+            commitTarget(THIRD_SLICE.base(), NEW);
+            publish(SLICE, THIRD_SLICE);
+            publish(otherBlueprint, SECOND_SLICE, THIRD_SLICE);
+        }
+
+        private void assertLateStartRefusedFor(String otherBlueprint, Runnable afterTheOtherStart) {
+            beforeNextCommit(() -> {
+                succeeded(start(otherBlueprint, NEW));
+                afterTheOtherStart.run();
+            });
+
+            assertRefusedFor(start(), otherBlueprint);
+            assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
+        }
+
+        private void assertRefusedFor(Result<Deployment> refused, String holdingBlueprint) {
+            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
+                      .containsExactly(holdingBlueprint);
+            assertThat(causeOf(refused)).isEqualTo(DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(holdingBlueprint,
+                                                                                                                  activeRecords().getFirst().deploymentId(),
+                                                                                                                  DeploymentState.valueOf(activeRecords().getFirst().state())));
+        }
     }
 
     /// A start whose apply is reported failed may still commit afterwards. From then on it is the blueprint's active deployment, so the
@@ -534,7 +623,11 @@ class DeploymentRecordFenceTest {
     }
 
     private Result<Deployment> start(Version version) {
-        return manager.start(BLUEPRINT,
+        return start(BLUEPRINT, version);
+    }
+
+    private Result<Deployment> start(String blueprintId, Version version) {
+        return manager.start(blueprintId,
                              version,
                              DeploymentStrategy.BLUE_GREEN,
                              new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
@@ -544,11 +637,15 @@ class DeploymentRecordFenceTest {
     }
 
     private void publish(Artifact... slices) {
+        publish(BLUEPRINT, slices);
+    }
+
+    private void publish(String blueprintId, Artifact... slices) {
         var resolved = List.of(slices)
                            .stream()
                            .map(slice -> ResolvedSlice.resolvedSlice(slice, 3, false).unwrap())
                            .toList();
-        var blueprint = ExpandedBlueprint.expandedBlueprint(BlueprintId.blueprintId(BLUEPRINT).unwrap(),
+        var blueprint = ExpandedBlueprint.expandedBlueprint(BlueprintId.blueprintId(blueprintId).unwrap(),
                                                             resolved);
 
         commit(kvStore,
