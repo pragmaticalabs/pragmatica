@@ -27,7 +27,8 @@ import org.pragmatica.lang.Option;
 /// - **Unassigned worker**: the B-017 dual-signal rule: unjudgeable while no roster exists (`M` empty) or the local supplier
 ///   is unwired; otherwise absent iff in neither.
 ///
-/// `absentSince[n]` is set on the first absent evaluation and cleared on any present, exempt or unjudgeable one. It is never
+/// `absentSince[n]` is set on the first absent evaluation and cleared on any present, exempt or unjudgeable one, and
+/// once the node holds neither a directive nor a row. It is never
 /// earlier than the leader's own activation. Nothing here removes anything.
 public sealed interface Absence {
     String CORE = "core";
@@ -272,7 +273,22 @@ public sealed interface Absence {
 
     /// Every node of interest, on a seam refresh or a tick (O(nodes with a directive or rows)).
     static ClusterModel refreshAll(ClusterModel m, Ctx ctx) {
-        candidates(m).stream().sorted().forEach(node -> refresh(m, ctx, node));
+        var candidates = candidates(m);
+
+        dropOldClocks(m, candidates);
+        candidates.stream().sorted().forEach(node -> refresh(m, ctx, node));
+
+        return m;
+    }
+
+    /// A node that holds nothing any more keeps no clock: otherwise a row it writes later would be judged from its earlier absence and
+    /// removed at once, before the bound. A departing node keeps it: every resubmission of its record reads it (`Backstop.warrants`).
+    private static ClusterModel dropOldClocks(ClusterModel m, Set<NodeId> candidates) {
+        m.absentSince.keys()
+                     .stream()
+                     .filter(node -> !candidates.contains(node) && !m.departing.containsKey(node))
+                     .toList()
+                     .forEach(node -> clear(m, node));
 
         return m;
     }

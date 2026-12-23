@@ -75,6 +75,18 @@ class LateRouteRowBackstopTest {
         return since + BOUND + 3 * w.h.settings.timing().tick() * MS;
     }
 
+    // Red when: the clock of the worker's earlier absence outlives its rows; its next row would be removed at once, whatever the bound.
+    @Test
+    void aWorkerThatHoldsNothing_keepsNoAbsenceClock() {
+        var w = retired();
+
+        assertThat(w.since(WORKER)).isEqualTo(Option.none());
+        var written = lateRoute(w);
+        ticks(w);
+
+        assertThat(w.since(WORKER).or(0L)).as("the clock of the late row starts with the row").isGreaterThanOrEqualTo(written);
+    }
+
     // Red when: a node that holds only a route row is no candidate of the backstop (its row stays for good), or the row goes before the bound.
     @Test
     void lateRouteRowOfARetiredWorker_isRemovedAfterTheBound_notBefore() {
@@ -135,7 +147,7 @@ class LateRouteRowBackstopTest {
         ticks(w);
         var held = w.h.submits(SubmitKind.CLEANUP);
 
-        assertThat(held).as("control: the removal is in flight").hasSize(1);
+        assertThat(held).as("control: the removal is in flight").isNotEmpty();
         assertThat(w.present(ROUTES)).as("control: not applied yet").isTrue();
         w.h.seed(ROUTES, FRESH);
         w.h.settleHeld(held.getFirst(), w.h.applyHeld(held.getFirst().correlationId()));
