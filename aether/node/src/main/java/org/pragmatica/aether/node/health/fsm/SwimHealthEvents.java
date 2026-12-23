@@ -8,6 +8,7 @@ import org.pragmatica.aether.slice.generation.HealthHint;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.swim.GossipEncryptor;
@@ -29,6 +30,7 @@ public sealed interface SwimHealthEvents {
             return new StopRequested(stopped);
         }
 
+        @Contract
         void nothingToStop() {
             stopped.succeed(Unit.unit());
         }
