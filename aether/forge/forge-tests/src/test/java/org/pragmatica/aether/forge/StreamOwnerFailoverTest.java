@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.forge;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -23,6 +24,10 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 /// NOT tagged Heavy (#1550): it runs in the per-PR forge job. While it was Heavy, #1390 broke owner
 /// failover on the rc4 line and nothing noticed, because Heavy runs nightly on `main` only. The class
 /// takes about 28 s, and stream owner failover is release-critical.
+///
+/// Tagged NeedsPublishedBlueprint: it needs the standalone test-stream-repl blueprint installed first, which ci.yml's
+/// forge job does. CI must not exclude this tag; it is for a build that cannot install the blueprint.
+@Tag("NeedsPublishedBlueprint")
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class StreamOwnerFailoverTest extends AbstractStreamOwnerFailover {
