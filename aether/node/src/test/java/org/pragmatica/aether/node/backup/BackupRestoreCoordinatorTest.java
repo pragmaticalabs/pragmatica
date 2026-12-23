@@ -823,9 +823,9 @@ class BackupRestoreCoordinatorTest {
 
         /// #4333: a write whose first answer was lost can commit twice, as two submissions the engine does not recognise as one. The start, the
         /// chunk and the finish of a restore are compare-and-set transactions, so the second commit of each is refused and changes nothing:
-        /// while the restore is `IN_PROGRESS` (every write so far is repeated after each write), after the finish, and after a later put and a
-        /// later remove of restored keys. The remove is what the chunk's `IN_PROGRESS` witness is for: the chunk expects the key absent, so
-        /// without the witness its repeat would bring the removed key back.
+        /// while the restore is `IN_PROGRESS` (every write so far is repeated after each write), after the finish, after a later put of a restored
+        /// key, and after a later remove of all of them. The last is what the chunk's `IN_PROGRESS` witness is for: every key is as absent as the
+        /// chunk expects, so without the witness its repeat would bring the removed keys back.
         @ParameterizedTest
         @ValueSource(booleans = {false, true})
         void everyRestoreWrite_committedTwice_changesNothing_evenAfterTheFinishAndALaterWrite(boolean overAnotherIncarnation) {
@@ -858,11 +858,13 @@ class BackupRestoreCoordinatorTest {
             var later = ConfigValue.configValue("alpha", "later");
 
             applyDirect(new KVCommand.Put<>(ConfigKey.forKey("alpha"), later));
-            applyDirect(new KVCommand.Remove<>(ConfigKey.forKey("beta")));
-            assertThat(kvStore.get(ConfigKey.forKey("beta"))).as("precondition: the later remove landed").isEqualTo(Option.none());
-
-            assertThat(effectsOfRepeating(submitted)).as("repeats after a later put and a later remove").isEmpty();
+            assertThat(effectsOfRepeating(submitted)).as("repeats after a later put").isEmpty();
             assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(later));
+
+            applyDirect(new KVCommand.Remove<>(ConfigKey.forKey("alpha")));
+            applyDirect(new KVCommand.Remove<>(ConfigKey.forKey("beta")));
+            assertThat(effectsOfRepeating(submitted)).as("repeats after a later remove of every key of the chunk").isEmpty();
+            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.none());
             assertThat(kvStore.get(ConfigKey.forKey("beta"))).isEqualTo(Option.none());
         }
 
