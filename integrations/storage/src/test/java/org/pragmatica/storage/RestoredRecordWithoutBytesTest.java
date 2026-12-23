@@ -194,6 +194,34 @@ class RestoredRecordWithoutBytesTest {
         assertStoreWritesTheBytes(restarted, TierScope.ALL, 2);
     }
 
+    /// Every required private tier must hold the block: the first one having it proves nothing about the next.
+    @Test
+    void storeOntoRestoredRecord_laterPrivateTierLacksTheBlock_writesItThere() {
+        var second = secondTier();
+        var node = Node.start(dir, List.of(second));
+
+        node.storage().putRef("first", CONTENT).await().unwrap();
+        node.snapshots().snapshotNow().unwrap();
+        second.backing.delete(ID).await().unwrap();
+
+        var restarted = Node.start(dir, List.of(second));
+
+        assertThat(restarted.holds(ID)).as("the first tier has the block").isTrue();
+        assertThat(second.backing.exists(ID).await().unwrap()).as("the second tier lacks it").isFalse();
+        assertStoreWritesTheBytes(restarted, TierScope.ALL, 2);
+        assertThat(second.backing.exists(ID).await().unwrap()).as("the bytes on the second tier").isTrue();
+    }
+
+    /// A tier that cannot say whether it has the block is written to, not trusted.
+    @Test
+    void storeOntoRestoredRecord_presenceCheckFails_writesTheBytes() {
+        var restarted = restartAfterCollection(0);
+
+        restarted.disk().refuseLooks.set(true);
+
+        assertStoreWritesTheBytes(restarted, TierScope.ALL, 1);
+    }
+
     private static void assertStoreWritesTheBytes(Node node, TierScope scope, int expectedCount) {
         assertThat(node.storage().putRef("second", CONTENT, scope).await().unwrap()).isEqualTo(ID);
         assertThat(node.holds(ID)).as("the bytes behind a confirmed store").isTrue();
@@ -287,7 +315,7 @@ class RestoredRecordWithoutBytesTest {
         }
     }
 
-    /// A durable private tier that counts what it is asked and can be told to refuse writes or deletes.
+    /// A durable private tier that counts what it is asked and can be told to refuse writes, deletes or presence checks.
     private static final class ObservedTier implements StorageTier {
         private final StorageTier backing;
         private final TierLevel level;
@@ -295,6 +323,7 @@ class RestoredRecordWithoutBytesTest {
         private final AtomicInteger looks = new AtomicInteger();
         private final AtomicBoolean refusePuts = new AtomicBoolean();
         private final AtomicBoolean refuseDeletes = new AtomicBoolean();
+        private final AtomicBoolean refuseLooks = new AtomicBoolean();
 
         private ObservedTier(StorageTier backing, TierLevel level) {
             this.backing = backing;
@@ -326,7 +355,9 @@ class RestoredRecordWithoutBytesTest {
         public Promise<Boolean> exists(BlockId id) {
             looks.incrementAndGet();
 
-            return backing.exists(id);
+            return refuseLooks.get()
+                   ? Causes.cause("presence check refused").promise()
+                   : backing.exists(id);
         }
 
         @Override
