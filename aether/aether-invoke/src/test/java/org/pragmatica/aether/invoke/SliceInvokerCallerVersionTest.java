@@ -30,6 +30,7 @@ import org.pragmatica.aether.update.CanaryStage;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
 import org.pragmatica.aether.update.DeploymentManager;
+import org.pragmatica.aether.update.DeploymentState;
 import org.pragmatica.aether.update.DeploymentStrategy;
 import org.pragmatica.aether.update.HealthThresholds;
 import org.pragmatica.aether.update.RolloutFixture;
@@ -121,6 +122,16 @@ class SliceInvokerCallerVersionTest {
         startRollout();
         shiftHalfTheTraffic();
         assertThat(requestResponseOutcomes(OLD, SPLIT_CALLS)).containsOnly(answeredBy(OLD)).hasSize(SPLIT_CALLS);
+    }
+
+    /// The promote that reaches `PROMOTING` stores 1:0 (#4378). A caller that names the old version is still answered.
+    @Test
+    void requestResponse_isAnsweredByTheNamedVersion_whenPromotingWithAllTrafficShifted() {
+        startCluster(SPLIT_INSTANCES);
+        startRollout();
+        shiftHalfTheTraffic();
+        promoteToAllTraffic();
+        assertThat(requestResponseOutcomes(OLD, CALLS)).containsOnly(answeredBy(OLD)).hasSize(CALLS);
     }
 
     @Test
@@ -351,6 +362,13 @@ class SliceInvokerCallerVersionTest {
         var _ = manager.promote(deployment.deploymentId()).unwrap();
 
         assertNewVersionShare(50);
+    }
+
+    private void promoteToAllTraffic() {
+        var promoted = manager.promote(deployment.deploymentId()).unwrap();
+
+        assertThat(promoted.state()).isEqualTo(DeploymentState.PROMOTING);
+        assertNewVersionShare(100);
     }
 
     /// Setup check: each version has its own instances, on its own node, when the calls are made.

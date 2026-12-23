@@ -21,6 +21,7 @@ import org.pragmatica.jbct.shared.SourceFile;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
+import static org.pragmatica.jbct.lint.cst.RunOutcome.Crashed.crashed;
 import static org.pragmatica.jbct.lint.cst.RunOutcome.FileResult.fileResult;
 import static org.pragmatica.jbct.lint.cst.RunOutcome.Linted.linted;
 import static org.pragmatica.jbct.lint.cst.RunOutcome.NotAsked.notAsked;
@@ -70,7 +71,38 @@ record FileAction(ResolvedRoot root,
     }
 
     /// Perform the asked activities on one file of this root and record one outcome per activity.
+    /// The per-file guard (#4392): an exception or a stack overflow ends this file's work, not the run. Every other
+    /// `Error`, `OutOfMemoryError` among them, is left to propagate.
+    @SuppressWarnings("JBCT-EX-03")
     FileResult perform(Path file) {
+        try {
+            return performed(file);
+        } catch (RuntimeException | StackOverflowError failure) {
+            return crashedResult(file, failure);
+        }
+    }
+
+    private FileResult crashedResult(Path file, Throwable failure) {
+        var crash = crashed(crashText(failure));
+
+        return fileResult(file,
+                          root.path(),
+                          lintBeforeOpening().or(crash),
+                          formatBeforeOpening().or(crash),
+                          0,
+                          "",
+                          none());
+    }
+
+    static String crashText(Throwable failure) {
+        var description = failure instanceof CstLinter.RuleFailure ruleFailure
+                          ? "rule " + ruleFailure.ruleId() + ": " + ruleFailure.getCause()
+                          : failure.toString();
+
+        return description.replace('\n', ' ');
+    }
+
+    private FileResult performed(Path file) {
         var lintBefore = lintBeforeOpening();
         var formatBefore = formatBeforeOpening();
 

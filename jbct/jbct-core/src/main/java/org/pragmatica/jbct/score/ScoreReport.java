@@ -103,10 +103,10 @@ public sealed interface ScoreReport permits ScoreReport.unused {
                              score.linesOfCode(),
                              coverage.isPartial()
                              ? String.format(Locale.ROOT,
-                                             "%d of %d files, %d UNPARSEABLE",
+                                             "%d of %d files%s",
                                              coverage.analysed(),
                                              coverage.collected(),
-                                             coverage.unparseable())
+                                             coverage.gapClauses())
                              : score.filesAnalyzed() + " files");
     }
 

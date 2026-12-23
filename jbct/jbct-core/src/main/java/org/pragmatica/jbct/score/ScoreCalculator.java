@@ -81,7 +81,8 @@ public sealed interface ScoreCalculator permits ScoreCalculator.unused {
                                        breakdown,
                                        scan.filesAnalyzed(),
                                        scan.linesOfCode(),
-                                       scan.filesUnanalyzed());
+                                       scan.filesUnanalyzed(),
+                                       scan.filesCrashed());
     }
 
     /// Warn once per distinct unknown rule ID. Unknown diagnostics are excluded from the

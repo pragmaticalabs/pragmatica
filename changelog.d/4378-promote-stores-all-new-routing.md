@@ -1,0 +1,2 @@
+### Fixed (2026-12-23 — #4378: a promotion to full traffic stores the all-new routing)
+- **A promoted rollout kept its last traffic split.** The `promote` that moves a canary, blue-green or rolling deployment to `PROMOTING` changed only the state. It now stores the all-new routing (1:0) with that state, in the deployment record and in the version routing of every slice, so the nodes receive it and a new leader reads it.
