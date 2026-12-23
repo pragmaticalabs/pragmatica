@@ -8,11 +8,12 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,8 +36,6 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// double's `instancesForNode` answering the scripted listing. [verified: R3's first enable on host (ticket 1795980440588916037-3582845): the drive reaches `reapOf`'s end for a node the observer never saw, once the world wires the retirement check; R12 drives caller (iv) because an auto-heal-disabled reap is held before `reapOf`.]
 class DrainE4CallersTest {
     private static final Duration SETTLE = Duration.ofSeconds(10);
-    /// How long a held hook is watched for a terminal handler that overtakes it.
-    private static final Duration HELD = Duration.ofSeconds(1);
 
     private DrainE4World world;
 
@@ -66,75 +65,115 @@ class DrainE4CallersTest {
         assertThat(world.terminatedSubmits()).as("R3: the reap's end triggers a read that answers Found(running): no TERMINATED input").isEmpty();
     }
 
-    @Test
-    void r3b_theReapsReadIsIssuedBeforeTheTerminalHandlersRun() {
-        var readsAtRetirement = world.readsSeenByRetirement();
-        world.listing(List.of(info(InstanceStatus.TERMINATED, false)));
-        world.answerFound(InstanceStatus.TERMINATED, false);
-
-        world.nodeRemoved(A);
-
-        await().atMost(Duration.ofSeconds(10)).until(() -> readsAtRetirement.get() >= 0);
-        assertThat(readsAtRetirement.get()).as("the hook is ahead of reapConfirmed: its read was issued before the retirement ran").isEqualTo(1);
-    }
-
-    // ---- #4414: the read is ISSUED before a terminal handler runs, on a chain that is still pending when the hook is attached ----
+    // ---- #4414: no order between the reap's E4 read and its terminal handlers; the outcome is the same in both ----
+    //
+    // The read takes the ledger entry, the committed source, the provider's by-id answer and process liveness; the handlers and the identity
+    // retirement remove none of them. Each order is forced by holding the other step, on a chain still pending when the hook is attached.
 
     @Test
-    void r3c_confirmedReap_theTerminalHandlerDoesNotOvertakeTheHook() {
-        var retirements = world.readsAtEveryRetirement();
-        var listed = world.holdFirstListing();
-        var hook = world.holdReapHook();
-        world.answerFound(InstanceStatus.TERMINATED, false);
+    void r3b_confirmedReap_readBeforeTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
+        world.watchReapConfirmation();
 
-        world.nodeRemoved(A);
-        answerFromAnotherThread(listed, Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
-
-        awaitEntered(hook);
-        await().during(HELD).atMost(SETTLE).until(() -> retirements.size() == 1);
-        hook.release().succeed(Unit.unit());
-        await().atMost(SETTLE).until(() -> retirements.size() == 2);
-        assertThat(retirements).as("in-chain retirement, then reapConfirmed's in the terminal handler, after the read").containsExactly(0, 1);
+        readRunsWhileTheHandlerIsHeld(Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
     }
 
     @Test
-    void r3d_failedReap_theTerminalHandlerDoesNotOvertakeTheHook() {
-        var listed = world.holdFirstListing();
-        var hook = world.holdReapHook();
-        world.answerFound(InstanceStatus.RUNNING, false);
+    void r3c_confirmedReap_readAfterTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
+        world.watchReapConfirmation();
 
-        world.nodeRemoved(A);
-        answerFromAnotherThread(listed, Causes.cause("listing failed").result());
+        handlerRunsWhileTheReadIsHeld(Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
 
-        awaitEntered(hook);
-        // reapUnconfirmed's effect is the retry it schedules, and the retry lists again.
-        await().during(HELD).atMost(SETTLE).until(() -> world.readsAtListings().size() == 1);
-        hook.release().succeed(Unit.unit());
-        await().atMost(SETTLE).until(() -> world.readsAtListings().size() == 2);
-        assertThat(world.readsAtListings()).as("the retry of reapUnconfirmed starts after the read").containsExactly(0, 1);
+        assertThat(world.ctm().failedReaps()).as("the reap ended confirmed").isEmpty();
     }
 
     @Test
-    void r3e_aReadThatNeverAnswersDoesNotHoldUpTheReap() {
-        var retirements = world.readsAtEveryRetirement();
+    void r3d_failedReap_readBeforeTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
+        readRunsWhileTheHandlerIsHeld(world.watchedListingFailure().result());
+
+        assertThat(world.ctm().failedReaps()).as("the reap ended failed").containsKey(A);
+    }
+
+    @Test
+    void r3f_failedReap_readAfterTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
+        handlerRunsWhileTheReadIsHeld(world.watchedListingFailure().result());
+
+        assertThat(world.ctm().failedReaps()).as("the reap ended failed").containsKey(A);
+    }
+
+    @Test
+    void r3e_aReadThatNeverAnswersDoesNotHoldUpTheReap() throws InterruptedException {
+        world.watchReapConfirmation();
         var listed = world.holdFirstListing();
         world.answerHeld();
 
         world.nodeRemoved(A);
-        answerFromAnotherThread(listed, Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
+        join(answerFromAnotherThread(listed, Result.success(List.of(info(InstanceStatus.TERMINATED, false)))));
 
-        await().atMost(SETTLE).until(() -> retirements.size() == 2);
-        assertThat(world.heldReads()).as("the read was issued and is still unanswered").isEqualTo(1);
+        await().atMost(SETTLE).until(() -> world.heldReads() == 1);
+        assertThat(world.terminalRuns()).as("the terminal handler ran with the read still unanswered").isEqualTo(1);
         assertThat(world.ctm().e4Issues()).containsKey(A);
         assertThat(world.ctm().failedReaps()).as("the reap ended confirmed, not failed").isEmpty();
     }
 
-    private static <T> void answerFromAnotherThread(Promise<T> promise, Result<T> answer) {
-        Thread.ofVirtual().start(() -> promise.resolve(answer));
+    /// The terminal handler is held at its first effect until the read has committed.
+    private void readRunsWhileTheHandlerIsHeld(Result<List<InstanceInfo>> listingAnswer) throws InterruptedException {
+        var listed = world.holdFirstListing();
+        var handler = world.holdTerminalHandler();
+        world.applyingSubmits();
+        world.answerFound(InstanceStatus.TERMINATED, false);
+
+        world.nodeRemoved(A);
+        assertThat(world.reads()).as("the listing is open: nothing was read yet").isEmpty();
+        var answering = answerFromAnotherThread(listed, listingAnswer);
+
+        awaitEntered(handler);
+        await().atMost(SETTLE).until(() -> world.terminatedSubmits().size() == 1);
+        assertThat(handler.passed()).as("the terminal handler was still held when the read committed").isFalse();
+        handler.release().succeed(Unit.unit());
+        join(answering);
+        assertOneTerminalCommit();
     }
 
-    private static void awaitEntered(DrainE4World.HookGate hook) {
-        assertThat(hook.entered().await(timeSpan(10).seconds()).isSuccess()).as("the reap hook ran").isTrue();
+    /// The read is held before it issues anything until the terminal handler has finished (it runs on the answering thread).
+    private void handlerRunsWhileTheReadIsHeld(Result<List<InstanceInfo>> listingAnswer) throws InterruptedException {
+        var listed = world.holdFirstListing();
+        var hook = world.holdReapHook();
+        world.applyingSubmits();
+        world.answerFound(InstanceStatus.TERMINATED, false);
+
+        world.nodeRemoved(A);
+        var answering = answerFromAnotherThread(listed, listingAnswer);
+
+        awaitEntered(hook);
+        join(answering);
+        assertThat(world.terminalRuns()).as("the terminal handler finished").isEqualTo(1);
+        assertThat(world.reads()).as("and the read was not issued yet").isEmpty();
+        assertThat(world.terminatedSubmits()).isEmpty();
+        assertThat(hook.passed()).as("the read was still held").isFalse();
+        hook.release().succeed(Unit.unit());
+        assertOneTerminalCommit();
+    }
+
+    private void assertOneTerminalCommit() {
+        await().atMost(SETTLE).until(() -> !world.terminatedSubmits().isEmpty() && world.ctm().e4Issues().isEmpty());
+        world.tick();
+        await().atMost(SETTLE).until(() -> world.ctm().e4Issues().isEmpty());
+
+        assertThat(world.terminatedSubmits()).as("exactly one terminal commit, and a later tick adds none").hasSize(1);
+        assertThat(world.ledger().map(DrainLedger::queue).or(List.of())).as("the commit removed the drain").isEmpty();
+        assertThat(world.terminalRuns()).as("the terminal handler ran exactly once").isEqualTo(1);
+    }
+
+    private static <T> Thread answerFromAnotherThread(Promise<T> promise, Result<T> answer) {
+        return Thread.ofVirtual().start(() -> promise.resolve(answer));
+    }
+
+    private static void join(Thread answering) throws InterruptedException {
+        assertThat(answering.join(SETTLE)).as("the answering thread finished").isTrue();
+    }
+
+    private static void awaitEntered(DrainE4World.HookGate gate) {
+        assertThat(gate.entered().await(timeSpan(10).seconds()).isSuccess()).as("the held step ran").isTrue();
     }
 
     // ---- R8, R12: AWS shutting-down, then the by-id read answers terminated ----
