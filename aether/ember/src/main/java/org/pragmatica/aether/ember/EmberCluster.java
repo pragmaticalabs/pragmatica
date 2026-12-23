@@ -1495,17 +1495,18 @@ public final class EmberCluster {
                       .flatMap(_ -> stopLateArrivals(registered));
     }
 
-    private Promise<Unit> stopLateArrivals(Set<AetherNode> registered) {
-        var late = nodes.values()
-                        .stream()
-                        .filter(node -> !registered.contains(node))
-                        .map(this::submitStop)
-                        .map(stop -> stop.recover(_ -> Unit.unit()))
-                        .toList();
+    /// Repeats until the registry holds no node the teardown has not stopped: a node can also arrive while a late one is stopping (#3923).
+    private Promise<Unit> stopLateArrivals(Set<AetherNode> stopped) {
+        var late = nodes.values().stream().filter(node -> !stopped.contains(node)).toList();
 
-        return late.isEmpty()
-               ? Promise.success(Unit.unit())
-               : Promise.allOf(late).mapToUnit();
+        if (late.isEmpty()) {
+            return Promise.unitPromise();
+        }
+
+        stopped.addAll(late);
+        var stops = late.stream().map(node -> submitStop(node).recover(_ -> Unit.unit())).toList();
+
+        return Promise.allOf(stops).flatMap(_ -> stopLateArrivals(stopped));
     }
 
     /// Run one node's stop OFF the caller's thread so [`#NODE_TIMEOUT`] can actually see it (#929).

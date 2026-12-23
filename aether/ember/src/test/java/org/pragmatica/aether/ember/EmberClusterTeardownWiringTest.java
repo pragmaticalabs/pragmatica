@@ -108,9 +108,9 @@ class EmberClusterTeardownWiringTest {
 
         harness.adoptLate(lateStops);
         harness.stops().forEach(stop -> stop.succeed(unit()));
-
         assertThat(outcome.await(SETTLED)).isEqualTo(START_FAILED.result());
-        assertThat(lateStops.get()).as("the node added after the abort's snapshot was stopped before it was cleared").isEqualTo(1);
+        assertThat(lateStops.get()).as("the node added after the abort's snapshot was stopped before it was cleared")
+                  .isEqualTo(1);
         harness.assertRegistryEmpty();
     }
 
@@ -123,9 +123,29 @@ class EmberClusterTeardownWiringTest {
 
         harness.adoptLate(lateStops);
         harness.stops().forEach(stop -> stop.succeed(unit()));
-
         assertThat(outcome.await(SETTLED)).isEqualTo(success(unit()));
-        assertThat(lateStops.get()).as("the node added after the stop's snapshot was stopped before it was cleared").isEqualTo(1);
+        assertThat(lateStops.get()).as("the node added after the stop's snapshot was stopped before it was cleared")
+                  .isEqualTo(1);
+        harness.assertRegistryEmpty();
+    }
+
+    @Test
+    @Timeout(30)
+    void stop_stopsANodeAddedWhileALateOneIsStopping() {
+        var harness = Harness.seeded(3);
+        var lastStops = new AtomicInteger();
+        var lateStop = Promise.<Unit> promise();
+        var lateStopping = Promise.<Unit> promise();
+        var outcome = harness.cluster().stop();
+
+        harness.adoptLate("wire-late", 9, () -> signalled(lateStopping, lateStop));
+        harness.stops().forEach(stop -> stop.succeed(unit()));
+        assertThat(lateStopping.await(SETTLED)).as("the first late node is stopping").isEqualTo(success(unit()));
+        harness.adoptLate("wire-later", 10, () -> counted(lastStops, Promise.success(unit())));
+        lateStop.succeed(unit());
+        assertThat(outcome.await(SETTLED)).isEqualTo(success(unit()));
+        assertThat(lastStops.get()).as("the node added while a late one was stopping was stopped before it was cleared")
+                  .isEqualTo(1);
         harness.assertRegistryEmpty();
     }
 
@@ -134,13 +154,16 @@ class EmberClusterTeardownWiringTest {
     void handleStartResults_stopsANodeAddedWhileItsStopsAreInFlight() {
         var harness = Harness.seeded(3);
         var lateStops = new AtomicInteger();
-        var outcome = harness.cluster().handleStartResults(harness.oneFailedOfThree(), Map.of("wire-3", START_FAILED.message()));
+        var outcome = harness.cluster()
+                             .handleStartResults(harness.oneFailedOfThree(),
+                                                 Map.of("wire-3",
+                                                        START_FAILED.message()));
 
         harness.adoptLate(lateStops);
         harness.stops().forEach(stop -> stop.succeed(unit()));
-
         assertThat(outcome.await(SETTLED)).isEqualTo(START_FAILED.result());
-        assertThat(lateStops.get()).as("the node added after the failed start's snapshot was stopped before it was cleared").isEqualTo(1);
+        assertThat(lateStops.get()).as("the node added after the failed start's snapshot was stopped before it was cleared")
+                  .isEqualTo(1);
         harness.assertRegistryEmpty();
     }
 
@@ -153,7 +176,6 @@ class EmberClusterTeardownWiringTest {
         var outcome = harness.cluster().abortStart(START_FAILED, Map.of());
 
         harness.stops().forEach(stop -> stop.succeed(unit()));
-
         assertThat(outcome.await(SETTLED)).isEqualTo(START_FAILED.result());
         assertThat(harness.stopCalls()).containsExactly(1, 1, 1);
     }
@@ -162,10 +184,12 @@ class EmberClusterTeardownWiringTest {
     @Timeout(30)
     void handleStartResults_stopsEachRegisteredNodeExactlyOnce_theFailedOneIncluded() {
         var harness = Harness.seeded(3);
-        var outcome = harness.cluster().handleStartResults(harness.oneFailedOfThree(), Map.of("wire-3", START_FAILED.message()));
+        var outcome = harness.cluster()
+                             .handleStartResults(harness.oneFailedOfThree(),
+                                                 Map.of("wire-3",
+                                                        START_FAILED.message()));
 
         harness.stops().forEach(stop -> stop.succeed(unit()));
-
         assertThat(outcome.await(SETTLED)).isEqualTo(START_FAILED.result());
         assertThat(harness.stopCalls()).containsExactly(1, 1, 1);
     }
@@ -177,7 +201,6 @@ class EmberClusterTeardownWiringTest {
         var outcome = harness.cluster().stop();
 
         harness.stops().forEach(stop -> stop.succeed(unit()));
-
         assertThat(outcome.await(SETTLED)).isEqualTo(success(unit()));
         assertThat(harness.stopCalls()).containsExactly(1, 1, 1);
     }
@@ -186,7 +209,9 @@ class EmberClusterTeardownWiringTest {
     @Test
     @Timeout(30)
     void abortStart_stopsAHeldBackNode() {
-        assertHeldBackNodeStopped(harness -> harness.cluster().abortStart(START_FAILED, Map.of()));
+        assertHeldBackNodeStopped(harness -> harness.cluster()
+                                                    .abortStart(START_FAILED,
+                                                                Map.of()));
     }
 
     @Test
@@ -194,13 +219,15 @@ class EmberClusterTeardownWiringTest {
     void handleStartResults_stopsAHeldBackNode() {
         assertHeldBackNodeStopped(harness -> harness.cluster()
                                                     .handleStartResults(harness.oneFailedOfThree(),
-                                                                        Map.of("wire-3", START_FAILED.message())));
+                                                                        Map.of("wire-3",
+                                                                               START_FAILED.message())));
     }
 
     @Test
     @Timeout(30)
     void stop_stopsAHeldBackNode() {
-        assertHeldBackNodeStopped(harness -> harness.cluster().stop());
+        assertHeldBackNodeStopped(harness -> harness.cluster()
+                                                    .stop());
     }
 
     private static void assertHeldBackNodeStopped(Function<Harness, Promise<Unit>> teardown) {
@@ -212,7 +239,6 @@ class EmberClusterTeardownWiringTest {
 
         harness.stops().forEach(stop -> stop.succeed(unit()));
         outcome.await(SETTLED);
-
         assertThat(outcome.isResolved()).isTrue();
         assertThat(heldStops.get()).as("stops of the held-back node").isEqualTo(1);
         assertThat(harness.cluster().heldBackNode("wire-held").isPresent()).isFalse();
@@ -220,6 +246,18 @@ class EmberClusterTeardownWiringTest {
 
     private static EmberCluster.NodeStartResult started(String id, int slot) {
         return EmberCluster.NodeStartResult.nodeStartResult(id, BASE_PORT + slot, BASE_MGMT_PORT + slot, none());
+    }
+
+    private static Promise<Unit> counted(AtomicInteger count, Promise<Unit> stop) {
+        count.incrementAndGet();
+
+        return stop;
+    }
+
+    private static Promise<Unit> signalled(Promise<Unit> stopping, Promise<Unit> stop) {
+        stopping.succeed(unit());
+
+        return stop;
     }
 
     private record Harness(EmberCluster cluster, List<Promise<Unit>> stops, List<AtomicInteger> stopCounts) {
@@ -242,15 +280,11 @@ class EmberClusterTeardownWiringTest {
             return new Harness(cluster, stops, stopCounts);
         }
 
-        private static Promise<Unit> counted(AtomicInteger count, Promise<Unit> stop) {
-            count.incrementAndGet();
-
-            return stop;
-        }
-
         /// How many times each seeded node's `stop()` was invoked, in seeding order.
         List<Integer> stopCalls() {
-            return stopCounts.stream().map(AtomicInteger::get).toList();
+            return stopCounts.stream()
+                             .map(AtomicInteger::get)
+                             .toList();
         }
 
         /// A start result where the first two nodes started and the third failed.
@@ -289,9 +323,14 @@ class EmberClusterTeardownWiringTest {
 
         /// A node the registry gains AFTER teardown took its snapshot, as `relaunchNode` does; its stop resolves at once.
         void adoptLate(AtomicInteger stopCalls) {
-            var id = nodeId("wire-late").unwrap();
+            adoptLate("wire-late", 9, () -> counted(stopCalls, Promise.success(unit())));
+        }
 
-            cluster.adoptNode(NodeInfo.nodeInfo(id, nodeAddress("localhost", BASE_PORT + 9).unwrap()), fakeNode(id, stopCalls));
+        void adoptLate(String name, int slot, Supplier<Promise<Unit>> stop) {
+            var id = nodeId(name).unwrap();
+
+            cluster.adoptNode(NodeInfo.nodeInfo(id, nodeAddress("localhost", BASE_PORT + slot).unwrap()),
+                              fakeNode(id, stop));
         }
 
         void assertRegistryEmpty() {
@@ -315,28 +354,29 @@ class EmberClusterTeardownWiringTest {
     /// Everything the three real paths touch on a node — `stop()`, and what `status()` reads for the
     /// #727 snapshot — answers; anything else throws, so an unexpected access fails loudly.
     private static AetherNode fakeNode(NodeId id, AtomicInteger stopCalls) {
-        return fakeNode(id, () -> {
-            stopCalls.incrementAndGet();
+        return fakeNode(id,
+                        () -> {
+                            stopCalls.incrementAndGet();
 
-            return Promise.success(unit());
-        });
+                            return Promise.success(unit());
+                        });
     }
 
     private static AetherNode fakeNode(NodeId id, Supplier<Promise<Unit>> stop) {
         return (AetherNode) Proxy.newProxyInstance(AetherNode.class.getClassLoader(),
                                                    new Class<?>[]{AetherNode.class},
                                                    (proxy, method, args) -> switch (method.getName()) {
-            case "stop" -> stop.get().map(_ -> StopReport.clean());
-            case "self" -> id;
-            case "isReady" -> false;
-            case "leader" -> Option.empty();
-            // #1070 review B1 made EmberCluster.currentLeader filter nodes by isLeader; this fake
-            // predates that change. No node claims leadership here, matching `leader` above.
-            case "isLeader" -> false;
-            case "toString" -> "fake(" + id.id() + ")";
-            case "hashCode" -> System.identityHashCode(proxy);
-            case "equals" -> proxy == args[0];
-            default -> throw new UnsupportedOperationException("fake AetherNode does not answer " + method.getName());
-        });
+                                                       case "stop" -> stop.get().map(_ -> StopReport.clean());
+                                                       case "self" -> id;
+                                                       case "isReady" -> false;
+                                                       case "leader" -> Option.empty();
+                                                       // #1070 review B1 made EmberCluster.currentLeader filter nodes by isLeader; this fake
+                                                       // predates that change. No node claims leadership here, matching `leader` above.
+                                                       case "isLeader" -> false;
+                                                       case "toString" -> "fake(" + id.id() + ")";
+                                                       case "hashCode" -> System.identityHashCode(proxy);
+                                                       case "equals" -> proxy == args[0];
+                                                       default -> throw new UnsupportedOperationException("fake AetherNode does not answer " + method.getName());
+                                                   });
     }
 }
