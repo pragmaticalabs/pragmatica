@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 import org.pragmatica.cluster.node.forward.ForwardApplyRequest;
 import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderManager;
@@ -99,7 +100,7 @@ class WorkerClusterNodeTest {
 
             return Promise.success(new WriteOutcome.Sent(call.getArgument(0)));
         });
-        node = WorkerClusterNode.workerClusterNode(topologyManager, network, leaderManager, Set.of(CORE_1));
+        node = WorkerClusterNode.workerClusterNode(topologyManager, network, leaderManager, Set.of(CORE_1), () -> IncarnationTag.NONE);
     }
 
     @Nested
@@ -522,7 +523,8 @@ class WorkerClusterNodeTest {
                                               _ -> false,
                                               Option::none,
                                               _ -> false,
-                                              GenerationSnapshotSource.noop());
+                                              GenerationSnapshotSource.noop(),
+                                              () -> IncarnationTag.NONE);
         }
     }
 

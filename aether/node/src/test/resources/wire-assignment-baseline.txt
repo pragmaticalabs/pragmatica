@@ -514,7 +514,7 @@ SHAPE org.pragmatica.cluster.metrics.DirectoryVersion (epochIncarnation:long,epo
 SHAPE org.pragmatica.cluster.metrics.MetricObservation (incarnation:long,sequence:long,observedAtMs:long,values:java.util.Map<java.lang.String, java.lang.Double>)
 SHAPE org.pragmatica.cluster.metrics.PeerConnectivityObservation (peerId:org.pragmatica.consensus.NodeId,state:org.pragmatica.cluster.metrics.ConnectivityState,observedEpochIncarnation:long,observedEpochTerm:long,observedEpochCounter:long,producedAtMs:long)
 SHAPE org.pragmatica.cluster.metrics.PeerHealthObservation (peerId:org.pragmatica.consensus.NodeId,hint:org.pragmatica.cluster.metrics.HealthHintWire,observedEpochIncarnation:long,observedEpochTerm:long,observedEpochCounter:long,producedAtMs:long)
-SHAPE org.pragmatica.cluster.node.forward.ForwardApplyRequest (sender:org.pragmatica.consensus.NodeId,correlationId:long,submissionId:org.pragmatica.consensus.rabia.CorrelationId,commands:java.util.List<C>)
+SHAPE org.pragmatica.cluster.node.forward.ForwardApplyRequest (sender:org.pragmatica.consensus.NodeId,correlationId:long,submissionId:org.pragmatica.consensus.rabia.CorrelationId,incarnation:org.pragmatica.cluster.state.kvstore.IncarnationTag,commands:java.util.List<C>)
 SHAPE org.pragmatica.cluster.node.forward.ForwardApplyResponse (sender:org.pragmatica.consensus.NodeId,correlationId:long,results:java.util.List<R>,error:org.pragmatica.lang.Option<java.lang.String>,outcome:org.pragmatica.lang.Option<org.pragmatica.consensus.rabia.SubmissionOutcome>,batchId:org.pragmatica.lang.Option<java.lang.String>)
 SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaEntries (sender:org.pragmatica.consensus.NodeId,requestId:long,subSeq:long,entries:java.util.List<org.pragmatica.cluster.state.kvstore.ReplicaEntry>,latest:long)
 SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaHeartbeat (sender:org.pragmatica.consensus.NodeId,requestId:long,subSeq:long,tag:org.pragmatica.cluster.state.kvstore.IncarnationTag,nextSlot:long,serving:boolean,appliedRevision:long)
@@ -523,6 +523,7 @@ SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaSnapshotChunk (se
 SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaSnapshotRequest (sender:org.pragmatica.consensus.NodeId,requestId:long,tag:org.pragmatica.cluster.state.kvstore.IncarnationTag,revision:long,hash:java.lang.String,offset:long)
 SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaSubscribe (sender:org.pragmatica.consensus.NodeId,requestId:long,tag:org.pragmatica.cluster.state.kvstore.IncarnationTag,applied:long,anchor:java.util.List<org.pragmatica.cluster.state.kvstore.AnchorPair>,mode:org.pragmatica.cluster.replica.ReplicaFeedMessage$SubscribeMode)
 SHAPE org.pragmatica.cluster.state.kvstore.AnchorPair (slot:long,batchId:java.lang.String)
+SHAPE org.pragmatica.cluster.state.kvstore.IncarnationMismatch (submissionTag:org.pragmatica.cluster.state.kvstore.IncarnationTag,coreTag:org.pragmatica.cluster.state.kvstore.IncarnationTag,revision:long,message:java.lang.String)
 SHAPE org.pragmatica.cluster.state.kvstore.IncarnationTag (incarnation:long,incarnationId:java.lang.String,lineageId:java.lang.String)
 SHAPE org.pragmatica.cluster.state.kvstore.KVCommand$FencedWrite (transactionId:java.lang.String,puts:java.util.List<org.pragmatica.cluster.state.kvstore.KVCommand$Put<K, V>>)
 SHAPE org.pragmatica.cluster.state.kvstore.KVCommand$Get (key:K)
@@ -1133,6 +1134,7 @@ TAG  org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaSubscribe 2185
 TAG  org.pragmatica.cluster.replica.ReplicaFeedMessage$SubscribeMode 2184
 TAG  org.pragmatica.cluster.state.kvstore.AnchorPair 2181
 TAG  org.pragmatica.cluster.state.kvstore.CommitRing$RefusalReason 2183
+TAG  org.pragmatica.cluster.state.kvstore.IncarnationMismatch 3308
 TAG  org.pragmatica.cluster.state.kvstore.IncarnationTag 2180
 TAG  org.pragmatica.cluster.state.kvstore.KVCommand$FencedWrite 3124
 TAG  org.pragmatica.cluster.state.kvstore.KVCommand$Get 69

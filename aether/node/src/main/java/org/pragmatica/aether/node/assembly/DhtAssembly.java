@@ -23,6 +23,7 @@ import org.pragmatica.aether.node.DhtReplicationSettlement;
 import org.pragmatica.aether.node.DhtWriterStaleWatch;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.node.ForwardingClusterNode;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
@@ -47,6 +48,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
@@ -280,6 +282,7 @@ public sealed interface DhtAssembly {
                            DHTAntiEntropy dhtAntiEntropy,
                            DHTTopologyListener dhtTopologyListener,
                            ForwardingClusterNode<KVCommand<AetherKey>> forwardingClusterNode,
+                           KVStore<AetherKey, AetherValue> kvStore,
                            List<MessageRouter.Entry<?>> aetherEntries) {}
 
     /// The DHT message routes, the membership decision routes into the topology listener and the forward-apply routes.
@@ -364,7 +367,8 @@ public sealed interface DhtAssembly {
         @SuppressWarnings({"unchecked", "rawtypes"})
         MessageRouter.Entry forwardRequestRoute = MessageRouter.Entry.route(ForwardApplyRequest.class,
                                                                             (ForwardApplyRequest request) -> handleForwardApplyRequest(request,
-                                                                                                                                       clusterNode));
+                                                                                                                                       clusterNode,
+                                                                                                                                       in.kvStore()));
 
         aetherEntries.add(forwardRequestRoute);
         @SuppressWarnings({"unchecked", "rawtypes"})
@@ -372,8 +376,21 @@ public sealed interface DhtAssembly {
                                                                              forwardingClusterNode::onForwardApplyResponse);
 
         aetherEntries.add(forwardResponseRoute);
+        aetherEntries.addAll(incarnationRoutes(forwardingClusterNode));
 
         return Unit.unit();
+    }
+
+    /// The notifications that tell the forwarding node its content's incarnation changed (#4334): a commit that changes it and every replay
+    /// after a snapshot install.
+    static List<MessageRouter.Entry<?>> incarnationRoutes(ForwardingClusterNode<KVCommand<AetherKey>> forwardingClusterNode) {
+        return KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class)
+                                   .onPut(ClusterIncarnationKey.class,
+                                          _ -> forwardingClusterNode.onIncarnationChange())
+                                   .onRemove(ClusterIncarnationKey.class,
+                                             _ -> forwardingClusterNode.onIncarnationChange())
+                                   .build()
+                                   .asRouteEntries();
     }
 
     /// What `dhtTicks` reads from the assembly built so far.
@@ -449,16 +466,31 @@ public sealed interface DhtAssembly {
 
     /// The core submits under the caller's submission id and never mints one here (#4333): a worker's retry that reaches
     /// this core after another one must be the same submission.
+    ///
+    /// Only a submission decided under this core's committed incarnation reaches the engine (#4334); any other is answered
+    /// [IncarnationMismatch]. The check waits for the store's monitor, which a snapshot restore holds throughout, and this handler runs on the
+    /// network's event loop, so the check runs on another thread.
     @SuppressWarnings({"unchecked", "rawtypes", "JBCT-RET-01"})
-    static void handleForwardApplyRequest(ForwardApplyRequest request, RabiaNode<KVCommand<AetherKey>> clusterNode) {
-        clusterNode.apply(request.submissionId(),
-                          (List) request.commands())
-                   .onSuccess(results -> sendSuccessResponse(clusterNode,
-                                                             request,
-                                                             (List) results))
-                   .onFailure(cause -> sendFailureResponse(clusterNode,
-                                                           request,
-                                                           (Cause) cause));
+    static void handleForwardApplyRequest(ForwardApplyRequest request,
+                                          RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                          KVStore<AetherKey, AetherValue> kvStore) {
+        Promise.promise(() -> requireCommittedIncarnation(request, kvStore))
+               .flatMap(_ -> clusterNode.apply(request.submissionId(),
+                                               (List) request.commands()))
+               .onSuccess(results -> sendSuccessResponse(clusterNode,
+                                                         request,
+                                                         (List) results))
+               .onFailure(cause -> sendFailureResponse(clusterNode,
+                                                       request,
+                                                       (Cause) cause));
+    }
+
+    @SuppressWarnings({"rawtypes"})
+    private static Result<Unit> requireCommittedIncarnation(ForwardApplyRequest request,
+                                                            KVStore<AetherKey, AetherValue> kvStore) {
+        return IncarnationMismatch.requireSameIncarnation(request.incarnation(),
+                                                          kvStore.incarnationTag(),
+                                                          kvStore.committedRevision());
     }
 
     @SuppressWarnings({"rawtypes"})

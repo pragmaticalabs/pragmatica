@@ -12,6 +12,9 @@ import org.pragmatica.utility.ULID;
 /// refuses alike, so the refusal is kept as the submission's outcome and reaches every caller that submitted it. Terminal: the same submission
 /// is refused again, so the caller reads again, decides again and submits anew.
 ///
+/// A core also answers a forwarded submission with one when it did not submit it at all, because it was decided under another cluster
+/// incarnation; the caller's part is the same.
+///
 /// An implementation is a `@Codec` type: it travels in [org.pragmatica.consensus.rabia.SubmissionOutcome].
 public interface SubmissionRefusal extends Cause.Terminal {
     /// A revision of the state machine at or past every write that can have refused the submission: the one after the refused submission's own

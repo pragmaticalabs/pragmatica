@@ -1834,7 +1834,8 @@ public interface AetherNode extends ManageableNode {
         var forwardingClusterNode = WorkerHierarchyAssembly.workerSwitch(new WorkerHierarchyAssembly.WorkerSwitchInputs(config,
                                                                                                                         clusterNode,
                                                                                                                         switchableCluster,
-                                                                                                                        corePeerIds));
+                                                                                                                        corePeerIds,
+                                                                                                                        kvStore));
 
         record aetherNode(org.pragmatica.aether.worker.metadata.WorkerMetadataChannel workerMetadataChannel,
                           Option<org.pragmatica.cluster.replica.ReplicaFeedClient<AetherKey, AetherValue>> replicaClient,
@@ -3574,6 +3575,7 @@ public interface AetherNode extends ManageableNode {
                                                               dhtAntiEntropy,
                                                               dhtTopologyListener,
                                                               forwardingClusterNode,
+                                                              kvStore,
                                                               aetherEntries));
         var growthLog = LoggerFactory.getLogger(AetherNode.class);
         var selfId = config.self();

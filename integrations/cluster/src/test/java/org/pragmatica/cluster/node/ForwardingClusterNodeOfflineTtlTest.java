@@ -11,6 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.cluster.node.forward.ForwardApplyRequest;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -48,7 +49,7 @@ class ForwardingClusterNodeOfflineTtlTest {
         when(underlying.self()).thenReturn(SELF);
         when(underlying.submissionIds()).thenReturn(SubmissionIds.submissionIds());
         @SuppressWarnings("unchecked")
-        var node = ForwardingClusterNode.<Cmd>forwardingClusterNode(underlying, recording(bounded, plain), Set.of(CORE));
+        var node = ForwardingClusterNode.<Cmd>forwardingClusterNode(underlying, recording(bounded, plain), Set.of(CORE), () -> IncarnationTag.NONE);
 
         var pending = node.apply(List.of(new Cmd("put")));
 
@@ -68,7 +69,7 @@ class ForwardingClusterNodeOfflineTtlTest {
         when(underlying.self()).thenReturn(SELF);
         when(underlying.submissionIds()).thenReturn(SubmissionIds.submissionIds());
         @SuppressWarnings("unchecked")
-        var node = ForwardingClusterNode.<Cmd>forwardingClusterNode(underlying, recording(bounded, new CopyOnWriteArrayList<>()), Set.of(CORE));
+        var node = ForwardingClusterNode.<Cmd>forwardingClusterNode(underlying, recording(bounded, new CopyOnWriteArrayList<>()), Set.of(CORE), () -> IncarnationTag.NONE);
 
         node.apply(List.of(new Cmd("put")));
 

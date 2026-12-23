@@ -118,7 +118,8 @@ public sealed interface WorkerHierarchyAssembly {
     record WorkerSwitchInputs(AetherNodeConfig config,
                               RabiaNode<KVCommand<AetherKey>> clusterNode,
                               SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
-                              Set<NodeId> corePeerIds) {}
+                              Set<NodeId> corePeerIds,
+                              KVStore<AetherKey, AetherValue> kvStore) {}
 
     /// The forwarding cluster node and, on a worker, the switch of the cluster node to worker mode.
     static ForwardingClusterNode<KVCommand<AetherKey>> workerSwitch(WorkerSwitchInputs in) {
@@ -128,7 +129,8 @@ public sealed interface WorkerHierarchyAssembly {
         var corePeerIds = in.corePeerIds();
         var forwardingClusterNode = ForwardingClusterNode.forwardingClusterNode(clusterNode,
                                                                                 clusterNode.network(),
-                                                                                corePeerIds);
+                                                                                corePeerIds,
+                                                                                in.kvStore()::incarnationTag);
         // Worker role is immutable: even the first metadata cut's LOAD callbacks must forward.
         if (configuredWorker(config)) {
             switchableCluster.switchTo(forwardingClusterNode);
