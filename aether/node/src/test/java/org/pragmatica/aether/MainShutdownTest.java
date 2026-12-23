@@ -244,6 +244,16 @@ class MainShutdownTest {
             assertAsksForAFreshNodeId(() -> Main.exitConsensusStatePersistFailed(Causes.cause("encode"), () -> {}, _ -> {}));
         }
 
+        /// Exit 3: the halted process held its identity like any other, so the next process under its NodeId is refused as well.
+        @Test
+        void shutdownTimeout_asksForAFreshNodeId() {
+            var node = Mockito.mock(AetherNode.class);
+
+            Mockito.when(node.stop()).thenReturn(Promise.promise());
+
+            assertAsksForAFreshNodeId(() -> Main.shutdownNode(node, timeSpan(50).millis(), () -> {}, _ -> {}));
+        }
+
         private static void assertAsksForAFreshNodeId(Runnable exit) {
             try (var logs = LogCapture.capture(Main.class, Level.ERROR, false)) {
                 exit.run();
