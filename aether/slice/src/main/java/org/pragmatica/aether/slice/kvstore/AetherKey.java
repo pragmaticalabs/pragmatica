@@ -3577,14 +3577,14 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 var error = CURSOR_KEY_FORMAT_ERROR.apply(key);
 
                 return Streams.body(key, PREFIX, CURSOR_KEY_FORMAT_ERROR)
-                              .flatMap(text -> Streams.segments(text, 5, error))
+                              .flatMap(text -> Streams.segments(text, 4, error))
                               .flatMap(parts -> fromParts(parts, error));
             }
 
             private static Result<CursorKey> fromParts(String[] parts, Cause error) {
                 return Result.all(Streams.uid(parts[0], error),
-                                  Streams.group(parts[1], parts[2], parts[3], error),
-                                  Streams.number(parts[4], error))
+                                  Streams.group(parts[1], parts[2], error),
+                                  Streams.number(parts[3], error))
                              .map(CursorKey::new);
             }
         }
@@ -3612,13 +3612,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 var error = CONSUMER_GROUP_KEY_FORMAT_ERROR.apply(key);
 
                 return Streams.body(key, PREFIX, CONSUMER_GROUP_KEY_FORMAT_ERROR)
-                              .flatMap(text -> Streams.segments(text, 4, error))
+                              .flatMap(text -> Streams.segments(text, 3, error))
                               .flatMap(parts -> fromParts(parts, error));
             }
 
             private static Result<Streams.ConsumerGroupKey> fromParts(String[] parts, Cause error) {
                 return Result.all(Streams.uid(parts[0], error),
-                                  Streams.group(parts[1], parts[2], parts[3], error))
+                                  Streams.group(parts[1], parts[2], error))
                              .map(Streams.ConsumerGroupKey::new);
             }
         }
@@ -3776,28 +3776,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                                  error);
         }
 
-        /// `<namespace>/<name>/<blueprint version>` with each free-text component escaped: `-` is no version, `v:<escaped>` is one (so no version and
-        /// an empty one stay distinct).
+        /// `<namespace>/<name>` with each component escaped. No blueprint version: the text is the same for every version of the declaring blueprint.
         private static String groupText(ConsumerGroupId group) {
-            return escape(group.namespace())
-                 + "/" + escape(group.name())
-                 + "/" + group.blueprintVersion()
-                              .map(version -> "v:" + escape(version))
-                              .or("-");
+            return escape(group.namespace()) + "/" + escape(group.name());
         }
 
-        private static Result<ConsumerGroupId> group(String namespace, String name, String version, Cause error) {
-            return Result.all(unescape(namespace, error), unescape(name, error), blueprintVersion(version, error)).map(ConsumerGroupId::new);
-        }
-
-        private static Result<Option<String>> blueprintVersion(String text, Cause error) {
-            if (text.equals("-")) {
-                return success(none());
-            }
-
-            return text.startsWith("v:")
-                   ? unescape(text.substring(2), error).map(Option::some)
-                   : error.result();
+        private static Result<ConsumerGroupId> group(String namespace, String name, Cause error) {
+            return Result.all(unescape(namespace, error), unescape(name, error)).map(ConsumerGroupId::consumerGroupId);
         }
 
         private static String escape(String text) {
