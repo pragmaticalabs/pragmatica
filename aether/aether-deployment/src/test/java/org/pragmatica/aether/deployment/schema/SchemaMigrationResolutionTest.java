@@ -207,47 +207,6 @@ class SchemaMigrationResolutionTest {
         }
     }
 
-    /// A jar published before the publish-time refusals existed must keep migrating: re-reading it applies what
-    /// publishing it applied, and only logs what it cannot apply.
-    @Nested
-    class StoredArtifactWithUnappliableValues {
-        private static final String STORED_TOML = BLUEPRINT_TOML + """
-
-                [deployment]
-                strategy = "canary"
-
-                [[deployment.canary.stages]]
-                traffic_percent = "10"
-
-                [security.overrides]
-                "GET /a" = "authentificated"
-                """;
-
-        @Test
-        void migrateIfNeeded_stillAppliesScripts() {
-            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
-
-            orchestrator(artifactStoreServing(storedJar())).migrateIfNeeded(DATASOURCE)
-                                                           .await()
-                                                           .onFailure(SchemaMigrationResolutionTest::failOnUnexpectedFailure);
-
-            assertThat(schemaManager.invocations).containsExactly(DATASOURCE);
-        }
-
-        @Test
-        void baseline_stillResolvesScripts() {
-            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
-
-            orchestrator(artifactStoreServing(storedJar())).baseline(DATASOURCE, DECLARED_VERSION, true)
-                                                           .await()
-                                                           .onFailure(SchemaMigrationResolutionTest::failOnUnexpectedFailure);
-        }
-
-        private byte[] storedJar() {
-            return blueprintJar(STORED_TOML, Option.some("schema/orders/V003__add_index.sql"));
-        }
-    }
-
     private static void assertUnresolvedCoords(Cause cause) {
         assertThat(cause).isInstanceOf(SchemaError.MigrationArtifactUnresolved.class);
         assertThat(cause.message()).contains(DATASOURCE)

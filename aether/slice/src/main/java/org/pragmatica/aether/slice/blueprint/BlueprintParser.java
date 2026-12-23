@@ -25,8 +25,6 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.io.FileOps.readString;
 import static org.pragmatica.lang.Option.none;
@@ -43,11 +41,10 @@ public interface BlueprintParser {
     Fn1<Cause, String> INVALID_SLICE = Causes.forOneValue("Invalid slice definition: %s");
     Fn1<Cause, String> MISSING_ARTIFACT = Causes.forOneValue("Missing artifact for slice: %s");
     Fn1<Cause, String> INVALID_ARTIFACT = Causes.forOneValue("Invalid artifact format: %s");
-    Logger log = LoggerFactory.getLogger(BlueprintParser.class);
     Set<String> SECURITY_LEVELS = Set.of("public", "optional", "authenticated", "api_key", "bearer_token");
     String ROLE_PREFIX = "role:";
 
-    /// A `[deployment]` or `[security]` value a submitted blueprint wrote that parsing would ignore or replace.
+    /// A `[deployment]` or `[security]` value a blueprint wrote that parsing would ignore or replace.
     record UnappliableValue(String key, String expected) implements Cause {
         static UnappliableValue unappliableValue(String key, String expected) {
             return new UnappliableValue(key, expected);
@@ -59,16 +56,31 @@ public interface BlueprintParser {
         }
     }
 
-    /// Reads a blueprint being submitted (publish, validate): a value that cannot be applied is refused.
-    static Result<Blueprint> parse(String dsl) {
-        return tomlDocument(dsl).flatMap(doc -> parseDocument(doc).flatMap(blueprint -> requireApplicable(doc).map(_ -> blueprint)));
+    /// #4448: a key or table of the blueprint that nothing reads.
+    record UnreadName(String name, Option<String> nearest, String hint) implements Cause {
+        static UnreadName unreadName(String name, Option<String> nearest, String hint) {
+            return new UnreadName(name, nearest, hint);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint name '" + name + "' is not read by anything" + nearest.map(near -> ", did you mean " + near + "?")
+                                                                              .or("") + hint;
+        }
     }
 
-    /// Re-reads an already published blueprint: the refusals of [#parse] are only logged, so a stored artifact
-    /// stays readable.
-    static Result<Blueprint> parseStored(String dsl) {
-        return tomlDocument(dsl).flatMap(doc -> parseDocument(doc).onSuccess(_ -> requireApplicable(doc).onFailure(cause -> log.warn("Stored blueprint: {}",
-                                                                                                                                     cause.message()))));
+    /// Reads a blueprint: every key and table is read or refused, and so is a value that cannot be applied.
+    static Result<Blueprint> parse(String dsl) {
+        return tomlDocument(dsl).flatMap(BlueprintParser::parseRecorded);
+    }
+
+    private static Result<Blueprint> parseRecorded(TomlDocument toml) {
+        var written = toml.recordingReads();
+        var doc = expandDeploymentInlineTables(written);
+
+        return parseDocument(doc).flatMap(blueprint -> requireApplicable(written,
+                                                                         doc,
+                                                                         blueprint.deploymentConfig()).map(_ -> blueprint));
     }
 
     private static Result<TomlDocument> tomlDocument(String dsl) {
@@ -77,62 +89,40 @@ public interface BlueprintParser {
                      .flatMap(content -> TomlParser.parse(content).mapError(cause -> cause("TOML parse error: " + cause.clientMessage())));
     }
 
-    private static Result<Unit> requireApplicable(TomlDocument written) {
-        var doc = expandDeploymentInlineTables(written);
-        var refusals = new ArrayList<Cause>();
+    private static Result<Unit> requireApplicable(TomlDocument written,
+                                                  TomlDocument doc,
+                                                  Option<DeploymentConfig> deployment) {
+        // Taken first: the refusals below read values too, and only what [#parseDocument] read counts as read.
+        var refusals = new ArrayList<Cause>(unreadRefusals(doc, deployment));
 
         written.rawValue("", "deployment")
                .filter(value -> !(value instanceof Map<?, ?>))
                .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment", "a table")));
-        written.rawValue("", "security")
-               .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("security", "a [security] section")));
         doc.rawValue("deployment", "canary")
            .filter(value -> !(value instanceof Map<?, ?>))
            .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary", "a table")));
-        collectTableArrayRefusals(written, refusals);
-        collectQuotedKeyRefusals(written, refusals);
         doc.rawValue("deployment.canary", "stages")
            .filter(value -> !isTableList(value))
            .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary.stages", "a list of tables")));
         collectStageRefusals(doc, refusals);
-        doc.rawValue("security", "overrides")
-           .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("security.overrides",
-                                                                          "a [security.overrides] section")));
         doc.getSection("security.overrides").forEach((route, level) -> requireSecurityLevel(route, level, refusals));
-        // Read unconditionally: [#parseDeploymentConfig] skips them when the table has no strategy or schema_required.
-        var _ = doc.getDouble("deployment", "max_error_rate");
-        var _ = doc.getLong("deployment", "max_latency_ms");
-        var _ = doc.getLong("deployment", "drain_timeout_ms");
 
-        return Result.allOf(Stream.concat(refusals.stream().map(Cause::<Unit> result),
-                                          Stream.of(doc.requireNoTypeMismatches().mapToUnit()))
-                                  .toList()).mapToUnit();
+        return Result.allOf(refusals.stream().map(Cause::<Unit> result).toList()).mapToUnit();
     }
 
-    /// A section written as `[[name]]` is read by nothing.
-    @Contract
-    private static void collectTableArrayRefusals(TomlDocument written, List<Cause> refusals) {
-        written.tableArrayNames()
-               .stream()
-               .filter(BlueprintParser::isSectionOnly)
-               .sorted()
-               .forEach(name -> refusals.add(UnappliableValue.unappliableValue("[[" + name + "]]",
-                                                                               "a [" + name + "] section")));
+    private static List<Cause> unreadRefusals(TomlDocument doc, Option<DeploymentConfig> deployment) {
+        return doc.unreadNames()
+                  .stream()
+                  .<Cause> map(unread -> UnreadName.unreadName(unread.name(),
+                                                               unread.nearest(),
+                                                               inactiveDeploymentHint(unread.table(), deployment)))
+                  .toList();
     }
 
-    private static boolean isSectionOnly(String name) {
-        return BlueprintSections.SECTIONS.contains(name) && !BlueprintSections.TABLE_ARRAYS.contains(name);
-    }
-
-    /// An unquoted dotted key lands in its section, so a root key holding a dot was quoted and names no section.
-    @Contract
-    private static void collectQuotedKeyRefusals(TomlDocument written, List<Cause> refusals) {
-        written.keys("")
-               .stream()
-               .filter(key -> key.contains("."))
-               .sorted()
-               .forEach(key -> refusals.add(UnappliableValue.unappliableValue("\"" + key + "\"",
-                                                                              "a section header or an unquoted dotted key")));
+    private static String inactiveDeploymentHint(String table, Option<DeploymentConfig> deployment) {
+        return deployment.isEmpty() && table.startsWith("deployment")
+               ? " (the [deployment] table applies only with strategy or schema_required)"
+               : "";
     }
 
     @Contract
@@ -277,11 +267,8 @@ public interface BlueprintParser {
     }
 
     /// `stages = [{...}, {...}]`, the inline spelling of `[[deployment.canary.stages]]`.
-    @SuppressWarnings("unchecked")
     private static Option<List<Map<String, Object>>> inlineCanaryStages(TomlDocument doc) {
-        return doc.rawValue("deployment.canary", "stages")
-                  .filter(BlueprintParser::isTableList)
-                  .map(value -> (List<Map<String, Object>>) value);
+        return doc.getInlineTableArray("deployment.canary", "stages");
     }
 
     private static List<CanaryStageConfig> toCanaryStageConfigs(List<Map<String, Object>> entries) {
