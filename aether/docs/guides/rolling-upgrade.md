@@ -111,9 +111,8 @@ aether cluster upgrade-abort
 
 ## Failure Handling
 
-A rolled-back or kept-both replacement pauses the run with a reason. The cluster stays in a valid
-mixed-version state in the meantime, so there is no urgency to complete a paused run, though it
-should be resolved.
+A rolled-back or kept-both replacement pauses the run with a reason. The cluster is mixed-version until
+the run completes, with the limits under [Mixed-Version Clusters](#mixed-version-clusters); resolve a paused run.
 
 | Situation | What the run does | What to do |
 |-----------|-------------------|------------|
@@ -147,9 +146,10 @@ are gone from the membership.
 
 ## Mixed-Version Clusters
 
-Aether's slice-envelope versioning lets old-format and new-format slices coexist across a rolling upgrade. That is
-not a guarantee that every mixed-version cluster is fully functional: nothing refuses a mixed-version cluster (#666,
-open), and some changes need every node on the same build.
+Before loading a slice, a node checks the slice's envelope format version against the set it supports
+(`SliceManifest.SUPPORTED_ENVELOPE_VERSIONS`). That versions the structure of the generated slice code only. It does
+not make the data two nodes exchange compatible: record types are encoded field by field with no field-level schema
+evolution. Nothing refuses a mixed-version cluster (#666, open), and some changes need every node on the same build.
 
 > **Flag day for consumer cursors (#1961, PR-5a).** Crossing this release is a flag day for stream consumer cursors: the
 > advance-only cursor-checkpoint arm lives in the consensus applier, so it holds only when every node runs a build that has
