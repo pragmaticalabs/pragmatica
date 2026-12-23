@@ -74,6 +74,16 @@ public record StorageConfig(long memoryMaxBytes,
     public static final int DEFAULT_ANCHOR_RETENTION = 8;
     /// The smallest `anchorRetention` the loader accepts.
     public static final int MIN_ANCHOR_RETENTION = 2;
+    /// `[storage.streams] memory_max_bytes` unset (#4381): the node derives the size of the streams memory tier from its
+    /// maximum heap ([#effectiveStreamsMemoryMaxBytes]).
+    public static final long DERIVE_STREAMS_MEMORY_MAX_BYTES = 0L;
+    /// The smallest `[storage.streams] memory_max_bytes` accepted: two sealed blocks of 8 MiB, the one being read and the next.
+    public static final long MIN_STREAMS_MEMORY_MAX_BYTES = 2 * 8L * 1024 * 1024;
+    /// The smallest derived size of the streams memory tier: 32 MiB.
+    public static final long MIN_DERIVED_STREAMS_MEMORY_BYTES = 32L * 1024 * 1024;
+    /// The largest derived size of the streams memory tier: 128 MiB. THE FORMULA IS A GUESS: one eighth of the maximum heap,
+    /// clamped to [32 MiB, 128 MiB]; what would settle it is the measured hit rate of catch-up reads against the heap taken.
+    public static final long MAX_DERIVED_STREAMS_MEMORY_BYTES = 128L * 1024 * 1024;
     /// #912: names the root the default `disk_path`/`snapshot_path` resolve under, instead of `/data/aether`.
     /// A node whose storage sections omit their paths (the shipped image config sets none) otherwise writes
     /// under that fixed, machine-global root; tests and co-located runs point it at their own directory.
@@ -500,6 +510,14 @@ public record StorageConfig(long memoryMaxBytes,
                                  maxBlockBytes,
                                  diskPathExplicit,
                                  anchorRetention);
+    }
+
+    /// The size of the streams memory tier (#4381): the `configured` value, or when it is [#DERIVE_STREAMS_MEMORY_MAX_BYTES]
+    /// one eighth of `maxHeapBytes` between [#MIN_DERIVED_STREAMS_MEMORY_BYTES] and [#MAX_DERIVED_STREAMS_MEMORY_BYTES].
+    public static long effectiveStreamsMemoryMaxBytes(long configured, long maxHeapBytes) {
+        return configured == DERIVE_STREAMS_MEMORY_MAX_BYTES
+               ? Math.clamp(maxHeapBytes / 8, MIN_DERIVED_STREAMS_MEMORY_BYTES, MAX_DERIVED_STREAMS_MEMORY_BYTES)
+               : configured;
     }
 
     /// This configuration with its memory tier cut to `memoryMaxBytes` (A0b: the heap-fraction clamp). Every other setting is kept.

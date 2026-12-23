@@ -92,6 +92,19 @@ class ConfigLoaderStreamsSectionTest {
                                                                                        .isEqualTo(16L * 1024 * 1024);
     }
 
+    /// Unset: one eighth of the heap, at least 32 and at most 128 MiB. Written: exactly that, whatever the heap.
+    @Test
+    void effectiveStreamsMemoryMaxBytes_derivesFromTheHeap_onlyWhenUnset() {
+        assertThat(effectiveMib(0, 128)).as("the floor").isEqualTo(32);
+        assertThat(effectiveMib(0, 512)).as("one eighth").isEqualTo(64);
+        assertThat(effectiveMib(0, 4096)).as("the ceiling").isEqualTo(128);
+        assertThat(effectiveMib(200, 4096)).as("a written value").isEqualTo(200);
+    }
+
+    private static long effectiveMib(long configuredMib, long heapMib) {
+        return StorageConfig.effectiveStreamsMemoryMaxBytes(configuredMib << 20, heapMib << 20) >> 20;
+    }
+
     private static long memoryMaxBytes(String toml) {
         return ConfigLoader.loadFromString(toml).unwrap().storage().get("streams").memoryMaxBytes();
     }

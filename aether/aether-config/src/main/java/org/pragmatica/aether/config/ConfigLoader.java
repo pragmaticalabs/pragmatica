@@ -44,9 +44,10 @@ public final class ConfigLoader {
     private static final Logger log = LoggerFactory.getLogger(ConfigLoader.class);
     /// The instances a node always has, placed on the default paths whether or not their section names any.
     private static final Set<String> SYNTHESIZED_INSTANCES = Set.of("artifacts", "content");
-    /// The only key a `[storage.streams]` section carries (#634-3); the `streams` instance is built from the
-    /// node's stream settings, not from this section.
-    private static final Set<String> STREAMS_SECTION_KEYS = Set.of("wal_path");
+    private static final String STREAMS_SECTION = "storage.streams";
+    /// The only keys a `[storage.streams]` section carries: the WAL base directory (#634-3) and the size of the memory
+    /// tier (#4381); the rest of the `streams` instance is built from the node's stream settings, not from this section.
+    private static final Set<String> STREAMS_SECTION_KEYS = Set.of("wal_path", "memory_max_bytes");
 
     private ConfigLoader() {}
 
@@ -971,7 +972,17 @@ public final class ConfigLoader {
                                             Map.Entry<String, SharedTierConfig> entry) {
         return Option.option(storage.get(entry.getKey()))
                      .map(existing -> existing.withShared(entry.getValue()))
-                     .or(() -> StorageConfig.sharedOnly(entry.getValue()));
+                     .or(() -> sharedOnly(entry.getKey(),
+                                          entry.getValue()));
+    }
+
+    /// #4381: `[storage.streams.shared]` alone leaves the streams memory size unset, like an absent `[storage.streams]`.
+    private static StorageConfig sharedOnly(String name, SharedTierConfig shared) {
+        var config = StorageConfig.sharedOnly(shared);
+
+        return "streams".equals(name)
+               ? config.withMemoryMaxBytes(StorageConfig.DERIVE_STREAMS_MEMORY_MAX_BYTES)
+               : config;
     }
 
     /// #253: the global `[storage.encryption]` keyring -- `active_key_id` + `streams_encrypted`, plus
@@ -1068,7 +1079,7 @@ public final class ConfigLoader {
                : AlertConfig.EventConfig.eventConfig();
     }
 
-    /// v1617 (#1725): `[storage.streams]` only carries `wal_path`; any other key there (`disk_path`, `snapshot_path`,
+    /// v1617 (#1725): `[storage.streams]` only carries `wal_path` and `memory_max_bytes`; any other key there (`disk_path`, `snapshot_path`,
     /// `encrypted`, ...) has no effect. It used to be dropped silently, so an operator setting one believed it applied.
     private static void warnIgnoredStreamsKeys(TomlDocument doc, String instanceName, String sectionName) {
         if (!"streams".equals(instanceName)) {
@@ -1082,7 +1093,8 @@ public final class ConfigLoader {
                          .toList();
 
         if (!ignored.isEmpty()) {
-            log.warn("[storage.streams] carries only wal_path; these keys have no effect and are ignored: {}", ignored);
+            log.warn("[storage.streams] carries only wal_path and memory_max_bytes; these keys have no effect and are ignored: {}",
+                     ignored);
         }
     }
 
@@ -1104,7 +1116,7 @@ public final class ConfigLoader {
     }
 
     private static StorageConfig storageFromSection(TomlDocument doc, String sectionName) {
-        var memoryMaxBytes = parseLong(doc, sectionName, "memory_max_bytes", 256 * 1024 * 1024);
+        var memoryMaxBytes = memoryMaxBytes(doc, sectionName);
         var diskMaxBytes = parseLong(doc, sectionName, "disk_max_bytes", 10L * 1024 * 1024 * 1024);
         // #912: one source for the default paths (and the root they honour), not a second copy of the literals.
         var defaults = StorageConfig.storageConfig();
@@ -1141,6 +1153,29 @@ public final class ConfigLoader {
                                            prefetch,
                                            prefetchMaxInFlight,
                                            maxBlockBytes).withAnchorRetention(anchorRetention);
+    }
+
+    private static long memoryMaxBytes(TomlDocument doc, String sectionName) {
+        return STREAMS_SECTION.equals(sectionName)
+               ? streamsMemoryMaxBytes(doc)
+               : parseLong(doc, sectionName, "memory_max_bytes", 256 * 1024 * 1024);
+    }
+
+    /// #4381: the size of the streams memory tier. An unset key stays distinguishable from a written one, because the node
+    /// derives the size from its heap then. A written value too small to be useful is refused, never raised.
+    private static long streamsMemoryMaxBytes(TomlDocument doc) {
+        return doc.getParsed(STREAMS_SECTION,
+                             "memory_max_bytes",
+                             "[storage.streams] memory_max_bytes to be at least " + StorageConfig.MIN_STREAMS_MEMORY_MAX_BYTES
+                            + " bytes (two sealed blocks of 8 MiB), or absent to derive it from the heap",
+                             ConfigLoader::streamsMemoryMaxBytesOf)
+                  .or(StorageConfig.DERIVE_STREAMS_MEMORY_MAX_BYTES);
+    }
+
+    private static Option<Long> streamsMemoryMaxBytesOf(String text) {
+        return Number.parseLong(text)
+                     .option()
+                     .filter(value -> value >= StorageConfig.MIN_STREAMS_MEMORY_MAX_BYTES);
     }
 
     /// How many versions of each durable anchor the instance keeps below the newest. A value that is not an integer of at
