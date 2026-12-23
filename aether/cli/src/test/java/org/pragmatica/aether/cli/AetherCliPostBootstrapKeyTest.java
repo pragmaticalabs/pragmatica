@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import org.pragmatica.portbind.HeldPort;
 
@@ -21,8 +22,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.function.Executable;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.fail;
 
 
@@ -439,5 +442,122 @@ class AetherCliPostBootstrapKeyTest {
         runCliWithContextEnv("stale-exported-key", "status");
         assertThat(requests).as("the active context is dialled").isNotEmpty();
         assertThat(requests.getFirst()).endsWith("key=" + BOOTSTRAP_KEY);
+    }
+
+    /// Every spelling picocli accepts for the endpoint option; `%s` is the address. `-kc%s` is the clustered form.
+    private static final String CONNECT_SPELLINGS = "-c %s|-c=%s|-c%s|-kc%s|--connect %s|--connect=%s|--endpoint %s|--endpoint=%s";
+
+    /// A listener no context names: what an endpoint typed on the command line points at.
+    private String startUnregisteredCluster() throws IOException {
+        otherCluster = recordingServer(otherRequests);
+
+        return "127.0.0.1:" + otherCluster.getAddress().getPort();
+    }
+
+    private static String[] spelled(String spelling, String address, String... command) {
+        var args = new ArrayList<>(List.of(spelling.formatted(address).split(" ")));
+
+        args.addAll(List.of(command));
+
+        return args.toArray(String[]::new);
+    }
+
+    private void assertOnlyTheNamedAddressWasAsked(CliRun run, String spelling, String key) {
+        assertThat(keysOf(requests)).as("keys the context's cluster received for %s; output:\n%s", spelling, run.output())
+                  .isEmpty();
+        assertThat(keysOf(otherRequests)).as("keys the named address received for %s; output:\n%s", spelling, run.output())
+                  .isNotEmpty()
+                  .containsOnly(key);
+    }
+
+    private interface SpellingCheck {
+        void verify(String spelling) throws Exception;
+    }
+
+    /// Every spelling is run, and every one that fails is reported.
+    private void everyConnectSpelling(SpellingCheck check) {
+        assertAll(Stream.of(CONNECT_SPELLINGS.split("\\|")).map(spelling -> spellingCheck(spelling, check)));
+    }
+
+    private Executable spellingCheck(String spelling, SpellingCheck check) {
+        return () -> {
+            requests.clear();
+            otherRequests.clear();
+            check.verify(spelling);
+        };
+    }
+
+    /// #2745 — a named address is explicit however it is spelled: the context's cluster is not asked, and its key stays.
+    @Test
+    void clusterCommand_anySpellingOfTheEndpoint_asksThatAddressWithNoContextKey() throws Exception {
+        var address = startUnregisteredCluster();
+
+        everyConnectSpelling(spelling -> assertOnlyTheNamedAddressWasAsked(runCli(spelled(spelling, address, "cluster", "status")),
+                                                                           spelling,
+                                                                           "null"));
+    }
+
+    @Test
+    void topLevelCommand_anySpellingOfTheEndpoint_asksThatAddressWithNoContextKey() throws Exception {
+        var address = startUnregisteredCluster();
+
+        everyConnectSpelling(spelling -> assertOnlyTheNamedAddressWasAsked(runCli(spelled(spelling, address, "status")),
+                                                                           spelling,
+                                                                           "null"));
+    }
+
+    @Test
+    void replSession_anySpellingOfTheEndpoint_staysOnThatAddressWithNoContextKey() throws Exception {
+        var address = startUnregisteredCluster();
+        var input = Files.write(home.resolve("repl.in"), List.of("status", "cluster status", "exit"));
+
+        everyConnectSpelling(spelling -> assertOnlyTheNamedAddressWasAsked(runCliWithInput(input.toFile(),
+                                                                                           "stale-exported-key",
+                                                                                           spelled(spelling, address)),
+                                                                           spelling,
+                                                                           "null"));
+    }
+
+    /// #2745 — the key option in both its spellings, on top-level and `cluster` lines, before and after `cluster use`.
+    @Test
+    void replSession_processApiKey_travelsOnEveryLineAndFollowsClusterUse() throws Exception {
+        registerOtherCluster(OTHER_KEY);
+        var input = Files.write(home.resolve("repl.in"),
+                                List.of("status", "cluster status", "cluster use other", "status", "cluster status",
+                                        "exit"));
+        var run = runCliWithInput(input.toFile(), "stale-exported-key", "--api-key=process-key");
+
+        assertThat(keysOf(requests)).as("keys the first context received; output:\n%s", run.output())
+                  .hasSizeGreaterThan(1)
+                  .containsOnly("process-key");
+        assertThat(keysOf(otherRequests)).as("keys the new context received; output:\n%s", run.output())
+                  .hasSizeGreaterThan(1)
+                  .containsOnly("process-key");
+    }
+
+    @Test
+    void replTopLevelLine_processApiKeyAndEmptyKeyFile_theProcessKeyTravels() throws Exception {
+        Files.writeString(savedKeyFile(), "");
+        var input = Files.write(home.resolve("repl.in"), List.of("status", "exit"));
+        var run = runCliWithInput(input.toFile(), null, "--api-key", "process-key");
+
+        assertThat(keysOf(requests)).as("output:\n%s", run.output()).isNotEmpty().containsOnly("process-key");
+    }
+
+    @Test
+    void replTopLevelLine_processApiKeyWithConnect_theProcessKeyTravels() throws Exception {
+        var address = startUnregisteredCluster();
+        var input = Files.write(home.resolve("repl.in"), List.of("status", "exit"));
+        var run = runCliWithInput(input.toFile(), null, "--connect", address, "--api-key", "process-key");
+
+        assertOnlyTheNamedAddressWasAsked(run, "--connect", "process-key");
+    }
+
+    @Test
+    void replTopLevelLine_ownApiKey_outranksTheProcessKeyForThatLineOnly() throws Exception {
+        var input = Files.write(home.resolve("repl.in"), List.of("--api-key=line-key status", "status", "exit"));
+        var run = runCliWithInput(input.toFile(), null, "--api-key", "process-key");
+
+        assertThat(keysOf(requests)).as("output:\n%s", run.output()).containsExactly("line-key", "process-key");
     }
 }
