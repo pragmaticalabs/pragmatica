@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.StateMachine.Batch;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.rabia.RabiaEngineApplyContainmentTest.PoisonStateMachine;
 import org.pragmatica.consensus.rabia.RabiaEngineApplyContainmentTest.TestClusterNetwork;
 import org.pragmatica.consensus.rabia.RabiaEngineApplyContainmentTest.TestCommand;
@@ -23,6 +24,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.utility.ULID;
 
 import java.util.List;
 import java.util.Set;
@@ -93,6 +95,23 @@ class RabiaEngineCommittedRetryDeliveryTest {
         stateMachine.releaseAll();
 
         assertThat(waiting.await(ANSWERED)).isEqualTo(applied(batch));
+    }
+
+    /// Invariant (#4334): the next submission of a caller told of a refusal is above the refusing stamp (peer's answer). This node never
+    /// applied the slot, so the peer's answer is the only place it learns the stamp from.
+    @Test
+    void callerAnsweredByAPeersRefusal_nextSubmissionIsAboveTheRefusingStamp() {
+        start(ProtocolConfig.testConfig());
+        var refusing = ULID.ulidAbove(ULID.NIL, System.currentTimeMillis() + 3_600_000L);
+        var refusal = new RefusedByStamp(refusing);
+        var waiting = submit();
+
+        assertThat(engine.submissionIds().next().stamp().unwrap()).as("control: the clock is below the stamp").isLessThan(refusing);
+        learnCommitted(submittedBatch(), SubmissionOutcome.refused(refusal));
+        stateMachine.releaseAll();
+
+        assertThat(waiting.await(ANSWERED)).isEqualTo(refusal.result());
+        assertThat(engine.submissionIds().next().stamp().unwrap()).isGreaterThan(refusing);
     }
 
     /// Invariant: a delivery that failed is never reported as applied (ledger path).
@@ -191,7 +210,11 @@ class RabiaEngineCommittedRetryDeliveryTest {
     }
 
     private void learnCommitted(Batch<TestCommand> batch) {
-        engine.handleBatchCommitted(new BatchCommitted(NODE_2, batch.id(), batch.correlationIds(), SubmissionOutcome.applied()));
+        learnCommitted(batch, SubmissionOutcome.applied());
+    }
+
+    private void learnCommitted(Batch<TestCommand> batch, SubmissionOutcome outcome) {
+        engine.handleBatchCommitted(new BatchCommitted(NODE_2, batch.id(), batch.correlationIds(), outcome));
         settle();
     }
 
@@ -272,6 +295,23 @@ class RabiaEngineCommittedRetryDeliveryTest {
     private record Held<T>(Promise<T> promise, T value) {
         private void release() {
             promise.succeed(value);
+        }
+    }
+
+    private record RefusedByStamp(ULID stamp) implements SubmissionRefusal {
+        @Override
+        public String message() {
+            return "refused by " + stamp;
+        }
+
+        @Override
+        public long revision() {
+            return 1L;
+        }
+
+        @Override
+        public Option<ULID> stampToPass() {
+            return Option.some(stamp);
         }
     }
 }
