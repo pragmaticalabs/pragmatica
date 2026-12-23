@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -22,6 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// whether another process is alive: a second node is refused whatever the claim file says, a holder that is gone leaves
 /// nothing to reclaim, and a graceful shutdown gives the mount up.
 class MountClaimTest {
+    private static final TimeSpan NO_WAIT = TimeSpan.timeSpan(0).millis();
+
     @TempDir
     Path mount;
 
@@ -85,11 +88,14 @@ class MountClaimTest {
         }
     }
 
+    /// The earlier run of the node may still be writing, so its claim is never taken from it.
     @Test
-    void claim_sameNodeInTheSameProcess_takesTheClaimOver() {
-        MountClaim.claim(mount, "node-a").unwrap();
+    void claim_sameNodeInTheSameProcess_isRefusedWhileTheFirstClaimIsHeld() {
+        var first = MountClaim.claim(mount, "node-a").unwrap();
 
-        assertThat(MountClaim.claim(mount, "node-a").isSuccess()).as("a node restarted in one JVM").isTrue();
+        assertThat(failureOf(MountClaim.claim(mount, "node-a"))).as("one holder, the same node included").isInstanceOf(MountClaim.Held.class);
+        first.release();
+        assertThat(MountClaim.claim(mount, "node-a").isSuccess()).as("control: free after the release").isTrue();
     }
 
     @Test
@@ -102,10 +108,11 @@ class MountClaimTest {
         assertThat(MountClaim.claim(mount, "node-b").isSuccess()).isTrue();
     }
 
-    /// A claim superseded by the same node restarting in this JVM must not give up the mount its successor holds.
+    /// A claim released twice must not give up the mount its successor, the same node restarted in this JVM, holds by then.
     @Test
-    void release_ofAClaimTheSameNodeSupersededInThisJvm_leavesTheSuccessorHolding() throws IOException {
+    void release_again_leavesTheSameNodesNextClaimHolding() throws IOException {
         var first = MountClaim.claim(mount, "node-a").unwrap();
+        first.release();
         MountClaim.claim(mount, "node-a").unwrap();
 
         first.release();
@@ -182,12 +189,12 @@ class MountClaimTest {
 
     @Test
     void openClaiming_secondTierOnTheSameMount_failsWithHeldAndTouchesNothing() throws IOException {
-        LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-a")).unwrap();
+        LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-a", NO_WAIT)).unwrap();
         var partial = mount.resolve("ab").resolve("cd");
         Files.createDirectories(partial);
         var leftover = Files.writeString(partial.resolve("abcdef.1.partial"), "in-flight write of the first node");
 
-        var second = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-b"));
+        var second = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-b", NO_WAIT));
 
         assertThat(second.isFailure()).isTrue();
         second.onFailure(cause -> assertThat(cause).isInstanceOf(MountClaim.Held.class));
@@ -201,7 +208,7 @@ class MountClaimTest {
         var unreadable = Set.of(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
         Files.setPosixFilePermissions(shard, unreadable);
         try {
-            var opened = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-a"));
+            var opened = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-a", NO_WAIT));
 
             assertThat(opened.isFailure()).as("the walk over an unreadable shard directory fails the open").isTrue();
             assertThat(MountClaim.claim(mount, "node-b").isSuccess()).as("the failed open left no claim behind").isTrue();
@@ -212,7 +219,7 @@ class MountClaimTest {
 
     @Test
     void localDiskTier_claimFileIsNotABlock() {
-        var tier = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(opened -> opened.openClaiming("node-a")).unwrap();
+        var tier = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(opened -> opened.openClaiming("node-a", NO_WAIT)).unwrap();
 
         assertThat(tier.usedBytes()).as("the claim file is bookkeeping, not stored bytes").isZero();
         tier.release();
@@ -224,7 +231,7 @@ class MountClaimTest {
     @Test
     void release_throughTheEncryptingWrapper_givesTheMountUp() {
         var keyring = keyring();
-        var disk = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-a")).unwrap();
+        var disk = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-a", NO_WAIT)).unwrap();
         var armed = EncryptingStorageTier.armLocalDisk(disk, mount, keyring).unwrap();
 
         armed.tier().release();
@@ -234,7 +241,7 @@ class MountClaimTest {
 
     @Test
     void armingEncryption_overAClaimedMount_doesNotReadTheClaimAsPlaintext() {
-        var disk = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-a")).unwrap();
+        var disk = LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-a", NO_WAIT)).unwrap();
 
         var armed = EncryptingStorageTier.armLocalDisk(disk, mount, keyring());
 

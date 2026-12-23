@@ -1817,7 +1817,7 @@ public final class StorageFactory {
         // mount for itself (A0b), so a node refused by another node's claim has touched nothing on it.
         return LocalDiskTier.localDiskTier(diskPath,
                                            config.diskMaxBytes())
-                            .flatMap(tier -> tier.openClaiming(nodeId))
+                            .flatMap(tier -> tier.openClaiming(nodeId, AetherNode.STOP_BUDGET))
                             .fold(cause -> handleDiskTierUnavailable(name, config, cause, memoryTier, shared, degrade),
                                   disk -> releaseUnlessTaken(() -> buildTierList(name,
                                                                                  memoryTier,

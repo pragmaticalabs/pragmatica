@@ -876,7 +876,8 @@ public interface AetherNode extends ManageableNode {
                                                                  .map(Path::of),
                                                    StorageFactory.sentinelFor(streamDir.resolve("snapshots")).option(),
                                                    storageMode,
-                                                   nonDurableStreamsAllowed());
+                                                   nonDurableStreamsAllowed(),
+                                                   STOP_BUDGET);
     }
 
     private static Option<StorageConfig> storageSection(AetherNodeConfig config, String name) {

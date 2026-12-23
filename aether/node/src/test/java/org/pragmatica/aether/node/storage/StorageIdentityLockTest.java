@@ -31,6 +31,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileOps;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.MountClaim;
 
@@ -46,9 +47,10 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 ///
 /// `[guess]` rows are marked guesses: "a volume holds data" is any entry other than the
 /// two claim files this lock and a tier keep and a root-level `lost+found` directory (a fresh ext4
-/// mount root is empty), and a same-holder acquire takes over the earlier lock as [MountClaim] does.
+/// mount root is empty).
 class StorageIdentityLockTest {
     private static final String ID_FILE = "storage-id";
+    private static final TimeSpan NO_WAIT = TimeSpan.timeSpan(0).millis();
 
     @TempDir
     Path volume;
@@ -217,14 +219,14 @@ class StorageIdentityLockTest {
         assertThat(StorageIdentityLock.acquire(volume, "node-2").unwrap().storageId()).isEqualTo(id);
     }
 
-    /// `[guess]` the same holder taking the volume again is a node restarted in one JVM: it takes over, as [MountClaim] does.
+    /// The same holder taking the volume again is a node restarted in one JVM: its earlier run may still write, so it keeps the volume.
     @Test
-    void sameHolderAcquiringAgain_takesOver_withTheSameId() {
+    void sameHolderAcquiringAgain_isRefused_whileTheFirstLockIsHeld() {
         var first = StorageIdentityLock.acquire(volume, "node-1").unwrap();
 
-        var second = StorageIdentityLock.acquire(volume, "node-1").unwrap();
-
-        assertThat(second.storageId()).isEqualTo(first.storageId());
+        assertThat(failureOf(StorageIdentityLock.acquire(volume, "node-1"))).isInstanceOf(MountClaim.Held.class);
+        first.release();
+        assertThat(StorageIdentityLock.acquire(volume, "node-1").unwrap().storageId()).as("the same id after the release").isEqualTo(first.storageId());
     }
 
     // --- (e) a torn mint ---
@@ -338,7 +340,7 @@ class StorageIdentityLockTest {
     void unclaimableVolumeWithASentinel_isRefused_neverNone() throws Exception {
         plantUnclaimable();
         var sentinel = Files.writeString(root.resolve("sentinel"), "");
-        var request = Request.request(rootVolume(), "node-1", Option.none(), Option.none(), Option.some(sentinel), Mode.BEST_EFFORT, false);
+        var request = Request.request(rootVolume(), "node-1", Option.none(), Option.none(), Option.some(sentinel), Mode.BEST_EFFORT, false, NO_WAIT);
 
         assertThat(failureOf(StorageIdentityLock.acquire(request))).isInstanceOf(VolumeMissing.class);
     }
@@ -383,7 +385,8 @@ class StorageIdentityLockTest {
                                       Option.none(),
                                       Option.none(),
                                       Mode.BEST_EFFORT,
-                                      false);
+                                      false,
+                                      NO_WAIT);
 
         assertThat(failureOf(StorageIdentityLock.acquire(request))).isInstanceOf(ConfiguredPathMissing.class);
         assertThat(parent).as("an operator-set path is never created").doesNotExist();
@@ -495,7 +498,7 @@ class StorageIdentityLockTest {
     }
 
     private Request request(Option<Path> walPath, Mode mode, boolean nonDurableAllowed) {
-        return Request.request(rootVolume(), "node-1", Option.none(), walPath, Option.none(), mode, nonDurableAllowed);
+        return Request.request(rootVolume(), "node-1", Option.none(), walPath, Option.none(), mode, nonDurableAllowed, NO_WAIT);
     }
 
     /// A file where the claim directory belongs: the claim fails for every user, root too, and the volume still counts as empty.

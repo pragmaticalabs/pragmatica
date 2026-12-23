@@ -21,6 +21,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileOps;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.MountClaim;
 import org.pragmatica.storage.WriterGate;
@@ -55,7 +56,8 @@ import static org.pragmatica.aether.node.storage.StorageIdentityError.WalDirecto
 /// absence. Whatever cannot be read refuses, and a held claim always refuses.
 ///
 /// **Refusals, each leaving the volume as found.**
-/// - Another holder has the volume: `MountClaim.Held`.
+/// - Another holder has the volume, or the same one has it in this JVM and does not release it within `restartWait`:
+///   `MountClaim.Held`.
 /// - The id file is not exactly one canonical UUID (not a UUID, empty, trailing garbage, a torn mint): [Malformed]. The
 ///   file is never re-minted or overwritten; an operator repairs it.
 /// - The id file is a symbolic link, dangling or not: [Malformed]. File-type decisions here are about the entry itself, never
@@ -72,12 +74,11 @@ import static org.pragmatica.aether.node.storage.StorageIdentityError.WalDirecto
 /// silently different id. Writing a sibling and publishing it would avoid the tear but leave a stray entry that this
 /// volume's own data predicate would then count as data.
 ///
-/// **Claim file kept distinct.** [MountClaim] names its file `.mount-claim` in the directory it claims, and a same-holder
-/// takeover closes the earlier claim on the same file. A tier that claims the volume directory under the same holder
-/// would therefore drop this lock's claim. The lock claims the subdirectory [#CLAIM_DIR] instead, so the two never share a file.
+/// **Claim file kept distinct.** [MountClaim] names its file `.mount-claim` in the directory it claims, and a mount
+/// has one claim at a time, the same holder's included. A tier that claims the volume directory would therefore be refused
+/// while this lock is held. The lock claims the subdirectory [#CLAIM_DIR] instead, so the two never share a file.
 ///
-/// **What it does not establish.** Advisory and per-host-kernel, exactly as [MountClaim]. The same holder acquiring a volume
-/// it already holds takes over (the earlier lock is closed), as a node restarted inside one JVM does. Choosing which
+/// **What it does not establish.** Advisory and per-host-kernel, exactly as [MountClaim]. Choosing which
 /// directory is the volume is the caller's job.
 public final class StorageIdentityLock {
     /// Name of the id file inside the volume.
@@ -109,27 +110,37 @@ public final class StorageIdentityLock {
     }
 
     /// What one node asks for. `diskPath` and `walPath` are the operator's explicit settings, empty when derived; `sentinel` is
-    /// the file outside the volume that says a volume was written here before.
+    /// the file outside the volume that says a volume was written here before. `restartWait` is how long the node waits for an earlier
+    /// run of itself in this JVM to give the volume up.
     public record Request(Path volume,
                           String nodeId,
                           Option<Path> diskPath,
                           Option<Path> walPath,
                           Option<Path> sentinel,
                           Mode mode,
-                          boolean nonDurableAllowed) {
+                          boolean nonDurableAllowed,
+                          TimeSpan restartWait) {
         public static Request request(Path volume,
                                       String nodeId,
                                       Option<Path> diskPath,
                                       Option<Path> walPath,
                                       Option<Path> sentinel,
                                       Mode mode,
-                                      boolean nonDurableAllowed) {
-            return new Request(volume, nodeId, diskPath, walPath, sentinel, mode, nonDurableAllowed);
+                                      boolean nonDurableAllowed,
+                                      TimeSpan restartWait) {
+            return new Request(volume, nodeId, diskPath, walPath, sentinel, mode, nonDurableAllowed, restartWait);
         }
 
-        /// A volume that must have an id, with every path derived.
+        /// A volume that must have an id, with every path derived, for a node that waits for no earlier run of itself.
         public static Request request(Path volume, String nodeId) {
-            return request(volume, nodeId, Option.none(), Option.none(), Option.none(), Mode.REQUIRED, false);
+            return request(volume,
+                           nodeId,
+                           Option.none(),
+                           Option.none(),
+                           Option.none(),
+                           Mode.REQUIRED,
+                           false,
+                           TimeSpan.timeSpan(0).millis());
         }
 
         boolean mayRunWithoutId() {
@@ -212,7 +223,7 @@ public final class StorageIdentityLock {
     }
 
     /// Gives the volume up: no new writer is admitted, and the claim is released when the last admitted one is done, at once when
-    /// there is none. A lock already superseded by the same holder acquiring again is left alone.
+    /// there is none. Releasing again changes nothing.
     public Unit release() {
         return writerGate.close();
     }
@@ -234,7 +245,8 @@ public final class StorageIdentityLock {
 
     private static Result<MountClaim> claim(Request request) {
         return MountClaim.claim(request.volume().resolve(CLAIM_DIR),
-                                request.nodeId())
+                                request.nodeId(),
+                                request.restartWait())
                          .mapError(cause -> heldOrUnavailable(request.volume(),
                                                               cause));
     }

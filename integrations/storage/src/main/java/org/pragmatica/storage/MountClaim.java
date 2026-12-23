@@ -12,12 +12,15 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileOps;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
 import org.slf4j.Logger;
@@ -47,8 +50,9 @@ import static org.pragmatica.lang.Unit.unit;
 ///   that loses state can release a live holder's lock. A filesystem that does not support locks fails the claim with an
 ///   I/O error, never silently.
 /// - Inside one JVM (Ember, Forge) the lock cannot tell claimants apart, so an in-JVM registry does: a second node id on a
-///   held mount is refused, and the same node id taking its mount again is a node restarted inside one JVM, which takes
-///   over (the earlier claim is closed first).
+///   held mount is refused at once. The same node id taking its mount again is a node restarted inside one JVM: it waits
+///   for the earlier claim's release, for as long as its caller allows, and is refused after that. A held claim is never
+///   taken from its holder, whose writers may still be running.
 /// - Another file handle opened on the claim file inside the holder's JVM can drop the lock on Linux; nothing in this
 ///   repository opens it, and the in-JVM refusal never does.
 public final class MountClaim {
@@ -56,6 +60,7 @@ public final class MountClaim {
     public static final String CLAIM_FILE = ".mount-claim";
     private static final Logger log = LoggerFactory.getLogger(MountClaim.class);
     private static final int HOLDER_BYTES = 512;
+    private static final TimeSpan NO_WAIT = TimeSpan.timeSpan(0).millis();
     /// Claims held by this JVM, keyed by the claim file's real path. Guards every acquire and release.
     private static final Map<Path, MountClaim> HELD_IN_JVM = new HashMap<>();
 
@@ -63,6 +68,7 @@ public final class MountClaim {
     private final Holder holder;
     private final FileChannel channel;
     private final FileLock lock;
+    private final CountDownLatch released = new CountDownLatch(1);
 
     private MountClaim(Path file, Holder holder, FileChannel channel, FileLock lock) {
         this.file = file;
@@ -87,42 +93,62 @@ public final class MountClaim {
         }
     }
 
-    /// Claims `mount` for `nodeId`, creating the directory when it is missing. A second live claimant is refused with [Held].
+    /// [#claim(Path, String, TimeSpan)] that waits for nobody: every held mount is refused at once.
     public static Result<MountClaim> claim(Path mount, String nodeId) {
+        return claim(mount, nodeId, NO_WAIT);
+    }
+
+    /// Claims `mount` for `nodeId`, creating the directory when it is missing. A second live claimant is refused with [Held]: at once,
+    /// or, when this JVM holds the mount for the same `nodeId`, once `restartWait` has passed without a release. The calling thread
+    /// waits; an interrupt ends the wait with the refusal.
+    public static Result<MountClaim> claim(Path mount, String nodeId, TimeSpan restartWait) {
         return FileOps.createDirectoriesDurable(mount)
                       .flatMap(dir -> Result.lift(Causes::fromThrowable,
                                                   () -> dir.toRealPath()))
                       .flatMap(real -> acquire(real.resolve(CLAIM_FILE),
-                                               Holder.current(nodeId)));
+                                               Holder.current(nodeId),
+                                               System.nanoTime() + restartWait.nanos()));
     }
 
-    /// Gives the mount up: the file is emptied and the lock dropped. A claim already superseded by the same node
-    /// restarted in this JVM is left alone.
+    /// Gives the mount up: the file is emptied and the lock dropped. Releasing again changes nothing, whoever holds the mount by then.
     public Unit release() {
         synchronized (HELD_IN_JVM) {
             if (HELD_IN_JVM.get(file) == this) {
                 HELD_IN_JVM.remove(file);
-                close(true);
+                close();
+                released.countDown();
             }
         }
 
         return unit();
     }
 
-    private static Result<MountClaim> acquire(Path file, Holder mine) {
-        synchronized (HELD_IN_JVM) {
-            var here = HELD_IN_JVM.get(file);
+    /// The wait is outside the monitor, which the release it waits for needs. After it the mount is looked up again: another claimant
+    /// may have been faster.
+    private static Result<MountClaim> acquire(Path file, Holder mine, long deadline) {
+        while (true) {
+            MountClaim here;
 
-            if (here != null && !here.holder.nodeId().equals(mine.nodeId())) {
+            synchronized (HELD_IN_JVM) {
+                here = HELD_IN_JVM.get(file);
+                if (here == null) {
+                    return lockFile(file, mine).onSuccess(taken -> HELD_IN_JVM.put(file, taken));
+                }
+            }
+
+            if (!here.holder.nodeId().equals(mine.nodeId()) || !here.releasedBefore(deadline)) {
                 return new Held(file, here.holder.nodeId(), here.holder.pid()).result();
             }
+        }
+    }
 
-            if (here != null) {
-                HELD_IN_JVM.remove(file);
-                here.close(false);
-            }
+    private boolean releasedBefore(long deadline) {
+        try {
+            return released.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
 
-            return lockFile(file, mine).onSuccess(taken -> HELD_IN_JVM.put(file, taken));
+            return false;
         }
     }
 
@@ -193,12 +219,9 @@ public final class MountClaim {
         }
     }
 
-    private void close(boolean empty) {
+    private void close() {
         try {
-            if (empty) {
-                channel.truncate(0);
-            }
-
+            channel.truncate(0);
             lock.release();
         } catch (IOException e) {
             log.warn("Could not release the mount claim {}: {}", file, e.getMessage());

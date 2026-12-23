@@ -273,9 +273,10 @@ public final class LocalDiskTier implements StorageTier {
 
     /// [#open] after `nodeId` has claimed the mount exclusively ([MountClaim]): the claim is taken before the open
     /// removes anything, so a node refused here has touched nothing on the mount. A claim held by another live node
-    /// fails with [MountClaim.Held]. The claim is given up by [#release], and at once when the open itself fails.
-    public Result<LocalDiskTier> openClaiming(String nodeId) {
-        return MountClaim.claim(basePath, nodeId)
+    /// fails with [MountClaim.Held], and so does one this JVM holds for the same `nodeId` that is not released within
+    /// `restartWait`. The claim is given up by [#release], and at once when the open itself fails.
+    public Result<LocalDiskTier> openClaiming(String nodeId, TimeSpan restartWait) {
+        return MountClaim.claim(basePath, nodeId, restartWait)
                          .onSuccess(held -> claim.set(some(held)))
                          .flatMap(_ -> open())
                          .onFailure(_ -> release());

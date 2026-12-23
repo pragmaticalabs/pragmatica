@@ -561,7 +561,8 @@ class AetherNodeStorageIdentityBootTest {
                                                                             Option.some(walDisk),
                                                                             Option.none(),
                                                                             StorageIdentityLock.Mode.REQUIRED,
-                                                                            false))
+                                                                            false,
+                                                                            timeSpan(0).millis()))
                               .value();
     }
 
