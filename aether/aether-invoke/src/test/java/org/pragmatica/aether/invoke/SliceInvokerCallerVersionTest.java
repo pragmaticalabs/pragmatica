@@ -210,7 +210,7 @@ class SliceInvokerCallerVersionTest {
         oldNodeHandler.unregisterSlice(OLD);
         assertThat(fireAndForgetOutcomes(OLD, 1)).containsExactly("success");
         assertThat(network.delivered).containsExactly(OLD_NODE);
-        assertThat(network.responses).isZero();
+        assertThat(network.responses.get()).isZero();
         assertThat(executed).isEmpty();
     }
 
