@@ -686,6 +686,7 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                               replication,
                                                                               this::committedStreamConfig))
                                        .map(bindings -> bindings.withWarnings(preflighted.replicationWarnings()))
+                                       .map(bindings -> bindings.withWarnings(deploymentTableWarnings(resourcesConfig)))
                                        .async()
                                        .flatMap(bindings -> applyAllCommands(expanded,
                                                                              preflighted.declaredRoutes(),
@@ -996,6 +997,17 @@ class BlueprintServiceInstance implements BlueprintService {
                                                             warning.message()));
     }
 
+    /// #4397 (#2986 P2-D6): the deployment reads `[deployment]` from blueprint.toml only, so one written in
+    /// resources.toml is reported on the publish answer.
+    private static List<StreamValidationWarning> deploymentTableWarnings(Option<String> resourcesConfig) {
+        return resourcesConfig.filter(BlueprintParser::declaresDeploymentTable)
+                              .map(_ -> StreamValidationWarning.streamValidationWarning("resources.toml [deployment]",
+                                                                                        "deployment-table-in-resources",
+                                                                                        "has no effect here; write [deployment] in blueprint.toml"))
+                              .stream()
+                              .toList();
+    }
+
     /// The ONE derivation of a blueprint's alias→address bindings, shared by both publish paths (#1066).
     /// `publishFromArtifact` feeds it the blueprint jar's `resources.toml`; the body publish feeds it each
     /// distinct slice-jar `resources.toml` (see [#sliceStreamBindingsCommand]). Both paths calling one
@@ -1070,11 +1082,7 @@ class BlueprintServiceInstance implements BlueprintService {
 
     private Promise<ExpandedBlueprint> applyResourcesConfig(ExpandedBlueprint expanded,
                                                             Option<String> resourcesConfig) {
-        return Promise.success(resourcesConfig.map(rc -> ExpandedBlueprint.expandedBlueprint(expanded.id(),
-                                                                                             expanded.loadOrder(),
-                                                                                             Option.some(rc),
-                                                                                             expanded.securityOverrides()))
-                                              .or(expanded));
+        return Promise.success(resourcesConfig.map(rc -> expanded.withResourcesConfig(Option.some(rc))).or(expanded));
     }
 
     private List<KVCommand<AetherKey>> buildSchemaMigrationCommands(Map<String, List<MigrationEntry>> migrations,
