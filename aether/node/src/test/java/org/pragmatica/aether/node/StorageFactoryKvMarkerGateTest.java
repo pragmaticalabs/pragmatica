@@ -8,7 +8,9 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
+import java.util.function.UnaryOperator;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -24,12 +26,15 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
+import org.pragmatica.cluster.node.ForwardingError;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Retry.BackoffStrategy;
 import org.pragmatica.messaging.MessageRouter;
@@ -40,7 +45,9 @@ import org.pragmatica.storage.DegradeReporter;
 import org.pragmatica.storage.EncryptionError;
 import org.pragmatica.storage.EncryptionKeyring;
 import org.pragmatica.testing.PollUntil;
+import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,6 +65,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// the way a sync adoption or a restore installs it (a snapshot), and a scripted consensus `apply`.
 class StorageFactoryKvMarkerGateTest {
     private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
+    private static final NodeId CORE = new NodeId("core-1");
     private static final String INSTANCE = "vault";
     private static final String PREFIX = "vault-blocks";
     private static final EncryptionMarkerKey MARKER_KEY = EncryptionMarkerKey.forNamespace(PREFIX)
@@ -345,6 +353,99 @@ class StorageFactoryKvMarkerGateTest {
                                       .isFalse();
         assertThat(submitted).as("O-1219-ENC-A: the worker submitted its own mode as a fenced write")
                              .anyMatch(KVCommand.FencedWrite.class::isInstance);
+    }
+
+    /// C-RHA2-L2 am3, #1052: the worker's first forward committed the marker and its answer never came. The boot decides by the
+    /// marker it re-reads and writes nothing more. Red when: the unknown outcome ends the check, or the repeat skips the re-read.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_firstForwardCommittedButUnanswered_opensOnTheReRead_withoutASecondWrite() {
+        var check = keylessCheck();
+
+        verify(workerLosingFirstAnswer(this::commit, () -> true), check).await(SETTLE_BOUND)
+                                                                        .onFailure(cause -> fail("am3: an unknown outcome must not end the boot: "
+                                                                                                 + cause.message()));
+        assertAdmitted(check);
+        assertThat(fencedWrites()).as("am3: the re-read decides, so nothing is written again").isEqualTo(1);
+    }
+
+    /// As above, but the attempt right after the unknown outcome cannot re-read yet (replica not ready). The duty to re-read
+    /// first outlives that attempt. Red when: only the cause of the latest attempt is remembered.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_replicaNotReadyAfterAnUnknownOutcome_stillReReadsBeforeWriting() {
+        var check = keylessCheck();
+        var polledAfterWrite = new AtomicInteger();
+
+        verify(workerLosingFirstAnswer(this::commit, () -> fencedWrites() == 0 || polledAfterWrite.incrementAndGet() > 2), check)
+            .await(SETTLE_BOUND)
+            .onFailure(cause -> fail("am3: the boot opens once the replica is ready: " + cause.message()));
+        assertAdmitted(check);
+        assertThat(polledAfterWrite.get()).as("the replica was not ready for at least one attempt after the write").isGreaterThan(2);
+        assertThat(fencedWrites()).as("am3: re-read before any repeat").isEqualTo(1);
+    }
+
+    /// C-RHA2-L2 am3: the worker's first forward committed the marker and nothing ever answers it, so only the attempt bound
+    /// ends the attempt. That outcome is unknown too. Red when: the next attempt writes before it re-reads.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_firstForwardCommittedAndNeverAnswered_opensOnTheReReadAfterTheAttemptBound_withoutASecondWrite() {
+        var check = keylessCheck();
+
+        verify(workerNeverAnsweredFirst(), check).await(SETTLE_BOUND)
+                                                 .onFailure(cause -> fail("am3: a bounded-out attempt must not end the boot: "
+                                                                          + cause.message()));
+        assertAdmitted(check);
+        assertThat(fencedWrites()).as("am3: the re-read decides after the bound, so nothing is written again").isEqualTo(1);
+    }
+
+    /// A0b, C-RHA2-L2 am3: the attempt that completes after an unknown outcome still closes the unverified-marker warning the
+    /// failed attempt raised. Red when: only an attempt of the initial pass reports the recovery.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_admittedAfterAnUnknownOutcome_clearsTheUnverifiedMarkerWarning() {
+        var check = keylessCheck();
+        var raised = new CopyOnWriteArrayList<OperatorWarning>();
+
+        check.degrade().bind(OperatorWarningSink.handingOffTo(raised::add));
+        verify(workerLosingFirstAnswer(this::commit, () -> true), check).await(SETTLE_BOUND)
+                                                                        .onFailure(cause -> fail("am3: an unknown outcome must not end the boot: "
+                                                                                                 + cause.message()));
+        PollUntil.pollUntil(() -> raised.size() >= 2, both -> both, Duration.ofSeconds(5))
+                 .assertMet("the unverified-marker warning and its recovery handed to the sink");
+        assertThat(raised).extracting(OperatorWarning::code)
+                          .containsExactly(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED,
+                                           OperatorWarningCode.STORAGE_DHT_MARKER_VERIFIED);
+        assertThat(check.degrade()
+                        .isDegraded(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED)).isFalse();
+    }
+
+    /// C-RHA2-L2 am3: the first forward was lost before any core applied it. The re-read finds nothing, so the second write
+    /// decides the mode. Red when: the unknown outcome ends the check.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_firstForwardLost_opensOnTheSecondWrite() {
+        var check = keylessCheck();
+
+        verify(workerLosingFirstAnswer(UnaryOperator.identity(), () -> true), check).await(SETTLE_BOUND)
+                                                                                    .onFailure(cause -> fail("am3: a lost forward is written again: "
+                                                                                                             + cause.message()));
+        assertAdmitted(check);
+        assertThat(fencedWrites()).as("am3: absent on the re-read, so written again").isEqualTo(2);
+        assertThat(kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).isEqualTo(Option.some(EncryptionMarkerValue.encryptionMarkerValue(false)));
+    }
+
+    /// C-RHA2-L2 am3: the first forward was lost and a node of the other mode committed the marker meanwhile. The re-read
+    /// refuses terminally: retrying an unknown outcome never turns a committed other mode into a wait or an open.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_firstForwardLost_whileTheOtherModeCommitted_refusesTerminally() {
+        var check = keylessCheck();
+
+        verify(workerLosingFirstAnswer(this::commitOtherMode, () -> true), check).await(SETTLE_BOUND)
+                                                                                 .onSuccess(_ -> fail("I2: a keyless worker over an encrypted namespace must not open"))
+                                                                                 .onFailure(cause -> assertModeRefusal(cause, check, "encrypted"));
+        assertThat(fencedWrites()).as("am3: a committed other mode is decided by the re-read").isEqualTo(1);
     }
 
     /// O-1219-ENC-A concurrency: two first openers of different modes over one total order. Exactly one value commits; the
@@ -850,6 +951,57 @@ class StorageFactoryKvMarkerGateTest {
         submitted.addAll(commands);
 
         return Promise.success(List.of());
+    }
+
+    /// A worker whose first forwarded marker write gets no answer: `fate` decides what became of the write, and the caller sees
+    /// the forwarder's own terminal cause. Every later write is answered by [#apply].
+    private EncryptionMarkerKv workerLosingFirstAnswer(UnaryOperator<List<KVCommand<AetherKey>>> fate, BooleanSupplier replicaReady) {
+        var lost = new AtomicBoolean();
+
+        return EncryptionMarkerKv.workerMarkerKv(kvStore,
+                                                 commands -> lost.compareAndSet(false, true)
+                                                             ? unanswered(fate.apply(commands))
+                                                             : apply(commands),
+                                                 replicaReady,
+                                                 false);
+    }
+
+    private Promise<List<Object>> unanswered(List<KVCommand<AetherKey>> commands) {
+        submitted.addAll(commands);
+
+        return new ForwardingError.OutcomeUnknown(CORE, new CoreError.Timeout("no answer from the core"), "outcome unknown").promise();
+    }
+
+    /// A worker whose first marker write commits and is never answered, so only the attempt bound ends that attempt. Every
+    /// later write is answered by [#apply].
+    private EncryptionMarkerKv workerNeverAnsweredFirst() {
+        var lost = new AtomicBoolean();
+
+        return EncryptionMarkerKv.workerMarkerKv(kvStore,
+                                                 commands -> lost.compareAndSet(false, true)
+                                                             ? silent(commit(commands))
+                                                             : apply(commands),
+                                                 () -> true,
+                                                 false);
+    }
+
+    private Promise<List<Object>> silent(List<KVCommand<AetherKey>> commands) {
+        submitted.addAll(commands);
+
+        return Promise.promise();
+    }
+
+    private List<KVCommand<AetherKey>> commit(List<KVCommand<AetherKey>> commands) {
+        commitFencedWrites(commands);
+
+        return commands;
+    }
+
+    private List<KVCommand<AetherKey>> commitOtherMode(List<KVCommand<AetherKey>> commands) {
+        commit(List.of(KVCommand.FencedWrite.fencedWrite(List.of(new KVCommand.Put<AetherKey, AetherValue>(MARKER_KEY,
+                                                                                                            EncryptionMarkerValue.encryptionMarkerValue(true))))));
+
+        return commands;
     }
 
     private void install(Map<AetherKey, AetherValue> state) {
