@@ -46,7 +46,9 @@ import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.net.tcp.security.SelfSignedCertificateProvider;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testlogging.LogCapture;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -71,6 +73,8 @@ class WorkerClusterNodeTest {
     private static final NodeId CORE_1 = new NodeId("core-1");
     private static final NodeId CORE_2 = new NodeId("core-2");
     private static final NodeId CORE_3 = new NodeId("core-3");
+    /// The election state is package-private; its logger is named by its class.
+    private static final String ELECTION_LOGGER = "org.pragmatica.consensus.leader.fsm.LeaderElectionState";
 
     private record Cmd(String name) implements Command {}
 
@@ -432,6 +436,62 @@ class WorkerClusterNodeTest {
             assertThat(assembled.leaderManager().leader()).isEqualTo(Option.none());
             assertThat(assembled.leaderManager().isLeader()).isFalse();
             assertThat(assembled.voterConfiguration()).isEqualTo(Option.none());
+        }
+
+        /// Red when: the response route does nothing; every forwarded write of a worker then waits out its bound. The node is never
+        /// started, so the only answer is the one routed here; the first forward carries correlation id 1.
+        @Test
+        void assemble_responseRoute_completesThePendingForward() {
+            var assembled = assembled();
+            var router = routed(assembled);
+            var pending = assembled.node().<String> apply(commands());
+
+            assertThat(pending.isResolved()).isFalse();
+            router.route(new ForwardApplyResponse<>(CORE_1, 1L, List.of("ok"), Option.none()));
+            pending.await(timeSpan(10).seconds())
+                   .onFailure(cause -> fail(cause.message()))
+                   .onSuccess(results -> assertThat(results).containsExactly("ok"));
+        }
+
+        /// Red when: a worker's leader manager believes consensus is ready; it then leaves the wait for a quorum's leader and heads
+        /// for an election. The step towards a proposal is logged synchronously, 3 s before the proposal itself, so the log is
+        /// what is asserted. The ready manager is the control: it does take that step on the same event.
+        @Test
+        void assemble_clusterActive_neverHeadsForAProposal() {
+            var worker = routed(assembled());
+            var ready = LeaderManager.leaderManager(SELF,
+                                                    DelegateRouter.delegate(),
+                                                    (_, _) -> WorkerNodeError.NO_CONSENSUS_ENGINE.promise(),
+                                                    List.of(),
+                                                    () -> 0L,
+                                                    () -> true,
+                                                    Option::none,
+                                                    _ -> false);
+
+            assertThat(proposalStepsDuring(() -> worker.route(ClusterStateNotification.active()))).as("the worker proposes nothing")
+                      .isEmpty();
+            assertThat(proposalStepsDuring(() -> ready.watchClusterState(ClusterStateNotification.active()))).as("control: a ready manager heads for a proposal")
+                      .hasSize(1);
+            ready.stop();
+        }
+
+        private List<String> proposalStepsDuring(Runnable event) {
+            try (var capture = LogCapture.capture(ELECTION_LOGGER, Level.INFO, true)) {
+                event.run();
+
+                return capture.messages()
+                              .stream()
+                              .filter(step -> step.contains("deferring leader-proposal"))
+                              .toList();
+            }
+        }
+
+        private DelegateRouter routed(WorkerClusterNode.Assembled<Cmd> assembled) {
+            var router = DelegateRouter.delegate();
+
+            RabiaNode.buildAndWireRouter(router, assembled.routes()).onFailure(cause -> fail(cause.message()));
+
+            return router;
         }
 
         private WorkerClusterNode.Assembled<Cmd> assembled() {
