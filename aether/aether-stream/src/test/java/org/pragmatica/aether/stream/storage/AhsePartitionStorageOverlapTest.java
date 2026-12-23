@@ -55,6 +55,8 @@ class AhsePartitionStorageOverlapTest {
     private final List<Result<AppendResult>> appended = new CopyOnWriteArrayList<>();
     private volatile Promise<Long> cut;
     private volatile boolean cutAnsweredInTheWindow;
+    private volatile Promise<Long> reclaim;
+    private volatile boolean reclaimAnsweredBeforeTheAnchor;
     private volatile Result<List<AppendResult>> batch;
 
     private StreamsFixture fixture;
@@ -113,6 +115,35 @@ class AhsePartitionStorageOverlapTest {
         assertThat(storage.bounds().highOffset()).isEqualTo(12L);
     }
 
+    @Test
+    void reclaimBefore_duringASeal_runsAfterTheSeal() {
+        sealedThenTail();
+        fixture.beforeSeal = () -> reclaim = storage.reclaimBefore(5);
+        fixture.beforeAnchor = () -> reclaimAnsweredBeforeTheAnchor = reclaim.isResolved();
+
+        answerOf(storage.seal(9, 9)).unwrap();
+
+        assertThat(reclaimAnsweredBeforeTheAnchor).as("the reclaim ran inside the seal").isFalse();
+        assertThat(answerOf(reclaim).unwrap()).isEqualTo(5L);
+        assertThat(storage.bounds().sealedOffset()).isEqualTo(10L);
+        assertThat(served(5)).containsExactly("5=0", "6=1", "7=2", "8=3", "9=4");
+    }
+
+    // ---- a seal that dies between the block write and the anchor write
+    @Test
+    void seal_whoseAnchorWriteNeverHappens_keepsEveryRecordOverARestart() {
+        sealedThenTail();
+        fixture.anchorOverride = () -> Causes.cause("died before the anchor").promise();
+        assertThat(answerOf(storage.seal(9, 9)).isFailure()).as("control: the seal failed").isTrue();
+        storage.close();
+
+        reopen();
+
+        assertThat(storage.bounds().sealedOffset()).isEqualTo(5L);
+        assertThat(storage.bounds().highOffset()).isEqualTo(10L);
+        assertThat(served(5)).containsExactly("5=0", "6=1", "7=2", "8=3", "9=4");
+    }
+
     // ---- an append against a cut that waits
     @Test
     void append_whileACutWaits_isCutPending_andIsAcceptedAfterTheCut() {
@@ -163,6 +194,19 @@ class AhsePartitionStorageOverlapTest {
                                                         "7=100@" + NEW_EPOCH,
                                                         "8=101@" + NEW_EPOCH,
                                                         "9=102@" + NEW_EPOCH);
+    }
+
+    @Test
+    void seal_overtakenByACutOfTheLogBeforeTheEpochLookup_isCutRaced_andSealsNothing() {
+        sealedThenTail();
+        inTheEpochWindow(() -> fixture.log().truncateSuffix(6).mapToUnit());
+
+        var overtaken = answerOf(storage.seal(9, 9));
+
+        assertThat(failureOf(overtaken)).isInstanceOf(CutRaced.class);
+        assertThat(fixture.anchorVersions).as("the anchor writes: the first seal's only").hasSize(1);
+        assertThat(storage.bounds().sealedOffset()).isEqualTo(5L);
+        assertThat(served(5)).containsExactly("5=0", "6=1");
     }
 
     // ---- a sync against a cut
