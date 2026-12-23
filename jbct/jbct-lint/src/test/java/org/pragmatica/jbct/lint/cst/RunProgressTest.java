@@ -6,6 +6,7 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import org.pragmatica.jbct.lint.cst.RootResolver.Request;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Invocation;
@@ -40,6 +41,25 @@ class RunProgressTest {
                             .lines()
                             .toList());
         assertEquals("", printed.out());
+    }
+
+    /// Counting and printing are one step: with two, a thread that stalls between them prints its number after a higher one.
+    @Test
+    void finished_printsOnlyGrowingNumbers_underManyThreads() {
+        var files = IntStream.range(0, 200_000).boxed().toList();
+        var progress = RunProgress.runProgress(files.size());
+        var err = new ByteArrayOutputStream();
+        var originalErr = System.err;
+
+        System.setErr(new PrintStream(err));
+        try {
+            FileWorkers.inOrder(files, 8, progress::finished);
+        } finally {
+            System.setErr(originalErr);
+        }
+
+        assertEquals(IntStream.rangeClosed(1, 400).mapToObj(i -> "jbct: " + i * 500 + "/200000 files").toList(),
+                     err.toString().lines().toList());
     }
 
     private record Printed(String out, String err) {}

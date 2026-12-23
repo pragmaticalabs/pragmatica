@@ -170,6 +170,7 @@ import org.pragmatica.aether.slice.stream.StreamRegistryHolderReconciler;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamPartitionOwnershipKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamPartitionOwnershipValue;
+import org.pragmatica.aether.slice.kvstore.CoalescedRounds;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.repository.CompositeRepository;
@@ -3957,6 +3958,9 @@ public interface AetherNode extends ManageableNode {
                                                                                         clusterEventsStreamConfig,
                                                                                         streamReadForwardMetrics,
                                                                                         streamForwardClient));
+        // One instance for every linearizable barrier of this node: a second one would give an arc two rounds in flight (#4333).
+        var linearizableRounds = CoalescedRounds.coalescedRounds(clusterCommandApplier,
+                                                                 streamingConfig.readForwardTimeout());
         var streamOwnershipOut = StreamAssembly.streamOwnership(new StreamAssembly.StreamOwnershipInputs(config,
                                                                                                          delegateRouter,
                                                                                                          kvStore,
@@ -3965,6 +3969,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                          hlcClock,
                                                                                                          isLeaderSupplier,
                                                                                                          clusterCommandApplier,
+                                                                                                         linearizableRounds,
                                                                                                          clusterTopologyManager,
                                                                                                          clusterEventsControllerRef,
                                                                                                          operatorWarningSink,
@@ -4009,7 +4014,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                    topicSubscriptionRegistry,
                                                                                                    streamConsumerRegistry,
                                                                                                    isLeaderSupplier,
-                                                                                                   clusterCommandApplier,
+                                                                                                   linearizableRounds,
                                                                                                    operatorWarningSink,
                                                                                                    sliceInvoker,
                                                                                                    membershipFsm::workerCountedMembers,
@@ -4100,6 +4105,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                          metricsCollector,
                                                                                                          isLeaderSupplier,
                                                                                                          clusterCommandApplier,
+                                                                                                         linearizableRounds,
                                                                                                          clusterEventsControllerRef,
                                                                                                          operatorWarningSink,
                                                                                                          allEntries,

@@ -356,7 +356,7 @@ those tables have it, or when a subquery, function or CTE in `FROM` might have i
 hides that table for the rest of the statement (and inside itself with `RECURSIVE`): its columns are unknown, so they
 are not paired.
 
-**Inferred, no marker needed.** A record or enum, or `Option` of one, without a `ValueMapping`, where the schema
+**Inferred, no marker needed.** A record, enum, `List` or `Map`, or `Option` of one, without a `ValueMapping`, where the schema
 knows the column is `json`/`jsonb`:
 - a component of a CRUD method's row record (read or written), and a CRUD condition parameter;
 - a `@Query` parameter paired with the column without a cast (a parameter cast to `json`/`jsonb` is bound as written);
@@ -404,8 +404,12 @@ An enum is written as its JSON string.
 | Parameter | The argument is bound as the document instead of being expanded into its components |
 | Record or enum declaration | The type is a document wherever it is a parameter or a record component (`Option` of it included), with no marker at the use site, and the processor emits a jOOQ converter for it (see "jOOQ" below) |
 
-- **Types.** A marked type must be a record or enum the codec generator supports. Anything else is a compile error that
-  carries the generator's reason. The escape hatch is a hand-written value-object mapping to the document text:
+- **Types.** A marked type must be a record, an enum, a `List<E>` or a `Map<String, V>`, where `E` and `V` are anything
+  the codec generator accepts as a record component. Anything else, a `Set` root included, is a compile error that
+  names the reason.
+- **Containers.** An empty list is stored as `[]`; `Option<List<E>>` maps `none()` to SQL `NULL`; reading SQL `NULL`
+  into a plain `List<E>`, or an array holding `null`, fails the read. Decoded lists, sets and maps are unmodifiable.
+  `Promise<List<T>>` on a `@Jsonb` method still means many rows, each a document `T`. The escape hatch is a hand-written value-object mapping to the document text:
   `static ValueMapping<T, JsonText> valueMapping()` on `T`, used without `@Jsonb`.
 - **Schema check.** Where the column's type is known (the sites listed under "Inferred"), a `@Jsonb` target must map to
   a `json` or `jsonb` column. Otherwise the build fails.

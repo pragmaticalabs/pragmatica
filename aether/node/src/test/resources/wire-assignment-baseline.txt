@@ -443,7 +443,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.RouteState$Failed (reason:java.lang.St
 SHAPE org.pragmatica.aether.slice.kvstore.RouteState$Published ()
 SHAPE org.pragmatica.aether.slice.kvstore.StorageId (value:java.lang.String)
 SHAPE org.pragmatica.aether.slice.stream.CommandId (value:java.lang.String)
-SHAPE org.pragmatica.aether.slice.stream.ConsumerGroupId (namespace:java.lang.String,name:java.lang.String,blueprintVersion:org.pragmatica.lang.Option<java.lang.String>)
+SHAPE org.pragmatica.aether.slice.stream.ConsumerGroupId (namespace:java.lang.String,name:java.lang.String)
 SHAPE org.pragmatica.aether.slice.stream.OwnerEpoch (term:long,seq:long)
 SHAPE org.pragmatica.aether.slice.stream.ReadOrigin$At (uid:org.pragmatica.aether.slice.stream.StreamUid,epoch:org.pragmatica.aether.slice.stream.OwnerEpoch,offset:long)
 SHAPE org.pragmatica.aether.slice.stream.ReadOrigin$Earliest ()
