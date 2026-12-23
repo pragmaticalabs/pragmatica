@@ -369,31 +369,32 @@ CompareExpr     <- IsExpr (CompareOp IsExpr / NotKW? InExpr / NotKW? BetweenExpr
 
 CompareOp       <- '<=' / '>=' / '<>' / '!=' / '<' / '>' / '='
 
-IsExpr          <- AddExpr IsClause?
+IsExpr          <- OtherExpr IsClause?
 # NOTE: no bare `NotKW NullKW` alternative. PostgreSQL spells this `IS NOT NULL`, `ISNULL` or
 # `NOTNULL`; there is no postfix `expr NOT NULL`. With it present, `DEFAULT true NOT NULL`
 # parsed as `DEFAULT (true NOT NULL)` -- the Expr swallowed the column's NOT NULL constraint,
 # so the column silently stayed nullable. Order-dependent: `NOT NULL DEFAULT true` was fine.
-IsClause        <- IsKW NotKW? (NullKW / TrueKW / FalseKW / UnknownKW / DistinctKW FromKW AddExpr) / IsnullKW / NotnullKW
+IsClause        <- IsKW NotKW? (NullKW / TrueKW / FalseKW / UnknownKW / DistinctKW FromKW OtherExpr) / IsnullKW / NotnullKW
 
 InExpr          <- InKW '(' (SelectStmt / ExprList) ')'
-BetweenExpr     <- BetweenKW (SymmetricKW / AsymmetricKW)? AddExpr AndKW AddExpr
-LikeExpr        <- (LikeKW / IlikeKW) AddExpr (EscapeKW AddExpr)?
-SimilarToExpr   <- SimilarKW ToKW AddExpr (EscapeKW AddExpr)?
+BetweenExpr     <- BetweenKW (SymmetricKW / AsymmetricKW)? OtherExpr AndKW OtherExpr
+LikeExpr        <- (LikeKW / IlikeKW) OtherExpr (EscapeKW OtherExpr)?
+SimilarToExpr   <- SimilarKW ToKW OtherExpr (EscapeKW OtherExpr)?
 IsDistinctFrom  <- IsKW NotKW? DistinctKW FromKW IsExpr
 
+# Operator precedence follows PostgreSQL, from tight to loose: `.name`; `[ ]`; `::`; unary + and -; `^`;
+# `* / %`; `+ -`; then ONE left-associative level for every other operator. All binary levels are
+# left-associative and flat in the tree: the operands of a level are its children, left to right.
+OtherExpr       <- AddExpr (OtherOp AddExpr)*
+OtherOp         <- '||' / '->>' / '->' / '#>>' / '#>' / '@>' / '<@' / '&&' / '@@' / '@?' / '?|' / '?&' / '?'
 AddExpr         <- MulExpr (('+' / !'->' '-') MulExpr)*
-MulExpr         <- UnaryExpr (('*' / '/' / '%') UnaryExpr)*
-UnaryExpr       <- ('+' / !'->' '-') UnaryExpr / ExponentExpr
-ExponentExpr    <- ConcatExpr ('^' ConcatExpr)?
-ConcatExpr      <- ArrayExpr ('||' ArrayExpr)*
-ArrayExpr       <- TypeCastExpr ('[' Expr (':' Expr)? ']')*
-TypeCastExpr    <- PostfixExpr ('::' DataType)*
+MulExpr         <- ExponentExpr (('*' / '/' / '%') ExponentExpr)*
+ExponentExpr    <- UnaryExpr ('^' UnaryExpr)*
+UnaryExpr       <- ('+' / !'->' '-') UnaryExpr / TypeCastExpr
+TypeCastExpr    <- ArrayExpr ('::' DataType)*
+ArrayExpr       <- PostfixExpr ('[' Expr (':' Expr)? ']')*
 PostfixExpr     <- PrimaryExpr PostfixOp*
-PostfixOp       <- '.' '*' / '.' ColLabel / JsonOp PrimaryExpr / ArrayOverlapOp PrimaryExpr
-
-JsonOp          <- '->>' / '->' / '#>>' / '#>'
-ArrayOverlapOp  <- '@>' / '<@' / '&&'
+PostfixOp       <- '.' '*' / '.' ColLabel
 
 PrimaryExpr     <- ExistsExpr / ArrayExprConstructor / RowExpr / CastExpr / CaseExpr / CoalesceExpr / NullIfExpr / GreatestLeastExpr / ExtractExpr / PositionExpr / SubstringExpr / TrimExpr / OverlayExpr / AnyAllExpr / SubqueryExpr / TypedLiteral / SpecialFuncExpr / FuncCall / Literal / ParamRef / '(' Expr ')' / ColRef
 

@@ -437,21 +437,21 @@ class ClusterDestroyCommandTest {
         void restoreKeyFiles() {
             ClusterTargetMixin.apiKeyPathResolver = originalResolver;
             ClusterHttpClient.API_KEY_OVERRIDE.set(originalApiKey);
-            // #2777: installTargetOverrides also installs the target's endpoint; left behind it made later classes resolve https.
+            // #2777: an endpoint override left behind made later classes resolve https.
             ClusterHttpClient.ENDPOINT_OVERRIDE.set(originalEndpoint);
             ClusterHttpClient.ENDPOINT_FROM_CONTEXT.set(originalEndpointFromContext);
         }
 
         @Test
-        void installTargetOverrides_installsTheTargetsSavedKey() throws Exception {
+        void installTargetApiKey_installsTheTargetsSavedKey() throws Exception {
             var keyFile = tempHome.resolve("test-cluster").resolve("api-key");
             Files.createDirectories(keyFile.getParent());
             Files.writeString(keyFile, "target-key\n");
             var entry = new ClusterRegistry.ClusterEntry("test-cluster", "https://10.255.255.1:8080", none());
-            var install = ClusterDestroyCommand.class.getDeclaredMethod("installTargetOverrides", ClusterRegistry.ClusterEntry.class);
+            var install = ClusterDestroyCommand.class.getDeclaredMethod("installTargetApiKey", ClusterRegistry.ClusterEntry.class);
             install.setAccessible(true);
 
-            install.invoke(new ClusterDestroyCommand(), entry);
+            install.invoke(null, entry);
 
             assertEquals("target-key", ClusterHttpClient.API_KEY_OVERRIDE.get());
         }

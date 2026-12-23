@@ -207,6 +207,15 @@ because a non-idempotent call must not run twice. Fire-and-forget calls and comp
 tasks) are never re-routed. Forwarding failures retry up to `forwarding.max_retries` (3) times with a fixed
 `retry_delay` (200ms), under the forwarding path's own rules.
 
+**Which version an internal call reaches.** A slice-to-slice call goes only to an instance of exactly the artifact
+version the caller names, in every form (typed, fire-and-forget, completion-awaited, key-routed, re-routed). An
+active rollout does not move it. When that version has no registered instance, the call fails.
+
+**What a fire-and-forget caller learns.** To a remote callee it is told success once a node is chosen and the request
+handed to the transport. The hand-over is not acknowledged, so the caller learns nothing about what happens next: a
+refused write, or a node that no longer hosts the named version, still reads as success and the call does not run.
+A typed or completion-awaited call to such a node fails with `Slice not found`.
+
 **The request budget caps the forward chain.** The per-layer timeouts above are ceilings for a single
 attempt; without a shared budget they *stack* — hops × retries × downstream forwards can add up to
 minutes of server-side work for a client that gave up after 30 seconds. `request_budget` (default
