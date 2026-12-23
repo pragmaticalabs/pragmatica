@@ -7,5 +7,6 @@
   anchor write not yet started, and a read that `close` overtakes are refused with `Closed`.
 - **A seal could cover records above the committed offset.** `seal` now takes the caller's committed offset and refuses a higher
   `toOffset` with `SealAboveCommitted`.
+- `PartitionStorage.truncateFrom` now returns a `Promise<Long>` instead of a `Result<Long>`.
 - `MemoryPartitionStorage` refuses an overtaken `sync` in the same way. No stream engine uses these classes yet. [mechanism: cuts,
   seals and reclaims run in one chain, one at a time; forced overlaps in `AhsePartitionStorageOverlapTest`]
