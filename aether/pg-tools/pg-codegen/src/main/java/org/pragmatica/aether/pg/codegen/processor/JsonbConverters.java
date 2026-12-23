@@ -46,7 +46,7 @@ final class JsonbConverters {
         var generator = new JsonCodecGenerator(env, packageName);
         var flat = JsonNames.flatName(type);
 
-        return generator.addRoot(type.asType())
+        return generator.addDocumentRoot(type.asType())
                         .fold(() -> writeBoth(generator, packageName, flat, type),
                               reason -> cause(reason).result());
     }
