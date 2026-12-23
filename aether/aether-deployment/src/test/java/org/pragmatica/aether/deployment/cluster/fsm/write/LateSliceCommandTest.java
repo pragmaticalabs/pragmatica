@@ -139,6 +139,34 @@ class LateSliceCommandTest {
         assertLateWriteLeavesTheSliceLive();
     }
 
+    /// The first ACTIVATE times out. The leader's retry, a compare-and-set on the committed LOADED, commits and the slice becomes ACTIVE.
+    /// Then the first ACTIVATE, a plain Put, commits. The retry comes after the real backoff of about 5 seconds.
+    @Test
+    void lateActivate_afterItsRetryCommitted_leavesTheSliceLive() {
+        cluster.holdNext(putOf(SliceState.ACTIVATE));
+        leader.dispatch(new ClusterDeploymentEvents.Activate());
+        leaderState().reconcile();
+        awaitState(SliceState.ACTIVE);
+        assertThat(cluster.pendingCount()).as("control: the first ACTIVATE timed out").isEqualTo(1);
+
+        assertLateWriteLeavesTheSliceLive();
+    }
+
+    /// The first LOAD times out, so the leader forgets the instance. The next reconcile loads it with a new LOAD, the slice becomes
+    /// ACTIVE, and then the first LOAD, a plain Put, commits.
+    @Test
+    void lateLoad_afterASecondLoadCommitted_leavesTheSliceLive() {
+        cluster.holdNext(putOf(SliceState.LOAD));
+        leader.dispatch(new ClusterDeploymentEvents.Activate());
+        leaderState().reconcile();
+        assertThat(cluster.pendingCount()).as("control: the first LOAD timed out").isEqualTo(1);
+
+        leaderState().reconcile();
+        awaitState(SliceState.ACTIVE);
+
+        assertLateWriteLeavesTheSliceLive();
+    }
+
     private void assertLateWriteLeavesTheSliceLive() {
         settle();
         var slotsBefore = cluster.slotCount();
