@@ -709,7 +709,8 @@ public final class AppendLog implements AutoCloseable {
     /// Discard all records with `offset <= min(uptoOffset, sealedThrough())`; later records remain
     /// replayable. The seal bound is not the caller's to lift (see the class doc): a `uptoOffset` past
     /// it discards only up to it, and before any seal nothing is discarded. Threshold-lazy: O(1) watermark bump until the file grows past the compaction
-    /// threshold, then a single survivors-rewrite reclaims disk. A rewrite the disk guard refuses is skipped, not failed (#4212):
+    /// threshold -- or, at any size, while the volume is too full for ordinary writes (#4212) -- then a single survivors-rewrite
+    /// reclaims disk. A rewrite the disk guard refuses is skipped, not failed (#4212):
     /// the truncate stays the watermark bump and a later one tries again. Refused once fail-stopped:
     /// compaction re-reads the file through a page cache the failed fsync may have desynchronized
     /// from disk, and its `syncedSeq = writtenSeq` publication would un-freeze the fail-stop for an
@@ -1837,8 +1838,10 @@ public final class AppendLog implements AutoCloseable {
                : unitResult();
     }
 
+    /// The size threshold saves rewrites, not space, so it is dropped when the volume is short (#4212): many logs below it would
+    /// hold what their truncates discarded for good.
     private boolean shouldCompact() {
-        return writePosition >= COMPACTION_THRESHOLD_BYTES && truncatedUpto > lastCompactedUpto;
+        return truncatedUpto > lastCompactedUpto && (writePosition >= COMPACTION_THRESHOLD_BYTES || diskGuard.isShortForOrdinaryWrites());
     }
 
     /// The in-lock `syncFailure` check (not just `truncate`'s entry check) is what closes the

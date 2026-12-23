@@ -251,6 +251,7 @@ public final class AhseDiskGuard {
     private final LongSupplier nanoClock;
     private final Watermarks watermarks;
     private final PressureListener listener;
+    private final long maxBlockBytes;
     private final long sealReserveBytes;  // one seal: a maximum block and a maximum anchor write
     private final AtomicReference<Ledger> ledger;
     private final AtomicReference<Pressure> pressure = new AtomicReference<>(Pressure.CLEAR);
@@ -259,12 +260,14 @@ public final class AhseDiskGuard {
                           LongSupplier nanoClock,
                           Watermarks watermarks,
                           PressureListener listener,
+                          long maxBlockBytes,
                           long sealReserveBytes,
                           long initialReading) {
         this.reading = reading;
         this.nanoClock = nanoClock;
         this.watermarks = watermarks;
         this.listener = listener;
+        this.maxBlockBytes = maxBlockBytes;
         this.sealReserveBytes = sealReserveBytes;
         this.ledger = new AtomicReference<>(Ledger.ledger(initialReading, nanoClock.getAsLong()));
     }
@@ -297,6 +300,7 @@ public final class AhseDiskGuard {
                                                           nanoClock,
                                                           watermarks,
                                                           listener,
+                                                          maxBlockBytes,
                                                           maxBlockBytes + maxAnchorWriteBytes,
                                                           initial))
                         .onSuccess(AhseDiskGuard::publishPressure);
@@ -304,7 +308,7 @@ public final class AhseDiskGuard {
 
     /// A guard that admits every write: the default of a log or tier built without one.
     public static AhseDiskGuard unguarded() {
-        return new AhseDiskGuard(() -> Result.success(UNBOUNDED), () -> 0L, Watermarks.NONE, (_, _) -> unit(), 0, UNBOUNDED);
+        return new AhseDiskGuard(() -> Result.success(UNBOUNDED), () -> 0L, Watermarks.NONE, (_, _) -> unit(), 0, 0, UNBOUNDED);
     }
 
     /// Admits a write of `bytes` of class `writeClass`, reserving them in the ledger, or refuses it with
@@ -313,6 +317,20 @@ public final class AhseDiskGuard {
     /// cause when the reading is due and the volume cannot be read.
     public Result<Reservation> admit(WriteClass writeClass, long bytes) {
         return current().flatMap(_ -> reserve(floorOf(writeClass), bytes));
+    }
+
+    /// Whether an ordinary write may be refused for space now: one of a maximum block would go below the critical watermark. A
+    /// log then compacts whatever its size (#4212). One block wider than [Pressure#CRITICAL], because just above the watermark
+    /// ordinary writes are refused already, and the logs' own waste may be all that holds the volume there. A volume that
+    /// cannot be read now is judged by its last reading; the next [#admit] reports the failure.
+    boolean isShortForOrdinaryWrites() {
+        return current().map(_ -> lacksRoomForOneBlock())
+                      .or(this::lacksRoomForOneBlock);
+    }
+
+    private boolean lacksRoomForOneBlock() {
+        return ! ledger.get()
+                       .fits(maxBlockBytes, watermarks.criticalBytes());
     }
 
     private long floorOf(WriteClass writeClass) {
