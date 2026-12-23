@@ -57,7 +57,7 @@ class StreamsAllValuesRoundTripTest {
     }
 
     private static PartitionMetaValue partitionMeta(Set<StorageId> isr, List<PartitionEpochStart> starts, Option<FenceTarget> pendingFence) {
-        return PartitionMetaValue.partitionMetaValue(A, B, E, isr, Set.of(A, B), starts, pendingFence, 2);
+        return PartitionMetaValue.partitionMetaValue(A, B, E, isr, Set.of(A, B), starts, pendingFence, 2, 7L);
     }
 
     private static Stream<Row> table() {

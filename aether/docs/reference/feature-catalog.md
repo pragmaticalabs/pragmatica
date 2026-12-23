@@ -49,7 +49,6 @@ Migration execution/history now lives in the shared [`db-migrations`](../../db-m
 | 129 | Endpoint Config | Complete | `[endpoints.*]` sections in aether.toml for infrastructure endpoints |
 | 130 | Deployment State Machine (RFC-0014) | Complete | Documented CDM/NDM handoff protocol, 11-state lifecycle, schema migration gate, dependency-gated activation, failure classification (fatal/transient), quorum loss/restoration, reconciliation algorithm, blueprint atomicity, drain eviction protocol |
 | 131 | Consensus Operation Retry | Complete | All NDM consensus operations (state transitions, topic subscriptions, scheduled tasks, endpoints) use unified `applyWithRetry` with 30s timeout × 2 retries. Prevents activation failures under consensus pipeline saturation |
-| 135 | A/B Testing | Complete | Deterministic traffic split by request context (header, cookie, percentage), ScopedValue variant propagation |
 
 ## Scaling & Control
 
@@ -299,7 +298,7 @@ HTTP API-key and JWT/JWKS verification is shared with Terra through `aether/http
 | 96 | DHT replication config | Complete | The DHT's RF/CF come from the cluster's committed `[replication]` section (W = CF, R = RF − CF + 1), the cache namespace's from `[cache]` (default RF 1/CF 1), applied live through the catch-up gate, switching to the new quorums cluster-wide only once the leader commits the change settled (#1777 track 1, R1b; `DHT_REPLICATION_UNSETTLED` after 5 min). The node-local `[dht.replication]` keeps `cooldown_delay_ms`, `cooldown_rate`; `target_rf` is removed and refused |
 | 97 | Multi-group worker topology | Partial | **Removed (#673, 2026-09-14).** The size-based splitter (`WorkerGroupId`, `GroupAssignment`, `GroupMembershipTracker`) was never wired into a live node: `GroupMembershipTracker` was constructed at boot and never fed membership events, so `recomputeGroups()` and `GroupAssignment.computeGroups` had no live caller. All three types are deleted. Communities are one per source (`<source>-w-0`); more communities = more sources. Per-community governor election and decision relay exist per community; With `[community_policy] growth = true` (OFF by default, #241) a worker joining a full source opens a `<source>-w-N` sibling and an empty one is dissolved after a grace; see `community-placement-runtime-spec.md` "Community policy". Status label left as found pending the catalog legend ruling |
 | 98 | CDM community-aware placement | Complete | `AllocationPool` extended with `workersByCommunity`. CDM tracks `GovernorAnnouncementValue` per community |
-| 99 | Worker zone configuration | Partial | `WorkerConfig` carries `groupName` and `zone`. `max_group_size` was removed under #673 (2026-09-14): it tuned a splitter that never ran, and a present key is now refused at parse rather than accepted as a no-op (`WorkerConfigLoader.refuseRemovedKeys`). **Every remaining `[worker]` key is parsed, validated and stored on `AetherNodeConfig`, and read by no production code.** #673 removed the last reader of `groupName` (the deleted `GroupMembershipTracker` construction in `AetherNode`); `zone`, `cluster_port`, `swim_port`, the heartbeats, `advertise_address` and `metrics_aggregation_interval_ms` had no reader before it either. Tree-wide, `.workerConfig(` occurs once — the loader's own constructor call. **Still Partial:** the keys parse and store, nothing acts on them |
+| 99 | Worker zone configuration | Partial | **Removed (#3922).** There is no `[worker]` section: every key it held was read by no production code, and since #3922 (rc6) a node that carries `[worker]` or `[worker.swim]` is refused at load (`WorkerConfigLoader` is deleted). A node's zone is the `AETHER_ZONE` environment variable; the old `cluster_port` is `[cluster.ports] cluster` and the old `[worker.swim]` timings are `[timeouts.swim]`. `max_group_size` went earlier under #673 (2026-09-14): it tuned a splitter that never ran. Status label left as found pending the catalog legend ruling |
 | 100 | Event-based community scaling | Complete | Governors monitor follower metrics via `WorkerMetricsPing`/`Pong`, detect sustained threshold breaches, send `CommunityScalingRequest` to core. Zero baseline bandwidth |
 | 101 | Governor advertised address | Complete | Governors announce routable TCP address. Auto-detect or configurable `worker.advertise_address` in TOML |
 | 132 | Role-aware unified node | Complete | Single `aether-node.jar` binary for CORE or WORKER. Consensus observer mode, `ForwardingClusterNode`, `SwitchableClusterNode`. Roles remain immutable through activation; the promote endpoint only acknowledges an already matching known role |
@@ -380,17 +379,17 @@ the rows disagree.
 known to have overclaimed at row level: row 39 (`Alert management`) read `Complete` while `AlertForwarder`
 was never constructed in production (#926). It now reads `Partial`, and the wiring was fixed
 in #957 -- which is what correcting ONE row looks like, not evidence that the rest have
-been checked. Read the total as "230 rows asserting a capability", not as 230 working
+been checked. Read the total as "229 rows asserting a capability", not as 229 working
 capabilities.
 
 | Status | Count |
 |--------|-------|
-| Complete | 171 |
+| Complete | 170 |
 | Cluster-tested | 0 |
 | Battle-tested | 23 |
 | Partial | 26 |
 | Planned | 10 |
-| Total | 230 |
+| Total | 229 |
 <!-- END GENERATED STATISTICS -->
 
 **Highest-priority gap** (a priority, not a status — the row's completion level is in the

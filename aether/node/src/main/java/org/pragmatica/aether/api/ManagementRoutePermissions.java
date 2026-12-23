@@ -90,8 +90,6 @@ public sealed interface ManagementRoutePermissions {
                        ManagementRoute.DEPLOY_PROMOTE,
                        ManagementRoute.DEPLOY_ROLLBACK,
                        ManagementRoute.DEPLOY_COMPLETE,
-                       ManagementRoute.AB_TEST_CREATE,
-                       ManagementRoute.AB_TEST_CONCLUDE,
                        ManagementRoute.BLUEPRINT_DEPLOY,
                        ManagementRoute.SLICE_SCALE,
                        ManagementRoute.SCHEMA_MIGRATE,
