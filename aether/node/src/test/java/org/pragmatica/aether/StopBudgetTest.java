@@ -37,7 +37,7 @@ class StopBudgetTest {
     @Test
     void stopBudget_coversTheSumOfTheEnumeratedBounds_withTheLeaveWiringCloseAndSealerBesideTheBackupFlushAndReap() {
         var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
-        var leave = AetherNode.LEADER_DEACTIVATION_BOUND.millis()
+        var leave = Math.max(AetherNode.LEADER_DEACTIVATION_BOUND.millis(), AetherNode.DEPLOYMENT_DRAIN_STOP_BOUND.millis())
                     + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
                     + Math.max(AetherNode.SEALER_STOP_FLUSH_BOUND.millis(), AetherNode.COMPONENT_TEARDOWN_STOP_BOUND.millis());
         var beside = Math.max(backup, leave);
@@ -62,7 +62,7 @@ class StopBudgetTest {
     @Test
     void deploymentWiringBound_costsNoBudget_whileTheLeaveBranchFitsTheBackupBranch() {
         var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
-        var leave = AetherNode.LEADER_DEACTIVATION_BOUND.millis()
+        var leave = Math.max(AetherNode.LEADER_DEACTIVATION_BOUND.millis(), AetherNode.DEPLOYMENT_DRAIN_STOP_BOUND.millis())
                     + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
                     + Math.max(AetherNode.SEALER_STOP_FLUSH_BOUND.millis(), AetherNode.COMPONENT_TEARDOWN_STOP_BOUND.millis());
 
@@ -89,6 +89,7 @@ class StopBudgetTest {
     void everyDeclaredStopPathBound_isOneTheBudgetKnows() {
         var known = List.of("BACKUP_STOP_FLUSH_BOUND",
                             "BACKUP_STOP_REAP_BOUND",
+                            "DEPLOYMENT_DRAIN_STOP_BOUND",
                             "DEPLOYMENT_WIRING_STOP_BOUND",
                             "SEALER_STOP_FLUSH_BOUND",
                             "COMPONENT_TEARDOWN_STOP_BOUND",

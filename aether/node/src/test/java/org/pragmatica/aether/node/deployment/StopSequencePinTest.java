@@ -32,7 +32,7 @@ class StopSequencePinTest {
     private static final Path NODE_SOURCE = Path.of("src", "main", "java", "org", "pragmatica", "aether", "node", "AetherNode.java");
     private static final Path WIRING_SOURCE = Path.of("src", "main", "java", "org", "pragmatica", "aether", "node", "deployment", "DeploymentWiring.java");
     private static final Pattern QUIESCE = Pattern.compile("(?:::|\\.)quiesce\\b");
-    private static final Pattern THROUGH_THE_WIRING = Pattern.compile("deploymentWiring\\s*\\.leaveQuorum\\(\\s*\\(\\)\\s*->\\s*router\\.route\\(ClusterStateNotification\\.passive\\(\\)\\)\\s*,"
+    private static final Pattern THROUGH_THE_WIRING = Pattern.compile("deploymentWiring\\s*\\.leaveQuorum\\(\\s*DEPLOYMENT_DRAIN_STOP_BOUND\\s*,\\s*\\(\\)\\s*->\\s*router\\.route\\(ClusterStateNotification\\.passive\\(\\)\\)\\s*,"
                                                                       + "\\s*\\(\\)\\s*->\\s*leaderDeactivation\\s*\\.delivered\\(\\s*reactors\\.executor\\(\"LeaderManager\"\\)\\s*,"
                                                                       + "\\s*LEADER_DEACTIVATION_BOUND\\s*\\)\\s*,\\s*router::quiesce\\s*\\)");
     private static final Pattern INSTALLED = Pattern.compile("leaderManager\\(\\)\\s*\\.installReactExecutor\\(reactors\\.executor\\(\"LeaderManager\"\\)\\)");
@@ -54,7 +54,7 @@ class StopSequencePinTest {
                                                                "periodicTasks.cancel();",
                                                                "backupCoordinatorStop.run();",
                                                                "var backupFlushed = ",
-                                                               "deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),",
+                                                               "deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),",
                                                                "() -> leaderDeactivation.delivered(",
                                                                "router::quiesce);",
                                                                "return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> quorumLeft,",
@@ -280,7 +280,7 @@ class StopSequencePinTest {
 
     @Test
     void theSanctionedForm_isRecognised() {
-        var scan = scan("deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),\n () -> leaderDeactivation.delivered(reactors.executor(\"LeaderManager\"),\n LEADER_DEACTIVATION_BOUND),\n router::quiesce);");
+        var scan = scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> leaderDeactivation.delivered(reactors.executor(\"LeaderManager\"),\n LEADER_DEACTIVATION_BOUND),\n router::quiesce);");
 
         assertThat(scan.sanctioned()).isEqualTo(1L);
         assertThat(scan.quiesces()).isEqualTo(1L);
@@ -288,8 +288,8 @@ class StopSequencePinTest {
 
     @Test
     void anUnboundedOrPreMadeWait_isNotTheSanctionedForm() {
-        assertThat(scan("deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),\n Promise::unitPromise,\n router::quiesce);").sanctioned()).isZero();
-        assertThat(scan("deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),\n () -> reactors.executor(\"LeaderManager\").drained(),\n router::quiesce);").sanctioned()).isZero();
+        assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n Promise::unitPromise,\n router::quiesce);").sanctioned()).isZero();
+        assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> reactors.executor(\"LeaderManager\").drained(),\n router::quiesce);").sanctioned()).isZero();
     }
 
     private static String skeleton(String planted) {

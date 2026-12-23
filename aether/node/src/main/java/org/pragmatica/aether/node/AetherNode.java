@@ -1202,6 +1202,11 @@ public interface AetherNode extends ManageableNode {
     /// interpreters, so a consumer stalled inside an input holds it no longer than the stop waits (#4259). It sits in the branch beside the backup stop (quorum
     /// leave, this, then the sealer flush), where it costs no budget while that branch stays within the backup's. [guess: 3 s, nothing measured it]
     TimeSpan DEPLOYMENT_WIRING_STOP_BOUND = TimeSpan.timeSpan(3).seconds();
+    /// C-4259-DRAIN: how long the quorum leave waits for the node interpreter's `SUSPEND` drain (`Fsm2System.drainNode`), on the stop's caller, after the
+    /// PASSIVE edge and before the router quiesce; past it the stop goes on with a warning. The leader deactivation's wait starts before it and runs
+    /// beside it. It gets what the backup branch leaves: with [#DEPLOYMENT_WIRING_STOP_BOUND] and the sealer flush it fills the flush plus the reap
+    /// exactly, so it costs the budget nothing and a longer one would. [guess: 3 s, that limit; nothing measured a drain]
+    TimeSpan DEPLOYMENT_DRAIN_STOP_BOUND = TimeSpan.timeSpan(3).seconds();
     /// Know 73fd8d9759: how long a graceful stop waits for the stream segment sealer to seal what it holds before it reports
     /// the unsealed ranges and stops anyway. It starts after the quorum leave and runs beside the backup flush ([#STOP_BUDGET]); one
     /// seal is one local write and one DHT put. [guess: 5 s, nothing measured it]
@@ -1235,17 +1240,18 @@ public interface AetherNode extends ManageableNode {
     TimeSpan KV_STORE_CLOSE_BOUND = TimeSpan.timeSpan(5).seconds();
 
     /// #4232: the declared worst case of `stop()`, derived from the bounds above, never a literal of its own. Beside each other run the
-    /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave followed by the deployment wiring's
+    /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave (the leader deactivation beside the node's drain, [#DEPLOYMENT_DRAIN_STOP_BOUND]) followed by the deployment wiring's
     /// close and the sealer flush, itself beside the components' teardowns (started one after the other, `stopNodeComponents`): the longer
     /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
     /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. Only the synchronous
-    /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits for
+    /// prologue is outside every bound (in-memory but for the drain, which runs in it and is counted; the margin of each consumer covers the rest): the FSM2 close is NOT in-memory, it waits for
     /// a stalled consumer, for what is left of [#DEPLOYMENT_WIRING_STOP_BOUND] (#4259). A wait cut by its bound may keep running
     /// past the end of `stop()` (the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
     /// per-node bound derive from this plus a margin, and `StopBudgetTest` pins both and that this fits `Main`'s 30 s envelope.
     TimeSpan STOP_BUDGET = StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(StopBudget.oneAfterAnother(List.of(BACKUP_STOP_FLUSH_BOUND,
                                                                                                                                     BACKUP_STOP_REAP_BOUND)),
-                                                                                                 StopBudget.oneAfterAnother(List.of(LEADER_DEACTIVATION_BOUND,
+                                                                                                 StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(LEADER_DEACTIVATION_BOUND,
+                                                                                                                                                                       DEPLOYMENT_DRAIN_STOP_BOUND)),
                                                                                                                                     DEPLOYMENT_WIRING_STOP_BOUND,
                                                                                                                                     StopBudget.besideEachOther(List.of(SEALER_STOP_FLUSH_BOUND,
                                                                                                                                                                        COMPONENT_TEARDOWN_STOP_BOUND)))))),
@@ -2229,7 +2235,8 @@ public interface AetherNode extends ManageableNode {
                 // (LeaderDeactivation), and everything below runs after the quiesce, in rc5's order: the FSM2 close, the components'
                 // stops (stopNodeComponents), the backup and sealer flushes, then NodeStopSequence. The promise stop() returns
                 // waits for all of it, so "stopped" means those components are inactive.
-                var quorumLeft = deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),
+                var quorumLeft = deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND,
+                                                              () -> router.route(ClusterStateNotification.passive()),
                                                               () -> leaderDeactivation.delivered(reactors.executor("LeaderManager"),
                                                                                                  LEADER_DEACTIVATION_BOUND),
                                                               router::quiesce);

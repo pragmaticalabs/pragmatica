@@ -102,7 +102,6 @@ public final class Fsm2System {
     private final ClusterFsmInterpreter cluster;
     private final SeamPoller seams;
     private final BacklogSampler backlog;
-    private final long stopWaitMs;
     private final MembershipInputs membership;
     private final EffectTranslator translator;
     private final EngineMarkerGuard guard;
@@ -118,7 +117,6 @@ public final class Fsm2System {
                        ClusterFsmInterpreter cluster,
                        SeamPoller seams,
                        BacklogSampler backlog,
-                       long stopWaitMs,
                        MembershipInputs membership,
                        EffectTranslator translator,
                        EngineMarkerGuard guard,
@@ -137,7 +135,6 @@ public final class Fsm2System {
         this.cluster = cluster;
         this.seams = seams;
         this.backlog = backlog;
-        this.stopWaitMs = stopWaitMs;
         this.membership = membership;
         this.translator = translator;
         this.guard = guard;
@@ -315,7 +312,6 @@ public final class Fsm2System {
                               cluster,
                               seams,
                               backlog,
-                              stopWaitMs,
                               membership,
                               translator,
                               c.guard(),
@@ -413,15 +409,15 @@ public final class Fsm2System {
 
     /// Design 7, 2a and 2b: the node's `SUSPEND` drain, run between the PASSIVE edge and the router quiesce. The node interpreter resolves a marker
     /// queued behind the quorum loss, so the `SUSPEND`s it queued are known, and then waits for the local-op executor to run them (and anything
-    /// a stale chain left to undo). The wait is bounded; on expiry the stop goes on, WARN `deployment-fsm-stop-timeout`: a slice that is still
+    /// a stale chain left to undo). The wait is bounded by `bound` (C-4259-DRAIN: a term of the node's stop budget); on expiry the stop goes on, WARN `deployment-fsm-stop-timeout`: a slice that is still
     /// serving when the node stops is closed with it, which is what a stop without a drain would have done to every slice.
     @Contract
     @TerminalOperation
-    public void drainNode() {
+    public void drainNode(TimeSpan bound) {
         node.drain()
-            .await(TimeSpan.timeSpan(stopWaitMs).millis())
+            .await(bound)
             .onFailure(cause -> log.warn("deployment-fsm-stop-timeout node did not drain within {} ms; the stop goes on: {}",
-                                         stopWaitMs,
+                                         bound.millis(),
                                          cause.message()));
     }
 
