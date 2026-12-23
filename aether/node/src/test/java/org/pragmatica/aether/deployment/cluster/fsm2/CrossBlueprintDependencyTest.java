@@ -662,6 +662,33 @@ class CrossBlueprintDependencyTest {
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
     }
 
+    /// The shop is deleted and published again while its removal is in flight, so the store refuses the removal. Red when: the removal is sent
+    /// again at the values the second publish wrote, which removes the slice of a blueprint that is deployed.
+    @Test
+    void refusedRemoval_ofABlueprintPublishedAgain_leavesItsTarget() {
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.BLUEPRINT_REMOVAL);
+        h.clearLog();
+        h.seedRemove(new AppBlueprintKey(blueprintId(SHOP)));
+        h.drain();
+        var removal = h.submits(ClusterModel.SubmitKind.BLUEPRINT_REMOVAL).getFirst();
+
+        var removed = target(ORDERS);
+
+        h.advanceBySeconds(1);
+        LcSupport.publish(h, blueprint(SHOP, false, "attempt-again", slice(ORDERS, 4, 2, Set.of())));
+        h.drain();
+        assertThat(target(ORDERS)).as("control: the second publish wrote the target").isNotEqualTo(removed);
+        h.holdKinds = Set.of();
+        var refused = h.applyHeld(removal.correlationId());
+
+        assertThat(refused).as("control: the removal is refused").isInstanceOf(Settlement.Refused.class);
+        h.settle(removal, refused);
+        h.drain();
+        h.advanceBySeconds(30);
+
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
+    }
+
     /// The next version of the shop is published and its target is in flight when the running version is deleted. Red when: the delete removes the
     /// target the next version is about to take over, which unloads the slice in between.
     @Test
