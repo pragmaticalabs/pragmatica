@@ -2851,12 +2851,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// The first listing of [#reapRetiredIn] answered under the tenure the chain began under: a node that joined again meanwhile is left alone;
     /// otherwise what the listing showed is remembered, and an instance still to delete is terminated.
-    private Promise<Unit> reapListed(long e,
-                                     NodeId node,
-                                     Attempt carried,
-                                     SourceName source,
-                                     List<InstanceInfo> listed,
-                                     boolean seenBefore) {
+    Promise<Unit> reapListed(long e,
+                             NodeId node,
+                             Attempt carried,
+                             SourceName source,
+                             List<InstanceInfo> listed,
+                             boolean seenBefore) {
         return marks.answered(node,
                               carried,
                               held -> held.listed(listed, seenBefore))
@@ -3785,11 +3785,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     @Contract
-    private void afterConfirmedListing(NodeId nodeId,
-                                       long epoch,
-                                       Attempt carried,
-                                       int retriesLeft,
-                                       List<InstanceInfo> listed) {
+    void afterConfirmedListing(NodeId nodeId,
+                               long epoch,
+                               Attempt carried,
+                               int retriesLeft,
+                               List<InstanceInfo> listed) {
         if (!tenure.holds(epoch)) {
             return;
         }
@@ -4530,7 +4530,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// the store, and no metric or status route reads the records. Its other readers are [#clearUnconfirmed], which needs the entry to let the retry
     /// finish and close the warning (without it the retry would answer NotMarked and the warning would stay open), [#isUnmarked], [#markUnconfirmed], and
     /// [#reapClosed] and [#forgetIncarnation], which close that warning too.
-    private Promise<Unit> forgotten(long epoch, NodeId nodeId, Attempt carried) {
+    Promise<Unit> forgotten(long epoch, NodeId nodeId, Attempt carried) {
         var next = marks.next(epoch);
 
         marks.answered(nodeId,
@@ -4600,7 +4600,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return commitMark(nodeId, existing, Option.some(mark)).map(_ -> markStored(nodeId, carried));
     }
 
-    private Unit markStored(NodeId nodeId, Attempt carried) {
+    Unit markStored(NodeId nodeId, Attempt carried) {
         marks.answered(nodeId, carried, MarkRecord::asStored);
 
         return unit();
@@ -4717,10 +4717,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// #4363: a mark this re-check READ is warned about behind a compare-and-set ([#warnedOnceConfirmed]); an entry whose mark it did not find is warned about
     /// first and written after ([#warnedThenStored]).
-    private Promise<Unit> operatorWarned(long epoch,
-                                         NodeId nodeId,
-                                         Option<AetherValue.UnconfirmedTerminationValue> persisted,
-                                         Attempt carried) {
+    Promise<Unit> operatorWarned(long epoch,
+                                 NodeId nodeId,
+                                 Option<AetherValue.UnconfirmedTerminationValue> persisted,
+                                 Attempt carried) {
         var wasAbsent = persisted.map(AetherValue.UnconfirmedTerminationValue::absent).or(false);
 
         return marks.answered(nodeId,
@@ -4775,15 +4775,21 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return storeMark(nodeId,
                          carried,
                          Option.some(standing),
-                         standing).onFailure(_ -> marks.answered(nodeId,
-                                                                 carried,
-                                                                 held -> held.warningOpen()
-                                                                         ? held.withoutAbsent()
-                                                                         : held))
+                         standing).onFailure(_ -> confirmingWriteFailed(nodeId, carried))
                         .flatMap(_ -> whileCurrent(epoch,
                                                    REAP_CHAIN,
                                                    nodeId,
                                                    () -> warnedOfStanding(nodeId, standing, carried)));
+    }
+
+    /// The answer of a refused or lost step (1) of [#warnedOnceConfirmed].
+    @Contract
+    void confirmingWriteFailed(NodeId nodeId, Attempt carried) {
+        marks.answered(nodeId,
+                       carried,
+                       held -> held.warningOpen()
+                               ? held.withoutAbsent()
+                               : held);
     }
 
     private Promise<Unit> warnedOfStanding(NodeId nodeId,
@@ -5020,7 +5026,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                               nodeId.id());
     }
 
-    private void reapConfirmed(NodeId nodeId, Attempt carried) {
+    void reapConfirmed(NodeId nodeId, Attempt carried) {
         reapClosed(nodeId, carried, Option.some(this::retireConfirmedReap));
     }
 
@@ -5100,11 +5106,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return whileCurrent(epoch, REAP_CHAIN, nodeId, () -> attemptFailed(nodeId, epoch, carried, retriesLeft, cause));
     }
 
-    private Promise<Unit> attemptFailed(NodeId nodeId,
-                                        long epoch,
-                                        Attempt carried,
-                                        int retriesLeft,
-                                        org.pragmatica.lang.Cause cause) {
+    Promise<Unit> attemptFailed(NodeId nodeId,
+                                long epoch,
+                                Attempt carried,
+                                int retriesLeft,
+                                org.pragmatica.lang.Cause cause) {
         var before = retriesLeft <= 0
                      ? raiseMark(nodeId, carried, "after " + FAILED_REAP_RETRIES + " attempts: " + cause.message())
                      : marks.answered(nodeId,
@@ -5130,7 +5136,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         SharedScheduler.schedule(() -> retryConfirmedReap(nodeId, epoch, carried, retriesLeft - 1), failedReapInterval());
     }
 
-    private void retryConfirmedReap(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
+    void retryConfirmedReap(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
         if (marks.answered(nodeId, carried, held -> held.withRetryDue(false)).filter(MarkRecord::retryDue).isEmpty()) {
             marks.askedAfterClear(nodeId,
                                   carried,
@@ -5197,7 +5203,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// instance. Evidence of
     /// life stops the chain and parks the reap for the next SWIM FAULTY, exactly as [#reapUnlessLive] abandons.
     @Contract
-    private void retryRefusedReap(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
+    void retryRefusedReap(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
         var current = marks.answered(nodeId,
                                      carried,
                                      held -> held.withRefusalPending(false))
