@@ -37,10 +37,15 @@ A supervisor should treat these codes as follows:
   under a fresh NodeId**, never by restarting under the drained NodeId: identity removal is terminal.
 - `3`: the process was killed while still trying to stop. It is safe to restart, but check the thread
   dump the process logged first.
-- `70`: a restart is safe: the node re-syncs its state from its peers `[design intent — unverified]`. Alert on the code and keep the FATAL line and the thread
-  dump before it: they name the handler that failed, and a defect that stopped one node can stop the next on the same input.
-  A supervisor may restart it with a back-off (for example systemd `Restart=on-failure` with a `RestartSec=` and a `StartLimitBurst`).
-- `75`: **restart, and expect it to re-sync.** There is no storage to repair: the failure is the in-memory snapshot of the restored state (an encode error or an out-of-memory), and a restart re-syncs the node from its peers. If it recurs on the same node, give the node more heap or replace it. A supervisor should restart it with a back-off (for example systemd `Restart=on-failure` with `RestartSec=` of a few minutes and a `StartLimitBurst`), not immediately and not forever; alert on the exit code, and keep the FATAL line that names the cause. Removed with the re-persist fence in RHc (C-RHa-2).
+- `70`: **replace the node with a new one under a fresh NodeId; do not restart it.** A restart draws a new boot token, the
+  peers refuse it, and the process exits `78`. Alert on the code and keep the FATAL line and the thread dump before it: they
+  name the handler that failed, and a defect that stopped one node can stop the next on the same input. Exclude `70` from
+  automatic restart-on-failure policies, as for `78`.
+- `75`: **replace the node with a new one under a fresh NodeId; do not restart it** (the reason is the one given for `70`).
+  There is no storage to repair: the failure is the in-memory snapshot of the restored state (an encode error or an
+  out-of-memory), and the new node syncs from its peers. If it recurs, give the node more heap. Alert on the exit code, keep
+  the FATAL line that names the cause, and exclude `75` from automatic restart-on-failure policies. Removed with the
+  re-persist fence in RHc (C-RHa-2).
 - `78`: **do NOT restart under the same identity.** A restart draws a new boot token and is refused
   again for as long as any running peer remembers the old one. Replace the node with a new one under a
   fresh NodeId. With every process of the old cluster stopped no peer remembers the old tokens, but a

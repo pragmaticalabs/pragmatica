@@ -966,7 +966,7 @@ public record Main(String[] args) {
         log.error("FATAL: this node restored consensus state but could not persist it, and stayed JOINING for {}: {}. "
                  + "The KVStore.makeSnapshot of the restored state failed (an encode error or an out-of-memory while "
                  + "encoding a large store). It never started on state it did not persist. Exiting with code {}; "
-                 + "restarting re-syncs the node from its peers.",
+                 + "replace the node under a fresh NodeId: the peers refuse a restarted one.",
                   OwnRestoreWatchdog.BOUND,
                   cause.message(),
                   AetherNode.EXIT_CONSENSUS_STATE_PERSIST_FAILED);
@@ -1001,7 +1001,8 @@ public record Main(String[] args) {
     /// the handler, the sequence numbers and a thread dump before calling this.
     static Unit exitKvDispatcherFailed(String reason, Throwable cause, Runnable flushLogs, IntConsumer haltFn) {
         log.error("FATAL: this node's KV notification dispatcher failed ({}): {}. It holds committed state it can no longer "
-                 + "deliver to its own components, so it stops instead of serving it. Exiting with code {}; a restart re-syncs it.",
+                 + "deliver to its own components, so it stops instead of serving it. Exiting with code {}; "
+                 + "replace the node under a fresh NodeId: the peers refuse a restarted one.",
                   reason,
                   cause.toString(),
                   AetherNode.EXIT_KV_DISPATCHER_FAILED);
