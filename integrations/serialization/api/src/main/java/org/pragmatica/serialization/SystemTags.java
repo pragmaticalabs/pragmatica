@@ -950,6 +950,8 @@ public interface SystemTags {
         // Membership Wave 1 lane L7c (C-L5A-1): a node's NodeReady direct message, inside the same reservation; 3153..3169 are later
         // membership types.
         pin(table, 3152, "org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage");
+        // Membership Wave 1: a voter's suspicion report direct message, inside the same reservation; 3154..3169 are later membership types.
+        pin(table, 3153, "org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage");
         // DHT Wave 1 D1 (C-DHT-1 Q1, C-SEAM-2): integrations/dht-api's ring types, inside the dht-w1 reservation 3240..3299 of
         // wire-tag-ranges.txt. RingId and CommunityId moved here from aether.slice.kvstore (their old tags 3131, 3137, 3138 are retired).
         pin(table, 3240, "org.pragmatica.dht.api.RingId.Global");
