@@ -43,6 +43,7 @@ import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.ReplicationFactorsError;
 import org.pragmatica.aether.slice.RetentionMode;
 import org.pragmatica.aether.slice.StreamConfig;
+import org.pragmatica.aether.slice.StreamConfigChange;
 import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.StreamStorage;
 import org.pragmatica.aether.slice.TruncationDeclaration;
@@ -432,6 +433,9 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// Test-only gate, see [#configApplyGateForTest]. A no-op unless a test sets it.
     private volatile Consumer<String> configApplyGate = _ -> {};
+
+    /// Test-only gate, see [#adoptionGateForTest]. A no-op unless a test sets it.
+    private volatile Consumer<String> adoptionGate = _ -> {};
 
     /// Default replica-catch-up source (#265 increment 5): reports "everyone caught up" — a large
     /// other-caught-up count (so the release catch-up gate always passes) and `selfCaughtUp = true` (so an
@@ -1758,18 +1762,21 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// the operator believing the new one holds. "Committed" is the value this node has APPLIED from KV
     /// ([StreamEntries#appliedConfigs]), else a locally committed entry — so a node that never materialized the stream, or holds
     /// it uncommitted, refuses rather than publishing its own factors over the committed ones; equal factors
-    /// proceed and re-publish the identical value. Not covered: two nodes declaring different factors for a stream
-    /// neither has yet seen committed — the later `Put` wins in KV (no compare-and-set exists for non-leader
-    /// writers). Both declarations come from one blueprint, so this needs two blueprint versions activating at once.
+    /// proceed and re-publish the identical value. Two nodes declaring different factors for a stream neither has yet
+    /// seen committed (#3564): the KV applier takes one and refuses the other ([StreamConfigChange#refusedChange]), and
+    /// the refused one is answered with the same typed cause ([#proposalOutcome]).
     /// The management and system create paths keep [#createStream(StreamConfig)]: they carry no declaration.
     public Result<Unit> createDeclaredStream(StreamConfig config) {
-        return committedReplication(config.name()).map(committed -> config.replication()
-                                                                          .sameAsCommitted("stream '" + config.name()
-                                                                                          + "'",
-                                                                                           committed)
-                                                                          .map(_ -> unit()))
-                                   .or(success(unit()))
-                                   .flatMap(_ -> createStream(config, CommitMode.SYNC));
+        return committedReplication(config.name()).fold(() -> success(unit()),
+                                                        committed -> sameFactors(config, committed))
+                                   .flatMap(_ -> createStream(config, CommitMode.DECLARED));
+    }
+
+    private static Result<Unit> sameFactors(StreamConfig config, ReplicationFactors committed) {
+        return config.replication()
+                     .sameAsCommitted("stream '" + config.name() + "'",
+                                      committed)
+                     .map(_ -> unit());
     }
 
     private Option<ReplicationFactors> committedReplication(String streamName) {
@@ -1822,25 +1829,36 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// #3390 F1: a committed config the ring invariant refuses answers that typed refusal ([#hydrateEntry] refuses it the same
     /// way), never the transient `StreamConfigNotYetVisible`, which would have the publish forwarder retry it forever.
     private Result<Unit> adoptCommittedLife(StreamConfig committed, CommitMode commitMode) {
-        return checkRetentionCapacity(committed).flatMap(_ -> reconcileCommittedLife(committed))
+        return checkRetentionCapacity(committed).flatMap(_ -> reconcileAppliedLife(committed.name()))
                                      .flatMap(_ -> commitMode.alreadyCommitted());
     }
 
-    private Result<StreamEntry> reconcileCommittedLife(StreamConfig committed) {
-        return option(streams.compute(committed.name(),
-                                      (_, existing) -> reconcileCommittedConfig(committed,
-                                                                                existing,
-                                                                                StreamPartitionManager::noAdoptionHere))).toResult(new StreamError.StreamConfigNotYetVisible(committed.name()));
+    private Result<StreamEntry> reconcileAppliedLife(String streamName) {
+        adoptionGate.accept(streamName);
+
+        return option(streams.compute(streamName, (_, existing) -> appliedLifeEntry(streamName, existing))).toResult(new StreamError.StreamConfigNotYetVisible(streamName));
     }
 
-    /// #3554: [#adoptCommittedLife] re-reconciles the config this node last APPLIED, which only [#onStreamConfigPut] applies,
-    /// after reconciling its entry against that same config. An entry of that life found here enforces that config or one
-    /// [#adopts] already refused it against, so the rule decides the same way again and adopts nothing. Residual, not
-    /// designed out: a NEWER Put applied between [#createAbsentStream]'s read of the applied config and this compute leaves
-    /// the read one stale, and the rule can then adopt it over the newer one. That re-adoption predates #3554 and is
-    /// reported separately; it carries no committed value to name the event by, so it is not told.
-    @Contract
-    private static void noAdoptionHere(StreamConfig replaced) {}
+    /// The entry of the life this node has applied, decided INSIDE the compute of the name (#3564): [#onStreamConfigPut] sets
+    /// the applied config before its own compute, so the one read here is never older than the one the entry was last
+    /// reconciled with, and a superseded config is not adopted over a newer one. No applied life (destroyed meanwhile): the
+    /// entry stays as it is, so a destroyed stream is not hydrated again.
+    @NullReturn
+    private StreamEntry appliedLifeEntry(String streamName, StreamEntry existing) {
+        return option(entries.appliedConfigs().get(streamName)).fold(() -> existing,
+                                                                     applied -> entryOfAppliedLife(applied, existing));
+    }
+
+    /// An entry of the applied life is left alone: committing it, adopting a changed setting and telling the listener belong
+    /// to the [#onStreamConfigPut] that applied the config, whose compute has run or runs next.
+    @NullReturn
+    private StreamEntry entryOfAppliedLife(StreamConfig applied, StreamEntry existing) {
+        return option(existing).fold(() -> hydrateEntry(applied),
+                                     entry -> entry.config()
+                                                   .incarnation() == applied.incarnation()
+                                              ? entry
+                                              : replaceLosingLife(applied, entry));
+    }
 
     /// Already materialized. A committed config short-circuits with NO consensus: SYNC reports the
     /// `STREAM_ALREADY_EXISTS` sentinel the explicit-create duplicate contract requires, while ASYNC
@@ -2258,42 +2276,78 @@ public final class StreamPartitionManager implements AutoCloseable {
     }
 
     @TerminalOperation
-    private Result<Unit> applyPutCommand(ClusterNode<KVCommand<AetherKey>> node,
-                                         StreamConfig config,
-                                         StreamEntry entry) {
+    private Result<Unit> applyPutCommand(ClusterNode<KVCommand<AetherKey>> node, StreamConfig config) {
         return inLane(config.name(),
                       () -> node.<Object> apply(putCommand(config))).await(COMMIT_TIMEOUT)
                      .onFailure(cause -> log.debug("Failed to publish stream config for {}: {}",
                                                    config.name(),
                                                    cause.message()))
                      .mapError(_ -> StreamError.General.STREAM_CONFIG_COMMIT_FAILED)
-                     .flatMap(results -> proposalOutcome(config, entry, results));
+                     .flatMap(results -> proposalOutcome(config, results));
     }
 
-    /// #1278 (ruling B) and #2627: the consensus round resolving does not mean THIS proposal's life committed — the KV
-    /// applier refuses a second life over a committed one ([org.pragmatica.cluster.state.kvstore.IncarnationFenced])
-    /// without a notification. The applier DOES answer: a `Put` returns the value it replaced, and a refused one
-    /// returns the committed value that refused it. A different non-zero committed life in that answer is a refusal and
-    /// is reported as a duplicate create, never as success — and it does not depend on the notification having
+    /// #1278 (ruling B) and #2627: the consensus round resolving does not mean THIS proposal committed — the KV applier
+    /// refuses a second life over a committed one ([org.pragmatica.cluster.state.kvstore.IncarnationFenced]) and a changed
+    /// fixed setting ([StreamConfigChange#refusedChange], #3564), both without a notification. The applier DOES answer: a
+    /// `Put` returns the value it replaced, and a refused one returns the committed value that refused it, so the same two
+    /// rules asked over that answer tell a refusal ([#answeredOutcome]) — and it does not depend on the notification having
     /// reached this node. Otherwise the entry is latched committed only when its committed config applies here
-    /// ([#commitOwnLife]); a different applied life means another create won, which is a duplicate create.
-    private Result<Unit> proposalOutcome(StreamConfig config, StreamEntry entry, List<Object> results) {
-        return refusedByFence(config, results)
-               ? StreamError.General.STREAM_ALREADY_EXISTS.result()
-               : appliedLifeOutcome(config, entry);
+    /// ([#commitOwnLife]); an applied config that would refuse this one means another create won.
+    private Result<Unit> proposalOutcome(StreamConfig proposed, List<Object> results) {
+        return answeredOutcome(proposed, results).flatMap(_ -> appliedLifeOutcome(proposed));
     }
 
-    private Result<Unit> appliedLifeOutcome(StreamConfig config, StreamEntry entry) {
-        return option(entries.appliedConfigs().get(config.name())).filter(applied -> applied.incarnation() != entry.config()
-                                                                                                                   .incarnation())
-                     .fold(() -> success(unit()),
-                           _ -> StreamError.General.STREAM_ALREADY_EXISTS.result());
+    private Result<Unit> appliedLifeOutcome(StreamConfig proposed) {
+        return option(entries.appliedConfigs().get(proposed.name())).fold(() -> success(unit()),
+                                                                          applied -> outcomeOver(applied, proposed));
     }
 
-    /// Mirrors the applier's fence: a committed life of non-zero incarnation different from the proposed one refuses.
-    static boolean refusedByFence(StreamConfig proposed, List<Object> results) {
-        return displacedLife(results).filter(committed -> committed.incarnation() != 0 && committed.incarnation() != proposed.incarnation())
-                            .isPresent();
+    static Result<Unit> answeredOutcome(StreamConfig proposed, List<Object> results) {
+        return displacedLife(results).fold(() -> success(unit()), committed -> outcomeOver(committed, proposed));
+    }
+
+    /// Mirrors the applier: refused when `proposed` changes a fixed setting of `committed`, named by the setting, or is
+    /// another life than a committed one of non-zero incarnation, which is a duplicate create. A changed setting is named
+    /// first: a declared create that lost to another declaration is told what differs.
+    private static Result<Unit> outcomeOver(StreamConfig committed, StreamConfig proposed) {
+        return sameFactors(proposed,
+                           committed.replication()).flatMap(_ -> sameFixedSettings(committed, proposed))
+                          .flatMap(_ -> sameLife(committed, proposed));
+    }
+
+    private static Result<Unit> sameFixedSettings(StreamConfig committed, StreamConfig proposed) {
+        return StreamConfigChange.refusedChange(committed, proposed).fold(() -> success(unit()),
+                                                                          change -> new StreamError.ImmutableKeyChanged(proposed.name(),
+                                                                                                                        change.key(),
+                                                                                                                        change.committed(),
+                                                                                                                        change.requested()).result());
+    }
+
+    private static Result<Unit> sameLife(StreamConfig committed, StreamConfig proposed) {
+        return committed.incarnation() == 0 || committed.incarnation() == proposed.incarnation()
+               ? success(unit())
+               : StreamError.General.STREAM_ALREADY_EXISTS.result();
+    }
+
+    /// The answer of a create that carries no declaration (#3564): the stream exists, under settings this create did not
+    /// ask for. It keeps the duplicate-create sentinel its callers stop on; [#warnChangedSetting] logs the difference.
+    private static Cause existingStreamAnswer(Cause cause) {
+        return isChangedSetting(cause)
+               ? StreamError.General.STREAM_ALREADY_EXISTS
+               : cause;
+    }
+
+    @Contract
+    private static void warnChangedSetting(StreamConfig proposed, Cause cause) {
+        if (isChangedSetting(cause)) {
+            log.warn("Stream '{}' already exists with other settings, the requested ones are NOT applied: {}",
+                     proposed.name(),
+                     cause.message());
+        }
+    }
+
+    private static boolean isChangedSetting(Cause cause) {
+        return cause instanceof ReplicationFactorsError.ChangedOnLiveResource || cause instanceof StreamError.ImmutableKeyChanged;
     }
 
     private static Option<StreamConfig> displacedLife(List<Object> results) {
@@ -2316,12 +2370,22 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// Async sibling of {@link #applyPutCommand}: fire the idempotent config `Put` (the publish-path decoupling — Fix
     /// #2) and hand back its round. Nothing is latched here: the entry becomes committed when its committed config
-    /// applies ([#commitOwnLife]); a transient failure is logged and the next publish re-proposes.
+    /// applies ([#commitOwnLife]); a transient failure is logged and the next publish re-proposes. A `Put` the applier
+    /// refused over a changed fixed setting is logged as a WARN (#3564).
     private Promise<List<Object>> applyPutCommandAsync(ClusterNode<KVCommand<AetherKey>> node, StreamConfig config) {
         return node.<Object> apply(putCommand(config))
+                   .onSuccess(results -> warnIfSettingRefused(config, results))
                    .onFailure(cause -> log.debug("Async stream config publish for {} not yet committed: {}",
                                                  config.name(),
                                                  cause.message()));
+    }
+
+    /// Recovery: FER -- the publish goes on into the committed stream, whose settings stand; the accept gate
+    /// ([#committedLife]) decides from the applied life. A lost life alone is the ordinary race of two first publishes and
+    /// is reported where it is replaced ([#replaceLosingLife]).
+    @Contract
+    private static void warnIfSettingRefused(StreamConfig proposed, List<Object> results) {
+        answeredOutcome(proposed, results).onFailure(cause -> warnChangedSetting(proposed, cause));
     }
 
     private static List<KVCommand<AetherKey>> putCommand(StreamConfig config) {
@@ -2357,7 +2421,30 @@ public final class StreamPartitionManager implements AutoCloseable {
                                  ClusterNode<KVCommand<AetherKey>> node,
                                  StreamConfig config,
                                  StreamEntry entry) {
-                return mgr.applyPutCommand(node, config, entry);
+                return mgr.applyPutCommand(node, config)
+                          .onFailure(cause -> warnChangedSetting(config, cause))
+                          .mapError(StreamPartitionManager::existingStreamAnswer);
+            }
+
+            @Override
+            Result<Unit> alreadyCommitted() {
+                return StreamError.General.STREAM_ALREADY_EXISTS.result();
+            }
+
+            @Override
+            Result<Unit> republished() {
+                return StreamError.General.STREAM_ALREADY_EXISTS.result();
+            }
+        },
+        /// The create of a DECLARED stream ([StreamPartitionManager#createDeclaredStream]): as [#SYNC], but a proposal the
+        /// applier refused over a changed setting is answered with the cause that names the setting (#3564).
+        DECLARED {
+            @Override
+            Result<Unit> publish(StreamPartitionManager mgr,
+                                 ClusterNode<KVCommand<AetherKey>> node,
+                                 StreamConfig config,
+                                 StreamEntry entry) {
+                return mgr.applyPutCommand(node, config);
             }
 
             @Override
@@ -2419,6 +2506,14 @@ public final class StreamPartitionManager implements AutoCloseable {
     @Contract
     public void configApplyGateForTest(Consumer<String> gate) {
         this.configApplyGate = gate;
+    }
+
+    /// Test-only seam (#3564): called with the stream name when a create has found a committed life applied here and has not
+    /// yet reconciled its entry with it, so a test can apply a newer config or a removal in that window. The default does
+    /// nothing and production never sets it.
+    @Contract
+    void adoptionGateForTest(Consumer<String> gate) {
+        this.adoptionGate = gate;
     }
 
     @Contract
