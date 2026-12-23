@@ -454,15 +454,19 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// Every target write also witnesses the deployment's blueprint. Two starts of one blueprint normally exclude each other on the routing
     /// and target of a slice both deploy; when the blueprint is republished with other slices between them they share none, and the
     /// witness is what refuses the one built before the republish.
+    ///
+    /// The routings come before the targets: the deployment engine unloads every other version of a base whose target changes while it knows
+    /// no version routing for it, so with the target first the version being replaced would be unloaded as the rollout starts.
     private Result<LeaderTransaction<AetherKey, AetherValue>> startTransaction(Deployment deployment,
                                                                                SliceContext context) {
-        var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
-
-        context.sliceVersions()
-               .forEach((base, versions) -> others.add(routingPut(base,
-                                                                  versions,
-                                                                  deployment.routing())));
-        others.add(recordMutation(deployment, Option.none()));
+        var routings = context.sliceVersions()
+                              .entrySet()
+                              .stream()
+                              .map(slice -> routingPut(slice.getKey(),
+                                                       slice.getValue(),
+                                                       deployment.routing()))
+                              .toList();
+        var record = List.of(recordMutation(deployment, Option.none()));
 
         return Result.firstFailureOf(context.sliceVersions()
                                             .entrySet()
@@ -472,7 +476,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                                            deployment))
                                             .toList())
                      .flatMap(writes -> blueprintKey(deployment).map(key -> witnessed(writes, key)))
-                     .flatMap(writes -> SliceTargetFence.transaction(kvStore, writes, others));
+                     .flatMap(writes -> SliceTargetFence.transaction(kvStore, routings, writes, record));
     }
 
     private List<TargetWrite> witnessed(List<TargetWrite> writes, AppBlueprintKey key) {
