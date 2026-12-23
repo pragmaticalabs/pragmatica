@@ -157,8 +157,9 @@ public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock, Supplier<Cor
                                             settled));
     }
 
-    /// A refused submission is refused every time (#4334), so its id is dropped and the write's list is not sent again. The write is
-    /// judged as after any failure: the applied mirror first, then the next attempt, whose probes submit a batch built from the mirror.
+    /// A refused submission is refused every time (#4334): no id from before the refusal is used again, and the write's list is not
+    /// sent again. The write is judged as after any failure: the applied mirror first, then the next attempt, whose probes submit a
+    /// batch built from the mirror.
     private static Transition remembering(Transition t,
                                           Artifact artifact,
                                           InFlight write,
