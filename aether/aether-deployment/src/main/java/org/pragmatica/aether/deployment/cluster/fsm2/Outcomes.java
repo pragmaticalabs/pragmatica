@@ -211,15 +211,14 @@ public sealed interface Outcomes {
                   .collect(Collectors.toSet());
     }
 
-    /// R-2.1: deployed when every declared, non-registerOnly slice has at least one counted ACTIVE instance.
+    /// R-2.1: deployed when every declared (`Blueprints.declared`), non-registerOnly slice has at least one counted ACTIVE instance.
     static boolean isDeployed(ClusterModel m, BlueprintId id) {
         return m.blueprints.get(id)
                            .filter(value -> !value.registerOnly())
-                           .map(value -> value.blueprint()
-                                              .loadOrder()
-                                              .stream()
-                                              .allMatch(slice -> Rows.activeCount(m,
-                                                                                  slice.artifact()) > 0))
+                           .map(value -> Blueprints.declared(value.blueprint())
+                                                   .stream()
+                                                   .allMatch(slice -> Rows.activeCount(m,
+                                                                                       slice.artifact()) > 0))
                            .or(false);
     }
 
@@ -289,16 +288,15 @@ public sealed interface Outcomes {
     /// "n of m" (R-2.1): the verdict states the coverage and never implies every instance is ACTIVE.
     static String coverage(ClusterModel m, BlueprintId id) {
         return m.blueprints.get(id)
-                           .map(value -> value.blueprint()
-                                              .loadOrder()
-                                              .stream()
-                                              .map(slice -> slice.artifact()
-                                                                 .asString()
-                                                           + " " + Rows.activeCount(m,
-                                                                                    slice.artifact())
-                                                           + " of " + slice.instances())
-                                              .toList()
-                                              .toString())
+                           .map(value -> Blueprints.declared(value.blueprint())
+                                                   .stream()
+                                                   .map(slice -> slice.artifact()
+                                                                      .asString()
+                                                                + " " + Rows.activeCount(m,
+                                                                                         slice.artifact())
+                                                                + " of " + slice.instances())
+                                                   .toList()
+                                                   .toString())
                            .or("");
     }
 

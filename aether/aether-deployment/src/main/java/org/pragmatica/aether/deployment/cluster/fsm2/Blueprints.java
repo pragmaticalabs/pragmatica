@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.stream.Stream;
 import java.util.Map;
@@ -123,7 +124,18 @@ public sealed interface Blueprints {
         return m;
     }
 
-    /// C4: the target of every slice, in one transaction, plus the judgment removes of a republish (NT-27). A re-drive
+    /// The slices a blueprint declares: one per base. A load order that names two versions of one base declares the last one; a batch naming the
+    /// one target key twice is refused whole by the applier, every time (`RefusalKind.DISTINCT`).
+    static List<ResolvedSlice> declared(ExpandedBlueprint expanded) {
+        var lastByBase = new LinkedHashMap<ArtifactBase, ResolvedSlice>();
+
+        expanded.loadOrder().forEach(slice -> lastByBase.put(slice.artifact().base(),
+                                                             slice));
+
+        return List.copyOf(lastByBase.values());
+    }
+
+    /// C4: the target of every declared slice, in one transaction, plus the judgment removes of a republish (NT-27). A re-drive
     /// (`republish == false`) repeats the targets and leaves the judgments alone: a permanent failure survives it.
     private static ClusterModel declare(ClusterModel m,
                                         Ctx ctx,
@@ -132,7 +144,7 @@ public sealed interface Blueprints {
                                         boolean republish) {
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
 
-        expanded.loadOrder().forEach(slice -> mutations.addAll(declareSlice(m, ctx, id, slice, republish)));
+        declared(expanded).forEach(slice -> mutations.addAll(declareSlice(m, ctx, id, slice, republish)));
 
         return submitTargets(m, id, mutations);
     }
@@ -275,8 +287,7 @@ public sealed interface Blueprints {
     }
 
     private static List<ResolvedSlice> ownedSlices(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
-        return expanded.loadOrder()
-                       .stream()
+        return declared(expanded).stream()
                        .filter(slice -> m.ownerByBase.get(slice.artifact().base())
                                                      .map(id::equals)
                                                      .or(false))
@@ -577,8 +588,7 @@ public sealed interface Blueprints {
     /// commits, is refused (then the awaited-target sweep re-sends it at its bound, 6.2) or is dropped unsent ([#releaseUnsent]); without
     /// the in-flight conjunct the first reconcile after a publish re-submits the batch the declaration just sent (P3-G, G1).
     private static boolean hasUncommittedTarget(ClusterModel m, ExpandedBlueprint expanded) {
-        return expanded.loadOrder()
-                       .stream()
+        return declared(expanded).stream()
                        .anyMatch(slice -> !m.targets.get(slice.artifact().base())
                                                     .map(target -> target.currentVersion()
                                                                          .equals(slice.artifact().version()))

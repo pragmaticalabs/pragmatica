@@ -178,14 +178,13 @@ public sealed interface Deadlines {
     /// The declared slices with no counted ACTIVE instance, in load order.
     private static List<String> notActive(ClusterModel m, BlueprintId id) {
         return m.blueprints.get(id)
-                           .map(value -> value.blueprint()
-                                              .loadOrder()
-                                              .stream()
-                                              .filter(slice -> Rows.activeCount(m,
-                                                                                slice.artifact()) == 0)
-                                              .map(slice -> slice.artifact()
-                                                                 .asString())
-                                              .toList())
+                           .map(value -> Blueprints.declared(value.blueprint())
+                                                   .stream()
+                                                   .filter(slice -> Rows.activeCount(m,
+                                                                                     slice.artifact()) == 0)
+                                                   .map(slice -> slice.artifact()
+                                                                      .asString())
+                                                   .toList())
                            .or(List.of());
     }
 
