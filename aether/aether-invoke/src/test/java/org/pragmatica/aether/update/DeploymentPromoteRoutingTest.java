@@ -2,13 +2,14 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-
 package org.pragmatica.aether.update;
 
-import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Stream;
+
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
@@ -25,23 +26,25 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.update.DeploymentManager.ActiveRouting;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
 
-import java.lang.reflect.Proxy;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.stream.Stream;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.commit;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.committingNode;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.stubDeserializer;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.stubSerializer;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #4378: promoting a rollout to full traffic changed its state to `PROMOTING` and left its routing at the
 /// last split. Every transition that changes a deployment's routing must store that routing in the same
@@ -57,7 +60,10 @@ class DeploymentPromoteRoutingTest {
     private static final Artifact SECOND = Artifact.artifact("org.test:second-slice:1.0.0").unwrap();
     private static final List<ArtifactBase> BASES = List.of(FIRST.base(), SECOND.base());
     private static final String BLUEPRINT = "org.test:my-app:1.0.0";
-    private static final StrategyConfig CANARY_1_50_100 = new StrategyConfig.CanaryConfig(List.of(stage(1), stage(50), stage(100)),
+
+    private static final StrategyConfig CANARY_1_50_100 = new StrategyConfig.CanaryConfig(List.of(stage(1),
+                                                                                                  stage(50),
+                                                                                                  stage(100)),
                                                                                           CanaryAnalysisConfig.DEFAULT);
 
     private final List<List<KVCommand<AetherKey>>> commandSets = new ArrayList<>();
@@ -95,7 +101,8 @@ class DeploymentPromoteRoutingTest {
 
         @Test
         void blueGreen_storesAllNewRoutingWithTheState_andTheNextLeaderReadsIt() {
-            var id = start(DeploymentStrategy.BLUE_GREEN, new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()));
+            var id = start(DeploymentStrategy.BLUE_GREEN,
+                           new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()));
 
             assertStoredTogether(succeeded(manager.promote(id)), DeploymentState.PROMOTING, "1:0");
             assertNextLeaderReads(id, DeploymentState.PROMOTING, VersionRouting.ALL_NEW);
@@ -130,7 +137,8 @@ class DeploymentPromoteRoutingTest {
         }
 
         private String promotedBlueGreen() {
-            var id = start(DeploymentStrategy.BLUE_GREEN, new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()));
+            var id = start(DeploymentStrategy.BLUE_GREEN,
+                           new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()));
 
             assertThat(succeeded(manager.promote(id)).state()).isEqualTo(DeploymentState.PROMOTING);
 
@@ -142,15 +150,19 @@ class DeploymentPromoteRoutingTest {
 
             assertThat(ended.state()).isEqualTo(state);
             assertThat(writtenDeployment(written, ended.deploymentId()).state()).isEqualTo(state.name());
-            assertThat(removedKeys(written)).containsAll(BASES.stream().map(VersionRoutingKey::versionRoutingKey).toList());
-            BASES.forEach(base -> assertThat(kvStore.get(VersionRoutingKey.versionRoutingKey(base)).isEmpty()).as("routing of %s", base)
-                                                                                                           .isTrue());
-            BASES.forEach(base -> assertThat(committedTarget(base).currentVersion()).as("target of %s", base).isEqualTo(target));
-
+            assertThat(removedKeys(written)).containsAll(BASES.stream()
+                                                              .map(VersionRoutingKey::versionRoutingKey)
+                                                              .toList());
+            BASES.forEach(base -> assertThat(kvStore.get(VersionRoutingKey.versionRoutingKey(base)).isEmpty()).as("routing of %s",
+                                                                                                                  base)
+                                            .isTrue());
+            BASES.forEach(base -> assertThat(committedTarget(base).currentVersion()).as("target of %s", base)
+                                            .isEqualTo(target));
             var next = nextLeader();
 
             assertThat(next.status(ended.deploymentId()).unwrap().state()).isEqualTo(state);
-            BASES.forEach(base -> assertThat(next.activeRouting(base).isEmpty()).as("active routing of %s", base).isTrue());
+            BASES.forEach(base -> assertThat(next.activeRouting(base).isEmpty()).as("active routing of %s", base)
+                                            .isTrue());
         }
     }
 
@@ -160,9 +172,13 @@ class DeploymentPromoteRoutingTest {
         assertThat(moved.state()).isEqualTo(state);
         assertThat(moved.routing()).hasToString(routing);
         assertThat(writtenDeployment(written, moved.deploymentId()).state()).isEqualTo(state.name());
-        assertThat(writtenDeployment(written, moved.deploymentId()).routing()).as("routing in the deployment record").isEqualTo(routing);
-        BASES.forEach(base -> assertThat(writtenRouting(written, base)).as("routing written for %s with the state", base).isEqualTo(routing));
-        BASES.forEach(base -> assertThat(committedRouting(base)).as("routing committed for %s", base).isEqualTo(routing));
+        assertThat(writtenDeployment(written,
+                                     moved.deploymentId()).routing()).as("routing in the deployment record")
+                  .isEqualTo(routing);
+        BASES.forEach(base -> assertThat(writtenRouting(written, base)).as("routing written for %s with the state", base)
+                                        .isEqualTo(routing));
+        BASES.forEach(base -> assertThat(committedRouting(base)).as("routing committed for %s", base)
+                                        .isEqualTo(routing));
     }
 
     private void assertNextLeaderReads(String id, DeploymentState state, VersionRouting routing) {
@@ -171,7 +187,7 @@ class DeploymentPromoteRoutingTest {
         assertThat(next.list()).extracting(Deployment::deploymentId).containsExactly(id);
         assertThat(next.status(id).unwrap().state()).isEqualTo(state);
         BASES.forEach(base -> assertThat(next.activeRouting(base).unwrap()).as("active routing of %s", base)
-                                                                          .isEqualTo(new ActiveRouting(routing, OLD, NEW)));
+                                        .isEqualTo(new ActiveRouting(routing, OLD, NEW)));
     }
 
     private String start(DeploymentStrategy strategy, StrategyConfig config) {
@@ -203,7 +219,8 @@ class DeploymentPromoteRoutingTest {
     }
 
     private VersionRoutingValue committedRoutingValue(ArtifactBase base) {
-        return (VersionRoutingValue) kvStore.get(VersionRoutingKey.versionRoutingKey(base)).unwrap();
+        return (VersionRoutingValue) kvStore.get(VersionRoutingKey.versionRoutingKey(base))
+                                            .unwrap();
     }
 
     private String committedRouting(ArtifactBase base) {
@@ -211,7 +228,8 @@ class DeploymentPromoteRoutingTest {
     }
 
     private SliceTargetValue committedTarget(ArtifactBase base) {
-        return (SliceTargetValue) kvStore.get(SliceTargetKey.sliceTargetKey(base)).unwrap();
+        return (SliceTargetValue) kvStore.get(SliceTargetKey.sliceTargetKey(base))
+                                         .unwrap();
     }
 
     private static String ratio(VersionRoutingValue value) {
@@ -238,25 +256,24 @@ class DeploymentPromoteRoutingTest {
     private static Stream<?> valuesAt(KVCommand<AetherKey> command, AetherKey key) {
         return switch (command) {
             case KVCommand.Put<?, ?> put when put.key().equals(key) -> Stream.of(put.value());
-            case KVCommand.LeaderTransaction<?, ?> transaction -> transaction.mutations()
-                                                                             .stream()
-                                                                             .filter(mutation -> mutation.key().equals(key))
-                                                                             .flatMap(mutation -> mutation.replacement().stream());
+            case KVCommand.LeaderTransaction<?, ?> transaction -> transaction.mutations().stream().filter(mutation -> mutation.key()
+                                                                                                                              .equals(key)).flatMap(mutation -> mutation.replacement()
+                                                                                                                                                                        .stream());
             default -> Stream.empty();
         };
     }
 
     private static List<AetherKey> removedKeys(List<KVCommand<AetherKey>> commands) {
-        return commands.stream().flatMap(DeploymentPromoteRoutingTest::removedBy).toList();
+        return commands.stream()
+                       .flatMap(DeploymentPromoteRoutingTest::removedBy)
+                       .toList();
     }
 
     private static Stream<AetherKey> removedBy(KVCommand<AetherKey> command) {
         return switch (command) {
             case KVCommand.Remove<AetherKey> remove -> Stream.of(remove.key());
-            case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations()
-                                                                                     .stream()
-                                                                                     .filter(mutation -> mutation.replacement().isEmpty())
-                                                                                     .map(KVCommand.Mutation::key);
+            case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations().stream().filter(mutation -> mutation.replacement()
+                                                                                                                                      .isEmpty()).map(KVCommand.Mutation::key);
             default -> Stream.empty();
         };
     }
@@ -276,12 +293,19 @@ class DeploymentPromoteRoutingTest {
 
         return (RabiaNode<KVCommand<AetherKey>>) Proxy.newProxyInstance(RabiaNode.class.getClassLoader(),
                                                                         new Class[]{RabiaNode.class},
-                                                                        (_, method, args) -> {
-                                                                            if ("apply".equals(method.getName())) {
-                                                                                commandSets.add(List.copyOf((List<KVCommand<AetherKey>>) args[0]));
-                                                                            }
+                                                                        (_, method, args) -> method.invoke(recorded(committing,
+                                                                                                                    method,
+                                                                                                                    args),
+                                                                                                           args));
+    }
 
-                                                                            return method.invoke(committing, args);
-                                                                        });
+    /// Keeps the command set of an `apply` call and hands back the node the call goes to.
+    @SuppressWarnings("unchecked")
+    private Object recorded(Object committing, Method method, Object[] args) {
+        if ("apply".equals(method.getName())) {
+            commandSets.add(List.copyOf((List<KVCommand<AetherKey>>) args[0]));
+        }
+
+        return committing;
     }
 }
