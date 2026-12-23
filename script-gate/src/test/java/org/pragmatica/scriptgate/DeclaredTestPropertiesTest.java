@@ -353,7 +353,8 @@ class DeclaredTestPropertiesTest {
                                 "java.io.tmpdir",
                                 "os.name",
                                 "os.arch",
-                                "user.dir")) {
+                                "user.dir",
+                                "user.name")) {
             exempt.put(name, jvm);
         }
 
