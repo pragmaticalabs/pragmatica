@@ -4,7 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.engine;
 
-/// What the owner knows of one replica: the durable offset it acknowledged, and when that last advanced (the ISR lag clock).
+/// What the owner knows of one replica: the durable offset it acknowledged, -1 for none, and its ISR lag clock. The clock starts when the
+/// owner first waits for the replica, and starts again when the offset advances and when the owner appends to a log the replica held whole.
 public record ReplicaProgress(long durableOffset, long advancedAtMs) {
     public static ReplicaProgress replicaProgress(long durableOffset, long advancedAtMs) {
         return new ReplicaProgress(durableOffset, advancedAtMs);

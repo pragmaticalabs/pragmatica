@@ -5,9 +5,12 @@
 package org.pragmatica.aether.stream.engine;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.LongFunction;
 import java.util.stream.IntStream;
 
@@ -41,12 +44,14 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.utils.Causes;
 
+import static org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue.partitionMetaValue;
 import static org.pragmatica.aether.stream.engine.AckResolution.NotOwner.notOwner;
 import static org.pragmatica.aether.stream.engine.OwnerView.ownerView;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.AppendLocal.appendLocal;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.ClosePartition.closePartition;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.CompleteAppends.completeAppends;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.EmitReplicateBatch.emitReplicateBatch;
+import static org.pragmatica.aether.stream.engine.PartitionEffect.ProposeMeta.proposeMeta;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.RefuseAppend.refuseAppend;
 import static org.pragmatica.aether.stream.engine.PartitionState.Closed.closed;
 import static org.pragmatica.aether.stream.engine.PartitionState.Unproven.unproven;
@@ -59,25 +64,30 @@ import static org.pragmatica.lang.Option.some;
 
 /// The transition function of one partition replica (streams spec 5.1): the next state and the effects to execute, from the state and one
 /// event alone. `self` is the storage this replica lives on; `leaseMarginMs` is what an owner gives up at the end of its lease
-/// ([OwnerView]), and is not negative, because a negative one would let it publish past the lease.
+/// ([OwnerView]), and is not negative, because a negative one would let it publish past the lease. `isrLagTimeoutMs` is how long an in-sync
+/// member may stay behind the owner's log without advancing before its removal is proposed; it is positive, because with none every member
+/// would be late the moment a record is appended.
 ///
 /// **Every step of an owner that can change what is published ends in [#settled]**, which decides the parked appends against the state the
 /// step leaves behind. No step publishes in any other way, so the conditions of [AckTracker#reevaluate] hold for every published record.
 ///
 /// **Not built yet.** These pairs change nothing and emit nothing:
-/// - `Owner` with [Ticked]: so an append whose deadline passed ends at the next event that settles, not at the tick, and no silent in-sync
-///   member is removed;
 /// - `Owner` with [ReplicaAck], the part that adds a replica to the in-sync set: an ack is counted, but begins and finishes no expand;
+/// - `Owner` with [Ticked], the part that gives up a replica being added, or submits its finish again;
 /// - `Owner` with [FenceProbed] and [LogDamaged]: `fencedAt` is respected, but no step sets it;
 /// - `Owner` with [ReplicateAppend], [RangeFetched] and [ProbeReplied];
 /// - every event in `Unproven`, `Follower` and `Promoting`. In `Closed` that is final.
 public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTimeoutMs) {
     private static final Cause NEGATIVE_LEASE_MARGIN = Causes.cause("The lease margin must not be negative");
+    private static final Cause NON_POSITIVE_LAG_TIMEOUT = Causes.cause("The ISR lag timeout must be positive");
+
+    /// The member furthest behind first; among equals the lowest id, so that the same state always gives the same proposal.
+    private static final Comparator<Map.Entry<StorageId, ReplicaProgress>> FURTHEST_BEHIND = Comparator.comparing(PartitionEngine::heldOffset).thenComparing(PartitionEngine::memberId);
 
     public static Result<PartitionEngine> partitionEngine(StorageId self, long leaseMarginMs, long isrLagTimeoutMs) {
-        return Verify.ensure(leaseMarginMs, Verify.Is::greaterThanOrEqualTo, 0L, NEGATIVE_LEASE_MARGIN).map(margin -> new PartitionEngine(self,
-                                                                                                                                          margin,
-                                                                                                                                          isrLagTimeoutMs));
+        return Result.all(Verify.ensure(leaseMarginMs, Verify.Is::greaterThanOrEqualTo, 0L, NEGATIVE_LEASE_MARGIN),
+                          Verify.ensure(isrLagTimeoutMs, Verify.Is::positive, NON_POSITIVE_LAG_TIMEOUT))
+                     .map((margin, timeout) -> new PartitionEngine(self, margin, timeout));
     }
 
     public StepResult step(PartitionState state, PartitionEvent event) {
@@ -96,7 +106,8 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
             case StreamTombstoned _ -> tombstoned(owner);
             case LeaseRenewed renewed -> renewed(owner, renewed);
             case LeaseExpired expired -> expired(owner, expired);
-            case Ticked _, FenceProbed _, LogDamaged _, ReplicateAppend _, RangeFetched _, ProbeReplied _ -> unchanged(owner);
+            case Ticked ticked -> ticked(owner, ticked);
+            case FenceProbed _, LogDamaged _, ReplicateAppend _, RangeFetched _, ProbeReplied _ -> unchanged(owner);
         };
     }
 
@@ -172,10 +183,32 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
         var batch = stored(owner, request.records());
         var parked = parked(owner.acks(), batch, request.deadlineMs(), view);
 
-        return settled(owner.appended(batch.getLast().offset(),
+        return settled(owner.withFollowers(restartedClocks(owner,
+                                                           request.nowMs()))
+                            .appended(batch.getLast().offset(),
                                       parked),
                        request.nowMs(),
                        appendEffects(owner, request, batch, view));
+    }
+
+    /// The lag clock of a replica that holds the whole log starts at the append it does not hold yet. Without this a partition that was idle for
+    /// longer than the timeout would find every member late at the first tick after an append.
+    private static Map<StorageId, ReplicaProgress> restartedClocks(Owner owner, long nowMs) {
+        var progress = new HashMap<>(owner.followers());
+
+        progress.replaceAll((_, known) -> restartedClock(known, owner, nowMs));
+
+        return progress;
+    }
+
+    private static ReplicaProgress restartedClock(ReplicaProgress known, Owner owner, long nowMs) {
+        return isBehind(known, owner)
+               ? known
+               : replicaProgress(known.durableOffset(), nowMs);
+    }
+
+    private static boolean isBehind(ReplicaProgress progress, Owner owner) {
+        return progress.durableOffset() < owner.highOffset();
     }
 
     private static List<StoredRecord> stored(Owner owner, List<RawRecord> records) {
@@ -383,8 +416,102 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
                        List.of());
     }
 
+    /// Proposes the removal of a member that lags and ends the appends whose deadline passed. The state keeps no trace of the proposal: until
+    /// the metadata without the member is applied, every append still waits for it, and the next tick decides again.
+    private StepResult ticked(Owner owner, Ticked ticked) {
+        return settled(owner,
+                       ticked.nowMs(),
+                       shrink(owner, ticked.nowMs()).map(PartitionEngine::proposal).or(List.of()));
+    }
+
+    private static List<PartitionEffect> proposal(PartitionMetaValue meta) {
+        return List.of(proposeMeta(meta));
+    }
+
+    /// The metadata without the member that lags most. None while the in-sync set has no more than `cf` members, whoever lags: fewer could not
+    /// confirm an append. One member at a time, because the metadata table admits only that.
+    ///
+    /// A member is removed by its lag clock alone. That its node cannot be resolved or reached is no reason, and a member that holds the whole
+    /// log is kept however long it is silent.
+    ///
+    /// The model removes the member and commits in one step, on the last committed metadata. Here the step is a proposal built on the applied
+    /// metadata; it commits only as the next revision of exactly that value, so anything committed in between (a raise of `cf`, a move)
+    /// refuses it. The parked appends stop waiting for the member when the owner applies the commit ([AckTracker#reevaluate]), not before.
+    ///
+    /// ```tla StreamPartition:IsrShrink
+    /// IsrShrink(peer) ==
+    ///   /\ AllowIsrChange
+    ///   /\ Len(hist) < MaxHist - 1
+    ///   /\ peer \in LastMeta.isr \ {LastMeta.owner}
+    ///   /\ Cardinality(LastMeta.isr) > LastMeta.cf
+    ///   /\ LastMeta.uid = streamUid
+    ///   /\ LET rec == [LastMeta EXCEPT !.isr = @ \ {peer}]
+    ///      IN /\ hist' = Append(hist, rec)
+    ///         /\ pend' = { [p EXCEPT !.reqPeers = @ \ {peer}] : p \in pend }
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, applied, up, role, localUid, localEp, log, durable,
+    ///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
+    ///                  nodeFloor, msgs, acked, readSnap, servedReads, servedAfterCut,
+    ///                  crashes>>
+    /// ```
+    private Option<PartitionMetaValue> shrink(Owner owner, long nowMs) {
+        var meta = owner.meta();
+
+        return meta.isr()
+                   .size() > meta.cf()
+               ? furthestBehind(owner, nowMs).map(member -> without(meta, member))
+               : none();
+    }
+
+    /// Never the owner: it has no entry among the followers.
+    private Option<StorageId> furthestBehind(Owner owner, long nowMs) {
+        return Option.from(owner.followers()
+                                .entrySet()
+                                .stream()
+                                .filter(member -> owner.meta()
+                                                       .isr()
+                                                       .contains(member.getKey()))
+                                .filter(member -> isLagging(member.getValue(),
+                                                            owner,
+                                                            nowMs))
+                                .min(FURTHEST_BEHIND)).map(Map.Entry::getKey);
+    }
+
+    private static Long heldOffset(Map.Entry<StorageId, ReplicaProgress> member) {
+        return member.getValue()
+                     .durableOffset();
+    }
+
+    private static String memberId(Map.Entry<StorageId, ReplicaProgress> member) {
+        return member.getKey()
+                     .value();
+    }
+
+    private boolean isLagging(ReplicaProgress progress, Owner owner, long nowMs) {
+        return isBehind(progress, owner) && nowMs - progress.advancedAtMs() >= isrLagTimeoutMs;
+    }
+
+    private static PartitionMetaValue without(PartitionMetaValue meta, StorageId member) {
+        var isr = new HashSet<>(meta.isr());
+
+        isr.remove(member);
+
+        return nextWithIsr(meta, isr);
+    }
+
+    private static PartitionMetaValue nextWithIsr(PartitionMetaValue meta, Set<StorageId> isr) {
+        return partitionMetaValue(meta.owner(),
+                                  meta.activeOwner(),
+                                  meta.epoch(),
+                                  isr,
+                                  meta.replicas(),
+                                  meta.epochStarts(),
+                                  meta.pendingFence(),
+                                  meta.cf(),
+                                  meta.revision() + 1);
+    }
+
     /// Decides every parked append against the state this step leaves, raises the high watermark over what was published, and answers what
-    /// ended, after `effects`.
+    /// ended, after `effects`. A replica the owner waits for and never heard of starts its lag clock here, so it has the whole timeout to ack.
     ///
     /// The model publishes ([AckTracker#tryResolve]) and answers in two steps; here one step does both, so nothing can come between them.
     ///
@@ -404,9 +531,21 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
     private StepResult settled(Owner owner, long nowMs, List<PartitionEffect> effects) {
         var outcome = owner.acks().reevaluate(view(owner, nowMs));
 
-        return stepResult(owner.resolved(outcome.highWatermark(owner.highWatermark()),
+        return stepResult(owner.withFollowers(startedClocks(owner, nowMs))
+                               .resolved(outcome.highWatermark(owner.highWatermark()),
                                          outcome.acks()),
                           answering(effects, outcome.resolutions()));
+    }
+
+    private Map<StorageId, ReplicaProgress> startedClocks(Owner owner, long nowMs) {
+        var progress = new HashMap<>(owner.followers());
+
+        owner.acks()
+             .requiredPeers(view(owner, nowMs))
+             .forEach(peer -> progress.putIfAbsent(peer,
+                                                   replicaProgress(-1, nowMs)));
+
+        return progress;
     }
 
     private static List<PartitionEffect> answering(List<PartitionEffect> effects, List<AckResolution> resolutions) {

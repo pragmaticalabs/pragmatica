@@ -11,7 +11,7 @@
 /// a copy keeps of what it acknowledged. It lives in doc-comment fragments. This skeleton carries the state, the helpers, `Init`, the
 /// invariants, `Next`, the fairness and every action that has no code yet. The actions that have code sit on it:
 /// - `OwnerReceiveAck`, `BeginIsrExpand`, `FinishIsrExpand` and `CheckLeaseForAck` on [AckTracker];
-/// - `OwnerAppend`, `LocalAhseSync`, `SendAck` and `RenewLease` on [PartitionEngine];
+/// - `OwnerAppend`, `LocalAhseSync`, `SendAck`, `RenewLease` and `IsrShrink` on [PartitionEngine];
 /// - `CommitEpochStart` and `CfRaise` on `PartitionMetaTransitions.isCommitEpochStart` and `isCfRaise` (`aether/slice`);
 /// - `FinishRead` on `AppendLog.checkCutGeneration` (`integrations/storage`).
 ///
@@ -537,24 +537,6 @@
 ///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
 ///                  nodeFloor, pend, msgs, acked, readSnap, servedReads,
 ///                  servedAfterCut, crashes>>
-/// ```
-///
-/// IsrShrink: PENDING-CODE Wave 2: the leader step that proposes the removal. The committed step is admitted by the shrink row of `PartitionMetaTransitions`; [AckTracker#reevaluate] stops waiting for the removed replica once the owner applied it.
-///
-/// ```tla StreamPartition:IsrShrink
-/// IsrShrink(peer) ==
-///   /\ AllowIsrChange
-///   /\ Len(hist) < MaxHist - 1
-///   /\ peer \in LastMeta.isr \ {LastMeta.owner}
-///   /\ Cardinality(LastMeta.isr) > LastMeta.cf
-///   /\ LastMeta.uid = streamUid
-///   /\ LET rec == [LastMeta EXCEPT !.isr = @ \ {peer}]
-///      IN /\ hist' = Append(hist, rec)
-///         /\ pend' = { [p EXCEPT !.reqPeers = @ \ {peer}] : p \in pend }
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, applied, up, role, localUid, localEp, log, durable,
-///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
-///                  nodeFloor, msgs, acked, readSnap, servedReads, servedAfterCut,
-///                  crashes>>
 /// ```
 ///
 /// FetchRange: PENDING-CODE Wave 2: the follower catch-up fetch and its alignment to the committed history.

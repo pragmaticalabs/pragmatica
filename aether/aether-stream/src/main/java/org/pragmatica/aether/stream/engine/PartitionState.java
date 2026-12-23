@@ -150,6 +150,19 @@ public sealed interface PartitionState {
                          acks);
         }
 
+        Owner withFollowers(Map<StorageId, ReplicaProgress> progress) {
+            return owner(uid,
+                         partition,
+                         meta,
+                         progress,
+                         highOffset,
+                         durableOffset,
+                         highWatermark,
+                         leaseExpiresAtMs,
+                         fencedAt,
+                         acks);
+        }
+
         Owner withLease(long expiresAtMs) {
             return owner(uid,
                          partition,
