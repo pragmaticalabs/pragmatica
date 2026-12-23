@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.portbind.HeldPort;
+import org.pragmatica.testlogging.SourceWalk;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -563,11 +564,9 @@ class AetherCliEndpointPrecedenceTest {
         var root = home.resolve(".aether");
         var state = new TreeMap<String, String>();
 
-        try (var paths = Files.walk(root)) {
-            for (var path : paths.filter(Files::isRegularFile).toList()) {
-                state.put(root.relativize(path).toString(),
-                          Files.readString(path));
-            }
+        for (var path : SourceWalk.files(root)) {
+            state.put(root.relativize(path).toString(),
+                      Files.readString(path));
         }
 
         return state;
