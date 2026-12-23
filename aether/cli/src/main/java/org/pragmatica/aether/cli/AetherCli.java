@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.jar.JarFile;
 import java.util.stream.Collectors;
@@ -65,6 +66,9 @@ import static org.pragmatica.lang.Option.some;
 @Contract
 public class AetherCli implements Runnable {
     private static final String DEFAULT_ADDRESS = "localhost:8080";
+    private static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 130;
+    /// The options a REPL session is started with, by their shortest names.
+    private static final Set<String> SESSION_OPTIONS = Set.of("-c", "--config", "--api-key", "-k");
 
     /// #2261 — declared here with `scope = INHERIT` instead of `mixinStandardHelpOptions = true`, which
     /// puts `-h`/`--help` on the root command only. A subcommand with a required parameter (e.g.
@@ -97,7 +101,7 @@ public class AetherCli implements Runnable {
     private boolean tlsSkipVerify;
 
     @CommandLine.Option(names = {"--request-timeout"}, description = "Per-request timeout in seconds (default 130, must exceed server-side max of 120). 0 disables.")
-    private int requestTimeoutSeconds = 130;
+    private int requestTimeoutSeconds = DEFAULT_REQUEST_TIMEOUT_SECONDS;
 
     /// The `-v` verbosity ladder (see [Verbosity]).
     ///
@@ -128,19 +132,42 @@ public class AetherCli implements Runnable {
         var cmd = new CommandLine(cli);
 
         cmd.setExecutionStrategy(cli::runWithVerbosity);
-        cli.lookupConnection(args);
-        cli.tlsSkipVerify = containsTlsSkipVerify(args);
-        cli.httpOps = cli.buildHttpOperations();
-        cli.installSessionEndpoint();
-        extractApiKeyArg(args).orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
-                        .onPresent(org.pragmatica.aether.cli.cluster.ClusterHttpClient::setExplicitApiKey);
-        org.pragmatica.aether.cli.cluster.ClusterHttpClient.setRequestTimeout(resolveRequestTimeoutDuration(args));
-        if (isReplMode(args)) {
-            cli.runRepl(cmd);
-        } else {
-            int exitCode = cmd.execute(args);
+        // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
+        parseArguments(args).onSuccess(arguments -> cli.start(cmd, args, arguments))
+                      .onFailure(_ -> System.exit(cmd.execute(args)));
+    }
 
-            System.exit(exitCode);
+    /// #2745 — what one argument vector says, read by picocli's own option model, so every spelling it accepts
+    /// (`-c X`, `-c=X`, `-cX`, `-kcX`, `--connect=X`, ...) is read as it will be executed. It parses a throwaway
+    /// command tree: parsing the one that executes would fix its initial field values too early.
+    private static Result<CommandLine.ParseResult> parseArguments(String[] args) {
+        return Result.lift(() -> new CommandLine(new AetherCli()).parseArgs(args));
+    }
+
+    /// The value an option was given in these arguments, if it was.
+    private static <T> Option<T> given(CommandLine.ParseResult arguments, String name) {
+        return option(arguments.<T> matchedOptionValue(name, null));
+    }
+
+    /// Endpoint, its source and the session's key all come from `arguments`, the one parse of the process arguments.
+    @Contract
+    private void start(CommandLine cmd, String[] args, CommandLine.ParseResult arguments) {
+        Option<String> processKey = given(arguments, "--api-key");
+
+        lookupConnection(arguments);
+        tlsSkipVerify = arguments.matchedOptionValue("-k", false);
+        httpOps = buildHttpOperations();
+        installSessionEndpoint();
+        // The session's key: what every REPL line without its own is sent with.
+        processKey.onPresent(key -> apiKey = key);
+        processKey.orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
+                  .onPresent(ClusterHttpClient::setExplicitApiKey);
+        ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
+                                                                                        DEFAULT_REQUEST_TIMEOUT_SECONDS)));
+        if (isReplMode(arguments)) {
+            runRepl(cmd);
+        } else {
+            System.exit(cmd.execute(args));
         }
     }
 
@@ -154,47 +181,7 @@ public class AetherCli implements Runnable {
                : resolveScheme() + nodeAddress;
     }
 
-    @SuppressWarnings({"JBCT-PAT-01", "JBCT-SEQ-01"})
-    private static Option<String> extractApiKeyArg(String[] args) {
-        for (int i = 0; i < args.length; i++) {
-            if (args[i].equals("--api-key") && i + 1 < args.length) {
-                return some(args[i + 1]);
-            }
-
-            if (args[i].startsWith("--api-key=")) {
-                return some(args[i].substring("--api-key=".length()));
-            }
-        }
-
-        return empty();
-    }
-
-    @SuppressWarnings({"JBCT-PAT-01", "JBCT-SEQ-01"})
-    private static Option<String> extractRequestTimeoutArg(String[] args) {
-        for (int i = 0; i < args.length; i++) {
-            if (args[i].equals("--request-timeout") && i + 1 < args.length) {
-                return some(args[i + 1]);
-            }
-
-            if (args[i].startsWith("--request-timeout=")) {
-                return some(args[i].substring("--request-timeout=".length()));
-            }
-        }
-
-        return empty();
-    }
-
-    @SuppressWarnings({"JBCT-PAT-01", "JBCT-EX-01"})
-    private static Duration resolveRequestTimeoutDuration(String[] args) {
-        var seconds = extractRequestTimeoutArg(args).map(s -> {
-                                                             try {
-                                                                 return Integer.parseInt(s.trim());
-                                                             } catch (NumberFormatException e) {
-                                                                 return 130;
-                                                             }
-                                                         })
-                                              .or(130);
-
+    private static Duration requestTimeout(int seconds) {
         return seconds > 0
                ? TimeSpan.timeSpan(seconds)
                          .seconds()
@@ -202,52 +189,15 @@ public class AetherCli implements Runnable {
                : Duration.ZERO;
     }
 
-    @SuppressWarnings("JBCT-SEQ-01")
-    private static boolean isReplMode(String[] args) {
-        if (args.length == 0) {
-            return true;
-        }
-
-        var skipNext = false;
-
-        for (var arg : args) {
-            if (skipNext) {
-                skipNext = false;
-                continue;
-            }
-
-            if (isBooleanConnectionFlag(arg)) {} else if (isConnectionValueFlag(arg)) {
-                if (!arg.contains("=")) {
-                    skipNext = true;
-                }
-            } else {
-                return false;
-            }
-        }
-
-        return true;
+    /// A session is asked for by naming no subcommand and no option but those a session is started with.
+    private static boolean isReplMode(CommandLine.ParseResult arguments) {
+        return ! arguments.hasSubcommand() && arguments.matchedOptions()
+                                                       .stream()
+                                                       .allMatch(AetherCli::isSessionOption);
     }
 
-    private static boolean isConnectionFlag(String arg) {
-        return isConnectionValueFlag(arg) || isBooleanConnectionFlag(arg);
-    }
-
-    private static boolean isConnectionValueFlag(String arg) {
-        return arg.startsWith("-c") || arg.startsWith("--connect") || arg.startsWith("--endpoint") || arg.startsWith("--config") || arg.startsWith("--api-key");
-    }
-
-    private static boolean isBooleanConnectionFlag(String arg) {
-        return arg.equals("-k") || arg.equals("--tls-skip-verify");
-    }
-
-    private static boolean containsTlsSkipVerify(String[] args) {
-        for (var arg : args) {
-            if (arg.equals("-k") || arg.equals("--tls-skip-verify")) {
-                return true;
-            }
-        }
-
-        return false;
+    private static boolean isSessionOption(CommandLine.Model.OptionSpec spec) {
+        return SESSION_OPTIONS.contains(spec.shortestName());
     }
 
     @SuppressWarnings({"JBCT-SEQ-01", "JBCT-PAT-01"})
@@ -285,9 +235,9 @@ public class AetherCli implements Runnable {
     }
 
     @SuppressWarnings("JBCT-UTIL-02")
-    private void lookupConnection(String[] args) {
-        var connectArg = extractConnectArg(args);
-        var configArg = extractConfigArg(args);
+    private void lookupConnection(CommandLine.ParseResult arguments) {
+        Option<String> connectArg = given(arguments, "-c");
+        Option<Path> configArg = given(arguments, "--config");
 
         connectArg.onPresent(address -> nodeAddress = address).onEmpty(() -> setAddressFromConfigOrDefault(configArg));
     }
@@ -356,34 +306,6 @@ public class AetherCli implements Runnable {
     void readConfigFromPath(Path path) {
         ConfigLoader.load(path).onSuccess(this::setAddressFromConfig).onFailure(this::onConfigLoadFailure);
         configPath = path;
-    }
-
-    @SuppressWarnings({"JBCT-PAT-01", "JBCT-SEQ-01"})
-    private static Option<String> extractConnectArg(String[] args) {
-        for (int i = 0; i < args.length; i++) {
-            if ((args[i].equals("-c") || args[i].equals("--connect") || args[i].equals("--endpoint")) && i + 1 < args.length) {
-                return some(args[i + 1]);
-            } else if (args[i].startsWith("--connect=")) {
-                return some(args[i].substring("--connect=".length()));
-            } else if (args[i].startsWith("--endpoint=")) {
-                return some(args[i].substring("--endpoint=".length()));
-            }
-        }
-
-        return empty();
-    }
-
-    @SuppressWarnings({"JBCT-PAT-01", "JBCT-SEQ-01"})
-    private static Option<Path> extractConfigArg(String[] args) {
-        for (int i = 0; i < args.length; i++) {
-            if (args[i].equals("--config") && i + 1 < args.length) {
-                return some(Path.of(args[i + 1]));
-            } else if (args[i].startsWith("--config=")) {
-                return some(Path.of(args[i].substring("--config=".length())));
-            }
-        }
-
-        return empty();
     }
 
     private void setAddressFromConfig(AetherConfig config) {
@@ -497,8 +419,14 @@ public class AetherCli implements Runnable {
 
     @Contract
     private void runWithLineKey(CommandLine cmd, String[] replArgs) {
-        extractApiKeyArg(replArgs).onPresent(ClusterHttpClient::setExplicitApiKey);
+        lineApiKey(replArgs).onPresent(ClusterHttpClient::setExplicitApiKey);
         runReplLine(cmd, replArgs);
+    }
+
+    /// The key a REPL line carries for itself. A line picocli refuses carries none and sends nothing.
+    private static Option<String> lineApiKey(String[] replArgs) {
+        return parseArguments(replArgs).option()
+                             .flatMap(line -> given(line, "--api-key"));
     }
 
     @Contract
@@ -523,7 +451,7 @@ public class AetherCli implements Runnable {
         args.add(nodeAddress);
         // A broken key file is reported by the command the line runs, not while assembling it. A line that carries its own
         // key gets no other: picocli refuses the option twice.
-        if (extractApiKeyArg(replArgs).isEmpty()) {
+        if (lineApiKey(replArgs).isEmpty()) {
             resolveApiKey().onSuccess(resolved -> addApiKeyArg(args, resolved));
         }
 

@@ -21,8 +21,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -451,7 +451,8 @@ class AetherCliPostBootstrapKeyTest {
     private String startUnregisteredCluster() throws IOException {
         otherCluster = recordingServer(otherRequests);
 
-        return "127.0.0.1:" + otherCluster.getAddress().getPort();
+        return "127.0.0.1:" + otherCluster.getAddress()
+                                          .getPort();
     }
 
     private static String[] spelled(String spelling, String address, String... command) {
@@ -463,9 +464,13 @@ class AetherCliPostBootstrapKeyTest {
     }
 
     private void assertOnlyTheNamedAddressWasAsked(CliRun run, String spelling, String key) {
-        assertThat(keysOf(requests)).as("keys the context's cluster received for %s; output:\n%s", spelling, run.output())
+        assertThat(keysOf(requests)).as("keys the context's cluster received for %s; output:\n%s",
+                                        spelling,
+                                        run.output())
                   .isEmpty();
-        assertThat(keysOf(otherRequests)).as("keys the named address received for %s; output:\n%s", spelling, run.output())
+        assertThat(keysOf(otherRequests)).as("keys the named address received for %s; output:\n%s",
+                                             spelling,
+                                             run.output())
                   .isNotEmpty()
                   .containsOnly(key);
     }
@@ -492,7 +497,10 @@ class AetherCliPostBootstrapKeyTest {
     void clusterCommand_anySpellingOfTheEndpoint_asksThatAddressWithNoContextKey() throws Exception {
         var address = startUnregisteredCluster();
 
-        everyConnectSpelling(spelling -> assertOnlyTheNamedAddressWasAsked(runCli(spelled(spelling, address, "cluster", "status")),
+        everyConnectSpelling(spelling -> assertOnlyTheNamedAddressWasAsked(runCli(spelled(spelling,
+                                                                                          address,
+                                                                                          "cluster",
+                                                                                          "status")),
                                                                            spelling,
                                                                            "null"));
     }
@@ -523,14 +531,20 @@ class AetherCliPostBootstrapKeyTest {
     void replSession_processApiKey_travelsOnEveryLineAndFollowsClusterUse() throws Exception {
         registerOtherCluster(OTHER_KEY);
         var input = Files.write(home.resolve("repl.in"),
-                                List.of("status", "cluster status", "cluster use other", "status", "cluster status",
+                                List.of("status",
+                                        "cluster status",
+                                        "cluster use other",
+                                        "status",
+                                        "cluster status",
                                         "exit"));
         var run = runCliWithInput(input.toFile(), "stale-exported-key", "--api-key=process-key");
 
-        assertThat(keysOf(requests)).as("keys the first context received; output:\n%s", run.output())
+        assertThat(keysOf(requests)).as("keys the first context received; output:\n%s",
+                                        run.output())
                   .hasSizeGreaterThan(1)
                   .containsOnly("process-key");
-        assertThat(keysOf(otherRequests)).as("keys the new context received; output:\n%s", run.output())
+        assertThat(keysOf(otherRequests)).as("keys the new context received; output:\n%s",
+                                             run.output())
                   .hasSizeGreaterThan(1)
                   .containsOnly("process-key");
     }
