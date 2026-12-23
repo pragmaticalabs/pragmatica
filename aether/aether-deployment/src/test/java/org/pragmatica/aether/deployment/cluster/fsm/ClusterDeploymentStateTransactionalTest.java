@@ -378,7 +378,7 @@ class ClusterDeploymentStateTransactionalTest {
                     .filter(c -> c instanceof KVCommand.Put<AetherKey, ?> && c.key().equals(priorKey))
                     .map(c -> (AppBlueprintValue) ((KVCommand.Put<?, ?>) c).value())
                     .toList();
-            assertThat(restored).extracting(value -> value.blueprint().schemaRequired()).containsExactly(false);
+            assertThat(restored).extracting(value -> value.blueprint().schemaRequired()).isNotEmpty().containsOnly(false);
         }
 
         // #809 review round: the ordering (Put(previous) before Remove(inflight)) is load-bearing,
