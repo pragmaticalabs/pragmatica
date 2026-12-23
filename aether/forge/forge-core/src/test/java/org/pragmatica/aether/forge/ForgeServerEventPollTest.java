@@ -13,12 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.api.ClusterEvent.Severity;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterEventView;
 import org.pragmatica.aether.ember.EmberConfig;
@@ -28,7 +22,15 @@ import org.pragmatica.http.JdkHttpOperations;
 import org.pragmatica.http.routing.JsonCodecAdapter;
 import org.pragmatica.lang.Option;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3733: the node refuses a `since` that is not an ISO-8601 instant, so whatever an event carries, the next poll must
 /// send the newest event's own `at`. The stub node answers with the node's own view type and codec.
@@ -48,7 +50,6 @@ class ForgeServerEventPollTest {
         node = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         node.createContext("/", this::answer);
         node.start();
-
         var base = EmberConfig.DEFAULT;
         var config = new EmberConfig(base.nodes(),
                                      base.basePort(),
@@ -74,10 +75,8 @@ class ForgeServerEventPollTest {
     void nextPoll_afterInjectedAlertAndTrace_sendsTheNewestEventsOwnTime() {
         batch = serialize(injected("ALERT_INJECTED", BASE_MILLIS + 7, "disk is filling"),
                           injected("TRACE_INJECTED", BASE_MILLIS + 2, "slow call"));
-
         forge.pollNodeEvents();
         forge.pollNodeEvents();
-
         assertThat(queries).hasSize(2);
         assertThat(sinceOf(queries.get(1))).isEqualTo(Instant.ofEpochMilli(BASE_MILLIS + 7));
     }
@@ -86,10 +85,8 @@ class ForgeServerEventPollTest {
     void nextPoll_afterAnAlertMessageWithAnUnbalancedBrace_stillAdvances() {
         batch = serialize(injected("ALERT_INJECTED", BASE_MILLIS + 1, "threshold { exceeded \\\" {"),
                           injected("TRACE_INJECTED", BASE_MILLIS + 4, "slow call"));
-
         forge.pollNodeEvents();
         forge.pollNodeEvents();
-
         assertThat(queries).hasSize(2);
         assertThat(sinceOf(queries.get(1))).isEqualTo(Instant.ofEpochMilli(BASE_MILLIS + 4));
     }
@@ -113,12 +110,12 @@ class ForgeServerEventPollTest {
     private static Instant sinceOf(String query) {
         assertThat(query).startsWith("since=");
 
-        return Instant.parse(URLDecoder.decode(query.substring("since=".length()), StandardCharsets.UTF_8));
+        return Instant.parse(URLDecoder.decode(query.substring("since=".length()),
+                                               StandardCharsets.UTF_8));
     }
 
     private void answer(HttpExchange exchange) throws IOException {
         queries.add(Option.option(exchange.getRequestURI().getRawQuery()).or(""));
-
         var body = batch.getBytes(StandardCharsets.UTF_8);
 
         exchange.sendResponseHeaders(200, body.length);

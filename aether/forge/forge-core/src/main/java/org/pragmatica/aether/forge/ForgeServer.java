@@ -7,11 +7,14 @@ package org.pragmatica.aether.forge;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
@@ -35,6 +38,7 @@ import org.pragmatica.aether.forge.load.LoadConfigLoader;
 import org.pragmatica.aether.forge.simulator.EntryPointMetrics;
 import org.pragmatica.http.server.HttpServer;
 import org.pragmatica.http.server.HttpServerConfig;
+import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.JdkHttpOperations;
 import org.pragmatica.lang.Cause;
@@ -42,6 +46,7 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.parse.Number;
 import org.pragmatica.http.HttpResult;
 
 import org.slf4j.Logger;
@@ -61,6 +66,7 @@ public final class ForgeServer {
     private volatile Option<ForgeApiHandler> apiHandler = Option.empty();
 
     private static final long EVENT_POLL_WARN_INTERVAL_MS = 60_000;
+    private static final Pattern EVENT_TIME = Pattern.compile("\"at\":\\{\"packed\":(\\d+)");
 
     private final java.util.concurrent.atomic.AtomicLong lastEventPollWarnMs = new java.util.concurrent.atomic.AtomicLong();
 
@@ -79,7 +85,9 @@ public final class ForgeServer {
     /// One poller, so one `HttpClient`, for the server's lifetime (v1533 C1); the key is read at request time.
     private final NodeEventPoll nodeEventPoll = NodeEventPoll.nodeEventPoll(operatorApiKey::get);
     private final long startTime = System.currentTimeMillis();
-    private volatile String lastEventTimestamp = "";
+    /// The newest node event this Forge has read; the next poll asks for the events strictly after it (#3733). An `Instant`,
+    /// so what is sent is always a value the node accepts.
+    private volatile Option<Instant> newestEventAt = Option.empty();
 
     private ForgeServer(StartupConfig startupConfig, EmberConfig forgeConfig) {
         this(startupConfig, forgeConfig, JdkHttpOperations.jdkHttpOperations());
@@ -575,7 +583,8 @@ public final class ForgeServer {
         try {
             var port = cluster.flatMap(EmberCluster::getLeaderManagementPort).or(forgeConfig.managementPort());
 
-            nodeEventPoll.fetch(port, lastEventTimestamp)
+            nodeEventPoll.fetch(port,
+                                newestEventAt.map(Instant::toString).or(""))
                          .onSuccess(this::parseAndMergeEvents)
                          .onFailure(this::warnEventPollFailed);
         } catch (Exception e) {
@@ -616,13 +625,31 @@ public final class ForgeServer {
     }
 
     private void mergeEvent(String eventJson) {
-        extractJsonString(eventJson, "timestamp").onPresent(timestamp -> extractJsonString(eventJson, "type").onPresent(type -> {
-            var severity = extractJsonString(eventJson, "severity").or("INFO");
-            var summary = extractJsonString(eventJson, "summary").or("");
+        eventTime(eventJson).onPresent(at -> extractJsonString(eventJson, "type").onPresent(type -> addNodeEvent(at,
+                                                                                                                 type,
+                                                                                                                 eventJson)));
+    }
 
-            apiHandler.onPresent(h -> h.addNodeEvent(timestamp, type, severity, summary));
-            lastEventTimestamp = timestamp;
-        }));
+    /// Forge keeps no record of the events it has shown: the node answers strictly after [#newestEventAt], so a redelivered
+    /// copy, which carries the same `at`, is not returned again and adds no second timeline row. It does not overlap its
+    /// polls, so an event that lands in the log later than a newer one already read never reaches the timeline.
+    @Contract
+    private void addNodeEvent(Instant at, String type, String eventJson) {
+        var severity = extractJsonString(eventJson, "severity").or("INFO");
+        var summary = extractJsonString(eventJson, "summary").or("");
+
+        apiHandler.onPresent(h -> h.addNodeEvent(at.toString(), type, severity, summary));
+        newestEventAt = Option.some(newestEventAt.filter(newest -> newest.isAfter(at)).or(at));
+    }
+
+    /// A node event carries its time in `at` only. `details` is a map of strings, where a quote is escaped, so nothing in
+    /// it can match; an injected alert's or trace's `details.timestamp` is not the event's time.
+    private static Option<Instant> eventTime(String eventJson) {
+        return Option.option(EVENT_TIME.matcher(eventJson))
+                     .filter(Matcher::find)
+                     .flatMap(found -> Number.parseLong(found.group(1)).option())
+                     .map(HlcTimestamp::physicalMillis)
+                     .map(Instant::ofEpochMilli);
     }
 
     private static List<String> splitJsonObjects(String content) {
