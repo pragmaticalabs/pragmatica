@@ -189,6 +189,9 @@ class NodeFsmSubmissionRetryTest {
                         assertThat(ofOneAttempt).hasSizeGreaterThan(1);
                         assertOneSubmission(ofOneAttempt);
                     });
+            assertThat(probes(submits).stream().map(NodeFsmEffect.Submit::submissionId).distinct())
+                    .as("a new attempt forgets the list its predecessor's probes resubmitted")
+                    .hasSize(3);
             assertThat(attempts(submits)).hasSize(3);
             assertOneSubmission(attempts(submits));
         }
