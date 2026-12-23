@@ -357,8 +357,9 @@ class AhseDiskGuardWiringTest {
         }
 
         /// Enforcer: the reclaim capability has one package-private constructor and is created in exactly two places of
-        /// StorageInstance.java, the seal and the anchor write that lets a seal truncate and retention delete. The method keeps its name because the push gate runs it by that name. Grep-based, because storage has no ArchUnit: the whole text of every
-        /// main source of the repository is matched (not line by line), so a split `new`, a constructor reference and
+        /// StorageInstance.java, the seal and the anchor write that lets a seal truncate and retention delete. The method
+        /// keeps its name because the push gate runs it by that name. Grep-based, because storage has no ArchUnit: the whole
+        /// text of every main source of the repository is matched (not line by line), so a split `new`, a constructor reference and
         /// same-package code in another module's main sources are all seen.
         @Test
         void reclaimProgress_isCreatedOnlyBySeal() throws IOException {
