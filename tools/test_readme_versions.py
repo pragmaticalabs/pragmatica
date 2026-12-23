@@ -1,5 +1,7 @@
 """#1209: the README stays on the published release; tree = README is a rule of the release only."""
+import contextlib
 import importlib.util
+import io
 import os
 import shutil
 import subprocess
@@ -35,6 +37,48 @@ class AgreementTest(unittest.TestCase):
 
     def test_a_missing_quick_start_version_is_refused(self):
         self.assertIn("found 0", readme_versions.violation("<version>1.0.0-rc4</version>\n"))
+
+
+def module_readme(badge="1.0.0-rc4", maven="1.0.0-rc4", plugin="1.0.0-rc4", gradle="1.0.0-rc4"):
+    escaped = badge.replace("-", "--")
+    return (f"![Maven Central](https://img.shields.io/badge/Maven-{escaped}-blue.svg)\n"
+            f"```xml\n<dependency>\n    <groupId>org.pragmatica-lite</groupId>\n    <artifactId>core</artifactId>\n"
+            f"    <version>{maven}</version>\n</dependency>\n"
+            f"<plugin>\n    <groupId>org.pragmatica-lite</groupId>\n    <artifactId>jbct-maven-plugin</artifactId>\n"
+            f"    <version>{plugin}</version>\n</plugin>\n"
+            f"<dependency>\n    <groupId>org.example</groupId>\n    <artifactId>other</artifactId>\n"
+            f"    <version>3.0.0</version>\n</dependency>\n```\n"
+            f"```gradle\nimplementation 'org.pragmatica-lite:core:{gradle}'\n```\n")
+
+
+class ModuleReadmeTest(unittest.TestCase):
+    def test_every_place_naming_the_published_version_passes(self):
+        self.assertIsNone(readme_versions.module_violation(module_readme(), "1.0.0-rc4"))
+
+    def test_each_place_naming_another_version_is_refused(self):
+        for place in ("badge", "maven", "plugin", "gradle"):
+            with self.subTest(place=place):
+                found = readme_versions.module_violation(module_readme(**{place: "1.0.0-rc5"}), "1.0.0-rc4")
+
+                self.assertEqual("AETHER_VERSION=1.0.0-rc4 but this README names 1.0.0-rc5", found)
+
+    def test_a_module_readme_naming_no_version_is_refused(self):
+        self.assertIn("found no", readme_versions.module_violation("# Title\n", "1.0.0-rc4"))
+
+    def run_main(self, core_version, jbct_version):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "README.md").write_text(readme("1.0.0-rc4", "1.0.0-rc4"))
+            for module, version in (("core", core_version), ("jbct", jbct_version)):
+                (root / module).mkdir()
+                (root / module / "README.md").write_text(module_readme(maven=version))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return readme_versions.main(["check", str(root / "README.md")])
+
+    def test_the_check_compares_both_module_readmes_with_the_root_one(self):
+        self.assertEqual(0, self.run_main("1.0.0-rc4", "1.0.0-rc4"))
+        self.assertEqual(1, self.run_main("1.0.0-rc5", "1.0.0-rc4"))
+        self.assertEqual(1, self.run_main("1.0.0-rc4", "1.0.0-rc5"))
 
 
 class QuickStartReleaseOptionTest(unittest.TestCase):
