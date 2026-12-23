@@ -1427,6 +1427,79 @@ final class CtmTenureWorld implements AutoCloseable {
         return new LateAnswerOfAnEarlierIncarnation(markAtTheAnswer, operatorOnlyWarningsOf(node));
     }
 
+    /// #4363: the rejoin deletes the mark of the first raise, the node is raised again and its second mark is STORED, and only then is the delete of the FIRST
+    /// mark delivered. `secondStored` is the precondition, read before the delivery.
+    record OldDeleteDeliveredLate(boolean secondStored, boolean entryKept, boolean markInTheStore, long operatorOnly) {}
+
+    OldDeleteDeliveredLate oldDeleteDeliveredAfterTheNodeWasRaisedAgain(NodeId node) {
+        serveTheStoreWithoutAMark(node);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
+        reactivate();
+        await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        ctm.markUnconfirmed(node, "listing failed");
+        await("the first mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.storedMarks().contains(node));
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(node, List.of(SELF, node)));
+        await("the rejoin deleted the first mark").atMost(Duration.ofSeconds(10)).until(() -> storedMarkOf(node).isEmpty());
+        ctm.markUnconfirmed(node, "listing failed");
+        await("the second mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.storedMarks().contains(node));
+        var secondStored = !storedMarkOf(node).isEmpty() && !ctm.adoptedMarks().contains(node);
+
+        ctm.onUnconfirmedMarkRemove(committedDeleteOf(node));
+        var entryKept = ctm.unconfirmedReaps().contains(node);
+
+        recheckReleased.set(true);
+        Pause.pause(Duration.ofMillis(2500));
+
+        return new OldDeleteDeliveredLate(secondStored, entryKept, !storedMarkOf(node).isEmpty(), operatorOnlyWarningsOf(node));
+    }
+
+    /// #4363: the delete of a clear COMMITTED and its answer was lost, so the clear failed and its entry is still in memory. What is reported between that failure
+    /// and the operator's retry (`reportedMarked`, `operatorOnly`), and what the retry and one clear more answer.
+    record ClearedWithALostAnswer(boolean entryLingers,
+                                  boolean reportedMarked,
+                                  long writesAfterTheDelete,
+                                  long operatorOnly,
+                                  Result<Unit> retry,
+                                  boolean entryAfterTheRetry,
+                                  long clearedEvents,
+                                  Result<Unit> afterTheRetry) {}
+
+    ClearedWithALostAnswer clearedWithALostAnswer(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        serveTheStoreWithoutAMark(node);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
+        reactivate();
+        await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        ctm.markUnconfirmed(node, "listing failed");
+        await("the raise's write was answered").atMost(Duration.ofSeconds(10)).until(() -> ctm.storedMarks().contains(node));
+        providerShowsNoInstance(node);
+        var delete = scriptPendingCommit();
+        var clear = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true);
+
+        await("the delete committed").atMost(Duration.ofSeconds(10)).until(() -> acceptedWritesOf(mark) >= 2);
+        delete.fail(Causes.cause("the answer was lost"));
+        assertThat(clear.await().isFailure()).as("precondition: the clear whose answer was lost failed").isTrue();
+        var entryLingers = storedMarkOf(node).isEmpty() && ctm.unconfirmedReaps().contains(node);
+        var reportedMarked = ctm.unconfirmedMarks().containsKey(node);
+
+        recheckReleased.set(true);
+        Pause.pause(Duration.ofMillis(2500));
+        var writesAfterTheDelete = acceptedWritesOf(mark) - 2;
+        var operatorOnly = operatorOnlyWarningsOf(node);
+        var retry = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+        var entryAfterTheRetry = ctm.unconfirmedReaps().contains(node);
+
+        return new ClearedWithALostAnswer(entryLingers,
+                                          reportedMarked,
+                                          writesAfterTheDelete,
+                                          operatorOnly,
+                                          retry,
+                                          entryAfterTheRetry,
+                                          clearedEventsOf(node),
+                                          ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await());
+    }
+
     /// #4363: the mark's delete commits after the re-check's confirming write committed and before its answer, so before the warning. With `delivered`, the
     /// ValueRemove has reached this manager by then.
     DeleteRace markDeletedBetweenTheConfirmingWriteAndTheWarning(NodeId node, boolean delivered) {

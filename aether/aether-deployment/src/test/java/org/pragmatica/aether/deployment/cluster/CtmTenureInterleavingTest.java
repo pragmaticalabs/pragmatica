@@ -662,6 +662,39 @@ class CtmTenureInterleavingTest {
         });
     }
 
+    /// #4363: why the delivered delete drops an ADOPTED entry only, although the re-check skips every STORED one. The delete of the mark a rejoin removed is
+    /// delivered after the node was raised again and its new mark stored: it does not describe the entry, which stays and is warned about.
+    @Test
+    void chainG6_oldDeleteDeliveredAfterTheNodeWasRaisedAgain_theEntryStaysAndIsWarned() {
+        var run = world.oldDeleteDeliveredAfterTheNodeWasRaisedAgain(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.secondStored()).as("precondition: the second raise's mark is stored, and not adopted").isTrue();
+            softly.assertThat(run.entryKept()).as("the entry stays after the late delivery of the first mark's delete").isTrue();
+            softly.assertThat(run.markInTheStore()).as("the second mark stands").isTrue();
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings of the second mark").isEqualTo(1);
+        });
+    }
+
+    /// #4363: a STORED entry whose mark was deleted by a clear that then lost its answer stays in memory. Nothing reports it as marked, and the entry is what
+    /// lets the operator's retry finish the clear and close the warning; after that the node is not marked.
+    @Test
+    void chainG6_clearCommittedAndItsAnswerLost_theEntryIsNotReportedAndTheRetryClosesTheWarning() {
+        var run = world.clearedWithALostAnswer(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.entryLingers()).as("precondition: the mark is deleted and the entry is still in memory").isTrue();
+            softly.assertThat(run.reportedMarked()).as("the cleared mark is reported by unconfirmedMarks()").isFalse();
+            softly.assertThat(run.writesAfterTheDelete()).as("writes of the mark after its committed delete").isZero();
+            softly.assertThat(run.operatorOnly()).as("operator-only warnings after the committed delete").isZero();
+            softly.assertThat(run.retry().isSuccess()).as("the retry of the clear succeeds").isTrue();
+            softly.assertThat(run.clearedEvents()).as("the retry closes the warning, once").isEqualTo(1);
+            softly.assertThat(run.entryAfterTheRetry()).as("the entry is gone after the retry").isFalse();
+            softly.assertThat(run.afterTheRetry()).as("a clear after the retry answers NotMarked")
+                  .isEqualTo(new ClusterTopologyManager.UnconfirmedClearRefusal.NotMarked(PEER_D).result());
+        });
+    }
+
     /// #4363: the delete commits and is DELIVERED between the confirming write and its answer: the entry is gone when the warning is due, so none is raised.
     @Test
     void chainG6_deleteDeliveredBetweenTheConfirmingWriteAndTheWarning_isNotWarned() {

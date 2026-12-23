@@ -4401,6 +4401,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                                                                                          cleared));
     }
 
+    /// The end of a clear drops the entry. A clear whose delete committed but whose answer was lost does not get here: its entry stays, skipped by the re-check
+    /// (#4363), until the operator's retry, a rejoin, a confirmation or the next adoption. It is not reported as unconfirmed: [#unconfirmedMarks] answers from
+    /// the store, and no metric or status route reads `unconfirmedReaps`. Its other readers are [#clearUnconfirmed], which needs the entry to let the retry
+    /// finish and close the warning (without it the retry would answer NotMarked and the warning would stay open), [#isUnmarked], [#markUnconfirmed], and
+    /// [#reapClosed] and [#forgetIncarnation], which close that warning too.
     private Promise<Unit> forgotten(NodeId nodeId, long generation) {
         if (sameIncarnation(nodeId, generation)) {
             unconfirmedReaps.remove(nodeId);
@@ -4524,6 +4529,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // ADOPTED from the store, or one whose mark this manager wrote and knows committed ([#storeMark]). Every later write of such a mark is a compare-and-set
         // on a value read from the store, so only a committed delete empties it, and the clear's own end ([#forgotten]) or the delivered delete
         // ([#onUnconfirmedMarkRemove]) is on its way. An entry never known stored is re-checked: its mark may never have been written.
+        // The delivered delete drops an ADOPTED entry only, and the difference is deliberate: this skip reads the store NOW, so a mark raised since is seen and
+        // keeps its entry, while a delivery describes the past and may be about an earlier mark of the same node.
         nodes.removeIf(nodeId -> storedMarks.contains(nodeId) && !persisted.containsKey(nodeId));
         nodes.forEach(nodeId -> recheckMarked(epoch,
                                               nodeId,
@@ -4702,8 +4709,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// remains, from that check to the end of the reap chain that tick starts: a delete delivered inside it is not seen, because no later step of the chain reads
     /// the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] only the tenure); the chain's listing if not yet issued,
     /// its terminate and its re-list still run for the cleared node (no mark is re-created: [#operatorWarned] returns once the node is no longer unconfirmed, and
-    /// [#reapClosed] only deletes). Only an ADOPTED entry drops, not every STORED one: a delete is delivered apart from the answers of the
-    /// writes, so for an entry this tenure RAISED it may be the late delete of an earlier mark, and dropping the entry would lose the warning of the mark that stands. A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
+    /// [#reapClosed] only deletes). Only an ADOPTED entry drops, not every STORED one, although the re-check
+    /// skips every STORED one. The re-check reads the store at that moment; a delete is delivered apart from the answers of the writes, so for an entry this tenure
+    /// RAISED it may be the late delete of an earlier mark: a rejoin deletes mark m1, the node is raised again and stored as m2, then the delete of m1 arrives.
+    /// Dropping the entry there would lose the warning of m2, which stands.
+    /// A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
     /// its expected previous value, so it commits only while that mark stands, and a delete committed after it is a clear of that mark. Origin is memory only.
     /// Synchronized with the adoption so that a delete delivered while the adoption runs is applied after it. No async step, no other effect: the tenure's own
     /// clear keeps [#forgotten], and no second CLEARED event is raised here.
