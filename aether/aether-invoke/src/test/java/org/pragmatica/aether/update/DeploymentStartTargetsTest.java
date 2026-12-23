@@ -21,6 +21,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Option;
@@ -45,6 +46,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// the blueprint coordinates as the id and the version part of those coordinates as the new version.
 class DeploymentStartTargetsTest {
     private static final String BLUEPRINT = "org.test:my-app:2.0.0";
+    private static final String PREVIOUS_BLUEPRINT = "org.test:my-app:1.0.0";
     private static final Version BLUEPRINT_VERSION = Version.version("2.0.0").unwrap();
     private static final Version FIRST_RUNNING = Version.version("1.0.0").unwrap();
     private static final Version SECOND_RUNNING = Version.version("3.3.0").unwrap();
@@ -264,6 +266,54 @@ class DeploymentStartTargetsTest {
         assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly("org.test:first-slice:1.0.0", SECOND.asString());
     }
 
+    /// Red when: a completed rollout leaves a slice it moved to the blueprint it replaced, or moves the owner before the rollout ends.
+    @Test
+    void complete_makesTheRolledOutBlueprintTheOwnerOfItsSlices() {
+        var store = storeRunningThePreviousBlueprint();
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        promote(manager, deployment);
+        assertThat(committedOwners(store)).as("before the completion").containsExactly(PREVIOUS_BLUEPRINT, PREVIOUS_BLUEPRINT);
+        complete(manager, deployment);
+
+        assertThat(committedOwners(store)).containsExactly(BLUEPRINT, BLUEPRINT);
+        assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly(FIRST.asString(), SECOND.asString());
+    }
+
+    /// Red when: the completion gives a slice to the rolled out blueprint although the slice runs another blueprint version's artifact.
+    @Test
+    void complete_leavesASliceThatAPublishMovedOnDuringTheRollout() {
+        var store = storeRunningThePreviousBlueprint();
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        moveTheFirstSliceOn(store);
+        promote(manager, deployment);
+        complete(manager, deployment);
+
+        assertThat(committedOwners(store)).containsExactly(NEXT_BLUEPRINT, BLUEPRINT);
+        assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly(NEXT_FIRST.asString(), SECOND.asString());
+    }
+
+    /// Red when: a completion ends the rollout of a removed blueprint, or the refused completion leaves no way out.
+    @Test
+    void complete_isRefused_whenTheBlueprintIsNotCommitted_andTheRollbackKeepsThePreviousOwner() {
+        var store = storeRunningThePreviousBlueprint();
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        promote(manager, deployment);
+        DeploymentManagerImplStatusTest.commit(store, List.of(new KVCommand.Remove<AetherKey>(blueprintKey(BLUEPRINT))));
+
+        manager.complete(deployment.deploymentId())
+               .onSuccess(_ -> Assertions.fail("the rollout of a removed blueprint was completed"))
+               .onFailure(cause -> assertThat(cause).isInstanceOf(SliceTargetFenceError.OrphanTarget.class));
+        assertThat(committedOwners(store)).as("nothing is written").containsExactly(PREVIOUS_BLUEPRINT, PREVIOUS_BLUEPRINT);
+        assertRollbackRestoresTheRunningVersions(store, manager, deployment);
+        assertThat(committedOwners(store)).containsExactly(PREVIOUS_BLUEPRINT, PREVIOUS_BLUEPRINT);
+    }
+
     private static void assertOverlappingStartRefused(KVStore<AetherKey, AetherValue> store,
                                                       DeploymentManager manager,
                                                       String blueprintId) {
@@ -383,6 +433,52 @@ class DeploymentStartTargetsTest {
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
 
         return store;
+    }
+
+    private static void promote(DeploymentManager manager, Deployment deployment) {
+        manager.promote(deployment.deploymentId()).onFailure(cause -> Assertions.fail("promote refused: " + cause.message()));
+    }
+
+    private static void complete(DeploymentManager manager, Deployment deployment) {
+        manager.complete(deployment.deploymentId()).onFailure(cause -> Assertions.fail("complete refused: " + cause.message()));
+    }
+
+    /// The slices as the previous version of the blueprint deployed them; [#BLUEPRINT] is published and not started.
+    private static KVStore<AetherKey, AetherValue> storeRunningThePreviousBlueprint() {
+        var store = storeRunning(FIRST, SECOND);
+
+        publish(store,
+                PREVIOUS_BLUEPRINT,
+                FIRST.base().withVersion(FIRST_RUNNING),
+                SECOND.base().withVersion(SECOND_RUNNING));
+        DeploymentManagerImplStatusTest.commit(store,
+                                               List.of(runningTarget(PREVIOUS_BLUEPRINT, FIRST, FIRST_RUNNING),
+                                                       runningTarget(PREVIOUS_BLUEPRINT, SECOND, SECOND_RUNNING)));
+
+        return store;
+    }
+
+    /// What a direct publish of [#NEXT_BLUEPRINT] commits once it is applied: the first slice at its version, owned by it.
+    private static void moveTheFirstSliceOn(KVStore<AetherKey, AetherValue> store) {
+        publish(store, NEXT_BLUEPRINT, NEXT_FIRST);
+        DeploymentManagerImplStatusTest.commit(store, List.of(runningTarget(NEXT_BLUEPRINT, NEXT_FIRST, NEXT_FIRST.version())));
+    }
+
+    private static AppBlueprintKey blueprintKey(String blueprintId) {
+        return AppBlueprintKey.appBlueprintKey(BlueprintId.blueprintId(blueprintId).unwrap());
+    }
+
+    private static List<String> committedOwners(KVStore<AetherKey, AetherValue> store) {
+        return Stream.of(FIRST, SECOND).map(named -> committedOwner(store, named)).toList();
+    }
+
+    private static String committedOwner(KVStore<AetherKey, AetherValue> store, Artifact named) {
+        return store.get(SliceTargetKey.sliceTargetKey(named.base()))
+                    .filter(SliceTargetValue.class::isInstance)
+                    .map(SliceTargetValue.class::cast)
+                    .flatMap(SliceTargetValue::owningBlueprint)
+                    .map(BlueprintId::asString)
+                    .or("no committed owner");
     }
 
     private static KVCommand<AetherKey> runningTarget(String owner, Artifact artifact, Version running) {

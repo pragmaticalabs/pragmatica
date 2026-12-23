@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
@@ -38,6 +40,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
@@ -50,6 +53,7 @@ import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
 import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 import org.pragmatica.aether.update.DeploymentManager;
+import org.pragmatica.aether.update.DeploymentState;
 import org.pragmatica.aether.update.DeploymentStrategy;
 import org.pragmatica.aether.update.HealthThresholds;
 import org.pragmatica.aether.update.StrategyConfig;
@@ -95,6 +99,8 @@ class CrossBlueprintDependencyTest {
     private BlueprintService service;
     /// What another node commits between the read and the write of the next batch.
     private Runnable beforeTheNextWrite = () -> {};
+    /// What reads the committed state after every batch, before any node is notified of it.
+    private Runnable afterEveryWrite = () -> {};
 
     @BeforeEach
     void setUp() throws IOException {
@@ -851,6 +857,50 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS_V2)).isEmpty();
     }
 
+    /// Red when: a write of the completion ends the rollout while the target still names the replaced version.
+    @Test
+    void rolloutCompleted_theOwnerMovesInTheWriteThatEndsTheRollout() {
+        var started = startOfTheNextShop();
+        var owners = new HashMap<Boolean, List<Option<BlueprintId>>>();
+
+        afterEveryWrite = () -> owners.computeIfAbsent(rolloutActive(started), _ -> new ArrayList<>()).add(ownerOf(ORDERS));
+        finish(started);
+
+        assertThat(owners.get(true)).as("while the rollout is active").containsOnly(Option.some(blueprintId(SHOP)));
+        assertThat(owners.get(false)).as("once it is not").containsOnly(Option.some(blueprintId(SHOP_V2)));
+    }
+
+    /// The leader changes right after the completing write. Red when: the new leader still removes the running version with the replaced one.
+    @Test
+    void rolloutCompleted_thenTheLeaderChanges_theDeleteOfTheReplacedVersionLeavesTheRunningOne() {
+        var started = startOfTheNextShop();
+
+        nodesFollowTheirGoals();
+        complete(started);
+        changeLeader(() -> {});
+        nodesFollowTheirGoals();
+        delete(SHOP);
+
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
+        assertThat(running(ORDERS_V2)).containsExactlyInAnyOrderElementsOf(CORES);
+    }
+
+    /// The next version of the shop no longer declares the billing slice. The rollout does not touch it: it stays with the replaced version
+    /// and goes with it. Red when: the completion gives it to a blueprint that does not declare it, or the delete leaves it behind.
+    @Test
+    void rolloutCompleted_aSliceTheNewVersionDoesNotDeclare_goesWithTheReplacedVersion() {
+        h.seed(new AppBlueprintKey(blueprintId(SHOP)),
+               blueprint(SHOP, false, "attempt-1b", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of())));
+        h.drain();
+        finish(startOfTheNextShop());
+        assertThat(ownerOf(BILLING)).as("the owner after the completion").isEqualTo(Option.some(blueprintId(SHOP)));
+        delete(SHOP);
+
+        assertThat(targetOf(BILLING)).isEqualTo(Option.none());
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
     /// Red when: deleting the version a rollback took back removes the version it went back to.
     @Test
     void rolloutRolledBack_thenItsVersionIsDeleted_thePreviousVersionStays() {
@@ -999,11 +1049,25 @@ class CrossBlueprintDependencyTest {
         var manager = manager();
 
         nodesFollowTheirGoals();
+        complete(manager, started);
+        h.drain();
+        nodesFollowTheirGoals();
+    }
+
+    private void complete(Deployment started) {
+        complete(manager(), started);
+    }
+
+    private static void complete(DeploymentManager manager, Deployment started) {
         manager.promote(started.deploymentId())
                .flatMap(_ -> manager.complete(started.deploymentId()))
                .onFailure(cause -> Assertions.fail(cause.message()));
-        h.drain();
-        nodesFollowTheirGoals();
+    }
+
+    private boolean rolloutActive(Deployment started) {
+        return h.store.getTyped(new DeploymentKey(started.deploymentId()), DeploymentValue.class)
+                      .map(value -> DeploymentState.valueOf(value.state()).isActive())
+                      .or(false);
     }
 
     /// The nodes execute their goals and drop their observed row once it reports UNLOADED. Without them the FSM collects the goal of an
@@ -1130,7 +1194,11 @@ class CrossBlueprintDependencyTest {
             beforeTheNextWrite = () -> {};
             before.run();
 
-            return Promise.success(h.store.process(h.store.createBatch(batch)));
+            Promise<List<R>> committed = Promise.success(h.store.process(h.store.createBatch(batch)));
+
+            afterEveryWrite.run();
+
+            return committed;
         }
     }
 }

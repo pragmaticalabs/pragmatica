@@ -471,6 +471,18 @@ public sealed interface AetherValue {
                                         scaleUpThreshold,
                                         scaleDownThreshold);
         }
+
+        public SliceTargetValue withOwner(BlueprintId owner) {
+            return new SliceTargetValue(currentVersion,
+                                        targetInstances,
+                                        minInstances,
+                                        Option.some(owner),
+                                        placement,
+                                        System.currentTimeMillis(),
+                                        maxInstances,
+                                        scaleUpThreshold,
+                                        scaleDownThreshold);
+        }
     }
 
     /// `registerOnly` semantically signals that this blueprint was registered via

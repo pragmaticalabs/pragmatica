@@ -524,12 +524,22 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     private Result<LeaderTransaction<AetherKey, AetherValue>> rollbackTransaction(Deployment finalized) {
-        var bases = finalized.artifacts().stream().distinct().toList();
+        var writes = finalized.artifacts()
+                              .stream()
+                              .distinct()
+                              .flatMap(base -> rollbackTargetWrite(base, finalized).stream())
+                              .toList();
+
+        return endTransaction(finalized, writes);
+    }
+
+    /// The transaction that ends a rollout: `writes`, the removal of every routing it committed, and its terminal record.
+    private Result<LeaderTransaction<AetherKey, AetherValue>> endTransaction(Deployment ended,
+                                                                             List<TargetWrite> writes) {
         var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
 
-        bases.forEach(base -> routingRemoval(base).onPresent(others::add));
-        others.add(deploymentPut(finalized));
-        var writes = bases.stream().flatMap(base -> rollbackTargetWrite(base, finalized).stream()).toList();
+        ended.artifacts().stream().distinct().forEach(base -> routingRemoval(base).onPresent(others::add));
+        others.add(deploymentPut(ended));
 
         return SliceTargetFence.transaction(kvStore, writes, others);
     }
@@ -572,16 +582,51 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return new Mutation<>(key, kvStore.get(key), Option.some(deploymentValue(deployment)));
     }
 
+    /// The completion is ONE fenced transaction, rebuilt from a fresh read on every submission: the routing removals, the deployment record
+    /// that ends the rollout, and the new owner of every target the rollout moved. Until then a target keeps naming the blueprint it had
+    /// before the start, so that a rollback needs no lookup; no committed state has the rollout ended and the target still naming the
+    /// replaced blueprint, whose delete would remove the running version.
     private Result<Deployment> applyCompleteRouting(Deployment deployment) {
-        var commands = new ArrayList<KVCommand<AetherKey>>();
+        return applyFenced("deployment-complete " + deployment.deploymentId(), () -> completeTransaction(deployment)).map(_ -> cacheDeployment(deployment));
+    }
 
-        for (var base : deployment.artifacts()) {
-            commands.add(new KVCommand.Remove<>(VersionRoutingKey.versionRoutingKey(base)));
-        }
+    private Result<LeaderTransaction<AetherKey, AetherValue>> completeTransaction(Deployment deployment) {
+        return BlueprintId.blueprintId(deployment.blueprintId())
+                          .flatMap(blueprint -> completedTargets(deployment, blueprint))
+                          .flatMap(writes -> endTransaction(deployment, writes));
+    }
 
-        addDeploymentCommand(commands, deployment);
+    private Result<List<TargetWrite>> completedTargets(Deployment deployment, BlueprintId blueprint) {
+        return Result.firstFailureOf(deployment.artifacts()
+                                               .stream()
+                                               .distinct()
+                                               .flatMap(base -> completedTarget(base, deployment, blueprint).stream())
+                                               .toList());
+    }
 
-        return applyConsensus(commands).map(_ -> cacheDeployment(deployment));
+    /// The base's target with the deployment's blueprint as its owner. Empty, and the target is left as it is, when none is committed, when
+    /// `blueprint` may not change it, or when it no longer runs the version of the rollout. A blueprint that is not committed fails the
+    /// write and with it the completion ([SliceTargetFence#targetWrite]): the rollout can then only be rolled back.
+    private Option<Result<TargetWrite>> completedTarget(ArtifactBase base,
+                                                        Deployment deployment,
+                                                        BlueprintId blueprint) {
+        var key = SliceTargetKey.sliceTargetKey(base);
+
+        return SliceTargetFence.committedTarget(kvStore, key)
+                               .filter(read -> SliceOwnership.mayChange(read, blueprint))
+                               .filter(read -> !movedOn(base, deployment, read))
+                               .map(read -> SliceTargetFence.targetWrite(kvStore,
+                                                                         key,
+                                                                         Option.some(read),
+                                                                         read.withOwner(blueprint)));
+    }
+
+    /// Whether the target runs another version than the one this rollout moved it to: a publish during the rollout deployed it since.
+    private static boolean movedOn(ArtifactBase base, Deployment deployment, SliceTargetValue target) {
+        return deployment.versionsOf(base)
+                         .map(SliceVersions::newVersion)
+                         .filter(rolledOut -> !rolledOut.equals(target.currentVersion()))
+                         .isPresent();
     }
 
     private List<KVCommand<AetherKey>> buildRoutingCommands(Deployment deployment) {
