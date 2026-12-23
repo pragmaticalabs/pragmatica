@@ -300,10 +300,10 @@ StreamPartition	.	code_abandon_three	pass	-	-	the model: 3-node expand given up 
 StreamPartition	.	code_cf_raise	pass	-	-	the model: 2-node cf raise 1 to 2, finish proposals that commit late or twice, abandoned expands
 StreamPartition	.	code_cf_raise_failover	pass	-	-	the model: cf raise with a failover between the expand and the raise
 StreamPartition	.	code_cf_raise_three	pass	-	-	the model: 3-node cf raise with late finish proposals
-StreamPartition	.	code_deposed	pass	-	heavy	the model: replaced owner that still believes it is the owner, lost promises, from the prepared start DeposedStart
+StreamPartition	.	code_deposed	pass	-	-	the model: replaced owner that still believes it is the owner, lost promises, from the prepared start DeposedStart
 StreamPartition	.	code_deposed_failover	pass	-	-	the model: renewed promise followed by a failover, from the prepared start LateStart
 StreamPartition	.	code_discard	pass	-	-	the model: lost and discarded copies that keep their promise and rejoin
-StreamPartition	.	code_discard_failover	pass	-	heavy	the model: lost and discarded copies that keep their promise, with failover
+StreamPartition	.	code_discard_failover	pass	-	-	the model: lost and discarded copies that keep their promise, with failover
 StreamPartition	.	code_discard_three	pass	-	-	the model: 3-node lost and discarded copies that keep their promise
 StreamPartition	.	code_isr_restart	pass	-	-	the model: expand across a restart and an epoch change: only the aligned length of a candidate counts
 StreamPartition	.	code_own_history	pass	-	-	the model: a copy aligns against its own applied history: 2 nodes, cf raise, failover, late finish
