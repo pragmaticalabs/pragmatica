@@ -5,14 +5,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.NewBatch;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.ScheduledCluster.Delivery;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +20,6 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BooleanSupplier;
-import java.util.function.Function;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -145,7 +142,7 @@ class RabiaPartialPartitionLivenessTest {
     @MethodSource("seeds")
     void q7_headInversion_learnedBatchIsReProposed(int seed) {
         var probe = new Probe("Q7", 3, seed, q1());
-        q7Workload(probe).accept(probe);
+        q7Workload().accept(probe);
         finish(probe, 4);
         System.out.printf("QSYNC-Q7 seed=%d first command applied at voter-0: %s%n", seed, probe.cluster.machines.getFirst().getProcessedCommands().getFirst());
     }
@@ -161,7 +158,7 @@ class RabiaPartialPartitionLivenessTest {
         control("Q4", 5, seed, uniform("q4", List.of(0, 1, 3, 4), 2), 8);
         control("Q5", 5, seed, uniform("q5", List.of(0, 1, 2, 3, 4), 1), 5);
         var q7 = new Probe("C4-Q7", 3, seed, Links.fullyConnected(3));
-        q7Workload(q7).accept(q7);
+        q7Workload().accept(q7);
         finish(q7, 4);
         assertThat(q7.run.steps()).as("C4 Q7 shape seed=%s", seed).isLessThanOrEqualTo(BOUND / 10);
     }
@@ -250,23 +247,12 @@ class RabiaPartialPartitionLivenessTest {
                                                                   .forEach(index -> probe.submit(submitter, prefix + "-s" + submitter + "-b" + index)));
     }
 
-    /// Voter 0 (A) and voter 2 (C) submit two batches each under Q1's cut; every one of C's batch ids sorts below
-    /// every one of A's, so C's queue head is the global minimum and reaches A only through B's re-proposal.
-    private static java.util.function.Consumer<Probe> q7Workload(Probe sizing) {
-        var serializer = sizing.cluster.machines.getFirst().serializer();
-        Function<String, Batch.Id> idOf = value -> Batch.create(serializer, List.of(new TestCommand(value))).id();
-        var aliceValues = List.of("q7-a-0", "q7-a-1");
-        var smallestA = aliceValues.stream().map(idOf).min(Comparator.naturalOrder()).orElseThrow();
-        var cValues = new ArrayList<String>();
-        for (int candidate = 0; cValues.size() < 2; candidate++) {
-            var value = "q7-c-" + candidate;
-            if (idOf.apply(value).compareTo(smallestA) < 0) {
-                cValues.add(value);
-            }
-        }
+    /// Voter 0 (A) and voter 2 (C) submit two batches each under Q1's cut. C submits first, and batch ids sort by submission
+    /// time, so C's queue head is the global minimum and reaches A only through B's re-proposal.
+    private static java.util.function.Consumer<Probe> q7Workload() {
         return probe -> {
-            aliceValues.forEach(value -> probe.submit(0, value));
-            cValues.forEach(value -> probe.submit(2, value));
+            List.of("q7-c-0", "q7-c-1").forEach(value -> probe.submit(2, value));
+            List.of("q7-a-0", "q7-a-1").forEach(value -> probe.submit(0, value));
         };
     }
 

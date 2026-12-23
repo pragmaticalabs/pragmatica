@@ -480,20 +480,23 @@ class NodeFsmInterpreterTest {
 
     @Nested
     class Writes {
-        /// W-07: the Submits of one step leave in one `apply`.
+        /// W-07 as amended by #4333: a retry repeats one Submit, so each Submit of a step is a submission of its own.
         @Test
-        void theSubmitsOfOneStep_leaveInOneApply() {
+        void theSubmitsOfOneStep_leaveInOneApplyEach_underTheirOwnSubmissionIds() {
             try (var rig = new NodeRig()) {
                 rig.localOps.held.add(LocalStep.LOAD);
                 rig.permit(ORDERS).permit(BILLING).goal(ORDERS, SliceGoal.LOADED).goal(BILLING, SliceGoal.LOADED).enter();
 
-                rig.awaitThat(() -> !rig.cluster.applied.isEmpty());
+                rig.awaitThat(() -> !rig.cluster.submissions.isEmpty());
+                rig.settle();
 
-                assertThat(rig.cluster.applied.getFirst())
-                    .as("MT-07: one apply per Submit would make this a single command")
+                assertThat(rig.cluster.submissions)
+                    .as("one apply per loading row")
                     .hasSize(2)
-                    .allSatisfy(command -> assertThat(command).isInstanceOf(KVCommand.Put.class));
-                assertThat(rig.cluster.applied.size()).as("both loading rows travelled together").isEqualTo(1);
+                    .allSatisfy(submission -> assertThat(submission.commands()).singleElement().isInstanceOf(KVCommand.Put.class));
+                assertThat(rig.cluster.submissions.stream().map(StubCluster.Submission::id).distinct())
+                    .as("two decisions, two ids")
+                    .hasSize(2);
                 rig.localOps.release(LocalStep.LOAD);
             }
         }

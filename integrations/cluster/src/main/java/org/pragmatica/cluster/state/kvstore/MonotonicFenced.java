@@ -20,7 +20,7 @@ package org.pragmatica.cluster.state.kvstore;
 /// function of committed storage and the incoming value, so every replica refuses identically.
 ///
 /// Same detection caveat as [VersionFenced]: a rejected write mutates nothing and emits NO
-/// notification, and batch merging makes the applier's return value unattributable — a caller that
+/// notification, and the applier's return value does not report it — a caller that
 /// must know re-reads committed state. For watermark writers this is usually irrelevant: the
 /// committed claim is by definition at least as advanced as what they tried to write.
 public interface MonotonicFenced {

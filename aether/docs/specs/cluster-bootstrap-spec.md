@@ -945,12 +945,10 @@ The config file is the **complete desired state**. There is no partial config. E
 ```
 1. Parse and validate desired config (same as bootstrap Phase 1)
 2. Fetch current state from running cluster: GET /api/v1/cluster/config
-3. Pre-flight cluster-health check: verify every configured core node
-   is currently responding and consensus reports a healthy leader.
-   Refuse to proceed if the cluster is degraded.
+3. Removed (#3925, #686): no pre-flight cluster-health check runs.
 4. Compute diff at (source, role) granularity
-5. Present plan to operator (terraform-style output)
-6. On confirmation (or --yes flag), execute delta wave by wave
+5. Present the plan to the operator (`--dry-run` stops here)
+6. Apply scale changes (no confirmation prompt; `--yes` has no effect)
 7. Update stored cluster config in consensus KV-Store
 ```
 
@@ -958,11 +956,11 @@ The config file is the **complete desired state**. There is no partial config. E
 
 **REQ-9.2.2**: `apply` MUST NOT fall back to local stored state or cached config if the cluster is unreachable — that would risk acting on a stale plan. The "I'm offline, reconcile from cache" use case is deferred to a future `aether cluster bootstrap --resume` extension.
 
-**REQ-9.2.3**: The pre-flight cluster-health check (step 3) refuses to proceed if any configured core is down or consensus reports no stable leader. Operators recover via `aether cluster status` to identify the degraded node before re-running `apply`.
+**REQ-9.2.3**: Removed (#3925, #686). The pre-flight cluster-health refusal existed only in the deleted client-side executor. Check `aether cluster status` before running `apply`.
 
 ### 9.3 Diff Categories
 
-The diff operates at `(source, role)` granularity. Changes are classified, ordered into waves, and executed with the safety policy documented below.
+The diff operates at `(source, role)` granularity. In this release `apply` actuates only worker and core count changes (scale). The other rows of the table, and the replace-before-retire, rolling-restart and ordering rules below it, are not implemented.
 
 | Change Type                          | Symbol | Action                                                                                |
 |--------------------------------------|--------|---------------------------------------------------------------------------------------|
@@ -984,11 +982,11 @@ The diff operates at `(source, role)` granularity. Changes are classified, order
 
 **REQ-9.3.2**: Immutable fields (cluster name) MUST be rejected. The diff MUST report these as errors, not actionable changes.
 
-**REQ-9.3.3**: A wave failure (any node failing to come up or drain within its timeout) **halts in place**. `apply` does not auto-rollback and does not auto-continue. The operator must explicitly re-invoke `apply --resume` to retry the remaining waves. Unwinding the changes already applied (`apply --rollback`) is **not implemented (#686)**: the flag fails with a non-zero exit and changes nothing; the intended behaviour is described under REQ-9.3.5.
+**REQ-9.3.3**: Removed (#3925, #686). The client-side wave rollout it described is deleted; `apply` actuates scale changes only.
 
-**REQ-9.3.4**: Runtime changes that alter the wire protocol between Aether versions cannot use rolling restart — they require a full-cluster replacement via source-level change. The diff engine flags cross-major-version runtime upgrades and forces the replace-before-retire path.
+**REQ-9.3.4**: Removed (#3925, #686). Nothing forces a replace-before-retire path; wave ordering and rolling restart are not performed by `apply`.
 
-**REQ-9.3.5**: `apply --resume` reads the last wave state and continues from the first unfinished wave, re-running pre-flight before each resumption. `apply --rollback` (#686) terminates the VMs the ledger recorded, newest first, as described in `reference/cli.md`; it does not recreate nodes a wave removed (they are listed as not restored). The earlier design intent was to reverse completed waves in LIFO order: re-provision drained nodes, re-join cluster, destroy nodes that were added, restore prior firewall rules.
+**REQ-9.3.5**: Removed (#3925, #686). `apply --resume` and `apply --rollback` do not exist; a server-side rollout is a separate design.
 
 > **Superseded by #1543 (2026-10-09):** the runtime-change and source-level rolling restarts described in this section (drain and destroy a node, then start another in its place, the SSH branch under the same id) are no longer executed: `apply` refuses a runtime change with an error naming the supported ways. Nodes move onto new software by replacement under a fresh id (`aether cluster upgrade --version X.Y.Z --wait`, `POST /api/v1/nodes/replace/{id}`). There is no supported way today to change a source role's runtime profile on a running cluster.
 
@@ -1027,8 +1025,6 @@ Apply these changes? [y/N]
 | `aether cluster apply --config <file>` | Desired-state diff and apply |
 | `aether cluster apply --config <file> --dry-run` | Show diff plan only |
 | `aether cluster apply --config <file> --yes` | Apply without confirmation prompt |
-| `aether cluster apply --resume` | Resume a halted-in-place apply from the first unfinished wave |
-| `aether cluster apply --rollback` | Terminates the VMs the halted apply's ledger recorded (#686); non-zero and ledger kept if any is left |
 | `aether cluster destroy [--yes]` | Full cluster teardown |
 
 ### 10.2 Operational Commands
@@ -1715,7 +1711,7 @@ This model supports only a **single deployment type** and a **single runtime** p
 | `DeploymentSpec`            | Split into `SourceProfile` + `RuntimeProfile` + `RoleSubTable`                                             |
 | `ClusterConfigParser`       | Rewrite for new TOML schema, including template inheritance resolver                                       |
 | `ClusterConfigValidator`    | Rewrite with per-source + per-role + cross-source validation                                               |
-| `ClusterConfigDiff`         | Rewrite for `(source, role)` granularity and wave-based apply                                              |
+| `ClusterConfigDiff`         | Rewrite for `(source, role)` granularity (wave-based apply removed, #3925)                                 |
 | `ConfigReferenceResolver`   | Extend with `include` file support and template resolution                                                 |
 | `CloudProvider` SPI         | Gains `checkQuota`, `openIngress`, `closeIngress`, `supportsPreemptible`, `provisionSpot`                  |
 | `EnvironmentIntegration`    | Gains `Option<FloatingIpProvider> floatingIp()` plus per-provider implementations                          |

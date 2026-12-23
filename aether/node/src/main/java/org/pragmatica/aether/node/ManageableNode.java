@@ -51,11 +51,12 @@ import org.pragmatica.aether.stream.StreamWriteRouter;
 import org.pragmatica.aether.stream.segment.SegmentIndex;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupRegistry;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.dht.DHTClient;
@@ -167,7 +168,6 @@ public interface ManageableNode {
     Epoch currentGenerationEpoch();
     InvocationMetricsCollector invocationMetrics();
     DeploymentManager deploymentManager();
-    AbTestManager abTestManager();
     AppHttpServer appHttpServer();
     HttpRouteRegistry httpRouteRegistry();
     ComprehensiveSnapshotCollector snapshotCollector();
@@ -310,6 +310,12 @@ public interface ManageableNode {
     boolean isReady();
     Option<NodeId> leader();
     <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands);
+
+    /// As [org.pragmatica.cluster.node.ClusterNode#apply(CorrelationId, List)]: refused unless the node carries the id.
+    default <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+        return new ConsensusError.SubmissionIdUnsupported(getClass().getName()).promise();
+    }
+
     /// #543: `SchemaRoutes` needs the orchestrator itself — not just KV read/write — for undo and
     /// baseline to run through the same artifact-resolution, single-flight fence, and
     /// `AetherSchemaManager` call path forward migrate already uses, instead of writing a status

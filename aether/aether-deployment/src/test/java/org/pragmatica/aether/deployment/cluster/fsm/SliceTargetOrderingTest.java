@@ -46,6 +46,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
@@ -79,7 +80,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #2628 (D4, D6): the slice-target writes of a blueprint are correct whatever order Rabia commits them in.
 ///
-/// Rabia commits pending batches in content-hash order, not submission order, and the leader submitted the target put
+/// Rabia does not guarantee to commit pending batches in submission order, and the leader submitted the target put
 /// (on the blueprint's put notification) and the target removal (on its removal notification) fire-and-forget. Every
 /// test here holds the leader's batches, lets the real `KVStore` apply them in an order the test chooses (the reverse of
 /// submission), and bridges the store's real notifications back into the real leader FSM, so the leader sees exactly
@@ -1132,6 +1133,11 @@ class SliceTargetOrderingTest {
             this.store = store;
         }
 
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
+        }
+
         @SuppressWarnings("unchecked")
         @Override
         public synchronized <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
@@ -1285,6 +1291,11 @@ class SliceTargetOrderingTest {
 
         ApplyingClusterNode(KVStore<AetherKey, AetherValue> store) {
             this.store = store;
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
         }
 
         @SuppressWarnings("unchecked")

@@ -151,7 +151,7 @@ class WriteEvidenceTest {
                 .isInstanceOf(WriteEvidence.Accepted.class);
     }
 
-    /// F3 (mutant we-nonresult-not-filtered): batch merging can interleave a reply that is not a TransactionResult with ours; it is skipped,
+    /// F3 (mutant we-nonresult-not-filtered): a reply that is not a TransactionResult, listed beside ours, is skipped,
     /// not fatal.
     @Test
     void submit_withANonResultBesideOurs_isAccepted() {

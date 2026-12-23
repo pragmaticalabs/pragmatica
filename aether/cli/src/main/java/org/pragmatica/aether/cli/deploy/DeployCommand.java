@@ -42,23 +42,23 @@ public class DeployCommand implements Callable<Integer> {
     @CommandLine.Option(names = "--rolling", description = "Use rolling deployment strategy")
     private boolean rolling;
 
-    @CommandLine.Option(names = "--traffic", description = "Initial canary traffic percentage (0-100)", defaultValue = "5")
+    @CommandLine.Option(names = "--traffic", description = "Canary stage percentage (0-100); no effect yet: rollouts do not split traffic", defaultValue = "5")
     private int trafficPercent;
 
     // Default mirrors SliceSpec.DEFAULT_INSTANCES (#1495); the server refuses fewer than 3.
     @CommandLine.Option(names = {"-n", "--instances"}, description = "Number of instances (at least 3)", defaultValue = "3")
     private int instances;
 
-    @CommandLine.Option(names = "--error-rate", description = "Max error rate threshold (0.0-1.0)", defaultValue = "0.01")
+    @CommandLine.Option(names = "--error-rate", description = "Max error rate threshold (0.0-1.0); stored, not evaluated", defaultValue = "0.01")
     private double errorRate;
 
-    @CommandLine.Option(names = "--latency", description = "Max latency threshold in ms", defaultValue = "500")
+    @CommandLine.Option(names = "--latency", description = "Max latency threshold in ms; stored, not evaluated", defaultValue = "500")
     private long latencyMs;
 
-    @CommandLine.Option(names = "--drain-timeout", description = "Blue-green drain timeout in ms", defaultValue = "30000")
+    @CommandLine.Option(names = "--drain-timeout", description = "Blue-green drain timeout in ms; accepted, nothing acts on it", defaultValue = "30000")
     private long drainTimeoutMs;
 
-    @CommandLine.Option(names = "--manual-approval", description = "Require manual approval for routing changes")
+    @CommandLine.Option(names = "--manual-approval", description = "No effect: every promote is manual")
     private boolean manualApproval;
 
     @CommandLine.Option(names = "--wait", description = "Wait for deployment to complete")
@@ -168,7 +168,7 @@ public class DeployCommand implements Callable<Integer> {
         }
     }
 
-    @Command(name = "promote", description = "Advance deployment (increase traffic or switch environment)")
+    @Command(name = "promote", description = "Advance the recorded rollout stage (does not split or switch traffic)")
     static class PromoteCommand implements Callable<Integer> {
         @CommandLine.ParentCommand
         private DeployCommand deployParent;
@@ -176,7 +176,7 @@ public class DeployCommand implements Callable<Integer> {
         @Parameters(index = "0", description = "Deployment ID")
         private String deploymentId;
 
-        @CommandLine.Option(names = "--traffic", description = "New traffic percentage for canary (0-100)")
+        @CommandLine.Option(names = "--traffic", description = "Ignored: promote follows the stages set at start")
         private Integer trafficPercent;
 
         @Override

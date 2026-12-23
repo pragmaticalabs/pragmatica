@@ -4,7 +4,11 @@ set -e
 REPO="pragmaticalabs/pragmatica"
 INSTALL_DIR="${JBCT_HOME:-$HOME/.jbct}"
 
+TEMP_DIR=""
+trap 'rm -rf "$TEMP_DIR"' EXIT
+
 main() {
+    require_sha_tool
     check_java
     detect_platform
     get_latest_version
@@ -101,13 +105,56 @@ get_latest_version() {
     echo "Latest version: $VERSION"
 }
 
+# --- Checksum verification (#3939): nothing is installed unless SHA256SUMS lists it and the hash matches ---
+
+require_sha_tool() {
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+        echo "Error: neither sha256sum nor shasum found; downloads cannot be verified."
+        exit 1
+    fi
+}
+
+# Downloads SHA256SUMS of release $1 into $TEMP_DIR.
+fetch_checksums() {
+    if ! curl -fsSL "$1/SHA256SUMS" -o "$TEMP_DIR/SHA256SUMS"; then
+        echo "Error: could not download SHA256SUMS for $VERSION; refusing to install unverified files."
+        exit 1
+    fi
+}
+
+# Verifies $TEMP_DIR/$1 against its SHA256SUMS line. Older releases list build paths, so only the last path segment of
+# the listed name is compared. Exits explicitly: errexit is off inside a function called from an "if" condition.
+verify_checksum() {
+    expected=$(awk -v name="$1" '{ n = $2; sub(/^\*/, "", n); sub(/.*\//, "", n); if (n == name) print $1 }' "$TEMP_DIR/SHA256SUMS")
+    if [ -z "$expected" ]; then
+        echo "Error: SHA256SUMS has no entry for $1"
+        exit 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$TEMP_DIR/$1" | awk '{print $1}')
+    else
+        actual=$(shasum -a 256 "$TEMP_DIR/$1" | awk '{print $1}')
+    fi
+    if [ "$expected" != "$actual" ]; then
+        echo "Error: Checksum mismatch for $1"
+        echo "  Expected: $expected"
+        echo "  Actual:   $actual"
+        exit 1
+    fi
+}
+
 download_and_install() {
-    DOWNLOAD_URL="https://github.com/$REPO/releases/download/v$VERSION/jbct.jar"
+    BASE_URL="https://github.com/$REPO/releases/download/v$VERSION"
 
     echo "Downloading JBCT $VERSION..."
-    mkdir -p "$INSTALL_DIR/lib" "$INSTALL_DIR/bin"
+    TEMP_DIR=$(mktemp -d)
+    fetch_checksums "$BASE_URL"
+    curl -fsSL "$BASE_URL/jbct.jar" -o "$TEMP_DIR/jbct.jar"
+    verify_checksum jbct.jar
+    echo "  Checksum verified."
 
-    curl -fsSL "$DOWNLOAD_URL" -o "$INSTALL_DIR/lib/jbct.jar"
+    mkdir -p "$INSTALL_DIR/lib" "$INSTALL_DIR/bin"
+    mv "$TEMP_DIR/jbct.jar" "$INSTALL_DIR/lib/jbct.jar"
 
     # Create wrapper script. Validates the jar exists before exec so a
     # partial or stale install fails with an actionable message instead of
@@ -122,7 +169,7 @@ if [ ! -f "$INSTALL_DIR/lib/jbct.jar" ]; then
     echo "The installation is incomplete or corrupted. Run install.sh again." >&2
     exit 1
 fi
-exec java -XX:+UseCompactObjectHeaders -jar "$INSTALL_DIR/lib/jbct.jar" "\$@"
+exec java -XX:+UseCompactObjectHeaders -Xmx1g \$JBCT_OPTS -jar "$INSTALL_DIR/lib/jbct.jar" "\$@"
 WRAPPER
 
     chmod +x "$INSTALL_DIR/bin/jbct"

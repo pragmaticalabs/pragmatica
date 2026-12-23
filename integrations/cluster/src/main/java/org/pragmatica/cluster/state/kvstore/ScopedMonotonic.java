@@ -19,8 +19,8 @@ package org.pragmatica.cluster.state.kvstore;
 /// storage and the incoming value, so every replica refuses identically; a node built without this arm would admit what
 /// one built with it refuses, so the arm is a coordinated (flag-day) upgrade, not a rolling one.
 ///
-/// Same detection caveat as [MonotonicFenced]: a rejected write mutates nothing and emits NO notification, and batch
-/// merging makes the applier's return value unattributable — a caller that must know re-reads committed state.
+/// Same detection caveat as [MonotonicFenced]: a rejected write mutates nothing and emits NO notification, and the
+/// applier's return value does not report it — a caller that must know re-reads committed state.
 ///
 /// @param <S> the scope; its natural order is the order in which scopes are minted
 public interface ScopedMonotonic<S extends Comparable<S>> {

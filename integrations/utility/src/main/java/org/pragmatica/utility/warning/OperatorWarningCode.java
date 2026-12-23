@@ -810,6 +810,11 @@ public enum OperatorWarningCode {
                                     "deployment",
                                     WarningLevel.INFO,
                                     TERMINATION_RETIREMENT_OVERDUE),
+    /// #4226 C-4226-R10(2) (R-ABA0's observer): a retirement of a node id was decided on an admission whose process token is unknown (0), so a
+    /// second process of that node id under the same admission epoch could not be told apart from the decided one. Raised once per (node,
+    /// admission epoch) by the deciding node; the message names the node, the epoch and the decision path. INFO, so no recovery is owed: it
+    /// records a decision already taken, not an open condition an operator can clear.
+    REAP_DECIDED_UNKNOWN_TOKEN("reap-decided-unknown-token", "deployment", WarningLevel.INFO),
     /// The recovery of [#COMMUNITY_ASSIGNMENT_UNPLACED], same subject (#241): the worker was assigned a community. INFO. Closes across
     /// nodes (#2834): the cluster FSM commits its open set, so a successor leader closes an unplaced event the deposed leader published; each
     /// raiser raises it only for a subject it holds open.

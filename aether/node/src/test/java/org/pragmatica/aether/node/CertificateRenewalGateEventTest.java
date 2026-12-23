@@ -13,7 +13,7 @@ import org.pragmatica.aether.http.TlsProbe;
 import org.pragmatica.aether.http.TlsRotation;
 import org.pragmatica.aether.node.assembly.ManagementAssembly;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -38,7 +38,7 @@ class CertificateRenewalGateEventTest {
     void renewal_refusedBundles_raiseOncePerTransition_andAnAcceptedRenewalRecovers() throws Exception {
         var events = TlsProbe.newEventList();
         var alarm = TlsRotation.clusterRenewal();
-        var clusterNode = mock(RabiaNode.class);
+        var clusterNode = mock(WorkerNode.class);
         var appHttpServer = mock(AppHttpServer.class);
 
         alarm.useSink(TlsProbe.recordingSink(events));

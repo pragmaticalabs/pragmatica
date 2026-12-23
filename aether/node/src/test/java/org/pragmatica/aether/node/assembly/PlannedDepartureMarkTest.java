@@ -17,6 +17,7 @@ import org.pragmatica.aether.api.NodeDepartureNotifier;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -40,7 +41,7 @@ class PlannedDepartureMarkTest {
 
     @SuppressWarnings("unchecked")
     private static AlertManager alertManager() {
-        return AlertManager.alertManager(Mockito.mock(org.pragmatica.cluster.node.rabia.RabiaNode.class),
+        return AlertManager.alertManager(Mockito.mock(ClusterNode.class),
                                          (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class));
     }
 

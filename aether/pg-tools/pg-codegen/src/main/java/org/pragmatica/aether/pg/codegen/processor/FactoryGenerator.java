@@ -389,8 +389,8 @@ public final class FactoryGenerator {
                                                                                             .isPresent();
     }
 
-    /// One constant per `@Jsonb` type, taken from the generated codec holder by class. The holder's codec map is
-    /// keyed by exact class, so the cast is sound.
+    /// One constant per `@Jsonb` type, taken from the generated codec holder: a record or enum by class, a `List`
+    /// or `Map` by generic type. Each holder map is keyed by the exact type, so the casts are sound.
     private static void appendJsonCodecs(StringBuilder sb,
                                          List<JsonbCodecs.CodecField> codecFields,
                                          String holderName) {
@@ -400,14 +400,34 @@ public final class FactoryGenerator {
 
         sb.append('\n');
         for (var field : codecFields) {
-            sb.append("    private static final ").append(JSON_TYPE_CODEC).append('<').append(field.typeName());
-            sb.append("> ").append(field.name()).append(" = jsonCodec(").append(field.typeName()).append(".class);\n");
+            appendJsonCodecConstant(sb, field);
         }
 
+        if (codecFields.stream().anyMatch(field -> !field.container())) {
+            appendJsonCodecLookup(sb, "<T> jsonCodec(Class<T> type)", holderName + ".CODECS");
+        }
+
+        if (codecFields.stream().anyMatch(JsonbCodecs.CodecField::container)) {
+            appendJsonCodecLookup(sb, "<T> jsonContainerCodec(java.lang.reflect.Type type)", holderName + ".CONTAINERS");
+        }
+    }
+
+    private static void appendJsonCodecConstant(StringBuilder sb, JsonbCodecs.CodecField field) {
+        var lookup = field.container()
+                     ? "jsonContainerCodec(new org.pragmatica.lang.type.TypeToken<" + field.typeName()
+                      + ">() {}.token())"
+                     : "jsonCodec(" + field.typeName() + ".class)";
+
+        sb.append("    private static final ").append(JSON_TYPE_CODEC).append('<').append(field.typeName());
+        sb.append("> ").append(field.name()).append(" = ").append(lookup).append(";\n");
+    }
+
+    // `signature` is the generic method without its return type: `<T> name(parameter)`.
+    private static void appendJsonCodecLookup(StringBuilder sb, String signature, String codecs) {
         sb.append("\n    @SuppressWarnings(\"unchecked\")\n");
-        sb.append("    private static <T> ").append(JSON_TYPE_CODEC).append("<T> jsonCodec(Class<T> type) {\n");
-        sb.append("        return (").append(JSON_TYPE_CODEC).append("<T>) ").append(holderName);
-        sb.append(".CODECS.get(type);\n");
+        sb.append("    private static ").append(signature.replaceFirst("<T> ", "<T> " + JSON_TYPE_CODEC + "<T> "));
+        sb.append(" {\n");
+        sb.append("        return (").append(JSON_TYPE_CODEC).append("<T>) ").append(codecs).append(".get(type);\n");
         sb.append("    }\n");
     }
 

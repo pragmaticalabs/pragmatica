@@ -255,8 +255,8 @@ class EntityLinearizableReadTest {
             assertThat(submitted.get().getFirst()).isInstanceOf(KVCommand.Noop.class);
         }
 
-        /// The Noop carries the arc's own ownership key, so concurrent barriers on one arc share a single
-        /// round via the content-derived batch id.
+        /// The Noop carries the arc's own ownership key, which names the arc the round orders behind. Concurrent
+        /// barriers on one arc share a round only while it is not submitted yet ([CoalescedRounds]).
         @Test
         void noOpRound_keysTheNoopByTheArcOwnershipKey() {
             var submitted = new AtomicReference<List<KVCommand<AetherKey>>>();

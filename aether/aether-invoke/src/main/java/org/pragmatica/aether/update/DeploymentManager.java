@@ -10,7 +10,7 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Option;
@@ -48,7 +48,7 @@ public interface DeploymentManager {
 
     record ActiveRouting(VersionRouting routing, Version oldVersion, Version newVersion) {}
 
-    static DeploymentManager deploymentManager(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    static DeploymentManager deploymentManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                                KVStore<AetherKey, AetherValue> kvStore) {
         return new DeploymentManagerImpl(clusterNode, kvStore);
     }

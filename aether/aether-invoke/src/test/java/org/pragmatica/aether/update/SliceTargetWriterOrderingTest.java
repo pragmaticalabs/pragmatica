@@ -6,7 +6,6 @@ package org.pragmatica.aether.update;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 
@@ -17,8 +16,6 @@ import org.junit.jupiter.api.Test;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
-import org.pragmatica.aether.artifact.Version;
-import org.pragmatica.aether.metrics.invocation.InvocationMetricsCollector;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -28,6 +25,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -57,7 +55,7 @@ import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.s
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.stubSerializer;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// #2662: the deployment and A/B writers' read-modify-writes of a slice target are correct whatever order consensus commits them in.
+/// #2662: the deployment writers' read-modify-writes of a slice target are correct whatever order consensus commits them in.
 ///
 /// Each writer reads the target and writes a value derived from it. The write is held here while a racing change commits into the
 /// real `KVStore`, then the held write commits after it — the reverse of the order the two were decided in. A plain put lands either
@@ -85,6 +83,7 @@ class SliceTargetWriterOrderingTest {
 
         @BeforeEach
         void activeManager() {
+            seed(store, BLUEPRINT_KEY, SliceTargetOverridePreservationTest.ownerBlueprint(V2));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
@@ -130,6 +129,25 @@ class SliceTargetWriterOrderingTest {
             assertThat(committedTarget().map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
         }
 
+        /// The target moves before every commit, so the applier refuses each submission on its witness until the fence gives up.
+        @Test
+        void start_targetMovesUnderEverySubmission_refusedAsContended_writesNothing() {
+            var submissions = SliceTargetFence.MAX_REBUILDS + 1;
+            var started = async(this::start);
+
+            var committed = node.commitUntilDone(started,
+                                                 SliceTargetWriterOrderingTest.this::moveTargetPlacement,
+                                                 submissions + 3);
+
+            assertThat(committed).as("the retry is bounded").isEqualTo(submissions);
+            assertThat(failure(started.join())).isInstanceOfSatisfying(SliceTargetFenceError.Contended.class,
+                                                                       cause -> assertThat(cause.submissions()).isEqualTo(submissions));
+            assertThat(committedTarget().map(SliceTargetValue::currentVersion)).as("the target is not moved")
+                      .isEqualTo(Option.some(V1));
+            assertThat(List.<Object> copyOf(store.snapshot().keySet())).as("no deployment record is written")
+                      .noneMatch(DeploymentKey.class::isInstance);
+        }
+
         private Result<Deployment> start() {
             return manager.start(OWNER.asString(),
                                  V2,
@@ -148,6 +166,7 @@ class SliceTargetWriterOrderingTest {
 
         @BeforeEach
         void startedDeployment() {
+            seed(store, BLUEPRINT_KEY, SliceTargetOverridePreservationTest.ownerBlueprint(V2));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 
@@ -213,8 +232,8 @@ class SliceTargetWriterOrderingTest {
 
         @BeforeEach
         void blueprintWithAnUntargetedSlice() {
-            var first = ResolvedSlice.resolvedSlice(BASE.withVersion(V1), 3, false).unwrap();
-            var second = ResolvedSlice.resolvedSlice(SECOND.withVersion(V1), 3, false).unwrap();
+            var first = ResolvedSlice.resolvedSlice(BASE.withVersion(V2), 3, false).unwrap();
+            var second = ResolvedSlice.resolvedSlice(SECOND.withVersion(V2), 3, false).unwrap();
 
             commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                              AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
@@ -249,6 +268,8 @@ class SliceTargetWriterOrderingTest {
             assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.BlueprintAbsent.class);
         }
 
+        /// The second slice ran no version before the rollout, so the only version it can be re-created at is the one its blueprint names,
+        /// never the first slice's old version.
         @Test
         void rollback_targetAbsent_blueprintCommitted_recreatesItAsBefore() {
             var deploymentId = startedDeployment();
@@ -260,7 +281,7 @@ class SliceTargetWriterOrderingTest {
             node.commitAllAsTheyArrive();
 
             assertThat(rolled.join().unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
-            assertThat(target(SECOND_KEY).map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V1));
+            assertThat(target(SECOND_KEY).map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
         }
 
         @Test
@@ -298,157 +319,6 @@ class SliceTargetWriterOrderingTest {
         }
     }
 
-    @Nested
-    class AbTest {
-        private AbTestManager manager;
-
-        @BeforeEach
-        void activeManager() {
-            manager = AbTestManager.abTestManager(node, store, InvocationMetricsCollector.invocationMetricsCollector());
-            manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
-        }
-
-        /// Control of the instrument: with nothing racing, the variant write moves the target to the variant.
-        @Test
-        void createTest_nothingRaces_writesTheVariant() {
-            var created = createTest();
-
-            node.commitAllAsTheyArrive();
-
-            assertThat(created.join().isSuccess()).isTrue();
-            assertThat(committedTarget().map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
-        }
-
-        @Test
-        void createTest_deleteCommitsFirst_doesNotRecreateTheTarget() {
-            var created = createTest();
-
-            node.commitUntilTargetWriteHeld();
-            deleteBlueprintAndTarget();
-            node.commitAllAsTheyArrive();
-
-            assertThat(committedTarget()).as("no target is re-created for a deleted blueprint").isEqualTo(Option.none());
-            assertThat(failure(created.join())).isInstanceOf(SliceTargetFenceError.TargetAbsent.class);
-        }
-
-        @Test
-        void createTest_republishCommitsFirst_carriesWhatTheRepublishWrote() {
-            var created = createTest();
-
-            node.commitUntilTargetWriteHeld();
-            republish();
-            node.commitAllAsTheyArrive();
-
-            assertThat(created.join().isSuccess()).isTrue();
-            assertThat(committedTarget().map(SliceTargetValue::effectivePlacement)).as("the stale read does not win")
-                                                                                    .isEqualTo(Option.some(REPUBLISHED_PLACEMENT));
-        }
-
-        @Test
-        void concludeTest_deleteCommitsFirst_doesNotRecreateTheTarget() {
-            var testId = activeTest();
-            var concluded = async(() -> manager.concludeTest(testId, "canary").await());
-
-            node.commitUntilTargetWriteHeld();
-            deleteBlueprintAndTarget();
-            node.commitAllAsTheyArrive();
-
-            assertThat(committedTarget()).as("no target is re-created for a deleted blueprint").isEqualTo(Option.none());
-            assertThat(failure(concluded.join())).isInstanceOf(SliceTargetFenceError.TargetAbsent.class);
-        }
-
-        @Test
-        void concludeTest_republishCommitsFirst_carriesWhatTheRepublishWrote() {
-            var testId = activeTest();
-            var concluded = async(() -> manager.concludeTest(testId, "canary").await());
-
-            node.commitUntilTargetWriteHeld();
-            republish();
-            node.commitAllAsTheyArrive();
-
-            assertThat(concluded.join().isSuccess()).isTrue();
-            assertThat(committedTarget().map(SliceTargetValue::effectivePlacement)).as("the stale read does not win")
-                                                                                    .isEqualTo(Option.some(REPUBLISHED_PLACEMENT));
-        }
-
-        @Test
-        void rollbackTest_deleteCommitsFirst_doesNotRecreateTheTarget_andEnds() {
-            var testId = activeTest();
-            var rolled = async(() -> manager.rollbackTest(testId).await());
-
-            node.commitUntilTargetWriteHeld();
-            deleteBlueprintAndTarget();
-            node.commitAllAsTheyArrive();
-
-            assertThat(committedTarget()).as("no target is re-created for a deleted blueprint").isEqualTo(Option.none());
-            assertThat(rolled.join().unwrap().state()).isEqualTo(AbTestState.ROLLED_BACK);
-        }
-
-        @Test
-        void rollbackTest_targetAlreadyGone_restoresNothing_andEnds() {
-            var testId = activeTest();
-
-            deleteBlueprintAndTarget();
-
-            var rolled = async(() -> manager.rollbackTest(testId).await());
-
-            node.commitAllAsTheyArrive();
-
-            assertThat(committedTarget()).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
-            assertThat(rolled.join().unwrap().state()).isEqualTo(AbTestState.ROLLED_BACK);
-        }
-
-        /// The owner's blueprint is deleted while the target is still committed (its removal has not committed yet): the restore would
-        /// keep the orphan alive, so it writes nothing, and the test still ends.
-        @Test
-        void rollbackTest_blueprintDeleteCommitsFirst_targetStillCommitted_restoresNothing_andEnds() {
-            var testId = activeTest();
-            var before = committedTarget();
-            var rolled = async(() -> manager.rollbackTest(testId).await());
-
-            node.commitUntilTargetWriteHeld();
-            commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
-            node.commitAllAsTheyArrive();
-
-            assertThat(committedTarget()).as("the orphan is not written").isEqualTo(before);
-            assertThat(rolled.join().unwrap().state()).isEqualTo(AbTestState.ROLLED_BACK);
-        }
-
-        /// The unfenced writer issued one put per variant in the map's iteration order, so the last variant's version stayed committed;
-        /// the single fenced write carries that same version.
-        @Test
-        void createTest_twoVariants_writesTheVersionTheLastPutWrote() {
-            var variants = Map.of("canary", V2, "other", Version.version("3.0.0").unwrap());
-            var created = async(() -> manager.createTest(BASE,
-                                                         variants,
-                                                         SplitRule.HeaderHashSplit.headerHashSplit("X-Request-Id", 3))
-                                             .await());
-
-            node.commitAllAsTheyArrive();
-
-            var test = created.join().unwrap();
-
-            assertThat(committedTarget().map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(List.copyOf(test.variantVersions()
-                                                                                                                       .values())
-                                                                                                        .getLast()));
-        }
-
-        private CompletableFuture<Result<AbTestDeployment>> createTest() {
-            return async(() -> manager.createTest(BASE,
-                                                  Map.of("canary", V2),
-                                                  SplitRule.HeaderHashSplit.headerHashSplit("X-Request-Id", 2))
-                                      .await());
-        }
-
-        private String activeTest() {
-            var created = createTest();
-
-            node.commitAllAsTheyArrive();
-
-            return created.join().unwrap().testId();
-        }
-    }
-
     // ---- races ----
 
     private void deleteBlueprintAndTarget() {
@@ -466,6 +336,15 @@ class SliceTargetWriterOrderingTest {
         commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY,
                                                          committedTarget().unwrap()
                                                                           .withPlacement(REPUBLISHED_PLACEMENT)));
+    }
+
+    private void moveTargetPlacement() {
+        var current = committedTarget().unwrap();
+        var next = current.effectivePlacement().equals(REPUBLISHED_PLACEMENT)
+                   ? PLACEMENT
+                   : REPUBLISHED_PLACEMENT;
+
+        commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, current.withPlacement(next)));
     }
 
     // ---- helpers ----
@@ -528,13 +407,6 @@ class SliceTargetWriterOrderingTest {
             return held.size();
         }
 
-        private synchronized boolean oldestWritesTarget() {
-            return !held.isEmpty() && held.getFirst()
-                                          .batch()
-                                          .stream()
-                                          .anyMatch(Held2662::writesTarget);
-        }
-
         void awaitHeld() {
             var deadline = System.currentTimeMillis() + 5_000;
 
@@ -545,25 +417,29 @@ class SliceTargetWriterOrderingTest {
             assertThat(heldCount()).as("a write is held").isPositive();
         }
 
-        /// Commits the held writes that do not touch the target (the A/B record puts), until a target write is held.
-        void commitUntilTargetWriteHeld() {
-            var deadline = System.currentTimeMillis() + 5_000;
+        synchronized void commitOldest() {
+            var entry = held.removeFirst();
 
-            while (!oldestWritesTarget() && System.currentTimeMillis() < deadline) {
+            entry.promise().succeed(store.<Object> process(store.createBatch(entry.batch())));
+        }
+
+        /// Commits each held write after running `race`, until `writer` completes; returns the number committed. Stops at `limit`, so an
+        /// unbounded retry fails the caller's count instead of hanging it.
+        int commitUntilDone(CompletableFuture<?> writer, Runnable race, int limit) {
+            var deadline = System.currentTimeMillis() + 5_000;
+            var committed = 0;
+
+            while (!writer.isDone() && committed < limit && System.currentTimeMillis() < deadline) {
                 if (heldCount() > 0) {
+                    race.run();
                     commitOldest();
+                    committed++;
                 } else {
                     sleep();
                 }
             }
 
-            assertThat(oldestWritesTarget()).as("a target write is held").isTrue();
-        }
-
-        synchronized void commitOldest() {
-            var entry = held.removeFirst();
-
-            entry.promise().succeed(store.<Object> process(store.createBatch(entry.batch())));
+            return committed;
         }
 
         /// Commits the held writes, then each one the commits lead to (rebuilds, next steps), until none arrives for a while.
@@ -601,15 +477,5 @@ class SliceTargetWriterOrderingTest {
         @Override public boolean isObserving() {return false;}
 
         @Override public List<Entry<?>> routeEntries() {return List.of();}
-    }
-
-    private static final class Held2662 {
-        private Held2662() {}
-
-        static boolean writesTarget(KVCommand<AetherKey> command) {
-            return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
-                   && transaction.mutations().stream().anyMatch(mutation -> TARGET_KEY.equals(mutation.key()))
-                   || command instanceof KVCommand.Put<?, ?> put && TARGET_KEY.equals(put.key());
-        }
     }
 }

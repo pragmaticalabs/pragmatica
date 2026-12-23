@@ -97,6 +97,7 @@ final class Http3Server {
     private final Option<EventLoopGroup> workerGroup;
     private final Option<Channel> serverChannel;
     private final boolean ownsGroup;
+    private final StopOnce stopOnce = new StopOnce();
 
     private Http3Server(int port,
                         Option<EventLoopGroup> workerGroup,
@@ -117,7 +118,13 @@ final class Http3Server {
     /// bounded, and the first failure is reported typed. A shared group belongs to its owner and is left
     /// running. Before #1612 this already waited for termination, but unbounded, with the default quiet
     /// period, and reporting success whatever the outcome.
+    ///
+    /// #4356: the server is stopped once; every later call returns the outcome of the first (see [StopOnce]).
     Promise<Unit> stop() {
+        return stopOnce.stop(this::closeAndTerminate);
+    }
+
+    private Promise<Unit> closeAndTerminate() {
         log.info("Stopping HTTP/3 server on port {}", port);
 
         return serverChannel.map(ServerShutdown::closed)

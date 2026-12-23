@@ -21,6 +21,7 @@ import org.pragmatica.aether.node.deployment.DeploymentWiring;
 import org.pragmatica.aether.node.deployment.EngineMarkerGuard;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.aether.http.HttpRoutePublisher;
 import org.pragmatica.aether.invoke.InvocationHandler;
@@ -595,6 +596,11 @@ class FalseDeathWorkerCatchUpTest {
         @Override
         public Promise<Unit> stop() {
             return Promise.unitPromise();
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+            return apply(commands);
         }
 
         @Override

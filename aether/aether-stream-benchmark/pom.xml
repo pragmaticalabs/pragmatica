@@ -11,8 +11,9 @@
 
     <artifactId>aether-stream-benchmark</artifactId>
     <name>Aether Stream Benchmark</name>
-    <description>JMH harness for the stream partition storage path: the legacy OffHeapRingBuffer + AppendLog baseline
-        (streams spec §10.2, #3947). Built only under -Pbenchmark; the default reactor does not include it.</description>
+    <description>JMH harness for the stream partition storage path: the legacy OffHeapRingBuffer + AppendLog baseline against
+        the AHSE and memory partition storages (streams spec §10.2, #3947). Built only under -Pbenchmark; the default
+        reactor does not include it.</description>
 
     <licenses>
         <license>
@@ -27,8 +28,8 @@
         <maven.deploy.skip>true</maven.deploy.skip>
         <maven.install.skip>true</maven.install.skip>
         <gpg.skip>true</gpg.skip>
-        <!-- JMH command line for the bench-* profiles; they override it. -->
-        <jmh.args/>
+        <!-- CompareRun arguments for the bench-* profiles (rounds=, smoke=, sections=); they set it. -->
+        <bench.args/>
     </properties>
 
     <dependencies>
@@ -59,6 +60,17 @@
             <groupId>org.openjdk.jmh</groupId>
             <artifactId>jmh-generator-annprocess</artifactId>
             <version>${jmh.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-api</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 
@@ -96,18 +108,18 @@
                 <version>3.5.0</version>
                 <configuration>
                     <executable>${java.home}/bin/java</executable>
-                    <commandlineArgs>-jar ${project.build.directory}/benchmarks.jar ${jmh.args}</commandlineArgs>
+                    <commandlineArgs>-Dbench.dir=${project.build.directory}/bench-data -cp ${project.build.directory}/benchmarks.jar org.pragmatica.aether.stream.benchmark.CompareRun ${bench.args}</commandlineArgs>
                 </configuration>
             </plugin>
         </plugins>
     </build>
 
     <profiles>
-        <!-- Smoke: every benchmark once (1 fork, 1 iteration, no warmup, 1 s). The 1 GiB recovery log is still built. -->
+        <!-- Smoke: every cell of the comparison run, 2 rounds of one 1 s iteration. The 1 GiB recovery logs are still built. -->
         <profile>
             <id>bench-smoke</id>
             <properties>
-                <jmh.args>-f 1 -wi 0 -i 1 -r 1s -rf json -rff ${project.build.directory}/jmh-smoke.json</jmh.args>
+                <bench.args>smoke=true</bench.args>
             </properties>
             <build>
                 <plugins>
@@ -127,11 +139,11 @@
                 </plugins>
             </build>
         </profile>
-        <!-- Full: the annotations' own fork / warmup / measurement settings. -->
+        <!-- Full: 3 rounds with the annotations' warmup / measurement settings. -->
         <profile>
             <id>bench-full</id>
             <properties>
-                <jmh.args>-rf json -rff ${project.build.directory}/jmh-full.json</jmh.args>
+                <bench.args>rounds=3</bench.args>
             </properties>
             <build>
                 <plugins>
