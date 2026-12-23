@@ -296,6 +296,20 @@ StreamPartition	.	code_move_ep	pass	-	-	the model: 2-node CF=1 planned moves wit
 StreamPartition	.	code_resume_align	pass	-	-	the model: 3-node CF=2 failover with divergent uncommitted follower aligned by AgreedPrefixLen
 StreamPartition	.	live	pass	-	-	the model: (CF=2): PromotionCompletes + RestartedOwnerReachesOwner under LiveSpec
 StreamPartition	.	live_cf1	pass	-	-	the model: (CF=1): PromotionCompletes + RestartedOwnerReachesOwner under fair RestartNode
+StreamPartition	.	code_abandon_three	pass	-	-	the model: 3-node expand given up while its finish may still commit
+StreamPartition	.	code_cf_raise	pass	-	-	the model: 2-node cf raise 1 to 2, finish proposals that commit late or twice, abandoned expands
+StreamPartition	.	code_cf_raise_failover	pass	-	-	the model: cf raise with a failover between the expand and the raise
+StreamPartition	.	code_cf_raise_three	pass	-	-	the model: 3-node cf raise with late finish proposals
+StreamPartition	.	code_deposed	pass	-	heavy	the model: replaced owner that still believes it is the owner, lost promises, from the prepared start DeposedStart
+StreamPartition	.	code_deposed_failover	pass	-	-	the model: renewed promise followed by a failover, from the prepared start LateStart
+StreamPartition	.	code_discard	pass	-	-	the model: lost and discarded copies that keep their promise and rejoin
+StreamPartition	.	code_discard_failover	pass	-	heavy	the model: lost and discarded copies that keep their promise, with failover
+StreamPartition	.	code_discard_three	pass	-	-	the model: 3-node lost and discarded copies that keep their promise
+StreamPartition	.	code_isr_restart	pass	-	-	the model: expand across a restart and an epoch change: only the aligned length of a candidate counts
+StreamPartition	.	code_own_history	pass	-	-	the model: a copy aligns against its own applied history: 2 nodes, cf raise, failover, late finish
+StreamPartition	.	code_own_history_three	pass	-	-	the model: a copy aligns against its own applied history: 3 nodes CF=2, shrink, restart, expand
+StreamPartition	.	live_abandon	pass	-	-	the model: ExpandSettles: no candidate stays pending forever
+StreamPartition	.	live_complete_copy_joins	pass	-	-	the model: CompleteCopyJoins: a copy with nothing left to fetch does not stay outside the in-sync set
 StreamPartition	.	bad_cf1nolease	fail	AckedUnderValidLease	-	mutant cf1_nolease of code_cf1
 StreamPartition	.	bad_commit_no_owner_check	fail	LeaseExclusion	-	mutant commit_no_owner_check of code_move
 StreamPartition	.	bad_discard_before_isr_removal	fail	AckedNeverLost	-	mutant discard_before_isr_removal of code_damage
@@ -317,3 +331,32 @@ StreamPartition	.	bad_resume_from_durable	fail	IsrHoldsAcked	-	mutant resume_fro
 StreamPartition	.	bad_stale_append	fail	IsrHoldsAcked	-	mutant stale_append of code_failover_cut
 StreamPartition	.	bad_stale_lease_grant	fail	LeaseExclusion	-	mutant stale_lease_grant of code_destroy_lease
 StreamPartition	.	bad_uncommitted_read	fail	InvariantR	-	mutant uncommitted_read of code_failover_read
+StreamPartition	.	bad_abandon_in_flight	fail	IsrHoldsAcked	-	mutant abandon_in_flight of code_cf_raise
+StreamPartition	.	bad_ack_before_epoch_start	fail	IsrHoldsAcked	-	mutant ack_before_epoch_start of code_own_history_three
+StreamPartition	.	bad_ack_before_epoch_start_raise	fail	AckedWithCfCopies	-	mutant ack_before_epoch_start of code_own_history
+StreamPartition	.	bad_cf1_no_peers	fail	AckedWithCfCopies	-	mutant cf1_no_peers of code_cf_raise
+StreamPartition	.	bad_cf1_no_peers_isr	fail	IsrHoldsAcked	-	mutant cf1_no_peers of code_cf_raise
+StreamPartition	.	bad_discard_forgets_promise	fail	IsrHoldsAcked	-	mutant discard_forgets_promise of code_discard
+StreamPartition	.	bad_discard_forgets_promise_acked	fail	AckedNeverLost	-	mutant discard_forgets_promise of code_discard_failover
+StreamPartition	.	bad_finish_by_length	fail	IsrHoldsAcked	-	mutant finish_by_length of code_isr_restart
+StreamPartition	.	bad_finish_by_length_raise	fail	AckedWithCfCopies	-	mutant finish_by_length of code_cf_raise_failover
+StreamPartition	.	bad_finish_by_value	fail	IsrHoldsAcked	-	mutant finish_by_value of code_cf_raise
+StreamPartition	.	bad_missing_promise_zero	fail	AckedNeverLost	-	mutant missing_promise_zero of code_discard_failover
+StreamPartition	.	bad_missing_promise_zero_flag	fail	LostIsFlagged	-	mutant missing_promise_zero of code_discard_failover
+StreamPartition	.	bad_no_abandon	fail	ExpandSettles	-	mutant no_abandon of live_abandon
+StreamPartition	.	bad_no_empty_ack	fail	CompleteCopyJoins	-	mutant no_empty_ack of live_complete_copy_joins
+StreamPartition	.	bad_promise_by_length	fail	LostIsFlagged	-	mutant promise_by_length of code_discard_failover
+StreamPartition	.	bad_raise_ignores_isr	fail	IsrAtLeastCf	-	mutant raise_ignores_isr of code_cf_raise
+StreamPartition	.	bad_renew_from_deposed	fail	IsrHoldsAcked	-	mutant renew_from_deposed of code_deposed
+StreamPartition	.	bad_renew_from_deposed_acked	fail	AckedNeverLost	-	mutant renew_from_deposed of code_deposed_failover
+StreamPartition	.	finding_discard_then_finish	fail	IsrHoldsAcked	-	known-bad: without a kept promise (TrackPromise = FALSE) a discarded copy is finished into the in-sync set on an old acknowledgement
+StreamPartition	.	reach_acked_before_raise	fail	ProbeAckedBeforeRaise	-	reachability: an append is published before the cf raise
+StreamPartition	.	reach_complete_in_epoch2	fail	ProbeCompleteInEpoch2	-	reachability: a complete copy with a record is outside the in-sync set in epoch 2
+StreamPartition	.	reach_cut_then_joined	fail	ProbeCutThenJoined	-	reachability: a copy cuts an old record, joins, and holds a published one
+StreamPartition	.	reach_deposed_start	fail	ProbeDeposedStart	-	reachability: Init reaches the prepared start DeposedStart
+StreamPartition	.	reach_found_itself_lost	fail	ProbeFoundItselfLost	-	reachability: a discarded copy finds itself below its promise
+StreamPartition	.	reach_late_start	fail	ProbeLateStart	-	reachability: DeposedStart reaches the prepared start LateStart
+StreamPartition	.	reach_parked_across_raise	fail	ProbeParkedAcrossRaise	-	reachability: an append is parked while cf is raised
+StreamPartition	.	reach_rejoined_after_discard	fail	ProbeRejoinedAfterDiscard	-	reachability: a discarded copy rejoins the in-sync set
+StreamPartition	.	reach_renewed_promise	fail	ProbeRenewedPromise	-	reachability: a copy rejoins on a renewed promise
+StreamPartition	.	reach_void_finish	fail	ProbeVoidFinish	-	reachability: a proposed finish becomes void because the owner applied a later revision
