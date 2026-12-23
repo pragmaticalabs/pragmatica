@@ -70,6 +70,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -629,11 +630,117 @@ class ClusterEventAggregatorTest {
     @Test
     void nonOwner_suppressesEmit() {
         var h = Harness.create(Harness.defaultRetention(), NOT_OWNER);
-        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "update", "op"));
-        // Non-owner publishes nothing for OWNER-gated operational events — the partition stays empty.
+        h.aggregator().emit(new ClusterEvent.ThresholdBreached(h.hlc().now(), ClusterEvent.Severity.WARNING, "cpu", Map.of()));
+        // A fact every node computes for itself is published by the partition owner only.
         // (Cluster-canonical events — membership/leader/quorum/generation/lifecycle — are LEADER-gated;
         //  covered by the leader-gate tests below.)
         assertThat(h.events()).isEmpty();
+    }
+
+    // --- #2503: a fact raised only on the serving node is published by that node, owner or not ----
+
+    @Test
+    void configSet_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseConfigSet, ClusterEvent.ConfigChanged.class);
+    }
+
+    @Test
+    void configSet_servedByOwner_reachesLogOnce() {
+        assertReachesLogOnce(OWNER, ClusterEventAggregatorTest::raiseConfigSet, ClusterEvent.ConfigChanged.class);
+    }
+
+    @Test
+    void configRemove_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseConfigRemove, ClusterEvent.ConfigChanged.class);
+    }
+
+    @Test
+    void configRemove_servedByOwner_reachesLogOnce() {
+        assertReachesLogOnce(OWNER, ClusterEventAggregatorTest::raiseConfigRemove, ClusterEvent.ConfigChanged.class);
+    }
+
+    @Test
+    void blueprintDeploy_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseDeploy, ClusterEvent.BlueprintDeployed.class);
+    }
+
+    @Test
+    void blueprintDeploy_servedByOwner_reachesLogOnce() {
+        assertReachesLogOnce(OWNER, ClusterEventAggregatorTest::raiseDeploy, ClusterEvent.BlueprintDeployed.class);
+    }
+
+    @Test
+    void blueprintDelete_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseDelete, ClusterEvent.BlueprintDeleted.class);
+    }
+
+    @Test
+    void blueprintDelete_servedByOwner_reachesLogOnce() {
+        assertReachesLogOnce(OWNER, ClusterEventAggregatorTest::raiseDelete, ClusterEvent.BlueprintDeleted.class);
+    }
+
+    @Test
+    void accessDenied_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseAccessDenied, ClusterEvent.AccessDenied.class);
+    }
+
+    @Test
+    void injectedAlert_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseInjectedAlert, ClusterEvent.AlertInjected.class);
+    }
+
+    @Test
+    void injectedTrace_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseInjectedTrace, ClusterEvent.TraceInjected.class);
+    }
+
+    /// An API request served during a snapshot/resync replay is a new fact, not a replayed one.
+    @Test
+    void configSet_servedDuringReplay_reachesLogOnce() {
+        var h = Harness.create(Harness.defaultRetention(), NOT_OWNER, () -> true);
+
+        raiseConfigSet(h);
+
+        assertThat(h.events()).hasSize(1);
+    }
+
+    private static void assertReachesLogOnce(BooleanSupplier ownership,
+                                             Consumer<Harness> raise,
+                                             Class<? extends ClusterEvent> type) {
+        var h = Harness.create(Harness.defaultRetention(), ownership);
+
+        raise.accept(h);
+
+        assertThat(h.events()).hasSize(1);
+        assertThat(h.events().getFirst()).isInstanceOf(type);
+    }
+
+    private static void raiseConfigSet(Harness h) {
+        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "set", "api"));
+    }
+
+    private static void raiseConfigRemove(Harness h) {
+        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "cluster", "remove", "api"));
+    }
+
+    private static void raiseDeploy(Harness h) {
+        h.aggregator().onBlueprintDeployed(OperationalEvent.BlueprintDeployed.blueprintDeployed("org.example:app:1.0.0", "api"));
+    }
+
+    private static void raiseDelete(Harness h) {
+        h.aggregator().onBlueprintDeleted(OperationalEvent.BlueprintDeleted.blueprintDeleted("org.example:app:1.0.0", "api"));
+    }
+
+    private static void raiseAccessDenied(Harness h) {
+        h.aggregator().onAccessDenied(OperationalEvent.AccessDenied.accessDenied("viewer", "POST", "/api/config", "role", "viewer"));
+    }
+
+    private static void raiseInjectedAlert(Harness h) {
+        h.aggregator().emit(new ClusterEvent.AlertInjected(h.hlc().now(), ClusterEvent.Severity.INFO, "injected", Map.of()));
+    }
+
+    private static void raiseInjectedTrace(Harness h) {
+        h.aggregator().emit(new ClusterEvent.TraceInjected(h.hlc().now(), ClusterEvent.Severity.INFO, "injected", Map.of()));
     }
 
     // --- leader-gated departure emit (#94: NODE_FAILED delivery for replacement deaths) ----------
