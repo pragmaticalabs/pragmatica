@@ -139,6 +139,16 @@ class DisjointRolloutsTest {
                                                                                                                                                        newLeader))));
     }
 
+    /// Control: one rollout with nothing beside it keeps the version it replaces running until it ends.
+    @ParameterizedTest(name = "{0} alone")
+    @MethodSource("rollouts")
+    void startedAlone_keepsTheReplacedVersionRunning(Rollout rollout) {
+        runVersionOne();
+        start(rollout);
+        settle();
+        assertRunning(rollout);
+    }
+
     @ParameterizedTest(name = "{0} commits first; {1} ends first by {2}, the other by {3}; new leader before each end: {4}")
     @MethodSource("endings")
     void startedTogether_endingOneLeavesTheOtherAsItWas(Rollout committedFirst,
@@ -189,6 +199,18 @@ class DisjointRolloutsTest {
     /// Both starts are built from the state in which only version 1 runs; `committedFirst` commits between the other one's build and its
     /// arrival at the applier.
     private void startTogether(Rollout committedFirst) {
+        runVersionOne();
+        beforeNextCommit = () -> {
+            beforeNextCommit = () -> {};
+            start(committedFirst);
+        };
+        start(committedFirst.other());
+        settle();
+        Stream.of(Rollout.values()).forEach(this::assertRunning);
+    }
+
+    /// Only version 1 runs; versions 2 and 3 are registered.
+    private void runVersionOne() {
         h.activate();
         publish(h,
                 blueprint(RUNNING, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of()), slice(BILLING, 1, 1, Set.of())),
@@ -201,13 +223,6 @@ class DisjointRolloutsTest {
                                     BILLING.asString(),
                                     1));
         manager = activeManager();
-        beforeNextCommit = () -> {
-            beforeNextCommit = () -> {};
-            start(committedFirst);
-        };
-        start(committedFirst.other());
-        settle();
-        Stream.of(Rollout.values()).forEach(this::assertRunning);
     }
 
     private void register(Rollout rollout) {
