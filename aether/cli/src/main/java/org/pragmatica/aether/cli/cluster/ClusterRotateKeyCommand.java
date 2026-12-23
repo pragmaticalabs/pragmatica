@@ -216,10 +216,15 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
         return ClusterHttpClient.post(CLUSTER_KEYS_REVOKE, List.of(oldKeyId), json);
     }
 
-    private static Result<String> persistLocalKey(String newKey) {
-        return ClusterRegistry.load()
-                              .flatMap(ClusterRotateKeyCommand::currentClusterName)
-                              .flatMap(clusterName -> writeKeyFile(clusterName, newKey));
+    /// The key belongs to the cluster that was rotated: the one `--cluster` names, else the active context.
+    private Result<String> persistLocalKey(String newKey) {
+        return option(clusterTarget.clusterName()).map(ClusterName::clusterName)
+                     .or(ClusterRotateKeyCommand::activeClusterName)
+                     .flatMap(clusterName -> writeKeyFile(clusterName, newKey));
+    }
+
+    private static Result<ClusterName> activeClusterName() {
+        return ClusterRegistry.load().flatMap(ClusterRotateKeyCommand::currentClusterName);
     }
 
     /// The registry keeps section-key cluster names as `String`; parse at this boundary so the
