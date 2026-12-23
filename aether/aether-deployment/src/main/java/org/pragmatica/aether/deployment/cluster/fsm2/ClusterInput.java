@@ -10,6 +10,7 @@ import java.util.Set;
 
 import org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage;
 import org.pragmatica.aether.deployment.membership.committed.RingId;
+import org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -80,7 +81,7 @@ public sealed interface ClusterInput {
     record AdmitBootOffer(NodeId node, long boot, RingId ring) implements ClusterInput {}
 
     /// One suspicion report as it reached the leader: `voter`'s whole set of cores it holds failed, empty when it holds none; `seq` orders the
-    /// reports of one voter. `voter` is the message's authenticated sender. Nothing in production delivers it yet.
+    /// reports of one voter. `voter` is the message's authenticated sender.
     record SuspicionReported(NodeId voter, long seq, Set<NodeId> suspected) implements ClusterInput {
         public SuspicionReported {
             suspected = Set.copyOf(suspected);
@@ -88,6 +89,11 @@ public sealed interface ClusterInput {
 
         public static SuspicionReported suspicionReported(NodeId voter, long seq, Set<NodeId> suspected) {
             return new SuspicionReported(voter, seq, suspected);
+        }
+
+        /// The input a report on the wire becomes, under the sender the transport authenticated.
+        public static SuspicionReported suspicionReported(SuspicionReportMessage message) {
+            return new SuspicionReported(message.sender(), message.seq(), message.suspected());
         }
     }
 

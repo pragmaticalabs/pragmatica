@@ -41,7 +41,7 @@ import org.pragmatica.lang.Verify;
 ///   [#SUSPICION_EXPIRY_REPORTS] of them ([#suspicionExpiry]). `suspicionHold` (ms): how long a voter must have held its own
 ///   quorum before it names anybody. A verdict reached while the voter was itself cut off is stale until its peers had time to
 ///   refute it, so the hold is never below [#suspicionHoldFloor]; the 3 s share for the peer's own report to clear is a marked
-///   guess. Nothing in production sends a report yet.
+///   guess.
 /// - `heartbeatInterval` (ms, membership N-3): the leader's idle quorum heartbeat, one `HeartbeatTick` per interval (lane L7h).
 public record Timing(long postActivation,
                      long tick,
