@@ -849,7 +849,9 @@ Since old deployment keys (`RollingUpdateKey`, `CanaryDeploymentKey`, `BlueGreen
 
 ### 11.1 Concurrent Deployments
 
-Only one active deployment per blueprint is allowed. The check compares the blueprint coordinates (`group:artifact:version`) named by the start request: a second start with the same coordinates while one is active returns `DeploymentError.DeploymentAlreadyExists` (409), and two concurrent starts of them leave one active deployment. The check does not refuse a start that names another version of the same `group:artifact`.
+Only one active deployment per blueprint is allowed: a second start for the same `group:artifact`, in any version, while one is active returns `DeploymentError.DeploymentAlreadyExists` (409). So does a start of any other blueprint that shares a slice with an active deployment, because a slice has one version routing and one target. The error names the active deployment, its blueprint and its state.
+
+The rule is checked against the committed deployment records each time the start's transaction is built, not only when the request arrives. Two concurrent starts that share a slice both write that slice's version routing, so the second one is refused by the applier, rebuilt, and then refused by the check.
 
 Promote, rollback and complete are each written as one transaction conditioned on the deployment record they were decided on. A command that loses to another is refused (`InvalidTransition` or `DeploymentChanged`, 409) and writes nothing. The full list of refusals is in [Refused deployment commands](../reference/management-api.md#refused-deployment-commands).
 

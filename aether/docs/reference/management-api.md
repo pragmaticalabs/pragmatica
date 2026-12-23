@@ -3124,7 +3124,7 @@ Complete the deployment (finalize new version, decommission old).
 Each command is decided on the deployment record as read and is written by the leader as one all-or-nothing transaction conditioned on that record `[mechanism: the transaction applies only if the submitting leader is still the committed one and every value it was built from is unchanged]`. Consequently:
 
 - Of two commands decided on the same record, at most one is written. The other is refused. A command for which only a slice target or blueprint moved is rebuilt and submitted again.
-- Two concurrent starts of the same blueprint coordinates leave one active deployment.
+- Two concurrent starts of the same blueprint coordinates, or of any two blueprints that share a slice, leave one active deployment.
 - A write submitted by a leader that has since been replaced is not applied.
 - A command on a `COMPLETED`, `ROLLED_BACK` or `FAILED` deployment answers `409` naming that state, also after a leader change.
 
@@ -3134,8 +3134,8 @@ Each command is decided on the deployment record as read and is written by the l
 | 404 | `BlueprintNotFound` | start | The blueprint is not committed (the start waits up to 5 s for it) |
 | 409 | `NoCurrentVersion` | start | No version is running yet; publish with `POST /api/v1/blueprints/deploy` |
 | 409 | `SameVersionDeployment` | start | The requested version is already active |
-| 409 | `DeploymentAlreadyExists` | start | A deployment of the same blueprint coordinates is active; the message names it and its state |
-| 409 | `StartBasisChanged` | start | The blueprint's slices or current version changed while the deployment was starting |
+| 409 | `DeploymentAlreadyExists` | start | A deployment of the same blueprint (`group:artifact`, any version), or of another blueprint that shares a slice, is active; the message names it, its blueprint and its state |
+| 409 | `StartBasisChanged` | start | The blueprint's slices, or the old or new version of any of them, changed while the deployment was starting; the message lists every slice with its versions as found |
 | 409 | `InvalidTransition` | promote, rollback, complete | The deployment's state does not allow the command |
 | 409 | `DeploymentChanged` | promote, rollback, complete | Another command changed the deployment first; the message names its state and routing |
 | 409 | `TargetContended` | start, promote, rollback, complete | Concurrent changes to a slice target or its blueprint outlasted the retries |

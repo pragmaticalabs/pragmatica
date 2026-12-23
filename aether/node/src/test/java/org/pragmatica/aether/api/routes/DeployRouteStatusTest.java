@@ -17,6 +17,7 @@ import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
+import org.pragmatica.aether.update.Deployment.SliceVersions;
 import org.pragmatica.aether.update.DeploymentError;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentState;
@@ -421,7 +422,11 @@ class DeployRouteStatusTest {
 
         @Test
         void startRoute_respondsConflictNamingTheVersion_whenTheBasisChanged() {
-            assertStartConflictNaming(DeploymentError.StartBasisChanged.startBasisChanged(COORDS, Version.version("3.0.0").unwrap()), "3.0.0");
+            assertStartConflictNaming(DeploymentError.StartBasisChanged.startBasisChanged(COORDS,
+                                                                                          Map.of(ArtifactBase.artifactBase("org.example:orders").unwrap(),
+                                                                                                 SliceVersions.sliceVersions(Version.version("3.0.0").unwrap(),
+                                                                                                                             Version.version("2.0.0").unwrap()))),
+                                      "org.example:orders 3.0.0 -> 2.0.0");
         }
 
         private static void assertEveryRouteResponds(Cause refusal, HttpStatus expected) {

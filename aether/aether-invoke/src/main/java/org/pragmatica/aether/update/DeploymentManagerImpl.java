@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -138,9 +139,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                     HealthThresholds thresholds,
                                     CleanupPolicy cleanupPolicy,
                                     int instances) {
-        return requireActive().flatMap(_ -> requireNoActiveDeployment(blueprintId))
+        return requireActive().flatMap(_ -> requireNoActiveVersion(blueprintId))
                             .flatMap(_ -> resolveBlueprint(blueprintId))
-                            .flatMap(this::checkNoSliceBeingDeployed)
+                            .ensureWith(this::requireNoSharedSlice)
                             .flatMap(blueprint -> resolveSlices(blueprint, newVersion))
                             .flatMap(context -> createDeployment(context,
                                                                  blueprintId,
@@ -257,33 +258,43 @@ final class DeploymentManagerImpl implements DeploymentManager {
         }
     }
 
-    /// Over the COMMITTED records, not the tracked ones: another start may have committed since.
-    private Result<Unit> requireNoActiveDeployment(String blueprintId) {
-        var running = new ArrayList<Deployment>();
+    /// Of the versions of one blueprint (the same `group:artifact`) at most one is rolled out at a time. Needs no blueprint lookup, so a start
+    /// is refused for it before waiting for its blueprint.
+    private Result<Unit> requireNoActiveVersion(String blueprintId) {
+        return BlueprintId.blueprintId(blueprintId)
+                          .map(BlueprintId::base)
+                          .flatMap(base -> requireNoneActive(deployment -> isVersionOf(deployment, base)));
+    }
+
+    private static boolean isVersionOf(Deployment deployment, ArtifactBase blueprintBase) {
+        return BlueprintId.blueprintId(deployment.blueprintId())
+                          .map(BlueprintId::base)
+                          .fold(_ -> false, blueprintBase::equals);
+    }
+
+    /// A slice base has one committed version routing, and a new leader restores a rollout's own versions from it, so at most one active
+    /// deployment holds a base.
+    private Result<Unit> requireNoSharedSlice(ExpandedBlueprint blueprint) {
+        return requireNoneActive(deployment -> sharesSlice(deployment, blueprint));
+    }
+
+    /// Over the COMMITTED records, not the tracked ones: another start may have committed since. The refusal names the deployment found and
+    /// its own blueprint.
+    private Result<Unit> requireNoneActive(Predicate<Deployment> overlaps) {
+        var holders = new ArrayList<Deployment>();
 
         kvStore.forEach(DeploymentKey.class,
                         DeploymentValue.class,
                         (_, value) -> trackedFrom(value).map(TrackedDeployment::deployment)
                                                  .filter(Deployment::isActive)
-                                                 .filter(deployment -> deployment.blueprintId()
-                                                                                 .equals(blueprintId))
-                                                 .onPresent(running::add));
+                                                 .filter(overlaps)
+                                                 .onPresent(holders::add));
 
-        return running.isEmpty()
+        return holders.isEmpty()
                ? Result.unitResult()
-               : deploymentAlreadyExists(blueprintId,
-                                         running.getFirst().deploymentId(),
-                                         running.getFirst().state()).result();
-    }
-
-    /// A slice base has one committed version routing, and a new leader restores a rollout's own versions from it, so at most one active
-    /// deployment holds a base. The refusal names the blueprint that holds it. This reads the deployments this leader knows and the start
-    /// commits later: two starts running at the same time can both pass.
-    private Result<ExpandedBlueprint> checkNoSliceBeingDeployed(ExpandedBlueprint blueprint) {
-        return Option.from(activeDeployments().filter(deployment -> sharesSlice(deployment, blueprint)).findFirst()).fold(() -> Result.success(blueprint),
-                                                                                                                          holder -> deploymentAlreadyExists(holder.blueprintId(),
-                                                                                                                                                            holder.deploymentId(),
-                                                                                                                                                            holder.state()).result());
+               : deploymentAlreadyExists(holders.getFirst().blueprintId(),
+                                         holders.getFirst().deploymentId(),
+                                         holders.getFirst().state()).result();
     }
 
     private boolean sharesSlice(Deployment deployment, ExpandedBlueprint blueprint) {
@@ -399,12 +410,15 @@ final class DeploymentManagerImpl implements DeploymentManager {
                             () -> requireStartable(deployed, context));
     }
 
-    /// What a start is decided on, checked against the committed state on every submission: the blueprint has no active deployment, and its
-    /// slices and their current version are still those the deployment was created from. A start rebuilt over other slices would deploy what
-    /// the blueprint no longer declares, and one rebuilt over another current version would roll back to a version that is not running.
+    /// What a start is decided on, checked against the committed state on every submission: no version of the blueprint and none of its slices
+    /// is being deployed, and its slices and their versions are still those the deployment was created from. The overlap comes first: while
+    /// the other deployment is active it is the reason for the refusal, also when it has changed the basis. A start rebuilt over other slices
+    /// would deploy what the blueprint no longer declares, and one rebuilt over another current version would roll back to a version that is
+    /// not running.
     private Result<Unit> requireStartable(Deployment deployment, SliceContext context) {
-        return requireNoActiveDeployment(deployment.blueprintId()).flatMap(_ -> blueprintOf(deployment))
-                                        .flatMap(blueprint -> requireSameBasis(deployment, context, blueprint));
+        return requireNoActiveVersion(deployment.blueprintId()).flatMap(_ -> blueprintOf(deployment))
+                                     .ensureWith(this::requireNoSharedSlice)
+                                     .flatMap(blueprint -> requireSameBasis(deployment, context, blueprint));
     }
 
     private Result<ExpandedBlueprint> blueprintOf(Deployment deployment) {
@@ -423,7 +437,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private static Result<Unit> requireEqual(Deployment deployment, SliceContext context, SliceContext committed) {
         return context.equals(committed)
                ? Result.unitResult()
-               : startBasisChanged(deployment.blueprintId(), committed.currentVersion()).result();
+               : startBasisChanged(deployment.blueprintId(), committed.sliceVersions()).result();
     }
 
     private static Result<AppBlueprintKey> blueprintKey(Deployment deployment) {
