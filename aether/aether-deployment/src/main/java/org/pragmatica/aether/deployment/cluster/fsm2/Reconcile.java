@@ -97,7 +97,7 @@ public sealed interface Reconcile {
     }
 
     /// Step 10: the desired keys of finished unloads, the rows of departed nodes, the ADMITTED rewrite, the stale topic rows (#1337), the
-    /// stale instance rows (#3771), the pending joins.
+    /// pending joins.
     /// No record is removed here except a departed worker's, with its directive in its C17b (#3193; R-4.3.5 narrowed by MQ-4).
     private static ClusterModel collect(ClusterModel m, Ctx ctx) {
         m.unloadedDesired.toList()
@@ -108,7 +108,6 @@ public sealed interface Reconcile {
                          .forEach(pair -> Gc.removeDesired(m, pair));
         DepartureFlow.sweep(m, ctx);
         DepartureFlow.sweepStaleTopicRows(m);
-        DepartureFlow.sweepStaleInstanceRows(m);
         DepartureFlow.rereadOverdue(m, ctx);
 
         return Joins.retryPending(m, ctx);
