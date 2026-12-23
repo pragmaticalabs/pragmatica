@@ -1,5 +1,6 @@
 package org.pragmatica.storage;
 
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -65,6 +66,19 @@ public interface StorageInstance {
 
     /// Read content by block ID -- waterfall through tiers by latency.
     Promise<Option<byte[]>> get(BlockId id);
+
+    /// Retrieve content as [#get] does, read-only. An instance with an evicting memory tier
+    /// ([MemoryTier#evictingMemoryTier]) answers from it without a copy and without hashing the block again: the content was
+    /// verified when it entered that tier, and damage to the heap since then is not detected. A block read from another tier
+    /// is verified, and kept in the evicting tier if it fits. The default is [#get] with the result wrapped.
+    default Promise<Option<ByteBuffer>> view(BlockId id) {
+        return get(id).map(found -> found.map(StorageInstance::readOnly));
+    }
+
+    private static ByteBuffer readOnly(byte[] content) {
+        return ByteBuffer.wrap(content).asReadOnlyBuffer();
+    }
+
     /// Check if a block exists in any tier.
     ///
     /// A shared tier answers for the whole cluster, so `true` here does NOT mean this node holds the block:
@@ -569,6 +583,10 @@ final class DefaultStorageInstance implements StorageInstance {
     /// Non-capacity promotion failures per cache tier, for the WARN-once-then-every-N policy (#910).
     private final Map<TierLevel, AtomicLong> promotionFailures = new ConcurrentHashMap<>();
     private final SingleFlightCache readCache = SingleFlightCache.singleFlightCache();
+    /// The reads [#view] shares. Not `readCache`: [#get] hands the array of that flight to its callers, who may alter it.
+    private final SingleFlightCache viewCache = SingleFlightCache.singleFlightCache();
+    /// The evicting memory tier, if this instance has one: what [#view] serves from and keeps blocks in.
+    private final Option<MemoryTier> keeper;
     /// Blocks whose private-tier bytes GC is deleting right now, keyed by id, each resolving when that
     /// deletion has finished. A [#put] whose claim succeeds while its id is here has claimed the slot
     /// GC just vacated and must not write until GC's tier deletes are done, or GC deletes the bytes
@@ -727,6 +745,7 @@ final class DefaultStorageInstance implements StorageInstance {
         this.privateRequiredTiers = this.requiredTiers.stream().filter(tier -> !tier.isShared()).toList();
         this.durableTiers = this.tiers.stream().filter(StorageTier::isDurable).toList();
         this.cacheTiers = this.tiers.stream().filter(tier -> !requiredTiers.contains(tier)).toList();
+        this.keeper = keeperOf(this.tiers);
         this.sharedLevels = sharedLevelsOf(this.tiers);
         this.metadataStore = metadataStore;
         this.writePolicy = writePolicy;
@@ -760,6 +779,62 @@ final class DefaultStorageInstance implements StorageInstance {
         return readCache.deduplicate(id,
                                      () -> waterfallRead(id))
                         .withSuccess(opt -> opt.onPresent(_ -> recordAccess(id)));
+    }
+
+    @Override
+    public Promise<Option<ByteBuffer>> view(BlockId id) {
+        return keeper.fold(() -> StorageInstance.super.view(id), tier -> viewThrough(tier, id));
+    }
+
+    private Promise<Option<ByteBuffer>> viewThrough(MemoryTier tier, BlockId id) {
+        return tier.view(id)
+                   .fold(() -> fetchView(tier, id),
+                         kept -> Promise.success(some(kept)))
+                   .withSuccess(opt -> opt.onPresent(_ -> recordAccess(id)));
+    }
+
+    private Promise<Option<ByteBuffer>> fetchView(MemoryTier tier, BlockId id) {
+        return viewCache.deduplicate(id,
+                                     () -> waterfallRead(id).flatMap(found -> keepFound(tier, id, found)))
+                        .map(found -> found.map(content -> ByteBuffer.wrap(content).asReadOnlyBuffer()));
+    }
+
+    /// FER: a block that does not fit is served without being kept. The bytes are verified and in hand, so the read
+    /// succeeds and only the next one pays for the disk again.
+    private Promise<Option<byte[]>> keepFound(MemoryTier tier, BlockId id, Option<byte[]> found) {
+        return found.fold(() -> Promise.success(found),
+                          content -> tier.keep(id, content)
+                                         .flatMap(kept -> settleKept(tier, kept))
+                                         .recover(_ -> unit())
+                                         .map(_ -> found));
+    }
+
+    private Promise<Unit> settleKept(MemoryTier tier, Option<MemoryTier.Held> kept) {
+        return kept.fold(() -> Promise.success(unit()), held -> takeBackIfRemoved(tier, held));
+    }
+
+    /// BER: a delete or a collection of the block may have cleared the memory tier before the block entered it, and the
+    /// block would then stay there with no other copy. One that starts after this look clears the tier itself; one still
+    /// running is seen here; one already finished has taken the durable copy, which is why that is asked last.
+    private Promise<Unit> takeBackIfRemoved(MemoryTier tier, MemoryTier.Held held) {
+        var id = held.id();
+
+        return deletesInFlight.contains(id) || collecting.containsKey(id)
+               ? Promise.success(takeBack(tier, held))
+               : tier.isHeldDurably(id)
+                     .map(durable -> takeBackUnless(durable, tier, held));
+    }
+
+    private static Unit takeBackUnless(boolean durable, MemoryTier tier, MemoryTier.Held held) {
+        return durable
+               ? unit()
+               : takeBack(tier, held);
+    }
+
+    private static Unit takeBack(MemoryTier tier, MemoryTier.Held held) {
+        tier.takeBack(held);
+
+        return unit();
     }
 
     @Override
@@ -1869,11 +1944,23 @@ final class DefaultStorageInstance implements StorageInstance {
         // failure is recovered, not propagated, or the caller is told its durably stored data
         // failed (#910). The old chain logged "skipped" and then flatMapped the failure through.
         return tier.put(id, content)
-                   .withSuccess(_ -> recordTierPresence(id,
-                                                        tier.level()))
+                   .withSuccess(_ -> recordPromotion(id, tier))
                    .fold(result -> result.fold(cause -> discardFailedPromotion(tier, id, cause),
                                                Promise::success))
                    .flatMap(_ -> promoteToNextCacheTier(id, content, cacheTiers, index + 1));
+    }
+
+    /// The evicting tier is left out of the record: its presence would go stale at the first eviction.
+    @Contract
+    private void recordPromotion(BlockId id, StorageTier tier) {
+        if (!isKeeper(tier)) {
+            recordTierPresence(id, tier.level());
+        }
+    }
+
+    private boolean isKeeper(StorageTier tier) {
+        return keeper.filter(kept -> kept == tier)
+                     .isPresent();
     }
 
     /// A cache tier that failed MID-WRITE can hold a truncated copy, and the read waterfall stops
@@ -2090,7 +2177,14 @@ final class DefaultStorageInstance implements StorageInstance {
                                                          int tierIndex,
                                                          StorageTier tier) {
         return opt.fold(() -> waterfallReadFromTier(id, tierIndex + 1),
-                        content -> verifyAndReturn(id, content, tier));
+                        content -> verifyUnlessKept(id, content, tier));
+    }
+
+    /// Content of the evicting tier was verified when it entered and is not hashed again.
+    private Promise<Option<byte[]>> verifyUnlessKept(BlockId id, byte[] content, StorageTier tier) {
+        return isKeeper(tier)
+               ? Promise.success(some(content))
+               : verifyAndReturn(id, content, tier);
     }
 
     private Promise<Option<byte[]>> verifyAndReturn(BlockId id, byte[] content, StorageTier tier) {
@@ -2153,6 +2247,14 @@ final class DefaultStorageInstance implements StorageInstance {
 
     @Contract
     static void ignoreAccess(BlockId id) {}
+
+    private static Option<MemoryTier> keeperOf(List<StorageTier> tiers) {
+        return Option.from(tiers.stream()
+                                .filter(MemoryTier.class::isInstance)
+                                .map(MemoryTier.class::cast)
+                                .filter(MemoryTier::isEvicting)
+                                .findFirst());
+    }
 
     private static Set<TierLevel> sharedLevelsOf(List<StorageTier> tiers) {
         var shared = EnumSet.noneOf(TierLevel.class);
