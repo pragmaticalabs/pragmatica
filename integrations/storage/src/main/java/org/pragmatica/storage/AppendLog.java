@@ -663,19 +663,21 @@ public final class AppendLog implements AutoCloseable {
     /// cut between them would judge the file it left by a promise made for the file before it. The lock is released before the scan.
     private Result<ReplaySource> replaySource() {
         synchronized (writeLock) {
-            var promised = promisedHead();
-            var seed = lastCompactedUpto;
-
-            return promiseWindowProbe.get()
-                                     .flatMap(_ -> openedForReplay(promised, seed));
+            return openedForReplay(promisedHead(), lastCompactedUpto);
         }
     }
 
+    /// The probe sits directly before the open, so a test that drives it observes the hold the open is under.
     private Result<ReplaySource> openedForReplay(long promised, long seed) {
+        return promiseWindowProbe.get()
+                                 .flatMap(_ -> openedChannel())
+                                 .map(opened -> ReplaySource.replaySource(opened, promised, seed));
+    }
+
+    private Result<FileChannel> openedChannel() {
         return Result.lift(t -> new FileError.ReadFailed(file,
                                                          String.valueOf(t.getMessage())),
-                           () -> FileChannel.open(file, StandardOpenOption.READ))
-                     .map(opened -> ReplaySource.replaySource(opened, promised, seed));
+                           () -> FileChannel.open(file, StandardOpenOption.READ));
     }
 
     private Result<Unit> replayFrom(ReplaySource source, long afterOffset, Consumer<WalRecord> consumer) {
@@ -1574,14 +1576,13 @@ public final class AppendLog implements AutoCloseable {
     /// [#scanExtent].
     @SuppressWarnings("JBCT-EX-01")
     private Result<Unit> replayScan(ReplaySource source, long afterOffset, Consumer<WalRecord> consumer) throws IOException {
-        var chunk = new byte[REPLAY_BUFFER_BYTES];
-        var window = ByteBuffer.wrap(chunk);
-        var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
-        var promised = source.promised();
-        var position = 0L;
-        var last = source.seed();
-
         try (var channel = source.channel()) {
+            var chunk = new byte[REPLAY_BUFFER_BYTES];
+            var window = ByteBuffer.wrap(chunk);
+            var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
+            var promised = source.promised();
+            var position = 0L;
+            var last = source.seed();
             var size = channel.size();
 
             while (size - position >= HEADER_BYTES && readAt(channel, window, HEADER_BYTES, position) == HEADER_BYTES) {
