@@ -7,15 +7,18 @@ package org.pragmatica.aether.invoke;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.endpoint.EndpointRegistry;
+import org.pragmatica.aether.endpoint.EndpointRegistry.Endpoint;
 import org.pragmatica.aether.invoke.InvocationMessage.InvokeRequest;
 import org.pragmatica.aether.invoke.InvocationMessage.InvokeResponse;
 import org.pragmatica.aether.slice.MethodName;
@@ -57,14 +60,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// Topology: the invoker's node hosts only the calling slice; one node hosts only the old version, another only the new.
 ///
-/// The registry splits traffic only when each version has at least as many instances as its percentage; below that it
-/// sends every call to the old version, and a call naming the old version would pass for that reason alone. The
-/// half-shifted tests therefore register 50 instances of each version (all on that version's node) and make one full
-/// weighted cycle of calls.
+/// An internal call reaches only an endpoint registered for exactly the artifact it names, through every entry:
+/// request/response, fire-and-forget, awaiting completion, key-routed and re-routed. An active rollout does not move it.
+///
+/// The half-shifted tests register 50 instances of each version (all on that version's node): the registry's traffic
+/// split needs at least as many instances as the percentage, so with fewer a selection that honoured the split would
+/// still send every call to the old version and these tests could not tell it from an exact one.
 class SliceInvokerCallerVersionTest {
     private static final NodeId SELF = new NodeId("caller-node");
     private static final NodeId OLD_NODE = new NodeId("old-version-node");
     private static final NodeId NEW_NODE = new NodeId("new-version-node");
+    private static final NodeId SPARE_NODE = new NodeId("second-old-version-node");
+    private static final String NO_ENDPOINT = "FAILED: No endpoint found for slice/method";
+    private static final String NOT_HOSTED = "Slice not found: org.example:routed-slice:1.0.0";
     private static final ArtifactBase BASE = ArtifactBase.artifactBase("org.example:routed-slice").unwrap();
     private static final Artifact OLD = Artifact.artifact("org.example:routed-slice:1.0.0").unwrap();
     private static final Artifact NEW = Artifact.artifact("org.example:routed-slice:2.0.0").unwrap();
@@ -81,6 +89,7 @@ class SliceInvokerCallerVersionTest {
     private final EndpointRegistry registry = EndpointRegistry.endpointRegistry();
     private final List<Artifact> executed = new CopyOnWriteArrayList<>();
     private volatile CountDownLatch oldVersionRuns = new CountDownLatch(CALLS);
+    private InvocationHandler oldNodeHandler;
     private DeploymentManager manager;
     private Deployment deployment;
     private SliceInvoker invoker;
@@ -136,19 +145,116 @@ class SliceInvokerCallerVersionTest {
         assertFireAndForgetRunsOldVersion(SPLIT_CALLS);
     }
 
+    @Test
+    void awaitingCompletion_runsTheNamedVersion_whenHalfTheTrafficIsShifted() {
+        startHalfShiftedCluster();
+        assertThat(awaitingCompletionOutcomes(OLD, SPLIT_CALLS)).containsOnly("success");
+        assertThat(executed).containsOnly(OLD).hasSize(SPLIT_CALLS);
+    }
+
+    @Test
+    void keyRoutedCalls_runTheNamedVersion_whenTheKeyPointsAtTheOtherVersionsNode() throws InterruptedException {
+        startHalfShiftedCluster();
+        invoker.registerAffinityResolver(OLD, METHOD, _ -> Option.some(NEW_NODE));
+
+        assertThat(requestResponseOutcomes(OLD, SPLIT_CALLS)).containsOnly(answeredBy(OLD));
+        executed.clear();
+        assertFireAndForgetRunsOldVersion(SPLIT_CALLS);
+    }
+
+    @Test
+    void requestResponse_isReroutedToAnotherInstanceOfTheNamedVersion_whenTheTransportRefusesOne() {
+        startHalfShiftedCluster();
+        registerSpareOldInstances();
+        network.refusing.add(OLD_NODE);
+
+        assertThat(requestResponseOutcomes(OLD, SPLIT_CALLS)).containsOnly(answeredBy(OLD)).hasSize(SPLIT_CALLS);
+        assertThat(executed).containsOnly(OLD);
+    }
+
+    @Test
+    void requestResponse_failsWithTheRefusal_whenOnlyTheOtherVersionIsLeftToRerouteTo() {
+        startHalfShiftedCluster();
+        network.refusing.add(OLD_NODE);
+
+        assertThat(requestResponseOutcomes(OLD, SPLIT_CALLS)).allSatisfy(outcome -> assertThat(outcome).contains("Transport refused the invocation request"));
+        assertThat(executed).isEmpty();
+    }
+
+    @Test
+    void everyCallForm_fails_whenTheNamedVersionHasNoInstanceYet() {
+        startCluster();
+        unregisterInstances(NEW, 1);
+        startRollout();
+        shiftHalfTheTrafficWithoutInstanceCheck();
+
+        assertEveryCallFormFailsForLackOfAnEndpoint(NEW);
+    }
+
+    @Test
+    void everyCallForm_fails_whenTheNamedVersionsInstancesWereJustRemoved() {
+        startHalfShiftedCluster();
+        unregisterInstances(OLD, SPLIT_INSTANCES);
+
+        assertEveryCallFormFailsForLackOfAnEndpoint(OLD);
+    }
+
+    @Test
+    void callerIsToldTheSliceIsNotFound_whenTheChosenNodeNoLongerHostsTheNamedVersion() {
+        startCluster();
+        oldNodeHandler.unregisterSlice(OLD);
+
+        assertThat(requestResponseOutcomes(OLD, 1)).allSatisfy(outcome -> assertThat(outcome).contains(NOT_HOSTED));
+        assertThat(awaitingCompletionOutcomes(OLD, 1)).allSatisfy(outcome -> assertThat(outcome).contains(NOT_HOSTED));
+        assertThat(executed).isEmpty();
+    }
+
+    /// The hand-over of a fire-and-forget call is not acknowledged, so this caller learns nothing.
+    @Test
+    void fireAndForget_reportsSuccess_whenTheChosenNodeNoLongerHostsTheNamedVersion() {
+        startCluster();
+        oldNodeHandler.unregisterSlice(OLD);
+
+        assertThat(fireAndForgetOutcomes(OLD, 1)).containsExactly("success");
+        assertThat(network.delivered).containsExactly(OLD_NODE);
+        assertThat(network.responses).isZero();
+        assertThat(executed).isEmpty();
+    }
+
+    private void assertEveryCallFormFailsForLackOfAnEndpoint(Artifact named) {
+        assertThat(requestResponseOutcomes(named, CALLS)).containsOnly(NO_ENDPOINT);
+        assertThat(fireAndForgetOutcomes(named, CALLS)).containsOnly(NO_ENDPOINT);
+        assertThat(awaitingCompletionOutcomes(named, CALLS)).containsOnly(NO_ENDPOINT);
+        assertThat(network.delivered).isEmpty();
+        assertThat(executed).isEmpty();
+    }
+
     private void assertFireAndForgetRunsOldVersion(int calls) throws InterruptedException {
         oldVersionRuns = new CountDownLatch(calls);
-        var reported = IntStream.range(0, calls)
-                                .mapToObj(i -> invoker.invoke(OLD, METHOD, "request-" + i)
-                                                      .await()
-                                                      .fold(cause -> "FAILED: " + cause.message(),
-                                                            _ -> "success"))
-                                .toList();
+        var reported = fireAndForgetOutcomes(OLD, calls);
         var _ = oldVersionRuns.await(TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
         assertThat(executed).as("versions that ran for %s calls naming %s; the caller was told %s", calls, OLD, reported)
                   .containsOnly(OLD)
                   .hasSize(calls);
+    }
+
+    private List<String> fireAndForgetOutcomes(Artifact named, int calls) {
+        return IntStream.range(0, calls)
+                        .mapToObj(i -> outcomeOf(invoker.invoke(named, METHOD, "request-" + i)))
+                        .toList();
+    }
+
+    private List<String> awaitingCompletionOutcomes(Artifact named, int calls) {
+        return IntStream.range(0, calls)
+                        .mapToObj(i -> outcomeOf(invoker.invokeAwaitingCompletion(named, METHOD, "request-" + i)))
+                        .toList();
+    }
+
+    private static String outcomeOf(Promise<Unit> call) {
+        return call.await()
+                   .fold(cause -> "FAILED: " + cause.message(),
+                         _ -> "success");
     }
 
     private List<String> requestResponseOutcomes(Artifact named, int calls) {
@@ -176,7 +282,8 @@ class SliceInvokerCallerVersionTest {
         var callerHandler = node(SELF);
 
         callerHandler.registerSlice(CALLER, new CallerBridge());
-        node(OLD_NODE).registerSlice(OLD, new VersionBridge(OLD));
+        oldNodeHandler = node(OLD_NODE);
+        oldNodeHandler.registerSlice(OLD, new VersionBridge(OLD));
         node(NEW_NODE).registerSlice(NEW, new VersionBridge(NEW));
         IntStream.range(0, instancesPerVersion).forEach(this::registerInstancePair);
         invoker = SliceInvoker.sliceInvoker(SELF,
@@ -194,6 +301,19 @@ class SliceInvokerCallerVersionTest {
     private void registerInstancePair(int instance) {
         registry.registerEndpoint(new EndpointKey(OLD, METHOD, instance), EndpointValue.endpointValue(OLD_NODE));
         registry.registerEndpoint(new EndpointKey(NEW, METHOD, instance), EndpointValue.endpointValue(NEW_NODE));
+    }
+
+    private void registerSpareOldInstances() {
+        node(SPARE_NODE).registerSlice(OLD, new VersionBridge(OLD));
+        IntStream.range(SPLIT_INSTANCES, 2 * SPLIT_INSTANCES)
+                 .forEach(instance -> registry.registerEndpoint(new EndpointKey(OLD, METHOD, instance),
+                                                                EndpointValue.endpointValue(SPARE_NODE)));
+    }
+
+    private void unregisterInstances(Artifact artifact, int instances) {
+        IntStream.range(0, instances)
+                 .forEach(instance -> registry.unregisterEndpoint(new EndpointKey(artifact, METHOD, instance)));
+        assertThat(registry.findEndpoints(artifact, METHOD)).isEmpty();
     }
 
     private InvocationHandler node(NodeId id) {
@@ -221,27 +341,27 @@ class SliceInvokerCallerVersionTest {
         return CanaryStage.canaryStage(trafficPercent, 0).unwrap();
     }
 
+    private void startHalfShiftedCluster() {
+        startCluster(SPLIT_INSTANCES);
+        startRollout();
+        shiftHalfTheTraffic();
+    }
+
     private void shiftHalfTheTraffic() {
+        shiftHalfTheTrafficWithoutInstanceCheck();
+        assertBothVersionsRegistered();
+    }
+
+    private void shiftHalfTheTrafficWithoutInstanceCheck() {
         var _ = manager.promote(deployment.deploymentId()).unwrap();
 
         assertNewVersionShare(50);
-        assertRegistrySplitsTraffic();
     }
 
-    /// Setup check: one weighted cycle of the registry's own pick reaches both nodes.
-    private void assertRegistrySplitsTraffic() {
-        var routing = manager.activeRouting(BASE).unwrap().routing();
-        var picked = IntStream.range(0, SPLIT_CALLS)
-                              .mapToObj(_ -> registry.selectEndpointWithRouting(BASE,
-                                                                                METHOD,
-                                                                                routing,
-                                                                                OLD.version(),
-                                                                                NEW.version())
-                                                     .unwrap()
-                                                     .nodeId())
-                              .toList();
-
-        assertThat(picked).contains(OLD_NODE, NEW_NODE);
+    /// Setup check: each version has its own instances, on its own node, when the calls are made.
+    private void assertBothVersionsRegistered() {
+        assertThat(registry.findEndpoints(OLD, METHOD)).extracting(Endpoint::nodeId).containsOnly(OLD_NODE);
+        assertThat(registry.findEndpoints(NEW, METHOD)).extracting(Endpoint::nodeId).containsOnly(NEW_NODE);
     }
 
     private void assertNewVersionShare(int percent) {
@@ -252,15 +372,24 @@ class SliceInvokerCallerVersionTest {
     /// Hands each invocation message to the node it is addressed to.
     private static final class RoutingNetwork extends StubClusterNetwork {
         private final Map<NodeId, InvocationHandler> nodes = new ConcurrentHashMap<>();
+        private final Set<NodeId> refusing = ConcurrentHashMap.newKeySet();
+        private final List<NodeId> delivered = new CopyOnWriteArrayList<>();
+        private final AtomicInteger responses = new AtomicInteger();
         private SliceInvoker invoker;
 
         @Override
         public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
+            if (refusing.contains(nodeId)) {
+                return Promise.success(new WriteOutcome.NoPeerState(nodeId));
+            }
+
             if (message instanceof InvokeRequest request) {
+                delivered.add(nodeId);
                 nodes.get(nodeId).onInvokeRequest(request);
             }
 
             if (message instanceof InvokeResponse response) {
+                responses.incrementAndGet();
                 invoker.onInvokeResponse(response);
             }
 
