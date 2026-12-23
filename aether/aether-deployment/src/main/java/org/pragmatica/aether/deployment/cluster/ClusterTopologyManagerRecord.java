@@ -27,6 +27,7 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -3003,7 +3004,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
 
         if (knowledge == DroppedInstance.LISTED) {
-            marks.asked(node, epoch, MarkRecord::asSeen);
+            asked(node, epoch, MarkRecord::asSeen);
         }
 
         var generation = incarnation(node);
@@ -3662,10 +3663,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         abandonedReaps.remove(nodeId);
         drainGraceChains.remove(nodeId);
         // The reap that starts here takes over whatever a scheduled retry of an earlier one still owed.
-        var carried = marks.asked(nodeId,
-                                  e,
-                                  held -> held.withRetryDue(false)
-                                              .withRefusalPending(false)).attempt();
+        var carried = asked(nodeId,
+                            e,
+                            held -> held.withRetryDue(false)
+                                        .withRefusalPending(false)).attempt();
 
         confirmedReap(nodeId, e, carried, FAILED_REAP_RETRIES);
     }
@@ -3874,14 +3875,18 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// The attempt an ask carries ([MarkRecords#asked]). A record an earlier tenure left is adopted first, as the activation adopts it, so an ask made between
     /// the start of the tenure and the adoption carries an attempt the adoption keeps. The store is read before the record is changed, never under its key.
     private Attempt asked(NodeId nodeId, long epoch) {
+        return asked(nodeId, epoch, record -> record).attempt();
+    }
+
+    /// [#asked(NodeId, long)] by an asker that has something to note in the record.
+    private MarkRecords.Asked asked(NodeId nodeId, long epoch, UnaryOperator<MarkRecord> note) {
         var held = marks.read(nodeId);
 
         if (held.opened() > 0 && held.attempt().tenure() < epoch) {
             marks.adopted(nodeId, epoch, persistedMark(nodeId));
         }
 
-        return marks.asked(nodeId, epoch, record -> record)
-                    .attempt();
+        return marks.asked(nodeId, epoch, note);
     }
 
     private String reapPath(NodeId nodeId) {
@@ -4501,14 +4506,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// The audit of a clear whose mark delete COMMITTED: every durable effect is done. The CLEARED event is raised whatever tenure answers (W1, the one named
-    /// exception of [#whileCurrent]: one event, no write, no provider call); the memory remove is fenced, because the new tenure rebuilds
-    /// the marked records from the committed marks at its activation ([#adoptPersistedMarks]).
+    /// exception of [#whileCurrent]: one event, no write, no provider call); the change of the record is fenced, because the new tenure rebuilds
+    /// the marks from the committed marks at its activation ([#adoptPersistedMarks]).
     private Promise<Unit> afterClear(long epoch, NodeId nodeId, Attempt carried, Cleared cleared) {
         return whileCurrent(epoch, CLEAR_CHAIN, nodeId, Promise::unitPromise, () -> forgotten(epoch, nodeId, carried)).map(_ -> raiseCleared(nodeId,
                                                                                                                                              cleared));
     }
 
-    /// The end of a clear drops the entry. A clear whose delete committed but whose answer was lost does not get here: its entry stays, skipped by the re-check
+    /// The end of a clear drops the mark and ends the attempt; a chain that still has work asks again ([#reapAfterClear]). A clear whose delete committed but whose
+    /// answer was lost does not get here: its entry stays, skipped by the re-check
     /// (#4363), until the operator's retry, a rejoin, a confirmation or the next adoption. It is not reported as unconfirmed: [#unconfirmedMarks] answers from
     /// the store, and no metric or status route reads the records. Its other readers are [#clearUnconfirmed], which needs the entry to let the retry
     /// finish and close the warning (without it the retry would answer NotMarked and the warning would stay open), [#isUnmarked], [#markUnconfirmed], and
@@ -4646,13 +4652,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
             return;
         }
-        // R4-1: a node this tick copied from the unconfirmed set and no longer finds there was removed during the tick: the delete of its adopted mark was
-        // delivered ([#onUnconfirmedMarkRemove]) after the copy, before the C-4186-F1 filter or after it, or a confirmation, a clear, a rejoin ([#forgetIncarnation])
-        // or an adoption (the retainAll of [#adoptPersistedMarks]) closed it. It is no longer unconfirmed, so it is neither listed nor terminated. A node known only
-        // from the read (not in the copy) is re-checked as before. One window remains, from this check to the end of the reap chain this tick starts: no later step
-        // of that chain reads the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] only the tenure), so a removal
-        // inside it is not seen: the chain's listing if not yet issued, its terminate and its re-list still run. Only [#operatorWarned] reads the set again, so no
-        // mark is re-created. A rejoin is caught only by the incarnation check of [#reapListed], before the terminate is issued.
+        // R4-1: a marked record this tick copied whose attempt is no longer the one held was renewed or removed during the tick: the delete of its adopted mark
+        // was delivered ([#onUnconfirmedMarkRemove]) after the copy, before the C-4186-F1 filter or after it, or a confirmation, a clear, a decommission, a rejoin
+        // ([#forgetIncarnation]) or an adoption ([#adoptPersistedMarks]) ended the attempt. This tick neither lists nor terminates it; if it is still marked, the
+        // next tick does. A node known only from the read (not in the copy) is re-checked as before. After this check the attempt is compared again where the
+        // listing is answered ([#reapListed]) and where the chain ends ([#operatorWarned], [#reapClosed]). An attempt that ends between the answer of the listing
+        // and the end of the chain does not stop its terminate and its re-list, and changes no record.
         if (attemptAtTheCopy.filter(attempt -> !marks.read(nodeId)
                                                      .attempt()
                                                      .equals(attempt)).isPresent()) {
@@ -4731,7 +4736,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// An entry this tenure RAISED whose mark is not known to be stored: the warning first, then the mark, put only if absent. The warning waits for no write, so a
     /// store that refuses does not silence it; a refused put is not repeated (the listing evidence stays, so no later re-check of this tenure asks again), and a
     /// mark that stands after all is not `absent`, so the next leader warns again (a repeated warning, never a lost one).
-    /// An entry that became STORED after the re-check read the marks is not decided on that read: the listing evidence is dropped, and the next re-check lists
+    /// An entry that became STORED after the re-check read the marks is not decided on that read ([#operatorWarned]): the listing evidence is dropped, and the next
+    /// re-check lists
     /// again and decides on a fresh read, which skips the entry if its mark was cleared and warns if it stands.
     /// Limit: while the answer of this tenure's own mark write is lost or in flight, the entry is not known stored. A clear that deletes that mark can then still
     /// be followed by one warning and by this put.
@@ -4781,11 +4787,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                          new AetherValue.UnconfirmedTerminationValue(standing.cause(), false, true));
     }
 
-    /// The node is still unconfirmed in the incarnation the re-check listed, and no listing has ever shown its instance although one succeeded.
     /// A manager that has just become leader inherits the replicated marks: each is adopted without announcing it again (the warning the previous
     /// leader raised is still open, and a confirmation by any leader closes it) and re-checked at once, so a mark whose instance is already gone is
-    /// closed now. The adoption REPLACES the in-memory unconfirmed set with the committed marks (C-CTM4138-1.am2): a node the replaced tenure kept in memory
-    /// only (its mark write failed, or its clear's delete committed after the replacement) is not inherited. ONE read of the marks decides both what is kept and
+    /// closed now. The adoption renews every record an earlier tenure left, and only one with a committed mark is marked after it (C-CTM4138-1.am2): a mark the
+    /// replaced tenure kept in memory only (its write failed, or its clear's delete committed after the replacement) is not inherited. A record this tenure
+    /// opened before the adoption keeps its attempt. ONE read of the marks decides both what is kept and
     /// what is ADOPTED (#4363): with two, a delete committing between them left a node kept but not ADOPTED, which neither the delivered delete
     /// ([#onUnconfirmedMarkRemove]) nor the C-4186-F1 skip drops, and the re-check re-created the cleared mark. The listing evidence is REPLACED by the mark's too: an
     /// earlier tenure of this manager that listed the node absent and stopped before its warning must not keep this one from re-checking, and so from warning.
@@ -4803,18 +4809,18 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// C-4186-R3.am1: the committed delete of a mark key removes the node a tenure ADOPTED from that mark, so a clear whose delete committed after this tenure
     /// read its marks is not re-created by the re-check. Before the delete is delivered here, the re-check skips an ADOPTED entry whose mark its read finds gone
-    /// (C-4186-F1, [#recheckUnconfirmed]). A delete delivered here during a re-check tick, after its copy of the unconfirmed set and before its filter, or after
-    /// the filter and before the per-node act, removes a node the tick copied, and [#recheckMarked] skips such a node after its liveness check (R4-1). One window
-    /// remains, from that check to the end of the reap chain that tick starts: a delete delivered inside it is not seen, because no later step of the chain reads
-    /// the unconfirmed set ([#reapListed] asks only the incarnation and the tenure, [#terminateThenConfirm] only the tenure); the chain's listing if not yet issued,
-    /// its terminate and its re-list still run for the cleared node (no mark is re-created: [#operatorWarned] returns once the node is no longer unconfirmed, and
-    /// [#reapClosed] only deletes). Only an ADOPTED entry drops, not every STORED one, although the re-check
+    /// (C-4186-F1, [#recheckUnconfirmed]). A delete delivered here during a re-check tick, after its copy of the marked records and before its filter, or after
+    /// the filter and before the per-node act, ends the attempt the tick copied, and [#recheckMarked] skips such a node after its liveness check (R4-1). One
+    /// delivered later ends the attempt of the reap chain that tick started: its answers are refused, and the chain goes on by a new ask, which terminates only
+    /// an instance a new listing shows ([#reapAfterClear]). A terminate the chain had already begun is not stopped. Only an ADOPTED entry drops, not every STORED
+    /// one, although the re-check
     /// skips every STORED one. The re-check reads the store at that moment; a delete is delivered apart from the answers of the writes, so for an entry this tenure
     /// RAISED it may be the late delete of an earlier mark: a rejoin deletes mark m1, the node is raised again and stored as m2, then the delete of m1 arrives.
     /// Dropping the entry there would lose the warning of m2, which stands.
     /// A rewrite of an adopted mark by this tenure ([#operatorWarned]) keeps the entry ADOPTED: it is written against the adopted value as
     /// its expected previous value, so it commits only while that mark stands, and a delete committed after it is a clear of that mark. Origin is memory only.
-    /// Synchronized with the adoption so that a delete delivered while the adoption runs is applied after it. No async step, no other effect: the tenure's own
+    /// A delete whose node has a mark in the store NOW is about an earlier mark and drops nothing. Synchronized with the adoption so that a delete delivered while
+    /// the adoption runs is applied after it. No async step, no other effect: the tenure's own
     /// clear keeps [#forgotten], and no second CLEARED event is raised here.
     @Contract
     @Override
@@ -5070,9 +5076,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                cause.message()));
     }
 
-    /// A failed attempt of a reap chain, answered under the incarnation (a node that joined again is left alone) and the tenure ([#whileCurrent],
-    /// #4138) the chain began under: the stale last attempt neither marks, nor overwrites the entry of the chain that replaced it in
-    /// [MarkRecord#retryDue], nor re-arms.
+    /// A failed attempt of a reap chain, answered under the tenure ([#whileCurrent], #4138) and the attempt ([MarkRecords#answered]) the chain began under:
+    /// a stale last attempt neither marks, nor sets [MarkRecord#retryDue] for the chain that replaced it, nor re-arms.
     private Promise<Unit> reapUnconfirmed(NodeId nodeId,
                                           long epoch,
                                           Attempt carried,
@@ -5165,8 +5170,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Contract
     private void refusalPending(NodeId nodeId, long epoch, int retriesLeft) {
-        asked(nodeId, epoch);
-        var asked = marks.asked(nodeId, epoch, held -> held.withRefusalPending(true));
+        var asked = asked(nodeId, epoch, held -> held.withRefusalPending(true));
 
         if (!asked.before().refusalPending()) {
             SharedScheduler.schedule(() -> retryRefusedReap(nodeId, epoch, asked.attempt(), retriesLeft),
@@ -5174,8 +5178,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
     }
 
-    /// One tick of a refused-reap chain. A chain whose entry is gone (terminated meanwhile) or belongs to another
-    /// activation stops; a deposed view never reaps, the next activation's replay owns the instance. Evidence of
+    /// One tick of a refused-reap chain. A chain whose retry is no longer due (a reap started meanwhile) or whose attempt was ended stops, unless an
+    /// operator clear ended it: the retry the clear left due goes on under the attempt held now; a deposed view never reaps, the next activation's replay owns the
+    /// instance. Evidence of
     /// life stops the chain and parks the reap for the next SWIM FAULTY, exactly as [#reapUnlessLive] abandons.
     @Contract
     private void retryRefusedReap(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
