@@ -2026,6 +2026,16 @@ public sealed interface AetherValue {
             return admits(committed.filter(DrainLedger.class::isInstance).map(DrainLedger.class::cast).or(EMPTY));
         }
 
+        /// The one reason a restore never installs a ledger by its state; see [#restoreRefusal].
+        static final Cause NOT_BACKED_UP = Causes.cause("The drain ledger is not part of a backup");
+
+        /// Always refused: the ledger is runtime state of the running cluster and no backup carries it, so no backed-up ledger exists to judge. Its
+        /// first-write rule ([#admitsFrom] of none) still holds under a restore.
+        @Override
+        public Option<Cause> restoreRefusal() {
+            return Option.some(NOT_BACKED_UP);
+        }
+
         /// #3413 P5c, G36: the ONE admission function. This ledger N is a legal step from `previous` P (the empty ledger for a first write) iff
         /// (1) every entry of P, by identity (target, acceptId, life), either stays in N's queue without losing `started`, or has left and has a
         /// new end naming that identity (INV-L2 admits at most one per target) whose (started, cause, authorized) is a row of [DrainEndTable#ADMISSIBLE]; (2) no end of P is
@@ -5764,6 +5774,13 @@ public sealed interface AetherValue {
                                 .fold(this::isFirstWrite, this::isStepFrom);
             }
 
+            /// Why a restore may not install this value, none when it may; see [StreamDefRestoreRefusal]. A tombstoned definition is installed as it
+            /// was backed up, although no stream begins tombstoned: it keeps the old stream identity from coming back.
+            @Override
+            public Option<Cause> restoreRefusal() {
+                return StreamDefRestoreRefusal.restoreRefusal(this);
+            }
+
             /// Removal is legal only once the stream is tombstoned: a live stream is retired through its lifecycle, never deleted from under it.
             @Override
             public boolean admitsRemoval() {
@@ -5813,8 +5830,11 @@ public sealed interface AetherValue {
         ///
         /// [VersionFenced]: `revision` advances by exactly one per write. The other components repeat (the ISR grows by a member, loses it, and
         /// is what it was), so a late duplicate of a step finds the value it was built on again; while the key exists the revision never comes
-        /// back, and the applier refuses the duplicate. A first write is admitted at any revision, because there is none to follow; a restore
-        /// installs a backed-up value that way, at the revision it was backed up with.
+        /// back, and the applier refuses the duplicate. A first write is admitted at any revision, because there is none to follow.
+        ///
+        /// A restore installs a backed-up value unchanged, at the revision it was backed up with, although such a value is mostly no legal first
+        /// write: the applier admits it into an absent key from a transaction that witnesses the restore decision, unless [#restoreRefusal] names
+        /// a reason. A restored `|isr|` may be below `cf`.
         ///
         /// The fence holds only while the key exists: a removal followed by a first write is not fenced, so an old step would be admitted
         /// again. No production code writes or removes this value yet. A future remover must remove it together with the stream definition,
@@ -5865,6 +5885,12 @@ public sealed interface AetherValue {
                 return PartitionMetaTransitions.admits(committed.filter(PartitionMetaValue.class::isInstance)
                                                                 .map(PartitionMetaValue.class::cast),
                                                        this);
+            }
+
+            /// Why a restore may not install this value, none when it may; see [PartitionMetaTransitions].
+            @Override
+            public Option<Cause> restoreRefusal() {
+                return PartitionMetaTransitions.restoreRefusal(this);
             }
 
             /// Removal needs no state of this value: that a stream may be deleted is decided on its `StreamDefValue` (tombstoned), by the
