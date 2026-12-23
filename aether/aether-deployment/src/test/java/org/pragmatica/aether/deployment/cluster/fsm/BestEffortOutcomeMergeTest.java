@@ -248,12 +248,11 @@ class BestEffortOutcomeMergeTest {
 
     /// Relayed from `fix-930-922` while #930/#922 were in flight: `recordBestEffortFailureOutcome`
     /// reaches `DeploymentOutcomeKey` through `Blueprint::owner`, and that owner traces back to
-    /// `SliceTargetValue.owningBlueprint` — the field #698 found the autoscaler and the A/B writer
-    /// erasing. An erased owner does not corrupt the record, it means NO record is written at all, so
-    /// the lost-update fix above would have been correct and irrelevant for every autoscaled or
-    /// A/B-tested slice.
+    /// `SliceTargetValue.owningBlueprint` — the field #698 found the autoscaler erasing. An erased owner
+    /// does not corrupt the record, it means NO record is written at all, so the lost-update fix above
+    /// would have been correct and irrelevant for every autoscaled slice.
     ///
-    /// #940 (`a75e6af42`, this branch's base) fixed both producers. These tests are the regression
+    /// #940 (`a75e6af42`, this branch's base) fixed the producer. These tests are the regression
     /// sensor for that coupling, driven through the REAL `SliceTargetPutReceived` path — the same
     /// notification an autoscale write produces — rather than by hand-seeding the mirror, so an owner
     /// erased anywhere between the KV record and `Blueprint::owner` shows up here.

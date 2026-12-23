@@ -53,7 +53,6 @@ import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.StreamReadRouter;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupRegistry;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyConfig;
@@ -1038,8 +1037,6 @@ class BlueprintServiceTest {
             public InvocationMetricsCollector invocationMetrics() { return unsupported("invocationMetrics"); }
             @Override
             public DeploymentManager deploymentManager() { return unsupported("deploymentManager"); }
-            @Override
-            public AbTestManager abTestManager() { return unsupported("abTestManager"); }
             @Override
             public AppHttpServer appHttpServer() { return unsupported("appHttpServer"); }
             @Override

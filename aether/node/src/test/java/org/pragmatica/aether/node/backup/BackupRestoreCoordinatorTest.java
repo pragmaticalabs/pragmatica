@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ScheduledFuture;
@@ -54,6 +55,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.GossipKeyRotationValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
+import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamUid;
@@ -1945,6 +1947,91 @@ class BackupRestoreCoordinatorTest {
 
         private static AetherValue.Streams.CursorValue cursor(long groupGeneration) {
             return AetherValue.Streams.CursorValue.cursorValue(5L, OWNER, 0L, 1_000L, groupGeneration);
+        }
+    }
+
+    /// The committed metadata of a stream partition over a cold restore. The restore installs a backed-up value as a first write, at the revision
+    /// the backup holds, and from there on the revision fence of the applier judges every step as it does in the cluster that wrote the backup.
+    @Nested
+    class ColdRestorePartitionMetaTest {
+        private static final long BACKED_UP_REVISION = 41L;
+        private static final StorageId A = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
+        private static final StorageId B = StorageId.storageId("00000000-0000-0000-0000-000000000002").unwrap();
+        private static final OwnerEpoch E1 = OwnerEpoch.ownerEpoch(1, 1).unwrap();
+        private static final OwnerEpoch E2 = OwnerEpoch.ownerEpoch(1, 2).unwrap();
+        private static final AetherKey.Streams.PartitionMetaKey META_KEY = AetherKey.Streams.PartitionMetaKey.partitionMetaKey(StreamUid.streamUid(11L, 22L), 0)
+                                                                                                             .unwrap();
+
+        @Test
+        void aRestoredPartitionMeta_keepsItsRevision_andAdmitsOnlyTheNextOne() {
+            restore(meta(Set.of(A), List.of(start(E1, 0L)), BACKED_UP_REVISION));
+
+            assertThat(warnings).as("the restore does not stop").isEmpty();
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(META_KEY)).as("installed as backed up, revision included")
+                                             .isEqualTo(Option.some(meta(Set.of(A), List.of(start(E1, 0L)), BACKED_UP_REVISION)));
+            assertThat(expandAt(BACKED_UP_REVISION)).as("a step built on an older revision").isFalse();
+            assertThat(expandAt(1L)).as("a step that starts the count again").isFalse();
+            assertThat(expandAt(BACKED_UP_REVISION + 2)).as("a step that skips a revision").isFalse();
+            assertThat(expandAt(BACKED_UP_REVISION + 1)).as("the step at the restored revision + 1").isTrue();
+        }
+
+        /// Tripwire, not a requirement: pins today's behaviour (latent: no production code writes partition metadata yet). A partition that
+        /// has had a second epoch start is not a legal first write, whatever its revision, so its restore stops at the applier. The change
+        /// that first writes partition metadata must decide what a restore installs for it and flip this test.
+        @Test
+        void aPartitionMetaWithASecondEpochStart_stopsTheRestoreToday() {
+            restore(meta(E2, Set.of(A), List.of(start(E1, 0L), start(E2, 5L)), BACKED_UP_REVISION));
+
+            assertThat(kvStore.get(META_KEY)).as("TRIPWIRE: refused as a first write today").isEqualTo(Option.none());
+            assertThat(warnings).as("TRIPWIRE: the stop is reported").isNotEmpty();
+        }
+
+        private void restore(AetherValue.Streams.PartitionMetaValue value) {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), Map.<AetherKey, AetherValue> of(META_KEY, value));
+            var coordinator = coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO)));
+
+            coordinator.activate();
+            for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
+                fireRetries(1);
+            }
+        }
+
+        /// B joins the in-sync set, in a leader transaction over a fresh read of the committed value.
+        private boolean expandAt(long revision) {
+            var mutation = new KVCommand.Mutation<AetherKey, AetherValue>(META_KEY,
+                                                                          kvStore.get(META_KEY),
+                                                                          Option.some(meta(Set.of(A, B), List.of(start(E1, 0L)), revision)));
+            var transaction = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(META_KEY,
+                                                                                      "test-expand:" + revision,
+                                                                                      kvStore.getTyped(LeaderKey.INSTANCE,
+                                                                                                       LeaderValue.class)
+                                                                                             .unwrap(),
+                                                                                      List.of(),
+                                                                                      List.of(mutation));
+
+            return ((KVCommand.TransactionResult) gatedApply(List.of(transaction)).await()
+                                                                                  .unwrap()
+                                                                                  .getFirst()).accepted();
+        }
+
+        private static AetherValue.Streams.PartitionEpochStart start(OwnerEpoch epoch, long offset) {
+            return AetherValue.Streams.PartitionEpochStart.partitionEpochStart(epoch, offset);
+        }
+
+        private static AetherValue.Streams.PartitionMetaValue meta(Set<StorageId> isr,
+                                                                   List<AetherValue.Streams.PartitionEpochStart> starts,
+                                                                   long revision) {
+            return meta(E1, isr, starts, revision);
+        }
+
+        private static AetherValue.Streams.PartitionMetaValue meta(OwnerEpoch epoch,
+                                                                   Set<StorageId> isr,
+                                                                   List<AetherValue.Streams.PartitionEpochStart> starts,
+                                                                   long revision) {
+            return AetherValue.Streams.PartitionMetaValue.partitionMetaValue(A, A, epoch, isr, Set.of(A, B), starts, Option.none(), 1, revision);
         }
     }
 

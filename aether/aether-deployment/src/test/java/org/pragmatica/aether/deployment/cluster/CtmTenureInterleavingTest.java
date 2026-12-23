@@ -509,6 +509,21 @@ class CtmTenureInterleavingTest {
         });
     }
 
+    /// #4363: the schedule that failed the row above in the merge queue. A re-check of an older tenure is still entering the hold when the adopting tenure's own
+    /// re-check reaches it: the hold must stop both, or the second one acts on the mark before its delete and the row counts its write and its warning.
+    @Test
+    void chainG6_olderTickEnteringTheHold_theAdoptingTenuresRecheckIsHeldToo() {
+        var run = world.recheckAfterAnUndeliveredDeleteWhileAnOlderTickEntersTheHold(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.adopted()).as("precondition: the tenure adopted the mark").isTrue();
+            softly.assertThat(run.storeEmpty()).as("precondition: the store holds no mark of the node (its delete committed)").isTrue();
+            softly.assertThat(run.recheckTicks()).as("precondition: the re-check ran to its last act after the delete").isPositive();
+            softly.assertThat(run.markCommits()).as("no write of the mark").isZero();
+            softly.assertThat(run.unconfirmedEvents()).as("no second UNCONFIRMED warning").isZero();
+        });
+    }
+
     /// R4-1 (#4186): the tick's read still held the ADOPTED mark, so the C-4186-F1 filter kept the node; the mark's delete then commits and its ValueRemove is
     /// delivered inside that tick, between the filter and the per-node act (from the liveness call for the node). The handler dropped the entry: the tick
     /// must not list nor terminate the node whose mark the operator cleared.
