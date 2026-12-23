@@ -20,24 +20,26 @@ import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #1543 F2: a request to upgrade to the version the cluster config already stores is "already at version" only when no run towards it is owed.
-/// A live (RUNNING or PAUSED) run, or one the server still owes, makes the request go to the server, which attaches to it. Without the guard a
-/// re-issued upgrade during the run would answer "already at version" and `--wait` would never attach.
+/// #1543 F2, #3454: a request to upgrade to the version the cluster config already stores is the server's to answer. It attaches to a live
+/// run or starts the one that is still owed (a refused start leaves the version stored with no run), and only its refusal means "already at
+/// version". The client cannot tell from the run status whether a run is owed.
 @Timeout(value = 30, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ClusterUpgradeRunOwedTest {
     private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
 
     private HttpServer server;
     private volatile String statusBody = "{\"present\":false}";
+    private volatile int upgradeStatus = 200;
+    private volatile String upgradeBody = "{\"started\":true}";
     private final AtomicInteger posts = new AtomicInteger();
 
     @BeforeEach
     void start() throws Exception {
         server = HeldPort.httpServer();
-        server.createContext("/api/v1/upgrade/status", exchange -> reply(exchange, statusBody));
+        server.createContext("/api/v1/upgrade/status", exchange -> reply(exchange, 200, statusBody));
         server.createContext("/api/v1/cluster/upgrade", exchange -> {
             posts.incrementAndGet();
-            reply(exchange, "{\"started\":true}");
+            reply(exchange, upgradeStatus, upgradeBody);
         });
         server.start();
         ClusterHttpClient.setEndpointOverride("http://127.0.0.1:" + server.getAddress().getPort());
@@ -49,11 +51,11 @@ class ClusterUpgradeRunOwedTest {
         ClusterHttpClient.setEndpointOverride("");
     }
 
-    private static void reply(HttpExchange exchange, String body) throws java.io.IOException {
+    private static void reply(HttpExchange exchange, int status, String body) throws java.io.IOException {
         var bytes = body.getBytes(StandardCharsets.UTF_8);
 
         exchange.getResponseHeaders().add("Content-Type", "application/json");
-        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.sendResponseHeaders(status, bytes.length);
         exchange.getResponseBody().write(bytes);
         exchange.close();
     }
@@ -82,16 +84,41 @@ class ClusterUpgradeRunOwedTest {
         }
     }
 
-    /// Control: with no run owed the same request is refused as already at the version and nothing is posted.
+    /// The retry after a refused start: the version is stored, no run exists (or only a finished earlier one), and the server starts it.
     @Test
-    void sameVersion_withNoRunOwed_isAlreadyAtVersion_andPostsNothing() {
+    void sameVersion_afterARefusedStart_goesToTheServer_whichStartsTheOwedRun() {
         for (var body : java.util.List.of("{\"present\":false}", "{\"present\":true,\"state\":\"COMPLETED\"}")) {
             statusBody = body;
+            var before = posts.get();
             var result = command().initiateUpgrade(config());
 
-            assertThat(result.isFailure()).as(body).isTrue();
-            result.onFailure(cause -> assertThat(cause.message()).contains("2.0.0"));
+            assertThat(result.isSuccess()).as(body + ": " + result).isTrue();
+            assertThat(posts.get()).as(body).isEqualTo(before + 1);
         }
-        assertThat(posts.get()).isZero();
+    }
+
+    /// The server's "already at version" refusal is the no-op answer (exit 0), not an error.
+    @Test
+    void sameVersion_refusedByTheServerAsAlreadyThere_isAlreadyAtVersion() {
+        upgradeStatus = 409;
+        upgradeBody = "{\"status\":409,\"detail\":\"Cluster is already at version 2.0.0\"}";
+
+        var result = command().initiateUpgrade(config());
+
+        assertThat(result.isFailure()).isTrue();
+        result.onFailure(cause -> assertThat(cause).isEqualTo(new ClusterUpgradeCommand.UpgradeError.AlreadyAtVersion("2.0.0")));
+        assertThat(posts.get()).isEqualTo(1);
+    }
+
+    /// Control: any other refusal of the same request stays an error.
+    @Test
+    void sameVersion_refusedByTheServerForAnotherReason_staysThatError() {
+        upgradeStatus = 409;
+        upgradeBody = "{\"status\":409,\"detail\":\"this node is not the leader\"}";
+
+        var result = command().initiateUpgrade(config());
+
+        assertThat(result.isFailure()).isTrue();
+        result.onFailure(cause -> assertThat(cause.message()).contains("not the leader"));
     }
 }
