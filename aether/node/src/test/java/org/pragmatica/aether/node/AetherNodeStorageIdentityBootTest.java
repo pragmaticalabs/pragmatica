@@ -155,7 +155,7 @@ class AetherNodeStorageIdentityBootTest {
     @Timeout(value = 60, unit = SECONDS)
     void construction_refusedByAHeldDiskPath_givesTheVolumeUp() {
         var volume = freshVolume();
-        var diskPath = MountClaim.claim(volume.getParent(), OTHER_HOLDER).unwrap();
+        var diskPath = MountClaim.claim(diskMount(volume), OTHER_HOLDER).unwrap();
 
         refusalOf(bootOver(volume));
         diskPath.release();
@@ -514,8 +514,15 @@ class AetherNodeStorageIdentityBootTest {
         };
     }
 
+    /// Where [HermeticStorage#storageConfigAt] puts the disk tier of [#artifactsBeside].
+    private static Path diskMount(Path volume) {
+        return volume.resolveSibling("storage");
+    }
+
+    /// The claim file outlives the claim, so its presence shows that the boot had taken the mount that is free now.
     private static void assertDiskTierFree(Path volume) {
-        MountClaim.claim(volume.getParent(), OTHER_HOLDER)
+        assertThat(diskMount(volume).resolve(MountClaim.CLAIM_FILE)).as("control: the disk tier had claimed its mount").isRegularFile();
+        MountClaim.claim(diskMount(volume), OTHER_HOLDER)
                   .onFailure(cause -> fail("the disk tier must be free: " + cause.message()))
                   .onSuccess(MountClaim::release);
     }

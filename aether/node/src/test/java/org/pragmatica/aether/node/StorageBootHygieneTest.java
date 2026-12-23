@@ -7,6 +7,7 @@ package org.pragmatica.aether.node;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -444,31 +445,63 @@ class StorageBootHygieneTest {
     @Test
     void bootThrownOutOfALaterInstance_releasesItsClaimAndThoseOfTheEarlierOnes() {
         var configs = new java.util.LinkedHashMap<String, StorageConfig>();
+        var first = configAt(tempDir.resolve("first"));
+        var second = configAt(tempDir.resolve("second"));
         var calls = new AtomicInteger();
 
-        configs.put("first", configAt(tempDir.resolve("first")));
-        configs.put("second", configAt(tempDir.resolve("second")));
+        configs.put("first", first);
+        configs.put("second", second);
 
         try (var _ = mockStatic(AnchorRetention.class, invocation -> throwingOnTheSecond(calls, invocation))) {
             assertThatThrownBy(() -> boot(configs, "node-1")).hasMessage("thrown while building");
         }
 
-        assertThat(MountClaim.claim(tempDir.resolve("first"), "node-2").isSuccess()).as("the built instance's claim").isTrue();
-        assertThat(MountClaim.claim(tempDir.resolve("second"), "node-2").isSuccess()).as("the throwing instance's claim").isTrue();
+        assertClaimGivenBack(first);
+        assertClaimGivenBack(second);
     }
 
     /// #3923: the throw comes between the claim and the tier list, so no list holds the tier yet.
     @Test
     void bootThrownOutOfTheEncryptionGuard_releasesTheClaim() {
-        var mount = tempDir.resolve("mount");
+        var vault = configAt(tempDir.resolve("vault"));
 
         try (var _ = mockStatic(EncryptingStorageTier.class, _ -> {
             throw new IllegalStateException("thrown while building");
         })) {
-            assertThatThrownBy(() -> boot(Map.of("vault", configAt(mount)), "node-1")).hasMessage("thrown while building");
+            assertThatThrownBy(() -> boot(Map.of("vault", vault), "node-1")).hasMessage("thrown while building");
         }
 
-        assertThat(MountClaim.claim(mount, "node-2").isSuccess()).as("the tier's claim was given back").isTrue();
+        assertClaimGivenBack(vault);
+    }
+
+    /// #3923: the boot decision production makes builds the streams instance last, so its throw finds the configured ones built.
+    @Test
+    void bootThrownOutOfTheStreamsArm_releasesTheClaimsOfTheConfiguredInstances() {
+        var vault = configAt(tempDir.resolve("vault"));
+        var configs = Map.of("vault", vault, "artifacts", configAt(tempDir.resolve("artifacts")));
+        var request = new StorageFactory.StreamSetupRequest(Option.none(), tempDir.resolve("streams"), NODE, Option.none());
+
+        try (var _ = mockStatic(EncryptingStorageTier.class, StorageBootHygieneTest::throwingForStreams)) {
+            assertThatThrownBy(() -> StorageFactory.createAll(configs, NODE, Option.none(), Option.none(), request)).hasMessage("thrown while building");
+        }
+
+        assertClaimGivenBack(vault);
+    }
+
+    /// The claim file outlives the claim, so its presence shows that the instance had taken the mount that is free now.
+    private static void assertClaimGivenBack(StorageConfig config) {
+        var mount = Path.of(config.diskPath());
+
+        assertThat(mount.resolve(MountClaim.CLAIM_FILE)).as("control: the instance had claimed its mount").isRegularFile();
+        assertThat(MountClaim.claim(mount, "node-2").isSuccess()).as("the claim on %s was given back", mount).isTrue();
+    }
+
+    private static Object throwingForStreams(InvocationOnMock invocation) throws Throwable {
+        if (Arrays.asList(invocation.getArguments()).contains("streams")) {
+            throw new IllegalStateException("thrown while building");
+        }
+
+        return invocation.callRealMethod();
     }
 
     private static Object throwingOnTheSecond(AtomicInteger calls, InvocationOnMock invocation) throws Throwable {
