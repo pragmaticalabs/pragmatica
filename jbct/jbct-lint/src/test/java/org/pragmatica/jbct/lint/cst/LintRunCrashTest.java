@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.lint.Diagnostic;
@@ -31,6 +32,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -115,6 +117,52 @@ class LintRunCrashTest {
         assertEquals("rule JBCT-TEST-01: java.lang.StackOverflowError", FileAction.crashText(failure));
     }
 
+    @Test
+    void perform_countsACrashedFile_asCrashedAndNotAsUnparseable() throws IOException {
+        createSources();
+        var result = perform(Invocation.check(Surface.CLI), 1, dying(StackOverflowError::new));
+        var text = allLines(result);
+
+        assertTrue(text.contains("11 of 12 file(s), 1 CRASHED"), text);
+        assertTrue(text.contains("Tool failures: 1"), text);
+        assertFalse(text.contains("UNPARSEABLE"), text);
+        assertFalse(text.contains("Parse errors"), text);
+        assertFalse(text.contains("could not be read or parsed"), text);
+    }
+
+    @Test
+    void perform_score_countsTheCrashedFileAsUnanalysed() throws IOException {
+        createSources();
+        for (int i = 0; i < FILES; i++) {
+            if (i != BROKEN && i != 0) {
+                Files.delete(file(i));
+            }
+        }
+
+        var result = perform(Invocation.score(Surface.CLI, Option.none()), 1, dying(StackOverflowError::new));
+        var score = result.score().fold(() -> fail("no score"), scored -> scored);
+        var text = allLines(result);
+
+        assertEquals(1, score.filesAnalyzed());
+        assertEquals(1, score.filesUnanalyzed());
+        assertTrue(text.contains("1 of 2 files, 1 CRASHED"), text);
+        assertFalse(text.contains("UNPARSEABLE"), text);
+    }
+
+    @Test
+    void perform_lintsAFile_withCharactersOutsideTheBasicPlaneBeforeAComment() throws IOException {
+        var sources = Files.createDirectories(temp.resolve("src/main/java/p"));
+
+        Files.writeString(temp.resolve("jbct.toml"), "[project]\nbasePackage = \"p\"\n");
+        Files.writeString(sources.resolve("Face.java"),
+                          "package p;\n\nfinal class Face {\n    String face = \"" + "\uD83D\uDE00".repeat(50)
+                          + "\";\n} // tail\n");
+        var result = perform(Invocation.lint(Surface.CLI), 1, new Java25Parser()::parse);
+
+        assertEquals(List.of(), result.unanalysed(), () -> allLines(result));
+        assertTrue(result.executionSuccessful(), () -> result.verdict().toString());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"", "  \n\t\n", "// only a comment\n", "/* only\n   a comment */\n"})
     void perform_findsNothing_inAFileWithoutCode(String content) throws IOException {
@@ -139,6 +187,13 @@ class LintRunCrashTest {
             assertTrue(result.executionSuccessful(), () -> invocation + ": " + result.verdict());
             assertEquals(content, Files.readString(empty));
         }
+    }
+
+    private static String allLines(RunResult result) {
+        return Stream.concat(result.before().stream(),
+                             result.after().stream())
+                     .map(Line::text)
+                     .collect(Collectors.joining("\n"));
     }
 
     private static Invocation writing() {

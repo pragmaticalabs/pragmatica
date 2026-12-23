@@ -187,6 +187,23 @@ class MapperSafetyTest {
         }
     }
 
+    @Test
+    void masks_keepTheLength_andEqualThePlainScan_withCharactersOutsideTheBasicPlane() {
+        var face = "\uD83D\uDE00";
+        var source = "class A\uD835\uDD38 { /* " + face + " */\r\n  String s = \"" + face.repeat(20) + "\";\n"
+                     + "  String t = \"\"\"\n    " + face + "\n    \"\"\"; char c = '\\''; } // tail " + face + "\n";
+
+        for (UnaryOperator<String> masker : List.<UnaryOperator<String>> of(MapperSafety::blankNonCode,
+                                                                          MapperSafety::maskForOps,
+                                                                          MapperSafety::commentsOnly,
+                                                                          MapperSafety::blankStrings,
+                                                                          MapperSafety::blankComments)) {
+            assertEquals(source.length(), masker.apply(source).length());
+        }
+
+        assertMasksEqualPlainScan(source);
+    }
+
     private static void assertMasksEqualPlainScan(String source) {
         assertEquals(commentsByRegex(source), MapperSafety.commentsOnly(source));
         assertEquals(collapsedByRegex(source), MapperSafety.collapseLiterals(source));
@@ -200,14 +217,11 @@ class MapperSafetyTest {
     }
 
     private static String plainFill(String code, Pattern pattern, char fill) {
-        return pattern.matcher(code)
-                      .replaceAll(match -> match.group()
-                                                .replaceAll("[^\\n\\r]",
-                                                            String.valueOf(fill)));
+        return pattern.matcher(code).replaceAll(match -> blankedCharByChar(match.group(), fill));
     }
 
     private static String commentsByRegex(String code) {
-        var sb = new StringBuilder(code.replaceAll("[^\\n\\r]", " "));
+        var sb = new StringBuilder(blankedCharByChar(code, ' '));
         var tokens = TOKEN_REFERENCE.matcher(code);
 
         while (tokens.find()) {
@@ -217,6 +231,19 @@ class MapperSafetyTest {
         }
 
         return sb.toString();
+    }
+
+    /// A regex `replaceAll` counts code points and would shorten a surrogate pair.
+    private static String blankedCharByChar(String code, char fill) {
+        var chars = code.toCharArray();
+
+        for (int i = 0; i < chars.length; i++) {
+            if (chars[i] != '\n' && chars[i] != '\r') {
+                chars[i] = fill;
+            }
+        }
+
+        return String.valueOf(chars);
     }
 
     private static String collapsedByRegex(String code) {
