@@ -23,6 +23,7 @@ import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.zip.CRC32;
 
 import org.pragmatica.lang.Cause;
@@ -762,6 +763,12 @@ public final class AppendLog implements AutoCloseable {
                                                                                                         truncatedUpto)).result();
         }
 
+        return rewriteEpochs(epochsThrough(keepThrough), () -> cutFenced(keepThrough));
+    }
+
+    /// Runs under `writeLock` and `syncLock`, after the disk guard admitted the epoch history's rewrite, the cut's last step: a
+    /// refusal comes before the marker is lowered and before a record is cut (#4212).
+    private Result<Unit> cutFenced(long keepThrough) {
         synchronized (markerLock) {
             return fencingReads(() -> lowerAckedMarker(keepThrough).flatMap(_ -> cutWindowProbe.get())
                                                       .flatMap(_ -> cutRecords(keepThrough)));
@@ -875,7 +882,18 @@ public final class AppendLog implements AutoCloseable {
     /// not follow the last one or a start below the last start, a no-op when it repeats the last entry
     /// exactly.
     public Result<Unit> recordEpochStart(EpochKey key, long startOffset, EpochOrder order) {
-        return unlessClosed(() -> epochs.recordStart(key, startOffset, order));
+        return unlessClosed(() -> rewriteEpochs(epochsAfterStart(key, startOffset),
+                                                () -> epochs.recordStart(key, startOffset, order)));
+    }
+
+    /// Runs under `writeLock`. The history [EpochHistory#recordStart] leaves: unchanged when it repeats the last entry.
+    private List<EpochStart> epochsAfterStart(EpochKey key, long startOffset) {
+        var current = epochs.entries();
+
+        return ! current.isEmpty() && current.getLast()
+                                             .equals(new EpochStart(key, startOffset))
+               ? current
+               : epochsWith(key, startOffset);
     }
 
     /// Runs `operation` under `writeLock` unless the log is closed (#2859): the epoch sidecar is a file of this log, so a
@@ -903,7 +921,12 @@ public final class AppendLog implements AutoCloseable {
     /// Drop every epoch entry starting above `offset`, durably -- for a log truncated back to `offset`,
     /// where no epoch began past it.
     public Result<Unit> truncateEpochsAbove(long offset) {
-        return unlessClosed(() -> epochs.truncateAbove(offset));
+        return unlessClosed(() -> dropEpochsAbove(offset));
+    }
+
+    /// Runs under `writeLock`.
+    private Result<Unit> dropEpochsAbove(long offset) {
+        return rewriteEpochs(epochsThrough(offset), () -> epochs.truncateAbove(offset));
     }
 
     /// Drop every epoch entry that no written record reaches (#1596): an entry is recorded durably BEFORE the first
@@ -922,7 +945,7 @@ public final class AppendLog implements AutoCloseable {
 
         return head < 0
                ? Result.unitResult()
-               : epochs.truncateAbove(head);
+               : dropEpochsAbove(head);
     }
 
     /// Drop the given epoch entries that no written record reaches (#1638 F1): each of `entries` whose start lies
@@ -931,7 +954,17 @@ public final class AppendLog implements AutoCloseable {
     /// above the head that the caller did not name belongs to someone else. Unlike [#truncateEpochsAboveHead] a head of
     /// `-1` is not "unknown": the caller names entries it recorded itself, over a head it knows.
     public Result<Unit> dropEpochStartsAboveHead(long knownHead, List<EpochStart> entries) {
-        return unlessClosed(() -> epochs.removeAbove(Math.max(knownHead, lastOffset), entries));
+        return unlessClosed(() -> dropNamedEpochsAbove(Math.max(knownHead, lastOffset), entries));
+    }
+
+    /// Runs under `writeLock`.
+    private Result<Unit> dropNamedEpochsAbove(long head, List<EpochStart> named) {
+        var kept = epochs.entries()
+                         .stream()
+                         .filter(entry -> entry.startOffset() <= head || !named.contains(entry))
+                         .toList();
+
+        return rewriteEpochs(kept, () -> epochs.removeAbove(head, named));
     }
 
     /// Delete the log's files -- the log, its epoch history, its acked marker, its tail index, any stale temp and its fail-stop mark -- after
@@ -1162,7 +1195,9 @@ public final class AppendLog implements AutoCloseable {
     /// Installs `guard`, the disk guard of the volume this log is on (#4197, C-STR-Q10): every frame is admitted as an
     /// ordinary write before it is written, and a frame the guard refuses fails with the retryable
     /// [StorageError.StorageFull], unwritten and WITHOUT fail-stopping the log, so the same offset can be written once
-    /// there is room. Without one every write is admitted. Installed once by the opener before the first write; returns
+    /// there is room. A frame that begins an owner epoch is admitted together with the epoch sidecar's rewrite. The log's own
+    /// rewrites -- the compaction's temp file, and the sidecar when no frame goes with it -- are admitted as
+    /// [AhseDiskGuard.LogRewrite] (#4212). Without one every write is admitted. Installed once by the opener before the first write; returns
     /// this log.
     public AppendLog withDiskGuard(AhseDiskGuard guard) {
         diskGuard = guard;
@@ -1313,19 +1348,56 @@ public final class AppendLog implements AutoCloseable {
     }
 
     /// Runs under `writeLock`. Admitted before the epoch entry, so a refused write leaves neither the entry nor the frame.
-    /// The reservation covers the frame; the epoch entry is a small sidecar rewrite left out of it.
+    /// One reservation covers the frame and, when `key` begins an epoch, the sidecar's rewrite (#4212).
     private Result<Long> writeAttributedGuarded(long offset,
                                                 byte[] payload,
                                                 long timestampMillis,
                                                 EpochKey key,
                                                 EpochOrder order) {
         return diskGuard.admit(AhseDiskGuard.NORMAL,
-                               frameLength(payload))
+                               frameLength(payload) + newEpochBytes(key, offset))
                         .flatMap(reservation -> reservation.settle(writeEpochThenFrame(offset,
                                                                                        payload,
                                                                                        timestampMillis,
                                                                                        key,
                                                                                        order)));
+    }
+
+    /// Runs under `writeLock`, which every writer of the history holds. The bytes [EpochHistory#recordIfNew] will write: none
+    /// for the epoch already current.
+    private long newEpochBytes(EpochKey key, long startOffset) {
+        return epochs.lastKey()
+                     .filter(key::equals)
+                     .fold(() -> sidecarBytes(epochsWith(key, startOffset)), _ -> 0L);
+    }
+
+    private List<EpochStart> epochsWith(EpochKey key, long startOffset) {
+        return Stream.concat(epochs.entries()
+                                   .stream(),
+                             Stream.of(new EpochStart(key, startOffset)))
+                     .toList();
+    }
+
+    private List<EpochStart> epochsThrough(long offset) {
+        return epochs.entries()
+                     .stream()
+                     .filter(entry -> entry.startOffset() <= offset)
+                     .toList();
+    }
+
+    private static long sidecarBytes(List<EpochStart> history) {
+        return EpochHistory.encode(history).length;
+    }
+
+    /// Runs under `writeLock`. A sidecar rewrite no frame goes with, `next` being the history it leaves (#4212): admitted as the
+    /// log's own rewrite before `rewrite` changes anything, and refused with the retryable [StorageError.StorageFull], without
+    /// fail-stopping the log. A history that stays as it is writes nothing and asks for nothing.
+    private Result<Unit> rewriteEpochs(List<EpochStart> next, Supplier<Result<Unit>> rewrite) {
+        return next.size() == epochs.entries().size()
+               ? rewrite.get()
+               : diskGuard.admit(LOG_REWRITE,
+                                 sidecarBytes(next))
+                          .flatMap(reservation -> reservation.settle(rewrite.get()));
     }
 
     /// Runs under `writeLock`.
