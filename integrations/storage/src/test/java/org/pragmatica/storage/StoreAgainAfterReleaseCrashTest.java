@@ -2,12 +2,14 @@ package org.pragmatica.storage;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// #4419: content whose last reference was dropped, and which is then stored again, must survive a crash as soon as the
 /// second store has returned success.
@@ -24,7 +26,7 @@ class StoreAgainAfterReleaseCrashTest {
     Path dir;
 
     @Test
-    void contentStoredAgainAfterItsRelease_survivesACrashBeforeTheNextSnapshot() throws Exception {
+    void contentStoredAgainAfterItsRelease_survivesACrashBeforeTheNextSnapshot() {
         var node = Node.start(dir);
         var id = storeReleaseSnapshotAndStoreAgain(node);
 
@@ -37,7 +39,7 @@ class StoreAgainAfterReleaseCrashTest {
 
     /// The control: the same sequence, except that a snapshot records the second store before the crash.
     @Test
-    void contentStoredAgainAfterItsRelease_survivesACrashAfterTheNextSnapshot() throws Exception {
+    void contentStoredAgainAfterItsRelease_survivesACrashAfterTheNextSnapshot() {
         var node = Node.start(dir);
         var id = storeReleaseSnapshotAndStoreAgain(node);
 
@@ -71,18 +73,22 @@ class StoreAgainAfterReleaseCrashTest {
         return id;
     }
 
-    /// The block released for good is the witness that the collector ran and that the grace period was over.
-    private static void collectWithTheGracePeriodOver(Node node) throws Exception {
+    /// The block released for good is the witness that the collector ran with the grace period over. It was released last,
+    /// so once it is collected the grace period of the other release is over too.
+    private static void collectWithTheGracePeriodOver(Node node) {
         var witness = BlockId.blockId(RELEASED_FOR_GOOD).unwrap();
         var collector = StorageGarbageCollector.storageGarbageCollector(node.storage(), node.store(), SHORT_GRACE);
 
-        assertThat(node.disk().exists(witness).await().unwrap()).as("the witness is on disk before the collection").isTrue();
+        assertThat(node.holds(witness)).as("the witness is on disk before the collection").isTrue();
 
-        Thread.sleep(20);
         collector.activate();
+        pollUntil(() -> collectAndLook(node, collector, witness), held -> !held, Duration.ofSeconds(10)).assertMet("the witness to be collected");
+    }
+
+    private static boolean collectAndLook(Node node, StorageGarbageCollector collector, BlockId witness) {
         collector.collectGarbage();
 
-        assertThat(node.disk().exists(witness).await().unwrap()).as("the witness is collected").isFalse();
+        return node.holds(witness);
     }
 
     private static void assertStillReadable(Node node, BlockId id) {
@@ -102,6 +108,10 @@ class StoreAgainAfterReleaseCrashTest {
             snapshots.restoreFromLatest().unwrap().onPresent(snapshot -> install(snapshot, store));
 
             return new Node(disk, store, StorageInstance.storageInstance("store-again", List.of(disk), store), snapshots);
+        }
+
+        boolean holds(BlockId id) {
+            return disk.exists(id).await().unwrap();
         }
 
         private static void install(MetadataSnapshot snapshot, MetadataStore store) {
