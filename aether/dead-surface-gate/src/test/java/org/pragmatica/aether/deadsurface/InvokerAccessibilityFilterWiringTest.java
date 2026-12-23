@@ -21,9 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// the production invoker, and the invoker's own field defaults to `AccessibilityFilter.IDENTITY` — accept
 /// everything. So an invoker that was never wired and one that was wired are **observationally identical
 /// until a node actually dies**, which no unit test in `aether/node` induces. Deleting the single call site
-/// left all 1449 `aether/node` tests green when this was measured on 2026-09-14; the four invoker-level pins
-/// in `SliceInvokerLivenessFilterTest` and `SliceInvokerRoutingLivenessFilterTest` set the filter on their
-/// own fixture, so none of them can see the production line either.
+/// left all 1449 `aether/node` tests green when this was measured on 2026-09-14; the five invoker-level pins
+/// in `SliceInvokerLivenessFilterTest` set the filter on their own fixture, so none of them can see the
+/// production line either.
 ///
 /// What this asserts and what it does NOT: it asserts that production code CALLS
 /// `setAccessibilityFilter(AccessibilityFilter)`. It does not and cannot assert that the filter handed over
