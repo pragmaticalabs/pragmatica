@@ -1,5 +1,5 @@
 ### Added (2026-12-23 — #4434: depart a core that a majority of voters reports as failed)
 - **The cluster records a failed core by majority.** The leader commits a core's node record as `DEPARTED` when more than half of the committed voters, the suspect counted in the total, report it as failed. Default `FSM2` engine only. New suspicion report message (wire tag 3153). `[verified: aether/ember/src/test/java/org/pragmatica/aether/ember/EmberFailureDepartureTest.java]`
 - **A removed core halts.** A core that applies its own departed record raises `node-removed-by-majority` and exits with code 78; it needs a fresh `NodeId`. A node already draining keeps the drain's exit. `[mechanism: DeploymentWiring.ownDeparted]`
-- **A departed record is final.** The node is not re-admitted or kept counted. `[mechanism: Joins does not re-admit a node whose committed record is departed]`
+- **A departed record is final.** The deployment membership does not re-admit the node or keep it counted. The transport and SWIM do not read the record: the network link can come back until the core halts. `[mechanism: Joins does not re-admit a node whose committed record is departed]`
 - **Limits.** A recovered node, or one whose link heals late, can still be removed: see "Failure departures do not cover every removal" in the known limitations.

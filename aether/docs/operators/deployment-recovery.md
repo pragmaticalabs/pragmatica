@@ -45,7 +45,7 @@ A node that crashes once every five minutes and is silently restarted by Docker 
 
 #### Decommissioned nodes resurrect and flap
 
-Once a node has departed and been replaced, the cluster has redistributed its slices, dropped it from the presence-derived membership view, and moved on. A departed node-id is not re-admitted as a present member just because a channel reopens — presence must be re-established through SWIM/QUIC, and re-admission is gated to prevent a dead node-id resurrecting. When a majority of the committed voters has also reported a core as failed, its node record is committed `DEPARTED`: that node-id is then refused for good, and a core that applies its own departed record halts with exit code 78 ([guarantees §3](../reference/guarantees.md#3-cluster--availability--liveness)).
+Once a node has departed and been replaced, the cluster has redistributed its slices, dropped it from the presence-derived membership view, and moved on. A departed node-id is not re-admitted as a present member just because a channel reopens — presence must be re-established through SWIM/QUIC, and re-admission is gated to prevent a dead node-id resurrecting. When a majority of the committed voters has also reported a core as failed, its node record is committed `DEPARTED`: the deployment membership does not admit that node-id again, and a core that applies its own departed record halts with exit code 78 ([guarantees §3](../reference/guarantees.md#3-cluster--availability--liveness)). Neither the transport nor SWIM reads that record, so the network link to such a core can come back until it halts.
 
 When a Docker-restarted aether-node tries to rejoin with the same node-id, the cluster rejects it. The container exits. Docker restarts it. The cluster rejects it. The container exits. **This is a flap loop.** The orchestrator generates churn the cluster has no productive use for.
 
@@ -66,7 +66,10 @@ Aether is designed around a specific failure model — **terminal removal**:
 > it retires the NodeId for that observer's lifetime, for both processes. A process that presents no
 > boot token (`0`) is not discriminated until the NodeId is retired, after which it is refused too. Before any conflict, the same process the cluster wrongly
 > declared dead (a false-dead survivor, a healed partition) can be re-admitted: by an authenticated Hello that the membership view
-> or SWIM corroborates, or once its tombstone is at least 30 s old. A node whose departure a majority of voters has committed is not re-admitted on any of these. Recovery from a real
+> or SWIM corroborates, or once its tombstone is at least 30 s old. These rules govern the network link, and a
+> departure committed by a majority of voters does not change them: neither the transport nor SWIM reads the departed record. The deployment
+> membership does not admit such a node again, whatever its link does, and the core halts when it applies its own departed record
+> (unless its drain already runs, which then exits it); its link can come back until then. Recovery from a real
 > failure is *always* a brand-new node with a new ULID NodeId, minted by
 > CTM auto-heal on a fresh host. Each VM (or pod, or systemd-managed host) hosts exactly
 > one aether-node; if that node dies, the host is dead from the cluster's perspective.
