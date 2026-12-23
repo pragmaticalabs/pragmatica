@@ -722,7 +722,7 @@ Unified deployment management. Supports immediate, canary, blue-green, and rolli
 aether deploy <group:artifact:version>
 
 # Canary deployment: one stage; no percentage of traffic is split off
-aether deploy <group:artifact:version> --canary [--traffic <percent>]
+aether deploy <group:artifact:version> --canary [--traffic <percent>]   # 1 to 100, default 5
 
 # Blue-green deployment: both versions run; no atomic switch
 aether deploy <group:artifact:version> --blue-green
@@ -772,7 +772,10 @@ aether deploy org.example:my-service:2.0.0 --canary -n 3
 # Check the rollout
 aether deploy status abc123
 
-# Records 100 % new (a CLI canary has one stage)
+# Records the canary stage: 5 % new, or the --traffic value
+aether deploy promote abc123
+
+# Records 100 % new
 aether deploy promote abc123
 
 # Finalize

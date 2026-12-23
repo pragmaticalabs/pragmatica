@@ -42,7 +42,7 @@ public class DeployCommand implements Callable<Integer> {
     @CommandLine.Option(names = "--rolling", description = "Use rolling deployment strategy")
     private boolean rolling;
 
-    @CommandLine.Option(names = "--traffic", description = "Canary stage percentage (0-100); no effect yet: rollouts do not split traffic", defaultValue = "5")
+    @CommandLine.Option(names = "--traffic", description = "Canary stage percentage (1-100); no effect yet: rollouts do not split traffic", defaultValue = "5")
     private int trafficPercent;
 
     // Default mirrors SliceSpec.DEFAULT_INSTANCES (#1495); the server refuses fewer than 3.

@@ -57,12 +57,11 @@ Starts the new version alongside the old one and advances a recorded stage perce
 
 ### Stages
 
-- `aether deploy --canary` sends exactly one stage (`--traffic`, default 5). The first `promote` records 100 % new; the stage percentage itself is never applied.
-- The REST API takes the stages in `canary.stages` (required). A rollout starts at `0:1`; the first `promote` records the **second** stage's percentage, each later one the next, and after the last stage, 100 %.
-- The stages you send are not kept across a leader change: the defaults (1, 5, 25, 50, 100 %) replace them, and later promotes follow those.
-- `observationMinutes` is accepted, and no minimum observation period is enforced.
-
-The stage behaviour above comes from code reading.
+- `aether deploy --canary` sends exactly one stage (`--traffic`, 1 to 100, default 5). The first `promote` records that percentage, the second 100 % new.
+- The REST API takes the stages in `canary.stages` (required). Each `trafficPercent` is from 1 to 100 and higher than the one before it; anything else is refused with `400` and nothing is started.
+- A rollout starts at 0 % new. Each `promote` records the first stage above the percentage recorded now, so the first `promote` records the **first** stage. After the last stage, `promote` records 100 %.
+- The stages are stored in the deployment record. A new leader, or a cluster restored from a backup, continues with the stages the canary was started with.
+- `observationMinutes` is stored, and no minimum observation period is enforced.
 
 ### Workflow
 
@@ -73,7 +72,10 @@ aether deploy org.example:my-service:2.0.0 --canary -n 3
 # Check the rollout
 aether deploy status <id>
 
-# Records 100 % new (a CLI canary has one stage)
+# Records the canary stage: 5 % new, or the --traffic value
+aether deploy promote <id>
+
+# Records 100 % new
 aether deploy promote <id>
 
 # Finalize
@@ -257,6 +259,15 @@ Check logs and metrics of the new version before `promote` and `complete`. No st
 `aether deploy rollback <id>` ends the rollout and restores the old version as the deployment target. It does not undo work the new version has already done.
 
 ## Troubleshooting
+
+### Deployment Record Cannot Be Read
+
+`status`, `promote` and `complete` answer `500` with `Deployment <id> cannot be read`, followed by the field that is corrupt. No default is used in place of that field.
+
+- `aether deploy list` does not show such a deployment. Take the id from the answer to `aether deploy`, or from the error that refuses a new rollout.
+- `aether deploy rollback <id>` still works while the versions, state, strategy and slices in the record are readable. It restores the old version and ends the rollout.
+- Until it is rolled back, a new rollout of any of its slices is refused with the same error.
+- When one of those fields is itself corrupt, the rollback is refused with the same error and nothing is changed.
 
 ### Deployment Stuck in DEPLOYING
 
