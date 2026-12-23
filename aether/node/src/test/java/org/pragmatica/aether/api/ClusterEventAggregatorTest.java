@@ -2284,7 +2284,77 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.PLACEMENT_AUDIENCE_AVAILABLE,
                 // #2825: the warning belongs to an earlier boot; the raiser's marker file owns "is it open"
                 OperatorWarningCode.STREAM_DATA_ABANDONED_CLEARED,
+                // #2015: a new leader reads the open refusal from the retained event log
+                OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED,
             });
+    }
+
+    /// #2015: the retained log answers whether a refusal is open: the LAST of the pair about the subject decides.
+    @Test
+    void openInLog_answersByTheLastEventOfThePairAboutTheSubject() {
+        var physicalMillis = new AtomicLong(1_000_000L);
+        var h = Harness.create(Harness.defaultRetention(), OWNER, () -> false, LEADER,
+                               HlcClock.hlcClock(SELF, physicalMillis::get, Long.MAX_VALUE));
+
+        assertThat(refusalOpen(h, "node-2")).as("nothing logged").isFalse();
+        h.aggregator().onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED, "node-2"));
+        assertThat(refusalOpen(h, "node-2")).isTrue();
+        assertThat(refusalOpen(h, "node-3")).as("another subject").isFalse();
+        physicalMillis.addAndGet(1_000L);
+        h.aggregator().onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED, "node-2"));
+        assertThat(refusalOpen(h, "node-2")).isFalse();
+    }
+
+    /// #2015: another leader closed the refusal this node raised. After reading that, this node's own refusal window is gone, so
+    /// its next refusal of the same target is published inside the 60 s of the first.
+    @Test
+    void openInLog_recoveryOfAnotherNode_dropsTheRefusalWindowOfThisOne() {
+        var physicalMillis = new AtomicLong(1_000_000L);
+        var h = Harness.create(Harness.defaultRetention(), OWNER, () -> false, LEADER,
+                               HlcClock.hlcClock(SELF, physicalMillis::get, Long.MAX_VALUE));
+        var otherLeader = ClusterEventAggregator.clusterEventAggregator(h.publisher()::get,
+                                                                       () -> null,
+                                                                       OWNER,
+                                                                       SELF,
+                                                                       h.hlc(),
+                                                                       () -> 1,
+                                                                       () -> false,
+                                                                       LEADER);
+        h.aggregator().onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED, "node-2"));
+        physicalMillis.addAndGet(10_000L);
+        otherLeader.onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED, "node-2"));
+        physicalMillis.addAndGet(10_000L);
+
+        assertThat(refusalOpen(h, "node-2")).isFalse();
+        h.aggregator().onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED, "node-2"));
+
+        assertThat(codes(h)).containsExactly("slice-floor-drain-refused", "slice-floor-drain-admitted", "slice-floor-drain-refused");
+    }
+
+    @Test
+    void openInLog_beforeTheLogIsBound_fails() {
+        var h = Harness.create();
+        var unbound = ClusterEventAggregator.clusterEventAggregator(h.publisher()::get,
+                                                                   () -> null,
+                                                                   OWNER,
+                                                                   SELF,
+                                                                   h.hlc(),
+                                                                   () -> 1,
+                                                                   () -> false,
+                                                                   LEADER);
+
+        assertThat(unbound.openInLog(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
+                                     OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED,
+                                     "node-2")
+                          .await()
+                          .isFailure()).isTrue();
+    }
+
+    private static boolean refusalOpen(Harness h, String subject) {
+        return h.aggregator()
+                .openInLog(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED, OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED, subject)
+                .await()
+                .unwrap();
     }
 
     /// #241: a parked placement operation is kept by the next leader, so either of its recoveries may come from a node that never raised the

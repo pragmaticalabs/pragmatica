@@ -194,6 +194,7 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     /// retention maxCount); a larger configured maxCount would need this raised in lock-step.
     public static final int MAX_RETAINED_EVENTS = 10_000;
     private static final int FETCH_BATCH = MAX_RETAINED_EVENTS;
+    private static final Cause EVENT_LOG_UNBOUND = Causes.cause("the cluster event log is not bound yet");
 
     private final Supplier<FrameworkStreamPublisher<ClusterEvent>> publisherSupplier;
     private final Supplier<FrameworkStreamConsumer<ClusterEvent>> consumerSupplier;
@@ -554,6 +555,45 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                                            .map(ClusterEventAggregator::retainedTailOffset)
                                            .flatMap(fromOffset -> consumer.fetch(fromOffset, FETCH_BATCH))
                                            .map(this::extractPayloads));
+    }
+
+    /// Whether `condition` about `subject` is open in the retained log (#2015): the last event there of the condition or of its
+    /// recovery `closer` is the condition. A leader that does not remember a subject asks this before it raises either of the two.
+    /// Fails when the log cannot be read, so "not there" and "unknown" stay apart. A log that ends in the recovery also drops this
+    /// node's own throttle window and open mark of the condition: another node closed it, and the next occurrence is a new one.
+    public Promise<Boolean> openInLog(OperatorWarningCode condition, OperatorWarningCode closer, String subject) {
+        return Option.option(consumerSupplier.get())
+                     .fold(() -> EVENT_LOG_UNBOUND.<List<ClusterEvent>> promise(),
+                           _ -> events())
+                     .map(events -> lastCodeOf(events, condition, closer, subject))
+                     .map(last -> openAfter(last, condition, closer, subject));
+    }
+
+    private static Option<String> lastCodeOf(List<ClusterEvent> events,
+                                             OperatorWarningCode condition,
+                                             OperatorWarningCode closer,
+                                             String subject) {
+        return Option.from(events.stream()
+                                 .filter(ClusterEvent.OperatorWarning.class::isInstance)
+                                 .filter(event -> subject.equals(event.details().get("subject")))
+                                 .map(event -> event.details().get("code"))
+                                 .filter(code -> condition.code().equals(code) || closer.code().equals(code))
+                                 .reduce((_, later) -> later));
+    }
+
+    private boolean openAfter(Option<String> last,
+                              OperatorWarningCode condition,
+                              OperatorWarningCode closer,
+                              String subject) {
+        last.filter(closer.code()::equals).onPresent(_ -> forgetClosed(throttleKey(condition, subject)));
+
+        return last.filter(condition.code()::equals).isPresent();
+    }
+
+    @Contract
+    private void forgetClosed(String conditionKey) {
+        openRecoverable.remove(conditionKey);
+        operatorWarningThrottle.remove(conditionKey);
     }
 
     /// Oldest still-retained offset for partition 0. Empty/absent partition → 0 (fetch from start).
