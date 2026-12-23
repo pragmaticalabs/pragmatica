@@ -111,6 +111,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     private final AtomicReference<Runnable> onNextMarksRead = new AtomicReference<>(() -> {});
 
     private final Set<NodeId> live = ConcurrentHashMap.newKeySet();
+    private final AtomicReference<Runnable> onNextLifeRead = new AtomicReference<>(() -> {});
     private final AtomicBoolean autoHealEnabled = new AtomicBoolean(true);
     private final AtomicReference<Option<String>> refusal = new AtomicReference<>(Option.none());
     private final List<OperatorWarning> events = new CopyOnWriteArrayList<>();
@@ -766,6 +767,36 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
     }
 
+    /// The node rejoins after a tick of its refused reap compared the attempt and before it reads the evidence of life. The tick sees life and stops, and
+    /// parks nothing for the new incarnation.
+    @Test
+    void refusedReap_rejoinedWhileATickReadsTheLife_swimFaultyTerminatesNothing() {
+        manageWithin(SHORT_WINDOW_MILLIS);
+        refusal.set(Option.some("still an installed voter"));
+        ctm.activate();
+        lost();
+        awaitUntil(() -> logged("still REFUSED") == 1);
+        var rejoined = new AtomicBoolean(false);
+        onNextLifeRead.set(() -> {
+            rejoinedAs("i-2");
+            rejoined.set(true);
+        });
+        awaitUntil(rejoined::get);
+        settle();
+
+        refusal.set(Option.none());
+        live.remove(LOST);
+        ctm.onSwimFaulty(LOST);
+        settle();
+        assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
+    }
+
+    private boolean showsLife(NodeId node) {
+        onNextLifeRead.getAndSet(() -> {}).run();
+
+        return live.contains(node);
+    }
+
     private void rejoinedAs(String instanceId) {
         show(instanceId);
         live.add(LOST);
@@ -1047,7 +1078,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(windowMillis).millis()).unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
                                                              Set::of,
-                                                             live::contains,
+                                                             this::showsLife,
                                                              _ -> false,
                                                              Set::of,
                                                              () -> 3,
