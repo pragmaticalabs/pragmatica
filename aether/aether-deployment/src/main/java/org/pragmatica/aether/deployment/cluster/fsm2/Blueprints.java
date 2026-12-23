@@ -412,16 +412,47 @@ public sealed interface Blueprints {
             return m;
         }
 
+        dropPendingTargets(m, id, expanded);
+
         return removeOwned(m, ctx, id, owned);
     }
 
     private static List<ResolvedSlice> ownedSlices(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
         return expanded.loadOrder()
                        .stream()
-                       .filter(slice -> m.ownerByBase.get(slice.artifact().base())
-                                                     .map(id::equals)
-                                                     .or(false))
+                       .filter(slice -> owns(m,
+                                             id,
+                                             slice.artifact().base()))
                        .toList();
+    }
+
+    /// The slice goes with `id` only when its committed target names `id` and no put of another version is in flight. An in-flight put of `id`
+    /// alone is not enough: it is refused once `id` is gone, and the committed target still runs the version another blueprint declares.
+    /// Without a committed target the in-flight put decides, and without either the indexed owner.
+    private static boolean owns(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        var pendingNamesId = m.pendingTargetPuts.get(base).map(pending -> SliceOwnership.mayRemove(pending, id));
+
+        return m.targets.get(base)
+                        .map(target -> pendingNamesId.or(true) && SliceOwnership.mayRemove(target, id))
+                        .or(() -> pendingNamesId.or(() -> indexedOwner(m, id, base)));
+    }
+
+    private static boolean indexedOwner(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return m.ownerByBase.get(base)
+                            .map(id::equals)
+                            .or(false);
+    }
+
+    /// The in-flight puts that name `id` end with it: their owner is gone, so they are refused or never sent again.
+    private static void dropPendingTargets(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
+        expanded.loadOrder()
+                .stream()
+                .map(slice -> slice.artifact()
+                                   .base())
+                .filter(base -> m.pendingTargetPuts.get(base)
+                                                   .map(pending -> SliceOwnership.mayRemove(pending, id))
+                                                   .or(false))
+                .forEach(base -> m.pendingTargetPuts = m.pendingTargetPuts.remove(base));
     }
 
     private static ClusterModel removeOwned(ClusterModel m, Ctx ctx, BlueprintId id, List<ResolvedSlice> owned) {
