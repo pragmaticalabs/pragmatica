@@ -43,6 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// record of a running canary, then changes the leader.
 class UnreadableDeploymentRecordTest {
     private static final String CANNOT_BE_READ = "cannot be read";
+    private static final String WAY_OUT = "end it with: rollback ";
     private static final String GARBAGE = "#garbage#";
     private static final BlueprintId OTHER_APP = BlueprintId.blueprintId("org.test:other-app:3.0.0").unwrap();
     private static final Version V3 = Version.version("3.0.0").unwrap();
@@ -174,6 +175,33 @@ class UnreadableDeploymentRecordTest {
         assertThat(resumed.store().snapshot()).isEqualTo(before);
         succeeded(resumed.manager().rollback(resumed.deploymentId()));
         assertThat(startOther(resumed.manager()).isSuccess()).isTrue();
+    }
+
+    /// The operator who gets the refusal needs nothing else: the command it names is run as written.
+    @Test
+    void start_refusedForAnUnreadableRollout_namesTheRollbackAfterWhichItIsAccepted() {
+        var resumed = Resumed.resumed(StoredField.CANARY_STAGES);
+
+        seed(resumed.store(), AppBlueprintKey.appBlueprintKey(OTHER_APP), otherBlueprint());
+        var refusal = outcome(startOther(resumed.manager()));
+
+        assertThat(refusal).contains(WAY_OUT);
+        succeeded(resumed.manager().rollback(refusal.substring(refusal.indexOf(WAY_OUT) + WAY_OUT.length())));
+        assertThat(startOther(resumed.manager()).isSuccess()).isTrue();
+    }
+
+    /// Only a rollback ends an unreadable rollout, so one that is past the point of rolling back must not hold its slices for ever.
+    @Test
+    void start_sliceOfAnUnreadableRolloutThatCannotBeRolledBack_isAccepted() {
+        var resumed = Resumed.resumed(StoredField.CANARY_STAGES);
+
+        seed(resumed.store(),
+             DeploymentKey.deploymentKey(resumed.deploymentId()),
+             resumed.stored().withState(DeploymentState.DRAINING.name(), resumed.stored().updatedAt()));
+        seed(resumed.store(), AppBlueprintKey.appBlueprintKey(OTHER_APP), otherBlueprint());
+
+        assertThat(resumed.manager().rollback(resumed.deploymentId()).isFailure()).isTrue();
+        assertThat(outcome(startOther(resumed.manager()))).startsWith("succeeded");
     }
 
     private static AppBlueprintValue otherBlueprint() {

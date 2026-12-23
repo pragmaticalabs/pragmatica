@@ -15,6 +15,10 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
 import org.pragmatica.aether.update.DeploymentError;
@@ -24,6 +28,9 @@ import org.pragmatica.aether.update.DeploymentStrategy;
 import org.pragmatica.aether.update.HealthThresholds;
 import org.pragmatica.aether.update.StrategyConfig;
 import org.pragmatica.aether.update.VersionRouting;
+import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.Headers;
 import org.pragmatica.http.HttpMethod;
@@ -41,7 +48,11 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.Deserializer;
+import org.pragmatica.serialization.Serializer;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.http.HttpHeaders;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Nested;
@@ -199,6 +210,16 @@ class DeployRouteStatusTest {
             assertThat(bodyOf(cause, STATUS_INSTANCE)).contains(DEPLOYMENT_ID)
                       .contains("cannot be read")
                       .contains("the stored state");
+        }
+
+        /// Over the real manager: the rollout refuses a new one on its slice, so the list has to show which one it is.
+        @Test
+        void listRoute_showsTheRolloutByIdAsUnreadable_whenItsRecordCannotBeRead() {
+            var listed = listResponseFrom(managerOver(rolloutWithFallingStages())).deployments();
+
+            assertThat(listed).hasSize(1);
+            assertThat(listed.getFirst().deploymentId()).isEqualTo(DEPLOYMENT_ID);
+            assertThat(listed.getFirst().state()).isEqualTo("UNREADABLE");
         }
     }
 
@@ -472,6 +493,70 @@ class DeployRouteStatusTest {
                    .onSuccess(holder::set);
 
         return (DeployRoutes.DeploymentResponse) holder.get();
+    }
+
+    private static DeployRoutes.DeploymentListResponse listResponseFrom(DeploymentManager manager) {
+        var holder = new AtomicReference<Object>();
+
+        deployRoute(ManagementRoute.DEPLOY_LIST, manager).handler()
+                   .handle(new StubRequestContext(List.of(),
+                                                  Option.none(),
+                                                  START_INSTANCE))
+                   .await()
+                   .onFailure(cause -> Assertions.fail(cause.message()))
+                   .onSuccess(holder::set);
+
+        return (DeployRoutes.DeploymentListResponse) holder.get();
+    }
+
+    /// An active manager that restored `stored`. The list writes nothing, so the cluster node must stay untouched.
+    @SuppressWarnings("unchecked")
+    private static DeploymentManager managerOver(DeploymentValue stored) {
+        var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
+        var node = (ClusterNode<KVCommand<AetherKey>>) Proxy.newProxyInstance(ClusterNode.class.getClassLoader(),
+                                                                              new Class[]{ClusterNode.class},
+                                                                              (_, method, _) -> unsupported(method.getName()));
+        var manager = DeploymentManager.deploymentManager(node, store);
+
+        store.process(store.createBatch(List.<KVCommand<AetherKey>>of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey(stored.deploymentId()),
+                                                                                                                stored))));
+        manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
+
+        return manager;
+    }
+
+    private static DeploymentValue rolloutWithFallingStages() {
+        return DeploymentValue.deploymentValue(DEPLOYMENT_ID,
+                                               COORDS,
+                                               "1.0.0",
+                                               "2.0.0",
+                                               DeploymentStrategy.CANARY.name(),
+                                               DeploymentState.ROUTING.name(),
+                                               "10:90",
+                                               List.of(40, 10),
+                                               List.of(5, 5),
+                                               "0.01:500:false",
+                                               CleanupPolicy.GRACE_PERIOD.name(),
+                                               "org.example:orders",
+                                               3,
+                                               1_000L,
+                                               2_000L);
+    }
+
+    private static Serializer stubSerializer() {
+        return new Serializer() {
+            @Override
+            public <T> void write(ByteBuf byteBuf, T object) {}
+        };
+    }
+
+    private static Deserializer stubDeserializer() {
+        return new Deserializer() {
+            @Override
+            public <T> T read(ByteBuf byteBuf) {
+                return unsupported("read");
+            }
+        };
     }
 
     /// Drives the REAL route handler and returns the cause the routing layer would hand to
