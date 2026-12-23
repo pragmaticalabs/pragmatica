@@ -128,18 +128,17 @@ class StreamWritePathContractTest {
         }
 
         /// #1361 (M12): the router reads `min-sync-replicas` ONCE per publish, and that one value feeds both
-        /// the pre-append floor and the post-append barrier. The factors of a life are fixed (#3564), so the value can
-        /// move only with a new life: here the stream is destroyed and re-created with a larger one from inside the
-        /// floor check itself, and the barrier of the publish already in flight does not move. A router that
-        /// re-read the config for the barrier would await RAISED − 1 here.
+        /// the pre-append floor and the post-append barrier. The factors of a committed stream are fixed (#3564), so a
+        /// config offered with a larger value between the two — here, from inside the floor check itself — moves neither
+        /// the barrier of the publish already in flight nor the value the next publish reads.
         @Test
-        void publish_barrierUsesTheMinSyncReadAtEntry_notThatOfALifeCreatedDuringTheAppend() {
-            onFloorCheck = StreamWritePathContractTest.this::recreateWithRaisedMinSync;
+        void publish_barrierUsesTheMinSyncReadAtEntry_aRaiseOfferedDuringTheAppendIsRefused() {
+            onFloorCheck = () -> partitionManager.onStreamConfigPut(configPut(config(STREAM, ConsistencyMode.EVENTUAL, RAISED_MIN_SYNC)));
 
             publish(STREAM, SELF).await().onFailureRun(Assertions::fail);
 
             assertThat(awaitedMinAcks).containsExactly(DECLARED_MIN_SYNC - 1);
-            assertThat(partitionManager.confirmationFactorFor(STREAM)).as("the new life itself landed").isEqualTo(RAISED_MIN_SYNC);
+            assertThat(partitionManager.confirmationFactorFor(STREAM)).as("the raise is refused").isEqualTo(DECLARED_MIN_SYNC);
         }
 
         @Test
