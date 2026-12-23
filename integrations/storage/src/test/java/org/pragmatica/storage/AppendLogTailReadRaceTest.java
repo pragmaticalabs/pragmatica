@@ -163,6 +163,22 @@ class AppendLogTailReadRaceTest {
         log.close();
     }
 
+    @Test
+    void replay_compactionAndAppendAfterTheSize_isTheHealthyTailOfTheFileItRead() {
+        var log = writtenForCompaction();
+        var replayed = new ArrayList<Long>();
+
+        log.replay(-1L, record -> {
+            replayed.add(record.offset());
+            if (record.offset() == 0L) {
+                compactAndAppend(log);
+            }
+        }).onFailure(cause -> fail(cause.message()));
+
+        assertThat(replayed).isEqualTo(offsets(COMPACTING_RECORDS));
+        log.close();
+    }
+
     private Result<AppendLog.RangePage> readRange(Supplier<Result<Unit>> endWindowProbe) {
         return AppendLog.readRange(file(), 0L, Integer.MAX_VALUE, 0L, AppendLog.NO_HELD_BOUND, endWindowProbe);
     }
