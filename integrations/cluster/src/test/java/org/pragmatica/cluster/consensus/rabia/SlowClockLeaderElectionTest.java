@@ -81,6 +81,7 @@ class SlowClockLeaderElectionTest {
 
     /// The node returns with an empty store and takes the leader record from the others' snapshot.
     private void restartWithASlowClock() {
+        cluster.awaitAppliedEverywhere(LeaderKey.INSTANCE);
         cluster.disconnect(slow);
         cluster.engines().get(slow).stop().await(timeSpan(10).seconds());
         cluster.addNewNode(slow, SubmissionIds.submissionIds(() -> System.currentTimeMillis() - HOUR_MILLIS));
@@ -102,8 +103,10 @@ class SlowClockLeaderElectionTest {
         return manager;
     }
 
+    /// The former leader is gone, so its record is not reported: the replay of the snapshot may still be on its way when the manager starts,
+    /// and a manager that sees that record follows it instead of electing.
     private static void reportLeader(LeaderManager manager, ValuePut<?, ?> put) {
-        if (put.cause().value() instanceof LeaderValue leader) {
+        if (put.cause().value() instanceof LeaderValue leader && leader.viewSequence() > FORMER_VIEW) {
             manager.onLeaderCommitted(leader.leader(), leader.viewSequence());
         }
     }

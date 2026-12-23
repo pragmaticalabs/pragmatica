@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.cluster.consensus.rabia;
 
-import java.time.Duration;
 import java.util.List;
 
 import org.pragmatica.consensus.rabia.infrastructure.TestCluster;
@@ -24,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.awaitility.Awaitility.await;
 
 
 /// #4334: a node mints above every stamp it received, in a decision or in a refusal. A node whose clock is behind is therefore admitted at
@@ -54,8 +52,7 @@ class SubmissionMintFloorTest {
     @Test
     void apply_fromANodeBehindThatReceivedTheNewerStamp_isAdmittedAtOnce() {
         cluster.submitAndWait(onTime, put("first"));
-        await("the node behind applied the newer write").atMost(Duration.ofSeconds(10))
-             .until(() -> cluster.allNodesHaveValue(KEY, "first"));
+        cluster.awaitAppliedEverywhere(KEY);
         submit("second").onFailure(cause -> fail("refused: " + cause.message()));
         assertThat(cluster.stores().get(behind).snapshot()).containsEntry(KEY, "second");
     }
@@ -76,6 +73,7 @@ class SubmissionMintFloorTest {
     }
 
     private void restartBehindFromASnapshot() {
+        cluster.awaitAppliedEverywhere(KEY);
         cluster.disconnect(behind);
         cluster.engines().get(behind).stop().await(timeSpan(10).seconds());
         cluster.addNewNode(behind, submissionIds(BEHIND));

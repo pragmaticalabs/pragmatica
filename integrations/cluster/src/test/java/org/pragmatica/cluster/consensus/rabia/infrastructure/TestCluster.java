@@ -24,6 +24,7 @@ import org.pragmatica.net.tcp.TcpCodecs;
 import org.pragmatica.serialization.Codec;
 import org.pragmatica.serialization.SliceCodec;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.serialization.FrameworkCodecs.frameworkCodecs;
 import static org.pragmatica.consensus.NodeId.randomNodeId;
@@ -247,6 +249,17 @@ public class TestCluster {
                .apply(List.of(command))
                .await(timeSpan(10).seconds())
                .onFailure(cause -> fail("Failed to apply command: (a, 1): " + cause));
+    }
+
+    /// Waits until every connected node applied the write of `key`. A node sends its decision before it applies it, so after this wait no
+    /// decision of that write is on its way to a node added later.
+    public void awaitAppliedEverywhere(StructuredKey key) {
+        await("every node applied " + key).atMost(Duration.ofSeconds(10))
+                                          .until(() -> network.connectedNodes().stream().allMatch(id -> holds(id, key)));
+    }
+
+    private boolean holds(NodeId id, StructuredKey key) {
+        return ((Map<?, ?>) stores.get(id).snapshot()).containsKey(key);
     }
 
     /// True when every node CURRENTLY CONNECTED to the network holds `v1` under `k1`; a disconnected node is not
