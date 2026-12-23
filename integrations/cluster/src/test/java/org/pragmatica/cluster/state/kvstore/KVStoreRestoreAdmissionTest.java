@@ -4,7 +4,9 @@ import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
@@ -14,7 +16,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// The restore admission of a [TransitionFenced] value (#2981): a transaction that witnesses the committed, admitting [RestoreAuthority] installs a
-/// value that is no legal first write into an absent key, if its type says so ([TransitionFenced#admitsRestored]). It lifts the step rule only.
+/// value that is no legal first write into an absent key, if it is a legal state of its type ([TransitionFenced#restoreRefusal]). It lifts the step rule only.
 class KVStoreRestoreAdmissionTest {
     private record Ka() implements StructuredKey, RestoreAuthorityKey {}
 
@@ -28,20 +30,7 @@ class KVStoreRestoreAdmissionTest {
     }
 
     /// Never a legal step, so only the restore admission can install it.
-    private record Restorable(String id, boolean admitsRestored) implements TransitionFenced {
-        @Override
-        public boolean admitsFrom(Option<Object> committed) {
-            return false;
-        }
-
-        @Override
-        public boolean admitsRemoval() {
-            return true;
-        }
-    }
-
-    /// The same without an opinion on restores: the default of the interface decides.
-    private record Undeclared(String id) implements TransitionFenced {
+    private record Restorable(String id, Option<Cause> restoreRefusal) implements TransitionFenced {
         @Override
         public boolean admitsFrom(Option<Object> committed) {
             return false;
@@ -66,8 +55,8 @@ class KVStoreRestoreAdmissionTest {
         }
 
         @Override
-        public boolean admitsRestored() {
-            return true;
+        public Option<Cause> restoreRefusal() {
+            return Option.none();
         }
 
         @Override
@@ -87,7 +76,7 @@ class KVStoreRestoreAdmissionTest {
     private static final LeaderValue LEADER = new LeaderValue(new NodeId("core"), 1);
     private static final Marker RESTORING = new Marker(true);
     private static final Marker TERMINAL = new Marker(false);
-    private static final Restorable VALUE = new Restorable("backed-up", true);
+    private static final Restorable VALUE = new Restorable("backed-up", Option.none());
 
     private final KVStore<StructuredKey, Object> store = new KVStore<>(MessageRouter.mutable(), new Serializer() {
         @Override public <T> void write(ByteBuf buffer, T value) {}
@@ -156,11 +145,12 @@ class KVStoreRestoreAdmissionTest {
     }
 
     @Test
-    void aValueThatRefusesOrDoesNotDeclareTheAdmission_keepsTheFirstWriteRule() {
+    void aValueThatIsNoLegalState_keepsTheFirstWriteRule() {
         committed(KA, RESTORING);
 
-        assertThat(write(witness(KA, RESTORING), KEY, new Restorable("refused", false))).isEqualTo(Option.some(KVCommand.RefusalKind.ARM));
-        assertThat(write(witness(KA, RESTORING), KEY, new Undeclared("default"))).isEqualTo(Option.some(KVCommand.RefusalKind.ARM));
+        var refused = new Restorable("refused", Option.some(Causes.cause("no legal state")));
+
+        assertThat(write(witness(KA, RESTORING), KEY, refused)).isEqualTo(Option.some(KVCommand.RefusalKind.ARM));
         assertThat(store.get(KEY).isEmpty()).isTrue();
     }
 

@@ -11,7 +11,7 @@ import org.pragmatica.lang.Option;
 /// one kind of value. A write to that cell is admitted only when [#admitsAfter] accepts the committed value it replaces.
 ///
 /// A leader transaction that witnesses the committed value while [#admitsUnits] holds is the restore's: it may install a [TransitionFenced] value
-/// into an absent key under [TransitionFenced#admitsRestored]. The store cannot tell who built the transaction; the witness is the mark.
+/// into an absent key under [TransitionFenced#restoreRefusal]. The store cannot tell who built the transaction; the witness is the mark.
 ///
 /// Deterministic like every other arm: both methods must be pure functions of this value and their argument, so every
 /// replica decides identically inside the consensus applier.

@@ -747,7 +747,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     }
 
     /// A replacement is admitted unless [#staleWrite] refuses it. One that [#restores] a backed-up value is judged by every arm but the step rule
-    /// ([#skipsAnIllegalStep]), whose place [TransitionFenced#admitsRestored] takes.
+    /// ([#skipsAnIllegalStep]), whose place [TransitionFenced#restoreRefusal] takes.
     private boolean replacementAdmits(KVCommand.LeaderTransaction<K, V> transaction,
                                       KVCommand.Mutation<K, V> mutation,
                                       V value) {
@@ -757,7 +757,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     }
 
     /// #2981: the restore's write of a backed-up [TransitionFenced] value: into an absent key (the expected value, already compared to committed
-    /// storage, is none), by a transaction that witnesses the admitting restore decision, of a value whose type admits it.
+    /// storage, is none), by a transaction that witnesses the admitting restore decision, of a value that is a legal state of its type.
     private boolean restores(KVCommand.LeaderTransaction<K, V> transaction,
                              KVCommand.Mutation<K, V> mutation,
                              V value) {
@@ -765,7 +765,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                && mutation.expected()
                           .isEmpty()
                && witnessesRestore(transaction)
-               && restored.admitsRestored();
+               && restored.restoreRefusal()
+                          .isEmpty();
     }
 
     /// Whether the transaction witnesses a [RestoreAuthorityKey] cell whose committed decision admits restore writes. The WITNESS check has already

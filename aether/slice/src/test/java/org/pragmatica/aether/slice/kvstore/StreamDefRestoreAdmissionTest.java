@@ -103,4 +103,53 @@ class StreamDefRestoreAdmissionTest {
         assertThat(kv.stored()).isEqualTo(live);
         assertThat(kv.sidePresent).isFalse();
     }
+
+    //----- one test per refusal, each with the legal twin that differs in one component
+    private static void assertRefusedOnlyAs(StreamDefRestoreRefusal reason, StreamDefValue refused, StreamDefValue twin) {
+        assertThat(refused.restoreRefusal()).isEqualTo(Option.some(reason));
+        assertThat(restores(refused)).as("the applier refuses: " + reason.message()).isFalse();
+        assertThat(twin.restoreRefusal()).as("the twin").isEqualTo(Option.none());
+        assertThat(restores(twin)).as("the applier installs the twin").isTrue();
+    }
+
+    /// Whether a restore installs `value` in a store of its own.
+    private static boolean restores(StreamDefValue value) {
+        var kv = new StreamsKvHarness();
+
+        assertThat(kv.mark(Option.none(), RESTORING)).as("setup: the restore decision commits").isTrue();
+
+        var accepted = kv.restoreStep(Option.some(RESTORING), Option.none(), value);
+
+        assertThat(kv.stored()).as("installed unchanged or not at all").isEqualTo(accepted ? value : null);
+
+        return accepted;
+    }
+
+    @Test
+    void anUnknownState_isRefused() {
+        assertRefusedOnlyAs(StreamDefRestoreRefusal.STATE_UNKNOWN,
+                            def(4, 3, 2, StreamLifecycleState.UNKNOWN),
+                            def(4, 3, 2, StreamLifecycleState.ACTIVE));
+    }
+
+    @Test
+    void aTombstoneWithoutPartitions_isRefused() {
+        assertRefusedOnlyAs(StreamDefRestoreRefusal.PARTITIONS_BELOW_ONE,
+                            def(0, 3, 2, StreamLifecycleState.TOMBSTONED),
+                            def(1, 3, 2, StreamLifecycleState.TOMBSTONED));
+    }
+
+    @Test
+    void aTombstoneWithAnRfBelowOne_isRefused() {
+        assertRefusedOnlyAs(StreamDefRestoreRefusal.RF_BELOW_ONE,
+                            def(4, 0, 1, StreamLifecycleState.TOMBSTONED),
+                            def(4, 1, 1, StreamLifecycleState.TOMBSTONED));
+    }
+
+    @Test
+    void aTombstoneWithACfBelowOne_isRefused() {
+        assertRefusedOnlyAs(StreamDefRestoreRefusal.CF_BELOW_ONE,
+                            def(4, 3, 0, StreamLifecycleState.TOMBSTONED),
+                            def(4, 3, 1, StreamLifecycleState.TOMBSTONED));
+    }
 }
