@@ -10,4 +10,6 @@ Terra’s `TerraMigrations` loads exploded blueprint scripts and serializes atte
 
 The extraction retains the execution algorithms and persisted `aether_schema_history`, `aether_schema_history_meta`, and `aether_schema_owner` structures. PostgreSQL transactional DDL and its history insert share a transaction; nontransactional execution keeps statement checkpoints and the existing statement-commit/checkpoint crash window. Recovery and dialect behavior are unchanged by the module move.
 
+A history row is identified by `(version, type, script_key)`, the table's primary key. `script_key` is the script name for a repeatable script and `-` for every other row, so each repeatable script runs once per checksum and versioned rows stay unique by `(version, type)`. Script names are limited to 255 UTF-8 bytes. A history table without `script_key` is refused with `HistoryTableOutdated`, which says how to recover; it is not converted.
+
 Pure parsing/dialect/history-evolution tests moved into this module. Existing Aether manager, resume, PostgreSQL, and schema-route tests exercise the shared code through the Aether adapter. Terra’s database tests additionally exercise real PostgreSQL startup and the existing InventoryService source. See [Terra’s specification](../../terra/SPEC.md) for the commands actually run and their evidence limits.
