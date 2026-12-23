@@ -75,6 +75,7 @@ final class NettyHttpServer implements HttpServer {
     private final Option<EventLoopGroup> workerGroup;
     private final Option<Channel> serverChannel;
     private final boolean ownsGroups;
+    private final StopOnce stopOnce = new StopOnce();
 
     private NettyHttpServer(int port,
                             Option<EventLoopGroup> bossGroup,
@@ -102,8 +103,14 @@ final class NettyHttpServer implements HttpServer {
     /// returns, which is the termination future), but nothing was bounded, so a wedged loop hung `stop()`
     /// forever; the default 2 s quiet period delayed every stop; and a failed termination still reported
     /// success.
+    ///
+    /// #4356: the server is stopped once; every later call returns the outcome of the first (see [StopOnce]).
     @Override
     public Promise<Unit> stop() {
+        return stopOnce.stop(this::closeAndTerminate);
+    }
+
+    private Promise<Unit> closeAndTerminate() {
         log.info("Stopping HTTP server on port {}", port);
 
         return serverChannel.map(ServerShutdown::closed)
