@@ -1348,6 +1348,14 @@ public interface AetherNode extends ManageableNode {
         return effectiveWalBase(streamsConfig, self, streamDataDir(storage, self).resolve("wal"));
     }
 
+    /// `[storage.streams] memory_max_bytes` as written (#4381). Without a `streams` entry the size is derived from the heap,
+    /// never [StorageConfig#storageConfig()]'s 256 MiB, which is the default of the other instances.
+    static long streamMemoryMaxBytes(AetherNodeConfig config) {
+        return Option.option(config.storageConfig().get("streams"))
+                     .map(StorageConfig::memoryMaxBytes)
+                     .or(StorageConfig.DERIVE_STREAMS_MEMORY_MAX_BYTES);
+    }
+
     /// The pure wal-path decision, package-visible so the SUFFIX invariant is pinned (review m10
     /// verdict: required): an explicit `wal_path` is ALWAYS suffixed with the node id — two co-located
     /// nodes sharing one WAL directory is corruption, and this is the one line keeping that

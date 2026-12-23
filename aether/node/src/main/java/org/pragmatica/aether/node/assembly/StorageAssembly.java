@@ -12,7 +12,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StorageEncryptionConfig;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.PromotionStallWatch;
@@ -44,6 +43,7 @@ import static org.pragmatica.aether.node.AetherNode.LOG;
 import static org.pragmatica.aether.node.AetherNode.METADATA_SNAPSHOT_INTERVAL;
 import static org.pragmatica.aether.node.AetherNode.createStreamDirectory;
 import static org.pragmatica.aether.node.AetherNode.streamDataDir;
+import static org.pragmatica.aether.node.AetherNode.streamMemoryMaxBytes;
 import static org.pragmatica.aether.node.AetherNode.streamWalBaseDir;
 import static org.pragmatica.aether.node.AetherNode.walDisabled;
 
@@ -68,7 +68,7 @@ public sealed interface StorageAssembly {
         // than silently dropping that one instance (the old behavior) and letting boot continue on
         // whatever was left, e.g. a `wrapLocalDisk` refusal over plaintext artifacts.
         // Stream storage is a first-class, disk-backed snapshot-capable StorageSetup (memory -> disk
-        // -> DHT) keyed under "streams". It has no `[storage.X]` section of its own -- `streams_encrypted`
+        // -> DHT) keyed under "streams". Its `[storage.streams]` section carries only `wal_path` and `memory_max_bytes` -- `streams_encrypted`
         // is a dedicated top-level `[storage.encryption]` flag -- so its parameters are resolved here
         // and handed to `createAll` as a `StreamSetupRequest`; the returned map carries it under
         // "streams" alongside the config-map instances, and its `instance()` is reused as
@@ -95,7 +95,7 @@ public sealed interface StorageAssembly {
                                                                                                  config.streaming()
                                                                                                        .segmentDiskMaxBytes(),
                                                                                                  resolveStreamWalDir(config),
-                                                                                                 StorageConfig.DERIVE_STREAMS_MEMORY_MAX_BYTES),
+                                                                                                 streamMemoryMaxBytes(config)),
                                                            backupWithRemote);
 
         return storageSetupsResult;

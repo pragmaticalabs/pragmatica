@@ -94,9 +94,6 @@ public final class StorageFactory {
     /// #849: the `streams` DHT namespace. Its encryption marker lives at
     /// `stream-segments/.encryption-enabled`, same layout as `<name>-blocks/.encryption-enabled`.
     static final String STREAM_SEGMENTS_DHT_PREFIX = "stream-segments";
-    /// Hot-ring mirror in the memory tier — small; the live ring already holds recent events,
-    /// the memory tier is only the first read-waterfall hop for just-sealed segment blocks.
-    private static final long STREAM_MEMORY_BYTES = 16L * 1024 * 1024;
     /// Durable segment-block cap on the local disk tier. Larger than the memory tier: this is the
     /// substrate that lets sealed segments survive a same-node restart. Not pre-allocated — it is a
     /// reservation ceiling enforced per-write by `LocalDiskTier`.
@@ -407,9 +404,9 @@ public final class StorageFactory {
     /// has passed, so a boot refused by one instance stamps no sibling's directory. #249: `sharedMarker`
     /// is the same for an encrypted S3 shared tier's `{prefix}.encryption-enabled` object.
     record TierBuild(List<StorageTier> tiers,
-                             Option<EncryptionMarkerCheck> dhtMarkerCheck,
-                             Option<EncryptingStorageTier.ArmedLocalDisk> armedDisk,
-                             Option<S3SharedTier.PendingMarker> sharedMarker) {
+                     Option<EncryptionMarkerCheck> dhtMarkerCheck,
+                     Option<EncryptingStorageTier.ArmedLocalDisk> armedDisk,
+                     Option<S3SharedTier.PendingMarker> sharedMarker) {
         private TierBuild(List<StorageTier> tiers, Option<EncryptionMarkerCheck> dhtMarkerCheck) {
             this(tiers, dhtMarkerCheck, Option.empty(), Option.empty());
         }
@@ -736,7 +733,7 @@ public final class StorageFactory {
     /// A0b: the body of the boot decision above, with the `defaults` the synthesized instances derive from and the maximum heap
     /// the memory tiers are budgeted against supplied by the caller. The production overload passes the machine-global defaults and
     /// this JVM's `maxMemory()`; a test passes defaults rooted in its own directory and a stated heap, and so drives the same
-    /// stream-ring reservation and clamp arithmetic that production runs, without forking a JVM.
+    /// streams reservation and clamp arithmetic that production runs, without forking a JVM.
     static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
                                                        String nodeId,
                                                        Option<DHTClient> dhtClient,
@@ -757,23 +754,25 @@ public final class StorageFactory {
                                                        StorageConfig defaults,
                                                        LongSupplier maxHeapBytes,
                                                        boolean backupWithRemote) {
+        var heapBytes = maxHeapBytes.getAsLong();
+        var streamsMemory = StreamsMemory.streamsMemory(streams.memoryMaxBytes(), heapBytes);
         var results = pendingSetups(withoutStreamsSection(configs),
                                     nodeId,
                                     dhtClient,
                                     keyring,
                                     defaults,
                                     StoragePathsOverlap.streamsClaims(streams),
-                                    STREAM_MEMORY_BYTES,
-                                    maxHeapBytes.getAsLong(),
+                                    streamsMemory.bytes(),
+                                    heapBytes,
                                     backupWithRemote);
 
-        results.add(armStreamStorage(streams, backupWithRemote));
+        results.add(armStreamStorage(streams, streamsMemory, backupWithRemote));
 
         return admit(results);
     }
 
     /// `streams` is built by its own arm from the [StreamSetupRequest]. A `[storage.streams]` section only carries
-    /// `wal_path` (read by `AetherNode`), so it is not a second instance: building it as one produced two setups
+    /// `wal_path` and `memory_max_bytes` (read by `AetherNode`), so it is not a second instance: building it as one produced two setups
     /// named `streams`, and collecting them threw `IllegalStateException: Duplicate key streams`, so any node
     /// configured with the documented `wal_path` key failed to boot with a raw exception.
     private static Map<String, StorageConfig> withoutStreamsSection(Map<String, StorageConfig> configs) {
@@ -1222,6 +1221,7 @@ public final class StorageFactory {
         return plainStreamStorage(dhtClient,
                                   streamDataDir,
                                   nodeId,
+                                  derivedStreamsMemory().bytes(),
                                   StreamingConfig.DERIVE_SEGMENT_DISK_MAX_BYTES,
                                   Option.none(),
                                   DegradeReporter.degradeReporter(STREAMS_NAME));
@@ -1230,13 +1230,14 @@ public final class StorageFactory {
     private static Result<StorageSetup> plainStreamStorage(Option<DHTClient> dhtClient,
                                                            Path streamDataDir,
                                                            String nodeId,
+                                                           long memoryBytes,
                                                            long diskMaxBytes,
                                                            Option<Path> logRoot,
                                                            DegradeReporter degrade) {
         var segmentsDir = streamDataDir.resolve("segments");
         var build = buildStreamTiers(dhtClient,
                                      segmentsDir,
-                                     STREAM_MEMORY_BYTES,
+                                     memoryBytes,
                                      streamDiskMaxBytes(diskMaxBytes, segmentsDir, degrade),
                                      degrade);
 
@@ -1275,8 +1276,39 @@ public final class StorageFactory {
                                                      Path streamDataDir,
                                                      String nodeId,
                                                      Option<EncryptionKeyring> keyring) {
-        return armStreamStorage(new StreamSetupRequest(dhtClient, streamDataDir, nodeId, keyring), true).flatMap(pending -> pending.commitMarkers()
-                                                                                                                                   .map(_ -> pending.setup()));
+        return armStreamStorage(new StreamSetupRequest(dhtClient, streamDataDir, nodeId, keyring),
+                                derivedStreamsMemory(),
+                                true).flatMap(pending -> pending.commitMarkers()
+                                                                .map(_ -> pending.setup()));
+    }
+
+    private static StreamsMemory derivedStreamsMemory() {
+        return StreamsMemory.streamsMemory(StorageConfig.DERIVE_STREAMS_MEMORY_MAX_BYTES,
+                                           Runtime.getRuntime().maxMemory());
+    }
+
+    /// The size of the streams memory tier on this node (#4381), decided once: the tier is built with `bytes` and the other
+    /// instances' heap share is reduced by the same `bytes`.
+    record StreamsMemory(long bytes) {
+        static StreamsMemory streamsMemory(long configured, long heapBytes) {
+            return new StreamsMemory(StorageConfig.effectiveStreamsMemoryMaxBytes(configured, heapBytes));
+        }
+    }
+
+    /// `[storage.streams] memory_max_bytes` is below two blocks (#4381), so a block being written and one being read would
+    /// not fit together. The config loader refuses it first; this refuses it for a node configured in code. Recovery: raise
+    /// the value, or remove it to have the size derived from the heap.
+    public record StreamsMemoryTooSmall(long configuredBytes) implements Cause {
+        static StreamsMemoryTooSmall streamsMemoryTooSmall(long configuredBytes) {
+            return new StreamsMemoryTooSmall(configuredBytes);
+        }
+
+        @Override
+        public String message() {
+            return "[storage.streams] memory_max_bytes = " + configuredBytes
+                 + " is below the minimum of " + StorageConfig.MIN_STREAMS_MEMORY_MAX_BYTES
+                 + " bytes. Raise it, or remove it to have the size derived from the heap";
+        }
     }
 
     /// #852: everything [#defaultStreamStorage] does except the marker write -- the `streams`
@@ -1287,7 +1319,15 @@ public final class StorageFactory {
     ///
     /// O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): `streams_encrypted` over a DHT client keeps its `stream-segments` marker
     /// in Core KV only, so without a backup remote it is refused before any tier is armed, like [#createOne].
-    private static Result<PendingSetup> armStreamStorage(StreamSetupRequest request, boolean backupWithRemote) {
+    ///
+    /// #4381: `memory` is the size the caller also reserved from the heap budget.
+    private static Result<PendingSetup> armStreamStorage(StreamSetupRequest request,
+                                                         StreamsMemory memory,
+                                                         boolean backupWithRemote) {
+        if (memory.bytes() < StorageConfig.MIN_STREAMS_MEMORY_MAX_BYTES) {
+            return StreamsMemoryTooSmall.streamsMemoryTooSmall(memory.bytes()).result();
+        }
+
         if (requiresBackupRemote(request.keyring(),
                                  request.dhtClient().isPresent(),
                                  backupWithRemote)) {
@@ -1303,6 +1343,7 @@ public final class StorageFactory {
                                                        .flatMap(_ -> plainStreamStorage(request.dhtClient(),
                                                                                         request.streamDataDir(),
                                                                                         request.nodeId(),
+                                                                                        memory.bytes(),
                                                                                         request.diskMaxBytes(),
                                                                                         request.logRoot(),
                                                                                         degrade))
@@ -1311,7 +1352,7 @@ public final class StorageFactory {
                             ring -> armEncryptedStreamTiers(request.dhtClient(),
                                                             segmentsDir,
                                                             ring,
-                                                            STREAM_MEMORY_BYTES,
+                                                            memory.bytes(),
                                                             streamDiskMaxBytes(request.diskMaxBytes(),
                                                                                segmentsDir,
                                                                                degrade),
@@ -1480,13 +1521,15 @@ public final class StorageFactory {
     /// read, instead of admitting the boot and failing every segment read on the content-address
     /// check. Before #849 both builders used the ungated two-arg `DhtStorageTier` and no marker was
     /// ever written for `stream-segments`.
+    ///
+    /// #4381: the memory tier drops blocks to make room only over the disk tier that opened. Without one it is the plain
+    /// tier, which refuses when full and drops nothing: there it may hold the only copy.
     static Result<TierBuild> armEncryptedStreamTiers(Option<DHTClient> dhtClient,
                                                      Path segmentsDir,
                                                      EncryptionKeyring keyring,
                                                      long memoryBytes,
                                                      long diskMaxBytes,
                                                      DegradeReporter degrade) {
-        var memoryTier = MemoryTier.memoryTier(memoryBytes);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME,
                                        dhtClient,
                                        STREAM_SEGMENTS_DHT_PREFIX,
@@ -1499,11 +1542,11 @@ public final class StorageFactory {
                                       warnNoDurableStreamTier(segmentsDir, cause);
 
                                       return Result.success(withSharedTier(dhtBuild,
-                                                                           List.of(memoryTier)));
+                                                                           List.of(MemoryTier.memoryTier(memoryBytes))));
                                   },
                                   disk -> EncryptingStorageTier.armLocalDisk(disk, segmentsDir, keyring).map(armed -> withSharedTier(dhtBuild,
-                                                                                                                                     List.of(memoryTier,
-                                                                                                                                             armed.tier()),
+                                                                                                                                     evictingOver(memoryBytes,
+                                                                                                                                                  armed.tier()),
                                                                                                                                      Option.some(armed))));
     }
 
@@ -1514,7 +1557,6 @@ public final class StorageFactory {
                                       long memoryBytes,
                                       long diskMaxBytes,
                                       DegradeReporter degrade) {
-        var memoryTier = MemoryTier.memoryTier(memoryBytes);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME, dhtClient, STREAM_SEGMENTS_DHT_PREFIX, Option.empty(), degrade);
 
         return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes)
@@ -1523,10 +1565,26 @@ public final class StorageFactory {
                                       warnNoDurableStreamTier(segmentsDir, cause);
 
                                       return withSharedTier(dhtBuild,
-                                                            List.of(memoryTier));
+                                                            List.of(MemoryTier.memoryTier(memoryBytes)));
                                   },
                                   disk -> withSharedTier(dhtBuild,
-                                                         List.of(memoryTier, disk)));
+                                                         evictingOver(memoryBytes, disk)));
+    }
+
+    private static List<StorageTier> evictingOver(long memoryBytes, StorageTier disk) {
+        return List.of(MemoryTier.evictingMemoryTier(memoryBytes, List.of(disk)),
+                       disk);
+    }
+
+    /// The tiers a demotion manager may move blocks out of (#4381): an evicting memory tier makes its own room.
+    private static List<StorageTier> withoutEvictingTiers(List<StorageTier> tiers) {
+        return tiers.stream()
+                    .filter(tier -> !isEvicting(tier))
+                    .toList();
+    }
+
+    private static boolean isEvicting(StorageTier tier) {
+        return tier instanceof MemoryTier memory && memory.isEvicting();
     }
 
     /// #1567 F12: the fallback is loud because it stops sealing -- every seal on a tier list without a durable
@@ -1595,7 +1653,7 @@ public final class StorageFactory {
                                                            nodeId).withVolumeSentinel(volumeSentinel(tiers, snapshotDir));
         var snapshotManager = SnapshotManager.snapshotManager(metadataStore, snapshotConfig, degrade);
         var readinessGate = StorageReadinessGate.storageReadinessGate();
-        var demotionManager = DemotionManager.demotionManager(tiers,
+        var demotionManager = DemotionManager.demotionManager(withoutEvictingTiers(tiers),
                                                               metadataStore,
                                                               DemotionConfig.demotionConfig(),
                                                               degrade);
@@ -1622,7 +1680,7 @@ public final class StorageFactory {
                                             tiers.size(),
                                             snapshotDir.getParent());
                                    // No promotion manager (the 8-argument shape carries the inert one): streaming is
-                                   // append-only, its memory tier is a small hot-hop mirror, and TieredStreamReader
+                                   // append-only, its memory tier is the first read hop, and TieredStreamReader
                                    // prefetches its own next segment.
                                    return new StorageSetup(STREAMS_NAME,
                                                            instance,
@@ -2418,8 +2476,8 @@ public final class StorageFactory {
     /// A0b: no memory tier is cut below this, so a tiny heap cannot leave an instance with a tier that refuses every block.
     static final long MIN_MEMORY_TIER_BYTES = 1024L * 1024;
 
-    /// A0b: the instances whose memory tier must shrink for the sum of all of them (and `reservedBytes`, the streams' fixed hot
-    /// ring) to fit in [#MEMORY_TIER_HEAP_FRACTION] of `heapBytes`. Empty when everything fits. The cut is proportional to what
+    /// A0b: the instances whose memory tier must shrink for the sum of all of them (and `reservedBytes`, the size of
+    /// the streams tier) to fit in [#MEMORY_TIER_HEAP_FRACTION] of `heapBytes`. Empty when everything fits. The cut is proportional to what
     /// each instance asked for, so a small tier is not starved to feed a large one.
     static Map<String, MemoryClamp> memoryClamps(Map<String, StorageConfig> effective,
                                                  long reservedBytes,
