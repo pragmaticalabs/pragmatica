@@ -569,8 +569,9 @@ public final class ForgeServer {
         metricsScheduler = Option.some(scheduler);
     }
 
+    /// Package-visible so a test can drive consecutive polls against a stub node (#3733).
     @Contract
-    private void pollNodeEvents() {
+    void pollNodeEvents() {
         try {
             var port = cluster.flatMap(EmberCluster::getLeaderManagementPort).or(forgeConfig.managementPort());
 
