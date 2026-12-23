@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -73,6 +74,11 @@ class ClusterTopologyManagerMarkAnswersTest {
     /// five of it (9 s), which is longer than a test needs.
     private static final long PROVISIONING_WINDOW_MILLIS = 1800;
     private static final Duration PATIENCE = Duration.ofSeconds(15);
+    /// For a test that needs the re-check: it comes every 3 s, and a failed reap is retried every 100 ms.
+    private static final long SHORT_WINDOW_MILLIS = 600;
+    /// For a test that needs the whole bound of a refused reap: its retries take 3.6 s.
+    private static final long REFUSAL_WINDOW_MILLIS = 60;
+    private static final String OPERATOR_ONLY = "the cluster will not re-check";
     private static final Cause ANSWER_LOST = EnvironmentError.operationNotSupported("the answer of the store was lost");
 
     /// The committed delete of a mark reaches the manager as a notification, before or after the answer to the operator who asked for it.
@@ -99,6 +105,8 @@ class ClusterTopologyManagerMarkAnswersTest {
     /// One-shot: the next delete of a mark is refused, its answer is given by the test, or both.
     private final AtomicBoolean nextDeleteRefused = new AtomicBoolean(false);
     private final AtomicReference<Option<Promise<Unit>>> heldDeleteAnswer = new AtomicReference<>(Option.none());
+    /// One-shot: the next write of a mark reaches the store, and is answered, when the test says so.
+    private final AtomicReference<Option<Promise<Unit>>> heldMarkWrite = new AtomicReference<>(Option.none());
     private final AtomicReference<DeleteNotice> notice = new AtomicReference<>(DeleteNotice.BEFORE_THE_ANSWER);
     private final AtomicReference<Runnable> onNextMarksRead = new AtomicReference<>(() -> {});
 
@@ -112,14 +120,19 @@ class ClusterTopologyManagerMarkAnswersTest {
     @BeforeEach
     void setUp() {
         log = LogCapture.capture(LOGGER_NAME, Level.WARN, false);
-        ctm = newCtm();
+        manageWithin(PROVISIONING_WINDOW_MILLIS);
+        show("i-1");
+    }
+
+    /// Replaces the manager, not activated yet, by one with this provisioning window.
+    private void manageWithin(long windowMillis) {
+        ctm = newCtm(windowMillis);
         ctm.setRetirementRefusal(_ -> refusal.get());
         ctm.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
         ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF, 1)),
                                                                               _ -> Option.none(),
                                                                               this::apply));
         ctm.setUnconfirmedMarks(this::readMarks);
-        show("i-1");
     }
 
     @AfterEach
@@ -493,6 +506,136 @@ class ClusterTopologyManagerMarkAnswersTest {
     /// The clear as its operator sees it, and the answer of the store to its delete.
     private record ClearInFlight(Promise<Unit> outcome, Promise<Unit> answer) {}
 
+    /// The listing was asked about the incarnation before the rejoin. A decommission resets the incarnation count, so only the attempt tells the two apart: the
+    /// old empty listing is no evidence about the warning raised since, which met failed listings only.
+    @Test
+    void chainG6_listingAskedBeforeARejoinAndADecommission_doesNotMarkAbsent() {
+        manageWithin(SHORT_WINDOW_MILLIS);
+        ctm.activate();
+        var listing = holdNext(heldListing);
+        lost();
+        awaitUntil(() -> listings.get() == 1);
+        listingsFail.set(true);
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
+        ctm.onMembershipDecision(MembershipDecision.nodeDecommissioned(LOST, List.of(SELF)));
+        awaitUntil(() -> warned("retries left"));
+
+        listing.succeed(List.of());
+
+        awaitUntil(() -> marks.containsKey(LOST));
+        assertWarnedAndMarked(1);
+        assertThat(marks.get(LOST).absent()).as("the mark says a listing showed no instance").isFalse();
+        assertThat(warned(OPERATOR_ONLY)).as("the warning says the cluster will not re-check").isFalse();
+    }
+
+    /// Two reaps of one node share the attempt, and the raise of one keeps it: what the other then sees is evidence for the open warning, so once the instance
+    /// is gone the re-check closes the warning instead of asking for a hand.
+    @Test
+    void chainG6_overlappingReaps_seenAfterTheOthersRaise_theRecheckCloses() {
+        manageWithin(SHORT_WINDOW_MILLIS);
+        ctm.activate();
+        var listing = holdNext(heldListing);
+        lost();
+        awaitUntil(() -> listings.get() == 1);
+        listingsFail.set(true);
+        lost();
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
+
+        listing.succeed(List.of(instance("i-1")));
+        // Twice the settling time is longer than the retries of the first reap, whose listings after the terminate all fail.
+        settle();
+        settle();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events before a listing succeeds").isZero();
+        showNothing();
+        listingsFail.set(false);
+
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED) > 0 || warned(OPERATOR_ONLY));
+        settle();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(marks).as("committed marks").isEmpty();
+    }
+
+    /// The first reap's terminate is answered after a second reap confirmed the node and a newer warning was raised: its confirmation is about the older attempt.
+    @Test
+    void chainG6_oldConfirmation_doesNotCloseANewerWarning() {
+        ctm.activate();
+        var terminate = holdNext(heldTerminate);
+        lost();
+        awaitUntil(() -> heldTerminate.get().isEmpty());
+        lost();
+        assertTerminated("i-1", "i-1");
+        warnWhileTheNodeShowsLife(1);
+        var before = listings.get();
+
+        terminate.succeed(Unit.unit());
+
+        awaitUntil(() -> listings.get() > before);
+        settle();
+        assertWarnedAndMarked(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isZero();
+    }
+
+    /// The caller's listing is answered after the drain's own reap confirmed the node, and shows only the instance that reap deleted.
+    @Test
+    void reapRetired_confirmedByTheDrainsReapMeanwhile_answersGone() {
+        ctm.activate();
+        var listing = holdNext(heldListing);
+        var answer = ctm.reapRetired(LOST, SourceName.DEFAULT, false);
+        awaitUntil(() -> listings.get() == 1);
+        ctm.drainNode(LOST, DrainReason.REPLACED);
+        assertTerminated("i-1");
+
+        listing.succeed(List.of(instance("i-1")));
+
+        assertThat(answer.await().isSuccess()).as("the caller hears that the instance is gone").isTrue();
+        assertTerminated("i-1");
+    }
+
+    /// The write of the raise commits only after the operator cleared the warning, so the store holds a mark no open warning belongs to. The clear attested that
+    /// the instance is gone: the re-check that finds the mark removes it and warns nobody.
+    @Test
+    void chainG6_raiseCommittedAfterItsClear_theRecheckDoesNotWarn() {
+        manageWithin(SHORT_WINDOW_MILLIS);
+        ctm.activate();
+        showNothing();
+        listingsFail.set(true);
+        var write = holdNext(heldMarkWrite);
+        lost();
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
+        clear(DeleteNotice.BEFORE_THE_ANSWER);
+        write.succeed(Unit.unit());
+        awaitUntil(() -> marks.containsKey(LOST));
+        listingsFail.set(false);
+        var before = listings.get();
+
+        awaitUntil(() -> listings.get() > before);
+        settle();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(marks).as("committed marks").isEmpty();
+    }
+
+    /// The refusal of the incarnation before the rejoin has a chain of its own, which ends with its attempt. The refusal after the rejoin starts another, with
+    /// the full bound, and warns once when that is spent.
+    @Test
+    void refusedReap_rejoinedAndRefusedAgain_startsItsOwnChainAndWarns() {
+        manageWithin(REFUSAL_WINDOW_MILLIS);
+        refusal.set(Option.some("still an installed voter"));
+        ctm.activate();
+        lost();
+        awaitAtOnce(() -> logged("REFUSED — still an installed voter; retrying every") == 1);
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
+        var before = logged("still REFUSED");
+        lost();
+        awaitAtOnce(() -> logged("REFUSED — still an installed voter; retrying every") == 2);
+
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) > 0);
+        settle();
+        assertThat(logged("still REFUSED") - before).as("refused retries after the rejoin").isEqualTo(ClusterTopologyManagerRecord.REFUSED_REAP_RETRIES);
+        assertWarnedAndMarked(1);
+        assertThat(terminated).as("instances terminated").isEmpty();
+    }
+
     /// A warning this tenure raised, with its mark committed, on a node whose first reap was confirmed: the next reap takes the second look, which
     /// starts a new attempt when it finds a new instance.
     private void openWarning() {
@@ -664,10 +807,19 @@ class ClusterTopologyManagerMarkAnswersTest {
     }
 
     private boolean warned(String fragment) {
-        return log.messages().stream().anyMatch(message -> message.contains(fragment) && message.contains(LOST.id()));
+        return logged(fragment) > 0;
     }
 
-    private static void awaitUntil(java.util.concurrent.Callable<Boolean> condition) {
+    private long logged(String fragment) {
+        return log.messages().stream().filter(message -> message.contains(fragment) && message.contains(LOST.id())).count();
+    }
+
+    /// As [#awaitUntil], for a state the test must act on well within one retry interval.
+    private static void awaitAtOnce(Callable<Boolean> condition) {
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1)).atMost(PATIENCE).until(condition);
+    }
+
+    private static void awaitUntil(Callable<Boolean> condition) {
         await().atMost(PATIENCE).until(condition);
     }
 
@@ -687,6 +839,14 @@ class ClusterTopologyManagerMarkAnswersTest {
     private Promise<List<Object>> apply(List<KVCommand<AetherKey>> commands) {
         var transaction = (KVCommand.LeaderTransaction<AetherKey, AetherValue>) commands.getFirst();
         var delete = transaction.mutations().getFirst().replacement().isEmpty();
+
+        return delete
+               ? decided(transaction, true)
+               : heldMarkWrite.getAndSet(Option.none()).fold(() -> decided(transaction, false),
+                                                             write -> write.flatMap(_ -> decided(transaction, false)));
+    }
+
+    private Promise<List<Object>> decided(KVCommand.LeaderTransaction<AetherKey, AetherValue> transaction, boolean delete) {
         var refused = storeRefuses.get() || (delete && nextDeleteRefused.getAndSet(false));
         var accepted = !refused && transaction.mutations().stream().allMatch(this::expectationHolds);
 
@@ -736,13 +896,13 @@ class ClusterTopologyManagerMarkAnswersTest {
                                 Option.none());
     }
 
-    private ClusterTopologyManager newCtm() {
+    private ClusterTopologyManager newCtm(long windowMillis) {
         var snapshotSource = new StubSnapshotSource();
         var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var config = new TopologyConfig(SELF, 3, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self));
         var router = MessageRouter.mutable();
         var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
-        var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(PROVISIONING_WINDOW_MILLIS).millis()).unwrap();
+        var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(windowMillis).millis()).unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
                                                              Set::of,
                                                              live::contains,
