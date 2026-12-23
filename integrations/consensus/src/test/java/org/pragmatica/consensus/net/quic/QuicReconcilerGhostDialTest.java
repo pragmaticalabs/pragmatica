@@ -25,10 +25,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -42,6 +44,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.net.tcp.TlsConfig;
@@ -146,6 +149,37 @@ class QuicReconcilerGhostDialTest {
             .as("the last spacing is the capped one (60 s, jittered to at least 48 s)")
             .isGreaterThanOrEqualTo(CAP_MS * 8 / 10);
         assertEveryDialWasDecided();
+    }
+
+    /// #1749 — a refuted identity is a WARN once per id and address; the re-dials that follow are DEBUG, across every
+    /// line the dial path writes. The pair is forgotten when the id leaves the desired set.
+    @Test
+    void refutedIdentity_isWarnedOnce_untilTheIdLeavesTheDesiredSet() {
+        try (var network = LogCapture.capture(QuicClusterNetwork.class, Level.DEBUG, false);
+             var client = LogCapture.capture(QuicClusterClient.class, Level.DEBUG, false)) {
+            arm();
+
+            tick(6);
+            assertThat(aboutTheGhost(network, client, Level.WARN)).as("6 refuted dials, one WARN").hasSize(1);
+            assertThat(aboutTheGhost(network, client, Level.INFO))
+                .as("the reconciler reports the first dial only, the client none")
+                .hasSize(1);
+            assertThat(network.messages(Level.DEBUG).stream().filter(line -> line.startsWith("Failed to connect from")))
+                .as("control: the 5 repeats are there, at DEBUG")
+                .hasSize(5);
+
+            desired.set(List.of());
+            tick(1);
+            desired.set(List.of(ghostInfo));
+            tick(3);
+            assertThat(aboutTheGhost(network, client, Level.WARN)).as("left and re-added: reported once more").hasSize(2);
+        }
+    }
+
+    private static List<String> aboutTheGhost(LogCapture network, LogCapture client, Level level) {
+        return Stream.concat(network.messages(level).stream(), client.messages(level).stream())
+                     .filter(line -> line.contains(GHOST.id()))
+                     .toList();
     }
 
     private void tick(int ticks) {

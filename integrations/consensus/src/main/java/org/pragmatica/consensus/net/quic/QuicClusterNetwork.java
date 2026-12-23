@@ -85,6 +85,7 @@ import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.util.concurrent.Future;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.event.Level;
 
 import static org.pragmatica.consensus.net.NetworkServiceMessage.ConnectNode;
 import static org.pragmatica.consensus.net.NetworkServiceMessage.DisconnectNode;
@@ -277,6 +278,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// also attempt, since one side is provably stuck and the cold-boot dual-Hello race
     /// window has long since passed.
     private final Map<NodeId, Long> firstObservedMissingMs = new ConcurrentHashMap<>();
+    /// Refuted identities already reported at WARN: the addresses where a dial for the id was answered by another node
+    /// (#1749). An entry ends when its id leaves the desired set or is removed.
+    private final Map<NodeId, Set<String>> refutedDials = new ConcurrentHashMap<>();
     private volatile LongSupplier wallClockMs = System::currentTimeMillis;
     private volatile LongSupplier reconcileTickOffsetMs = QuicClusterNetwork::drawReconcileTickOffsetMs;
 
@@ -1964,7 +1968,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
             quicMetrics.onHandshakeFailure();
         }
 
-        log.warn("Failed to connect from {} to {}: {}", self, peer, cause.message());
+        logDialFailure(peer, cause);
         // Reset phase to EVICTED so a subsequent retry (via topology reconciler) can re-enter
         // CONNECTING. The dial failed from CONNECTING, so use `evictStaleConnecting`
         // (CONNECTING → EVICTED); the plain `evict()` only handles CONNECTED → EVICTED and would
@@ -1978,6 +1982,23 @@ public class QuicClusterNetwork implements ClusterNetwork {
         router.route(new NetworkServiceMessage.ConnectionFailed(peer.id(),
                                                                 ConnectionError.networkError(peer.address().asString(),
                                                                                              cause.message())));
+    }
+
+    /// A dead id whose address another node now answers is re-dialed for as long as it stays desired: the first
+    /// refutation of an id at an address is a WARN, each repeat a DEBUG. Every other dial failure stays a WARN.
+    private void logDialFailure(NodeInfo peer, Cause cause) {
+        if (cause instanceof QuicTransportError.IdentityMismatch mismatch && !firstRefutation(mismatch)) {
+            log.debug("Failed to connect from {} to {}: {}", self, peer, cause.message());
+
+            return;
+        }
+
+        log.warn("Failed to connect from {} to {}: {}", self, peer, cause.message());
+    }
+
+    private boolean firstRefutation(QuicTransportError.IdentityMismatch mismatch) {
+        return refutedDials.computeIfAbsent(mismatch.expected(), _ -> ConcurrentHashMap.newKeySet())
+                           .add(mismatch.address());
     }
 
     private void onPeerConnected(QuicPeerConnection connection,
@@ -3464,6 +3485,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     private void forgetLossWarnGates(NodeId peerId) {
+        refutedDials.remove(peerId);
         lastRefusalWarnNanos.keySet().removeIf(lane -> lane.peerId()
                                                            .equals(peerId));
         lastGiveUpWarnNanos.keySet().removeIf(lane -> lane.peerId()
@@ -3920,6 +3942,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// reconcile backoff stay mechanical and apply unchanged.
     @SuppressWarnings("JBCT-PAT-01")  // Iterate desired set, gate, dispatch
     private Unit reconcileAgainstDesired(Collection<NodeInfo> desired, Set<NodeId> connected, long nowMs) {
+        refutedDials.keySet()
+                    .retainAll(desired.stream().map(NodeInfo::id).collect(Collectors.toSet()));
         for (var nodeInfo : desired) {
             var peerId = nodeInfo.id();
 
@@ -4254,10 +4278,12 @@ public class QuicClusterNetwork implements ClusterNetwork {
 
     @Contract
     private void reconcileDialPeer(NodeInfo peer, boolean forceInitiate) {
-        log.info("Missing-peer reconciler: re-dialing configured peer {} (phase={}, forceInitiate={})",
-                 peer.id(),
-                 Option.option(peers.get(peer.id())).map(PeerState::phase).map(Object::toString).or("ABSENT"),
-                 forceInitiate);
+        // #1749: a refuted id is re-dialed on every backoff step, so its line drops to DEBUG.
+        log.atLevel(refutedDials.containsKey(peer.id()) ? Level.DEBUG : Level.INFO)
+           .log("Missing-peer reconciler: re-dialing configured peer {} (phase={}, forceInitiate={})",
+                peer.id(),
+                Option.option(peers.get(peer.id())).map(PeerState::phase).map(Object::toString).or("ABSENT"),
+                forceInitiate);
         connectPeer(peer, forceInitiate);
     }
 
@@ -4680,6 +4706,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
         peers.clear();
         helloLabels.clear();
         reconnectBackoff.clear();
+        refutedDials.clear();
         if (promises.isEmpty()) {
             return Promise.unitPromise();
         }
