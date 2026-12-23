@@ -14,6 +14,7 @@ import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.utility.ULID;
 
 import java.util.List;
@@ -21,6 +22,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -56,8 +58,29 @@ class ForwardingClusterNodeMintFloorTest {
         assertThat(sent.getLast().submissionId().stamp().unwrap()).isGreaterThan(REFUSING);
     }
 
-    @SuppressWarnings("unchecked")
+    /// Invariant: every refusal answer raises the floor, also one whose caller stopped waiting. Red when: the floor is raised only for a
+    /// waiting call.
+    @Test
+    void onForwardApplyResponse_refusalAfterTheWaitEnded_nextSubmissionIsAboveTheRefusingStamp() {
+        var node = node(timeSpan(50).millis());
+        var outcome = node.apply(List.of(new Cmd("a"))).await(timeSpan(10).seconds());
+
+        outcome.onSuccess(_ -> fail("nobody answered"))
+               .onFailure(cause -> assertThat(cause).isInstanceOf(ForwardingError.OutcomeUnknown.class));
+        assertThat(node.submissionIds().next().stamp().unwrap()).isLessThan(REFUSING);
+        node.onForwardApplyResponse(ForwardApplyResponse.forwardApplyResponse(CORE,
+                                                                             sent.getFirst().correlationId(),
+                                                                             StaleSubmission.staleSubmission(new Key("k"), REFUSING, 7L)));
+
+        assertThat(node.submissionIds().next().stamp().unwrap()).isGreaterThan(REFUSING);
+    }
+
     private ForwardingClusterNode<Cmd> node() {
+        return node(timeSpan(30).seconds());
+    }
+
+    @SuppressWarnings("unchecked")
+    private ForwardingClusterNode<Cmd> node(TimeSpan wait) {
         var network = mock(ClusterNetwork.class);
         ClusterNode<Cmd> underlying = mock(ClusterNode.class);
 
@@ -68,6 +91,6 @@ class ForwardingClusterNodeMintFloorTest {
             return Promise.success(new WriteOutcome.Sent(call.getArgument(0)));
         });
 
-        return ForwardingClusterNode.forwardingClusterNode(underlying, network, Set.of(CORE), timeSpan(30).seconds());
+        return ForwardingClusterNode.forwardingClusterNode(underlying, network, Set.of(CORE), wait);
     }
 }
