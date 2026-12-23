@@ -298,9 +298,9 @@ public class AlertForwarder implements AsyncCloseable {
         sb.append("\"lastError\":\"").append(escapeJson(sfa.lastError())).append("\"");
     }
 
-    /// #926: node-health alerts forward to the configured webhooks like every other alert kind. This is
-    /// the one alerting surface that leaves the cluster entirely, so it is the surface least affected by
-    /// the failure being reported — a webhook POST needs no leader, no quorum and no healthy peer.
+    /// #926: node-health alerts forward to the configured webhooks, as threshold and slice-failure alerts do.
+    /// A webhook is the one alerting surface that leaves the cluster entirely, so it is the surface least
+    /// affected by the failure being reported — a webhook POST needs no leader, no quorum and no healthy peer.
     private void appendNodeHealthFields(StringBuilder sb, AlertEvent.NodeHealthAlert nha) {
         sb.append("\"type\":\"NODE_FAILED\",");
         sb.append("\"nodeId\":\"").append(nha.nodeId().id()).append("\",");

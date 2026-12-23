@@ -112,7 +112,7 @@ public class AlertManager {
     /// Option-wrapped because every read is on the evaluation path and a damping margin has a sane
     /// default; an unconfigured node damps at [AlertConfig#DEFAULT_HYSTERESIS_MARGIN].
     private volatile double hysteresisMargin = AlertConfig.DEFAULT_HYSTERESIS_MARGIN;
-    /// Optional outbound hop for raised threshold alerts. See [#bindAlertForwarder].
+    /// Optional outbound hop for raised alerts. See [#bindAlertForwarder].
     private volatile Option<AlertForwarder> alertForwarder = Option.none();
 
     private AlertManager(ClusterNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
@@ -1187,6 +1187,9 @@ public class AlertManager {
     /// this alert re-admits it. Raising without clearing would leave a permanently red signal, which trains an
     /// operator to ignore the surface.
     ///
+    /// Forwarded to the configured webhooks once per raise on each observing node (#4061): every node that confirms
+    /// the death raises, and so sends, its own alert, told apart by `observedBy`.
+    ///
     /// Returns whether the departure was ANNOUNCED. The consume is the one decision point, so the departure notifier routes its
     /// event by this answer and not by a separate read of the mark (#3858 round 2).
     @Contract
@@ -1203,9 +1206,10 @@ public class AlertManager {
         }
 
         var alert = AlertEvent.NodeHealthAlert.nodeFailed(failed, observedBy);
-
+        // #4061: only a new raise is forwarded; a re-observation replaces the listed entry and sends nothing.
         if (activeNodeHealthAlerts.put(alert.alertId(), alert) == null) {
             nodeHealthAlertOrder.add(alert.alertId());
+            forwardNodeHealthAlert(alert);
         }
 
         evictOldestNodeHealthAlertIfOverCap();
@@ -1214,6 +1218,16 @@ public class AlertManager {
                   observedBy.id());
 
         return false;
+    }
+
+    /// Same outbound hop and failure rule as [#forwardThresholdAlert]. FER: an undeliverable webhook leaves the
+    /// alert recorded and listed; the forwarder's own retries are the only retries.
+    @Contract
+    private void forwardNodeHealthAlert(AlertEvent.NodeHealthAlert alert) {
+        alertForwarder.onPresent(forwarder -> forwarder.forward(alert)
+                                                       .onFailure(cause -> log.error("Failed to forward node-health alert {}: {}",
+                                                                                     alert.alertId(),
+                                                                                     cause.message())));
     }
 
     /// Drop the OLDEST-INSERTED alerts once the map exceeds [`#MAX_NODE_HEALTH_ALERTS`]. A replaced
