@@ -87,10 +87,9 @@ SliceInvoker prefers local endpoints when available:
 
 1. Check `CacheAffinityResolver` if registered (DHT-aware partition routing)
 2. If affinity node found, prefer it via `selectEndpointByAffinity()`
-3. Check for active deployment - use weighted routing if active
-4. Otherwise, query EndpointRegistry with round-robin selection
-5. If any endpoint is on the current node, use it (zero network hop)
-6. Default invocation timeout: 20s (client-side), 15s (server-side)
+3. Otherwise, query EndpointRegistry with round-robin selection
+4. If any endpoint is on the current node, use it (zero network hop)
+5. Default invocation timeout: 20s (client-side), 15s (server-side)
 
 ### Affinity Routing
 
@@ -173,19 +172,11 @@ graph LR
     ER --> Cache["Local Cache<br/>artifact:method → List<Endpoint>"]
 
     Cache --> RR["Round-Robin<br/>Selection"]
-    Cache --> WR["Weighted Routing<br/>(during deployments)"]
 ```
 
-### Weighted Routing for Deployments
+### Version Selection During Deployments
 
-During active deployments, `selectEndpointWithRouting()` uses `VersionRoutingKey` weights:
-
-```
-v1 weight: 3, v2 weight: 1
-→ 75% of requests go to v1, 25% to v2
-```
-
-Weights are adjusted via `aether deploy promote <id>` (or the `/api/v1/deploy/promote/{id}` endpoint).
+An internal call goes only to an instance of the artifact version the caller names. An active rollout does not move it, and `aether deploy promote` does not change which version it reaches. See [what a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).
 
 ## ObservabilityStrategyCell
 

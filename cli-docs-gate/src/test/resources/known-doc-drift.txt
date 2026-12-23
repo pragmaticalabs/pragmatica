@@ -101,9 +101,6 @@ aether/docs/articles/aether-introduction.md	option: --action on aether threshold
 # the changelog exclusion is by DIRECTORY, so history inside a living document is unprotected.
 aether/docs/getting-started.md	command: aether artifact
 
-# --- aether/docs/guides/deploy-guide.md ---
-aether/docs/guides/deploy-guide.md	option: --cleanup on aether deploy
-
 # --- aether/docs/operators/scaling.md ---
 aether/docs/operators/scaling.md	command: aether forge
 aether/docs/operators/scaling.md	command: aether logs

@@ -70,8 +70,10 @@ public record Deployment(String deploymentId,
         return transitionTo(DeploymentState.ROUTING).map(d -> d.withRouting(newRouting));
     }
 
+    /// Promotion moves all traffic to the new version, so it carries that routing itself: a caller that only
+    /// changed the state would commit `PROMOTING` with the last split (#4378).
     public Result<Deployment> promote() {
-        return transitionTo(DeploymentState.PROMOTING);
+        return transitionTo(DeploymentState.PROMOTING).map(d -> d.withRouting(VersionRouting.ALL_NEW));
     }
 
     public Result<Deployment> rollback() {

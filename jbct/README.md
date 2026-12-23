@@ -37,6 +37,7 @@ two things a gate needs to tell apart:
 | 0 | Everything collected was analysed, and nothing was found |
 | 1 | Everything collected was analysed, and rule violations (or, with `--fail-on-warning`, warnings) were found |
 | 2 | Some collected file could not be read or parsed, so the run cannot speak for it — and, for `lint` only, the run found no Java files at all (#1100) |
+| 3 | `jbct` itself failed on at least one file. The file is named (with the rule, when one was running) and the other files are still checked (#4392). It outranks `1` and `2`. `format` and `check` share it |
 
 **Coverage is stated, never assumed.** A run that could not read every file it collected reports
 `checked 1 of 2 file(s), 1 UNPARSEABLE` in its summary line and never renders as a pass, however

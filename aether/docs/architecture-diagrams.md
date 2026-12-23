@@ -77,7 +77,7 @@ graph TB
     subgraph Deploy["Deployment"]
         CDM["ClusterDeploymentManager<br/>LEADER ONLY<br/>Blueprint allocation,<br/>auto-healing"]
         NDM["NodeDeploymentManager<br/>Local lifecycle execution"]
-        RUM["RollingUpdateManager<br/>Version traffic shifting,<br/>health guardrails"]
+        RUM["RollingUpdateManager<br/>Rollout state,<br/>recorded routing value"]
         RBM["RollbackManager<br/>Auto-rollback on failure"]
     end
 
