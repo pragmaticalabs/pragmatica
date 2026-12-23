@@ -1,0 +1,4 @@
+### Removed (2026-12-23 — #4328: the A/B test feature; it returns redesigned in rc7, #4068)
+- **A/B testing is gone from this release.** Removed: the `/api/v1/ab-tests` routes, the `aether ab-tests` CLI command group, the A/B test manager and its split rules and metrics, and the `ab-test` KV key and value `[mechanism: the sealed `AetherKey` / `AetherValue` hierarchies and the `ManagementRoute` enum no longer declare them]`. The other deployment strategies are unchanged.
+- **Wire tags.** Tags 1088 (`AbTestKey`) and 1601 (`AbTestValue`) stay pinned as retired in `SystemTags` and are not reused. No wire generation change.
+- **Backups.** No compatibility code: a KV backup that holds an `ab-test/...` entry is refused as a whole on restore with `UnrecognisedKey` `[mechanism: BackupEntryCodec.singleCandidate, Result.allOf over the entry lines]`.

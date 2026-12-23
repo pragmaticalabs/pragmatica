@@ -375,6 +375,8 @@ public interface SystemTags {
         pin(table, 967, "org.pragmatica.aether.slice.blueprint.SecurityOverrides");
         pin(table, 968, "org.pragmatica.aether.slice.blueprint.SecurityOverrides.Entry");
         // AetherKey  [base 1088]
+        // RETIRED 2026-12-23 (#4328): `AbTestKey` was deleted with the A/B test feature. The pin STAYS so the tag is
+        // never reused.
         pin(table, 1088, "org.pragmatica.aether.slice.kvstore.AetherKey.AbTestKey");
         // RETIRED 2026-09-27 (#1530): `AbTestRoutingKey` was deleted — no production writer or reader. The
         // pin STAYS so the tag is never reused.
@@ -445,6 +447,8 @@ public interface SystemTags {
         // RETIRED 2026-09-27 (#1530): `AbTestRoutingValue` was deleted — no production writer or reader. The
         // pin STAYS so the tag is never reused.
         pin(table, 1600, "org.pragmatica.aether.slice.kvstore.AetherValue.AbTestRoutingValue");
+        // RETIRED 2026-12-23 (#4328): `AbTestValue` was deleted with the A/B test feature. The pin STAYS so the tag is
+        // never reused.
         pin(table, 1601, "org.pragmatica.aether.slice.kvstore.AetherValue.AbTestValue");
         pin(table, 1602, "org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue");
         pin(table, 1603, "org.pragmatica.aether.slice.kvstore.AetherValue.AlertThresholdValue");

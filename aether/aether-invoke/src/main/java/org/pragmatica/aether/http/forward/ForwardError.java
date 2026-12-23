@@ -33,9 +33,11 @@ public sealed interface ForwardError extends HttpError {
         return message();
     }
 
-    /// A non-idempotent request (RFC 9110 §9.2.2) whose forwarded attempt may already have reached the target: it
-    /// timed out, the target answered with a failure, or the target departed mid-wait. Re-sending it to another node
-    /// could execute it twice, so it is not re-sent.
+    /// A request whose forwarded attempt may already have reached the target and whose method forbids re-sending it:
+    /// it timed out, the target answered with a failure, or the target departed mid-wait. Re-sending it to another
+    /// node could execute it twice. On application forwarding this covers non-idempotent methods (RFC 9110 §9.2.2);
+    /// on management forwarding it covers every method other than GET, HEAD, OPTIONS and TRACE, so PUT and DELETE
+    /// too.
     @SuppressWarnings("JBCT-CAUSE-04")
     record NotRetried(String method, Cause origin, String message) implements ForwardError, Cause.Wrapped, Cause.Terminal {
         static final Fn2<NotRetried, String, Cause> FACTORY = Causes.forTwoValues("%s request was NOT retried on another node: " + OUTCOME_UNKNOWN_TEXT,

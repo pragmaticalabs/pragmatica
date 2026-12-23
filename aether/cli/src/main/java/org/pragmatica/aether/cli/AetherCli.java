@@ -54,7 +54,7 @@ import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Option.some;
 
 
-@Command(name = "aether", versionProvider = AetherVersionProvider.class, description = "Command-line interface for Aether cluster management", subcommands = {AetherCli.StatusCommand.class, AetherCli.NodesCommand.class, AetherCli.SlicesCommand.class, AetherCli.MetricsCommand.class, AetherCli.HealthCommand.class, AetherCli.ScaleCommand.class, AetherCli.BlueprintCommand.class, AetherCli.ArtifactCommand.class, AetherCli.InvocationMetricsCommand.class, AetherCli.ControllerCommand.class, AetherCli.AlertsCommand.class, AetherCli.ThresholdsCommand.class, AetherCli.TracesCommand.class, AetherCli.ObservabilityCommand.class, AetherCli.LoggingCommand.class, AetherCli.ConfigCommand.class, AetherCli.ScheduledTasksCommand.class, AetherCli.EventsCommand.class, AetherCli.WorkersCommand.class, AetherCli.SchemaCommand.class, AetherCli.AbTestCommand.class, AetherCli.TopicsCommand.class, org.pragmatica.aether.cli.stream.StreamCommand.class, AetherCli.CertCommand.class, AetherCli.RoutesCommand.class, AetherCli.VersionsCommand.class, AetherCli.DhtCommand.class, AetherCli.EntityCommand.class, org.pragmatica.aether.cli.deploy.DeployCommand.class, org.pragmatica.aether.cli.cluster.ClusterCommand.class, org.pragmatica.aether.cli.backup.BackupCommand.class, org.pragmatica.aether.cli.storage.StorageCommand.class, org.pragmatica.aether.cli.whoami.WhoamiCommand.class, org.pragmatica.aether.cli.warnings.WarningsCommand.class, GenerateCompletionCommand.class})
+@Command(name = "aether", versionProvider = AetherVersionProvider.class, description = "Command-line interface for Aether cluster management", subcommands = {AetherCli.StatusCommand.class, AetherCli.NodesCommand.class, AetherCli.SlicesCommand.class, AetherCli.MetricsCommand.class, AetherCli.HealthCommand.class, AetherCli.ScaleCommand.class, AetherCli.BlueprintCommand.class, AetherCli.ArtifactCommand.class, AetherCli.InvocationMetricsCommand.class, AetherCli.ControllerCommand.class, AetherCli.AlertsCommand.class, AetherCli.ThresholdsCommand.class, AetherCli.TracesCommand.class, AetherCli.ObservabilityCommand.class, AetherCli.LoggingCommand.class, AetherCli.ConfigCommand.class, AetherCli.ScheduledTasksCommand.class, AetherCli.EventsCommand.class, AetherCli.WorkersCommand.class, AetherCli.SchemaCommand.class, AetherCli.TopicsCommand.class, org.pragmatica.aether.cli.stream.StreamCommand.class, AetherCli.CertCommand.class, AetherCli.RoutesCommand.class, AetherCli.VersionsCommand.class, AetherCli.DhtCommand.class, AetherCli.EntityCommand.class, org.pragmatica.aether.cli.deploy.DeployCommand.class, org.pragmatica.aether.cli.cluster.ClusterCommand.class, org.pragmatica.aether.cli.backup.BackupCommand.class, org.pragmatica.aether.cli.storage.StorageCommand.class, org.pragmatica.aether.cli.whoami.WhoamiCommand.class, org.pragmatica.aether.cli.warnings.WarningsCommand.class, GenerateCompletionCommand.class})
 @Contract
 public class AetherCli implements Runnable {
     private static final String DEFAULT_ADDRESS = "localhost:8080";
@@ -3915,127 +3915,6 @@ public class AetherCli implements Runnable {
                 }
 
                 return OutputFormatter.printAction(response, output, "Migration retry triggered for " + datasource);
-            }
-        }
-    }
-
-    @Command(name = "ab-tests", description = "Manage A/B test deployments", subcommands = {AbTestCommand.CreateCommand.class, AbTestCommand.ListCommand.class, AbTestCommand.StatusCommand.class, AbTestCommand.MetricsCommand.class, AbTestCommand.ConcludeCommand.class})
-    static class AbTestCommand implements Runnable {
-        @CommandLine.ParentCommand
-        private AetherCli parent;
-
-        @Contract
-        @Override
-        public void run() {
-            CommandLine.usage(this, System.out);
-        }
-
-        @Command(name = "create", description = "Create a new A/B test")
-        static class CreateCommand implements Callable<Integer> {
-            @CommandLine.ParentCommand
-            private AbTestCommand abParent;
-
-            @Parameters(index = "0", description = "Artifact base (group:artifact)")
-            private String artifactBase;
-
-            @CommandLine.Option(names = {"--version-a"}, description = "Version A (control)", required = true)
-            private String versionA;
-
-            @CommandLine.Option(names = {"--version-b"}, description = "Version B (experiment)", required = true)
-            private String versionB;
-
-            @CommandLine.Option(names = {"--split"}, description = "Traffic split A:B (e.g., 50:50)", defaultValue = "50:50")
-            private String split;
-
-            @CommandLine.Option(names = {"-n", "--instances"}, description = "Instances per variant", defaultValue = "1")
-            private int instances;
-
-            @Override
-            public Integer call() {
-                var body = buildCreateBody();
-                var response = abParent.parent.post(AB_TEST_CREATE, body);
-
-                return OutputFormatter.printQuery(response, abParent.parent.outputOptions());
-            }
-
-            private String buildCreateBody() {
-                return "{\"artifactBase\":\"" + artifactBase
-                     + "\","
-                     + "\"versionA\":\"" + versionA
-                     + "\","
-                     + "\"versionB\":\"" + versionB
-                     + "\","
-                     + "\"split\":\"" + split
-                     + "\","
-                     + "\"instancesPerVariant\":" + instances
-                     + "}";
-            }
-        }
-
-        @Command(name = "list", description = "List A/B tests")
-        static class ListCommand implements Callable<Integer> {
-            @CommandLine.ParentCommand
-            private AbTestCommand abParent;
-
-            @Override
-            public Integer call() {
-                var response = abParent.parent.fetch(AB_TEST_LIST);
-
-                return OutputFormatter.printQuery(response, abParent.parent.outputOptions());
-            }
-        }
-
-        @Command(name = "status", description = "Show A/B test status")
-        static class StatusCommand implements Callable<Integer> {
-            @CommandLine.ParentCommand
-            private AbTestCommand abParent;
-
-            @Parameters(index = "0", description = "Test ID")
-            private String testId;
-
-            @Override
-            public Integer call() {
-                var response = abParent.parent.fetch(AB_TEST_GET, List.of(testId));
-
-                return OutputFormatter.printQuery(response, abParent.parent.outputOptions());
-            }
-        }
-
-        @Command(name = "metrics", description = "Show A/B test comparison metrics")
-        static class MetricsCommand implements Callable<Integer> {
-            @CommandLine.ParentCommand
-            private AbTestCommand abParent;
-
-            @Parameters(index = "0", description = "Test ID")
-            private String testId;
-
-            @Override
-            public Integer call() {
-                var response = abParent.parent.fetch(AB_TEST_METRICS, List.of(testId));
-
-                return OutputFormatter.printQuery(response, abParent.parent.outputOptions());
-            }
-        }
-
-        @Command(name = "conclude", description = "Conclude A/B test and select winner")
-        static class ConcludeCommand implements Callable<Integer> {
-            @CommandLine.ParentCommand
-            private AbTestCommand abParent;
-
-            @Parameters(index = "0", description = "Test ID")
-            private String testId;
-
-            @CommandLine.Option(names = {"--winner"}, description = "Winning variant: A or B", required = true)
-            private String winner;
-
-            @Override
-            public Integer call() {
-                var body = "{\"winner\":\"" + winner + "\"}";
-                var response = abParent.parent.post(AB_TEST_CONCLUDE, List.of(testId), body);
-
-                return OutputFormatter.printAction(response,
-                                                   abParent.parent.outputOptions(),
-                                                   "A/B test " + testId + " concluded with winner: " + winner);
             }
         }
     }
