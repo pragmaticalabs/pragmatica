@@ -158,6 +158,21 @@ class DeploymentRecordFenceTest {
             assertEnded(id, DeploymentState.ROLLED_BACK, OLD);
         }
 
+        /// The winner is another manager over the same committed state, so only the refusal can tell this one that its view is stale.
+        @Test
+        void promote_anotherManagerCompletesFirst_refused_andTheViewFollowsTheCommittedRecord() {
+            var id = succeeded(start()).deploymentId();
+            var other = DeploymentManager.deploymentManager(committingNode(kvStore), kvStore);
+
+            other.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
+            beforeNextCommit(() -> succeeded(other.complete(id)));
+            var late = manager.promote(id);
+
+            assertEnded(id, DeploymentState.COMPLETED, NEW);
+            assertRefusedNaming(late, id, DeploymentState.COMPLETED);
+            assertThat(manager.list()).as("an ended deployment is not listed").isEmpty();
+        }
+
         /// The last allowed submission is refused by the record, so the answer is that refusal and not the invitation to send again.
         @Test
         void rollback_lastSubmissionLosesToComplete_namesTheStateFound() {
