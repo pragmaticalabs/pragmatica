@@ -1385,6 +1385,19 @@ Rules:
 [verified: `aether/node/src/test/java/org/pragmatica/aether/api/routes/BlueprintForceFieldTest.java` (the route body field reaches the service on both routes, absent reads false)]
 [mechanism: `BlueprintService.ensureNoUndoneReapplied` short-circuits on `force`; `SchemaReach.guardsRepublish` is true for UNDONE and BASELINED only; `SchemaOrchestratorService` records the reach]
 
+#### Slice owned by another blueprint (409 Conflict)
+
+A slice is owned by at most one blueprint; versions of one blueprint are the same owner. The owner is the blueprint the slice's
+committed target names. A publish (`POST /api/v1/blueprints`, `/api/v1/blueprints/deploy`, `/api/v1/blueprints/publish`) and the
+start of a rollout of a blueprint that declares a slice another one owns are refused with **409 Conflict**; a refused publish
+stores nothing. The `detail` names the refused blueprint, the slices and their owners. Deploy these slices from one blueprint, or
+delete the blueprint that owns them.
+
+The check reads the committed targets and is not in the same transaction as the write. Two publishes at the same moment can both
+be stored; the cluster then deploys only one and raises `blueprint-rejected` for the other.
+
+[verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`]
+
 ### POST /api/v1/blueprints/publish
 
 Publish a blueprint from an artifact already present in the cluster's artifact
