@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Option;
@@ -33,7 +34,7 @@ class GovernorAnnouncerTest {
     private final List<GovernorAuthorityMessage.Request> requests = new ArrayList<>();
     private final Promise<GovernorAuthorityMessage.Response> reply = Promise.promise();
     private final GovernorAnnouncer announcer = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000",
-        committed::get, eligible::get, request -> { requests.add(request); return reply; });
+        committed::get, () -> IncarnationTag.NONE, eligible::get, request -> { requests.add(request); return reply; });
 
     @AfterEach
     void stop() { announcer.stop(); }
@@ -119,7 +120,7 @@ class GovernorAnnouncerTest {
     void refusedRefresh_keepsTheRefreshOwed_untilAGrantAnswersIt() {
         var sent = new ArrayList<GovernorAuthorityMessage.Request>();
         var replies = new ArrayList<Promise<GovernorAuthorityMessage.Response>>();
-        var tracked = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", () -> Option.none(), () -> true, request -> {
+        var tracked = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", () -> Option.none(), () -> IncarnationTag.NONE, () -> true, request -> {
             sent.add(request);
             replies.add(Promise.promise());
 
@@ -144,7 +145,7 @@ class GovernorAnnouncerTest {
     void answeredRefresh_isNotCarriedByLaterEdges_andStopForgetsAPendingOne() {
         var sent = new ArrayList<GovernorAuthorityMessage.Request>();
         var replies = new ArrayList<Promise<GovernorAuthorityMessage.Response>>();
-        var tracked = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", () -> Option.none(), () -> true, request -> {
+        var tracked = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", () -> Option.none(), () -> IncarnationTag.NONE, () -> true, request -> {
             sent.add(request);
             replies.add(Promise.promise());
 
@@ -175,7 +176,7 @@ class GovernorAnnouncerTest {
     @Test
     void timer_tickAsksForARefresh() throws InterruptedException {
         var sent = new java.util.concurrent.CopyOnWriteArrayList<GovernorAuthorityMessage.Request>();
-        var ticking = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", () -> Option.none(), () -> true,
+        var ticking = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", () -> Option.none(), () -> IncarnationTag.NONE, () -> true,
             request -> { sent.add(request); return Promise.success(new GovernorAuthorityMessage.Response(CORE, "pool-a", request.requestId(), Option.some(authority(SELF, 1)))); },
             org.pragmatica.lang.io.TimeSpan.timeSpan(40).millis());
 
@@ -223,7 +224,7 @@ class GovernorAnnouncerTest {
         static Nomination nominate() {
             var sent = new ArrayList<GovernorAuthorityMessage.Request>();
             var reply = new AtomicReference<Promise<GovernorAuthorityMessage.Response>>();
-            var announcer = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", () -> Option.none(), () -> true, request -> {
+            var announcer = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", () -> Option.none(), () -> IncarnationTag.NONE, () -> true, request -> {
                 sent.add(request);
                 reply.set(Promise.promise());
 
@@ -286,6 +287,91 @@ class GovernorAnnouncerTest {
         }
 
         assertThat(stillPending).as("nominations (of %d) still marked pending when the reply's dependents ran", TRIALS).isZero();
+    }
+
+    /// #4334: a request carries the tag of the content its term was read from, and a later request reads both again.
+    @Test
+    void request_carriesTheIncarnationItsTermWasReadUnder() {
+        var restored = incarnations();
+        committed.set(Option.some(authority(SELF, 4)));
+        restored.announcer().start();
+        restored.announcer().refresh();
+        restored.answer(Option.none());
+        restored.tag().set(NEW);
+        committed.set(Option.some(authority(SELF, 2)));
+        restored.announcer().refresh();
+
+        assertThat(restored.sent()).extracting(GovernorAuthorityMessage.Request::expectedTerm).containsExactly(4L, 2L);
+        assertThat(restored.sent()).extracting(GovernorAuthorityMessage.Request::incarnation).containsExactly(OLD, NEW);
+    }
+
+    /// The tag is read before the term: content installed between the two reads gives an old tag with a new term, which a core refuses,
+    /// never a new tag with an old term.
+    @Test
+    void contentInstalledWhileTheRequestIsBuilt_neverPutsTheNewTagOnTheOldTerm() {
+        var tag = new AtomicReference<>(OLD);
+        var sent = new ArrayList<GovernorAuthorityMessage.Request>();
+        committed.set(Option.some(authority(SELF, 4)));
+        var racing = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", () -> readThenRestore(tag), tag::get, () -> true, request -> {
+            sent.add(request);
+
+            return Promise.promise();
+        });
+
+        racing.start();
+        racing.refresh();
+        racing.stop();
+
+        assertThat(sent).extracting(GovernorAuthorityMessage.Request::incarnation).containsExactly(OLD);
+    }
+
+    private Option<GovernorAnnouncementValue> readThenRestore(AtomicReference<IncarnationTag> tag) {
+        var read = committed.get();
+        tag.set(NEW);
+
+        return read;
+    }
+
+    /// A grant of the cluster that was restored away is neither authority nor a term under the new cluster's tag, although its term is
+    /// higher than the one the new content holds.
+    @Test
+    void grantOfAnotherIncarnation_isNoAuthority_andItsTermIsNotSentUnderTheNewTag() {
+        var restored = incarnations();
+        restored.announcer().start();
+        restored.announcer().refresh();
+        restored.answer(Option.some(authority(SELF, 7)));
+        assertThat(restored.announcer().isGovernor()).as("control: the grant holds in its own incarnation").isTrue();
+
+        restored.tag().set(NEW);
+
+        assertThat(restored.announcer().isGovernor()).isFalse();
+        restored.announcer().refresh();
+        assertThat(restored.sent().getLast().incarnation()).isEqualTo(NEW);
+        assertThat(restored.sent().getLast().expectedTerm()).isZero();
+    }
+
+    private static final IncarnationTag OLD = IncarnationTag.incarnationTag(1L, "old-id", "old-lineage");
+    private static final IncarnationTag NEW = IncarnationTag.incarnationTag(1L, "new-id", "new-lineage");
+
+    /// An announcer whose content's tag the test sets, with every request it sent and the promise of the last answer.
+    private record Incarnations(GovernorAnnouncer announcer, AtomicReference<IncarnationTag> tag, List<GovernorAuthorityMessage.Request> sent, AtomicReference<Promise<GovernorAuthorityMessage.Response>> reply) {
+        void answer(Option<GovernorAnnouncementValue> granted) {
+            reply.get().succeed(new GovernorAuthorityMessage.Response(CORE, "pool-a", sent.getLast().requestId(), granted));
+        }
+    }
+
+    private Incarnations incarnations() {
+        var tag = new AtomicReference<>(OLD);
+        var sent = new ArrayList<GovernorAuthorityMessage.Request>();
+        var reply = new AtomicReference<Promise<GovernorAuthorityMessage.Response>>();
+        var tracked = GovernorAnnouncer.governorAnnouncer(SELF, () -> "pool-a", () -> "host:9000", committed::get, tag::get, () -> true, request -> {
+            sent.add(request);
+            reply.set(Promise.promise());
+
+            return reply.get();
+        });
+
+        return new Incarnations(tracked, tag, sent, reply);
     }
 
     private static GovernorAnnouncementValue authority(NodeId owner, long term) {

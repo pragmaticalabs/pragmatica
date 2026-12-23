@@ -13,6 +13,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Contract;
@@ -46,13 +47,22 @@ public interface GovernorAnnouncer {
     boolean isGovernor();
     Option<NodeId> currentGovernor();
 
+    /// `incarnation` reads the incarnation tag of the content `committed` reads from.
     static GovernorAnnouncer governorAnnouncer(NodeId self,
                                                Supplier<String> community,
                                                Supplier<String> address,
                                                Supplier<Option<GovernorAnnouncementValue>> committed,
+                                               Supplier<IncarnationTag> incarnation,
                                                BooleanSupplier eligible,
                                                Function<GovernorAuthorityMessage.Request, Promise<GovernorAuthorityMessage.Response>> request) {
-        return governorAnnouncer(self, community, address, committed, eligible, request, DEFAULT_REANNOUNCE_INTERVAL);
+        return governorAnnouncer(self,
+                                 community,
+                                 address,
+                                 committed,
+                                 incarnation,
+                                 eligible,
+                                 request,
+                                 DEFAULT_REANNOUNCE_INTERVAL);
     }
 
     /// `reannounceInterval` is the timer's period; the default is the one the core's freshness window is sized from.
@@ -60,13 +70,20 @@ public interface GovernorAnnouncer {
                                                Supplier<String> community,
                                                Supplier<String> address,
                                                Supplier<Option<GovernorAnnouncementValue>> committed,
+                                               Supplier<IncarnationTag> incarnation,
                                                BooleanSupplier eligible,
                                                Function<GovernorAuthorityMessage.Request, Promise<GovernorAuthorityMessage.Response>> request,
                                                TimeSpan reannounceInterval) {
+        record Grant(IncarnationTag incarnation, GovernorAnnouncementValue authority) {
+            static Grant grant(IncarnationTag incarnation, GovernorAnnouncementValue authority) {
+                return new Grant(incarnation, authority);
+            }
+        }
         record announcer(NodeId self,
                          Supplier<String> community,
                          Supplier<String> address,
                          Supplier<Option<GovernorAnnouncementValue>> committed,
+                         Supplier<IncarnationTag> incarnation,
                          BooleanSupplier eligible,
                          Function<GovernorAuthorityMessage.Request, Promise<GovernorAuthorityMessage.Response>> request,
                          TimeSpan reannounceInterval,
@@ -75,7 +92,7 @@ public interface GovernorAnnouncer {
                          AtomicBoolean refreshDue,
                          AtomicLong sequence,
                          AtomicReference<List<SwimMember>> members,
-                         AtomicReference<Option<GovernorAnnouncementValue>> granted,
+                         AtomicReference<Option<Grant>> granted,
                          CancellableTask timer) implements GovernorAnnouncer {
             @Override
             public String communityId() {
@@ -104,20 +121,26 @@ public interface GovernorAnnouncer {
             public boolean isGovernor() {
                 return started.get()
                        && eligible.getAsBoolean()
-                       && authority().filter(value -> !value.dissolved() && value.governorId()
-                                                                                 .equals(self))
+                       && authority(incarnation.get()).filter(value -> !value.dissolved() && value.governorId()
+                                                                                                  .equals(self))
                                    .isPresent();
             }
 
             @Override
             public Option<NodeId> currentGovernor() {
-                return authority().filter(value -> !value.dissolved())
+                return governorUnder(incarnation.get());
+            }
+
+            private Option<NodeId> governorUnder(IncarnationTag tag) {
+                return authority(tag).filter(value -> !value.dissolved())
                                 .map(GovernorAnnouncementValue::governorId);
             }
 
-            private Option<GovernorAnnouncementValue> authority() {
+            /// A grant counts only under the incarnation it was asked for in (#4334): after a restore it is the answer of another cluster.
+            private Option<GovernorAnnouncementValue> authority(IncarnationTag tag) {
                 var local = committed.get();
-                var acknowledged = granted.get();
+                var acknowledged = granted.get().filter(grant -> grant.incarnation()
+                                                                      .equals(tag)).map(Grant::authority);
 
                 return local.filter(value -> value.communityTerm() >= acknowledged.map(GovernorAnnouncementValue::communityTerm)
                                                                                   .or(-1L))
@@ -145,8 +168,10 @@ public interface GovernorAnnouncer {
                 if (!started.get() || !eligible.getAsBoolean() || pending.get()) {
                     return;
                 }
-
-                var election = GovernorElection.evaluateReadyNomination(self, members.get(), currentGovernor());
+                // Read before the term (#4334): content installed in between leaves an old tag on a new term, which a core refuses, never a
+                // new tag on an old term.
+                var tag = incarnation.get();
+                var election = GovernorElection.evaluateReadyNomination(self, members.get(), governorUnder(tag));
 
                 if (! (election instanceof GovernorState.Governor) || !pending.compareAndSet(false, true)) {
                     return;
@@ -159,13 +184,14 @@ public interface GovernorAnnouncer {
                 var proposal = new GovernorAuthorityMessage.Request(self,
                                                                     community.get(),
                                                                     id,
-                                                                    authority().map(GovernorAnnouncementValue::communityTerm)
+                                                                    authority(tag).map(GovernorAnnouncementValue::communityTerm)
                                                                              .or(0L),
+                                                                    tag,
                                                                     address.get(),
                                                                     refreshing);
 
                 request.apply(proposal)
-                       .withSuccess(response -> accept(id, refreshing, response))
+                       .withSuccess(response -> accept(id, tag, refreshing, response))
                        .withFailure(cause -> org.slf4j.LoggerFactory.getLogger(GovernorAnnouncer.class)
                                                                     .debug("Governor nomination deferred: {}",
                                                                            cause.message()))
@@ -173,10 +199,13 @@ public interface GovernorAnnouncer {
             }
 
             @Contract
-            private void accept(long id, boolean refreshed, GovernorAuthorityMessage.Response response) {
+            private void accept(long id,
+                                IncarnationTag tag,
+                                boolean refreshed,
+                                GovernorAuthorityMessage.Response response) {
                 if (started.get() && sequence.get() == id && response.requestId() == id && response.communityId()
                                                                                                    .equals(community.get())) {
-                    granted.set(response.authority());
+                    granted.set(response.authority().map(value -> Grant.grant(tag, value)));
                     if (refreshed && response.authority().isPresent()) {
                         refreshDue.set(false);
                     }
@@ -188,6 +217,7 @@ public interface GovernorAnnouncer {
                              community,
                              address,
                              committed,
+                             incarnation,
                              eligible,
                              request,
                              reannounceInterval,
