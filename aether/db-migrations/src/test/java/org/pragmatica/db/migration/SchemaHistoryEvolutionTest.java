@@ -64,7 +64,7 @@ class SchemaHistoryEvolutionTest {
             assertThat(statements).hasSize(1);
             assertThat(statements.getFirst())
                     .contains("CREATE TABLE IF NOT EXISTS aether_schema_history")
-                    .contains("PRIMARY KEY (version, type)")
+                    .contains("PRIMARY KEY (version, type, script_key)")
                     .doesNotContain("status")
                     .doesNotContain("statements_completed");
         }
@@ -77,7 +77,7 @@ class SchemaHistoryEvolutionTest {
             assertThat(statements.getFirst())
                     .startsWith("IF OBJECT_ID(N'aether_schema_history', N'U') IS NULL CREATE TABLE aether_schema_history (")
                     .doesNotContain("IF NOT EXISTS")
-                    .contains("PRIMARY KEY (version, type)");
+                    .contains("PRIMARY KEY (version, type, script_key)");
         }
 
         /// Oracle 19c+ has no `IF NOT EXISTS`: the create runs in a PL/SQL block that tolerates only ORA-00955 (name already used).
@@ -88,7 +88,7 @@ class SchemaHistoryEvolutionTest {
             assertThat(statements).hasSize(1);
             assertThat(statements.getFirst())
                     .startsWith("BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_history (")
-                    .endsWith("PRIMARY KEY (version, type)\n)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;")
+                    .endsWith("PRIMARY KEY (version, type, script_key)\n)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;")
                     .doesNotContain("IF NOT EXISTS");
         }
 

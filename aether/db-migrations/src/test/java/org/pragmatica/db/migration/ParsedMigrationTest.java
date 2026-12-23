@@ -147,4 +147,16 @@ class ParsedMigrationTest {
                 .onFailure(cause -> assertThat(cause.message()).contains("description"));
         }
     }
+
+    /// #2636: the history table's key holds 255 bytes of script name; a longer one is refused, not truncated.
+    @org.junit.jupiter.api.Test
+    void parsedMigration_scriptNameOverTheKeyLimit_returnsScriptNameTooLong() {
+        var longest = "R__" + "x".repeat(ParsedMigration.MAX_SCRIPT_NAME_BYTES - 7) + ".sql";
+        var tooLong = "R__x" + longest.substring(3);
+
+        assertThat(ParsedMigration.parsedMigration(MigrationScript.migrationScript(longest, "SELECT 1", 1L)).isSuccess()).isTrue();
+        ParsedMigration.parsedMigration(MigrationScript.migrationScript(tooLong, "SELECT 1", 1L))
+                       .onSuccessRun(() -> org.assertj.core.api.Assertions.fail("accepted"))
+                       .onFailure(cause -> assertThat(cause).isInstanceOf(MigrationError.ScriptNameTooLong.class));
+    }
 }

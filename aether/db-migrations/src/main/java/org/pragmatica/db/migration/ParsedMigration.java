@@ -3,10 +3,13 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.db.migration;
 
+import java.nio.charset.StandardCharsets;
+
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
 import static org.pragmatica.db.migration.MigrationError.InvalidMigrationFormat.invalidMigrationFormat;
+import static org.pragmatica.db.migration.MigrationError.ScriptNameTooLong.scriptNameTooLong;
 
 
 public record ParsedMigration(MigrationScript entry, MigrationType type, int version, String description) {
@@ -18,12 +21,23 @@ public record ParsedMigration(MigrationScript entry, MigrationType type, int ver
     }
 
     private static final int SEPARATOR_LENGTH = 2;
+    /// The longest script name the history table's primary key holds, in UTF-8 bytes (#2636).
+    public static final int MAX_SCRIPT_NAME_BYTES = 255;
 
     public static Result<ParsedMigration> parsedMigration(MigrationScript entry) {
         return Option.option(entry.filename())
                      .filter(f -> !f.isEmpty())
                      .toResult(invalidMigrationFormat("", "filename is empty"))
+                     .flatMap(ParsedMigration::requireStorableName)
                      .flatMap(filename -> parseFilename(entry, filename));
+    }
+
+    private static Result<String> requireStorableName(String filename) {
+        var bytes = filename.getBytes(StandardCharsets.UTF_8).length;
+
+        return bytes <= MAX_SCRIPT_NAME_BYTES
+               ? Result.success(filename)
+               : scriptNameTooLong(filename, bytes, MAX_SCRIPT_NAME_BYTES).result();
     }
 
     private static Result<ParsedMigration> parseFilename(MigrationScript entry, String filename) {

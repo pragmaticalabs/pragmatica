@@ -41,12 +41,12 @@ final class HistoryOperations {
         run(out, type, 0, "queryApplied", repository::queryApplied);
         run(out, type, 0, "recordMigration", connector -> repository.recordMigration(connector, migration));
         run(out, type, 0, "recordInProgress", connector -> repository.recordInProgress(connector, migration, 3));
-        run(out, type, 0, "updateProgress", connector -> repository.updateProgress(connector, 7, MigrationType.VERSIONED, 2));
-        run(out, type, 0, "markStatus", connector -> repository.markStatus(connector, 7, MigrationType.VERSIONED, "FAILED"));
+        run(out, type, 0, "updateProgress", connector -> repository.updateProgress(connector, migration.key(), 2));
+        run(out, type, 0, "markStatus", connector -> repository.markStatus(connector, migration.key(), "FAILED"));
         run(out, type, 0, "finalizeSuccess", connector -> repository.finalizeSuccess(connector, migration, 3));
-        run(out, type, 0, "queryProgress", connector -> repository.queryProgress(connector, 7, MigrationType.VERSIONED));
-        run(out, type, 0, "removeMigration", connector -> repository.removeMigration(connector, 7, MigrationType.VERSIONED));
-        run(out, type, 0, "queryRepeatableChecksum", connector -> repository.queryRepeatableChecksum(connector, "desc"));
+        run(out, type, 0, "queryProgress", connector -> repository.queryProgress(connector, migration.key()));
+        run(out, type, 0, "removeMigration", connector -> repository.removeMigration(connector, migration.key()));
+        run(out, type, 0, "queryRepeatableChecksum", connector -> repository.queryRepeatableChecksum(connector, "R__desc.sql"));
         return out;
     }
 

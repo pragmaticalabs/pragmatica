@@ -22,6 +22,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.SqlStates;
 
 import static org.pragmatica.db.migration.MigrationError.HistoryRowCollision.historyRowCollision;
+import static org.pragmatica.db.migration.MigrationError.HistoryTableOutdated.historyTableOutdated;
 import static org.pragmatica.db.migration.MigrationError.PhysicalDatasourceOwnershipConflict.physicalDatasourceOwnershipConflict;
 import static org.pragmatica.lang.Result.all;
 
@@ -43,8 +44,8 @@ public interface SchemaHistoryRepository {
     Promise<Unit> claimOwnership(SqlConnector connector, String datasourceName, String owner);
     Promise<List<AppliedMigration>> queryApplied(SqlConnector connector);
     Promise<Unit> recordMigration(SqlConnector connector, AppliedMigration migration);
-    Promise<Unit> removeMigration(SqlConnector connector, int version, MigrationType type);
-    Promise<Option<Long>> queryRepeatableChecksum(SqlConnector connector, String description);
+    Promise<Unit> removeMigration(SqlConnector connector, HistoryKey key);
+    Promise<Option<Long>> queryRepeatableChecksum(SqlConnector connector, String script);
     /// Autocommit-checkpoint write (#338-B2): UPSERT an `IN_PROGRESS` history row for the
     /// migration's `(version, type)` with `statements_completed = 0` before the autocommit loop
     /// begins. The descriptive fields (`description`/`script`/`checksum`/`applied_by`) and the
@@ -56,11 +57,11 @@ public interface SchemaHistoryRepository {
     /// Autocommit-checkpoint advance (#338-B2): `UPDATE statements_completed = ?` for the
     /// `IN_PROGRESS` row identified by `(version, type)`. Each call is its own auto-commit, so the
     /// checkpoint advances durably as each statement self-commits.
-    Promise<Unit> updateProgress(SqlConnector connector, int version, MigrationType type, int statementsCompleted);
+    Promise<Unit> updateProgress(SqlConnector connector, HistoryKey key, int statementsCompleted);
 
     /// Autocommit-checkpoint state change (#338-B2): `UPDATE status = ?` for the row identified by
     /// `(version, type)`. Used to mark a partially-applied migration `FAILED` on error.
-    Promise<Unit> markStatus(SqlConnector connector, int version, MigrationType type, String status);
+    Promise<Unit> markStatus(SqlConnector connector, HistoryKey key, String status);
     /// Autocommit-success finalize (#338-B2): transitions the existing `IN_PROGRESS` row for
     /// `(version, type)` to `SUCCESS`, filling the complete record (`checksum`, `applied_at`,
     /// `execution_ms`) and setting `statements_completed = totalStatements`. This is an `UPDATE` of
@@ -73,7 +74,7 @@ public interface SchemaHistoryRepository {
     /// `IN_PROGRESS` or `FAILED` row means it can be resumed from `statements_completed`, provided
     /// the stored `checksum` still matches the current script (a changed script is a
     /// modified-after-applied error, not a resume).
-    Promise<Option<MigrationProgress>> queryProgress(SqlConnector connector, int version, MigrationType type);
+    Promise<Option<MigrationProgress>> queryProgress(SqlConnector connector, HistoryKey key);
 
     static SchemaHistoryRepository schemaHistoryRepository() {
         return schemaHistoryRepository(Option.none());
@@ -109,6 +110,18 @@ public interface SchemaHistoryRepository {
         }
     }
 
+    /// The full primary key of one history row. A repeatable is identified by its script name (all repeatables are
+    /// version 0); every other row by `(version, type)`, whatever its script is called.
+    record HistoryKey(int version, MigrationType type, String scriptKey) {
+        public static HistoryKey historyKey(int version, MigrationType type, String script) {
+            return new HistoryKey(version,
+                                  type,
+                                  type == MigrationType.REPEATABLE
+                                  ? script
+                                  : SchemaHistoryEvolution.NO_SCRIPT_KEY);
+        }
+    }
+
     record AppliedMigration(int version,
                             MigrationType type,
                             String description,
@@ -127,11 +140,16 @@ public interface SchemaHistoryRepository {
                                                         int executionMs) {
             return new AppliedMigration(version, type, description, script, checksum, appliedBy, appliedAt, executionMs);
         }
+
+        public HistoryKey key() {
+            return HistoryKey.historyKey(version, type, script);
+        }
     }
 }
 
 final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     private static final RowMapper<Integer> SCHEMA_VERSION_MAPPER = row -> row.getInt("schema_version");
+    private static final RowMapper<String> SCRIPT_KEY_MAPPER = row -> row.getString("script_key");
     private static final RowMapper<String> OWNER_BASE_MAPPER = row -> row.getString("blueprint_base");
 
     private final Option<PgSchemaName> schema;
@@ -151,6 +169,7 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     private final String queryProgressSql;
     private final String deleteSql;
     private final String queryRepeatableSql;
+    private final String probeShapeSql;
 
     /// Every statement is rendered once against `schema`: with `none` each is byte-identical to the unscoped form
     /// (pinned by `SchemaHistoryStatementsFixtureTest`), with a schema every history, meta and owner table is
@@ -170,25 +189,27 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
                              + "FROM " + history
                              + " WHERE status = 'SUCCESS' ORDER BY version";
         this.insertSql = "INSERT INTO " + history
-                       + " (version, type, description, script, checksum, applied_by, applied_at, execution_ms) "
-                       + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+                       + " (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) "
+                       + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
         this.insertProgressSql = "INSERT INTO " + history
                                + " "
-                               + "(version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) "
-                               + "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)";
+                               + "(version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) "
+                               + "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)";
         this.updateProgressSql = "UPDATE " + history
                                + " SET statements_completed = ? "
-                               + "WHERE version = ? AND type = ?";
-        this.updateStatusSql = "UPDATE " + history + " SET status = ? WHERE version = ? AND type = ?";
+                               + "WHERE version = ? AND type = ? AND script_key = ?";
+        this.updateStatusSql = "UPDATE " + history + " SET status = ? WHERE version = ? AND type = ? AND script_key = ?";
         this.finalizeSuccessSql = "UPDATE " + history
                                 + " "
                                 + "SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? "
-                                + "WHERE version = ? AND type = ?";
+                                + "WHERE version = ? AND type = ? AND script_key = ?";
         this.queryProgressSql = "SELECT status, statements_completed, checksum FROM " + history
                               + " "
-                              + "WHERE version = ? AND type = ?";
-        this.deleteSql = "DELETE FROM " + history + " WHERE version = ? AND type = ?";
-        this.queryRepeatableSql = "SELECT checksum FROM " + history + " WHERE type = 'REPEATABLE' AND description = ?";
+                              + "WHERE version = ? AND type = ? AND script_key = ?";
+        this.deleteSql = "DELETE FROM " + history + " WHERE version = ? AND type = ? AND script_key = ?";
+        this.queryRepeatableSql = "SELECT checksum FROM " + history
+                                + " WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'";
+        this.probeShapeSql = "SELECT script_key FROM " + history + " WHERE 1 = 0";
     }
 
     private static final RowMapper<SchemaHistoryRepository.AppliedMigration> APPLIED_MIGRATION_MAPPER = row -> all(row.getInt("version"),
@@ -217,7 +238,32 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
         return connector.update(SchemaHistoryEvolution.createMetaTableSql(connector.databaseType(),
                                                                           schema))
                         .flatMap(_ -> readSchemaVersion(connector))
-                        .flatMap(version -> evolveFrom(connector, version));
+                        .flatMap(version -> evolveFrom(connector, version))
+                        .flatMap(_ -> requireCurrentShape(connector));
+    }
+
+    /// A history table without `script_key` was created by an earlier release candidate. It is refused by name, not
+    /// evolved: moving its primary key takes several dialect-specific statements. Any other failure of the probe (a
+    /// lost session) passes through unchanged.
+    private Promise<Unit> requireCurrentShape(SqlConnector connector) {
+        return connector.queryOptional(probeShapeSql, SCRIPT_KEY_MAPPER)
+                        .mapError(this::outdatedOr)
+                        .mapToUnit();
+    }
+
+    private Cause outdatedOr(Cause cause) {
+        return isMissingColumn(cause)
+               ? historyTableOutdated(SchemaHistoryEvolution.qualified(schema, SchemaHistoryEvolution.HISTORY_TABLE),
+                                      cause.message())
+               : cause;
+    }
+
+    /// SQLSTATE class 42 (PostgreSQL 42703, MySQL and SQL Server 42S22, Oracle 42000); SQLite reports no SQLSTATE.
+    private static boolean isMissingColumn(Cause cause) {
+        return cause instanceof DatabaseConnectorError error && (error.sqlState()
+                                                                      .filter(state -> state.startsWith("42"))
+                                                                      .isPresent() || error.message()
+                                                                                           .contains("no such column"));
     }
 
     private Promise<Integer> readSchemaVersion(SqlConnector connector) {
@@ -337,8 +383,15 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
         return connector.queryList(queryAppliedSql, APPLIED_MIGRATION_MAPPER);
     }
 
+    /// A repeatable replaces its own row: the delete and the insert run on the caller's transaction, with the script.
     @Override
     public Promise<Unit> recordMigration(SqlConnector connector, SchemaHistoryRepository.AppliedMigration migration) {
+        return migration.type() == MigrationType.REPEATABLE
+               ? removeMigration(connector, migration.key()).flatMap(_ -> insertRecord(connector, migration))
+               : insertRecord(connector, migration);
+    }
+
+    private Promise<Unit> insertRecord(SqlConnector connector, SchemaHistoryRepository.AppliedMigration migration) {
         return connector.update(insertSql,
                                 migration.version(),
                                 migration.type().name(),
@@ -347,7 +400,8 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
                                 migration.checksum(),
                                 migration.appliedBy(),
                                 migration.appliedAt(),
-                                migration.executionMs())
+                                migration.executionMs(),
+                                migration.key().scriptKey())
                         .mapError(cause -> collisionOr(cause, migration))
                         .mapToUnit();
     }
@@ -375,14 +429,12 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
                     .isPresent();
     }
 
-    /// UPSERT the `IN_PROGRESS` checkpoint row for `(version, type)` via delete-then-insert so a
+    /// UPSERT the `IN_PROGRESS` checkpoint row of the migration's [SchemaHistoryRepository.HistoryKey] via delete-then-insert so a
     /// re-entered autocommit run (e.g. #118's retry) starts from a clean row. The insert sets
     /// `execution_ms = 0` and `statements_completed = 0`; [#finalizeSuccess] fills the final values.
     @Override
     public Promise<Unit> recordInProgress(SqlConnector connector, AppliedMigration migration, int totalStatements) {
-        return removeMigration(connector,
-                               migration.version(),
-                               migration.type()).flatMap(_ -> connector.update(insertProgressSql,
+        return removeMigration(connector, migration.key()).flatMap(_ -> connector.update(insertProgressSql,
                                                                                migration.version(),
                                                                                migration.type().name(),
                                                                                migration.description(),
@@ -390,34 +442,36 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
                                                                                migration.checksum(),
                                                                                migration.appliedBy(),
                                                                                migration.appliedAt(),
-                                                                               MigrationStatus.IN_PROGRESS))
+                                                                               MigrationStatus.IN_PROGRESS,
+                                                                               migration.key().scriptKey()))
                               .mapToUnit();
     }
 
     @Override
     public Promise<Unit> updateProgress(SqlConnector connector,
-                                        int version,
-                                        MigrationType type,
+                                        SchemaHistoryRepository.HistoryKey key,
                                         int statementsCompleted) {
         return connector.update(updateProgressSql,
                                 statementsCompleted,
-                                version,
-                                type.name())
+                                key.version(),
+                                key.type().name(),
+                                key.scriptKey())
                         .mapToUnit();
     }
 
     @Override
-    public Promise<Unit> markStatus(SqlConnector connector, int version, MigrationType type, String status) {
+    public Promise<Unit> markStatus(SqlConnector connector, SchemaHistoryRepository.HistoryKey key, String status) {
         return connector.update(updateStatusSql,
                                 status,
-                                version,
-                                type.name())
+                                key.version(),
+                                key.type().name(),
+                                key.scriptKey())
                         .mapToUnit();
     }
 
     /// Finalize the autocommit run by transitioning the existing `IN_PROGRESS` row to `SUCCESS` and
     /// filling the complete record — an `UPDATE` of the row [#recordInProgress] inserted, NOT a
-    /// second `INSERT` (which would conflict on the `(version, type)` PK).
+    /// second `INSERT` (which would conflict on the primary key).
     @Override
     public Promise<Unit> finalizeSuccess(SqlConnector connector, AppliedMigration migration, int totalStatements) {
         return connector.update(finalizeSuccessSql,
@@ -427,25 +481,32 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
                                 migration.executionMs(),
                                 totalStatements,
                                 migration.version(),
-                                migration.type().name())
+                                migration.type().name(),
+                                migration.key().scriptKey())
                         .mapToUnit();
     }
 
     @Override
-    public Promise<Option<MigrationProgress>> queryProgress(SqlConnector connector, int version, MigrationType type) {
-        return connector.queryOptional(queryProgressSql, PROGRESS_MAPPER, version, type.name());
+    public Promise<Option<MigrationProgress>> queryProgress(SqlConnector connector,
+                                                            SchemaHistoryRepository.HistoryKey key) {
+        return connector.queryOptional(queryProgressSql,
+                                       PROGRESS_MAPPER,
+                                       key.version(),
+                                       key.type().name(),
+                                       key.scriptKey());
     }
 
     @Override
-    public Promise<Unit> removeMigration(SqlConnector connector, int version, MigrationType type) {
+    public Promise<Unit> removeMigration(SqlConnector connector, SchemaHistoryRepository.HistoryKey key) {
         return connector.update(deleteSql,
-                                version,
-                                type.name())
+                                key.version(),
+                                key.type().name(),
+                                key.scriptKey())
                         .mapToUnit();
     }
 
     @Override
-    public Promise<Option<Long>> queryRepeatableChecksum(SqlConnector connector, String description) {
-        return connector.queryOptional(queryRepeatableSql, CHECKSUM_MAPPER, description);
+    public Promise<Option<Long>> queryRepeatableChecksum(SqlConnector connector, String script) {
+        return connector.queryOptional(queryRepeatableSql, CHECKSUM_MAPPER, script);
     }
 }

@@ -15,6 +15,7 @@ import org.pragmatica.db.migration.MigrationDialects.ExecutionDialect;
 import org.pragmatica.db.migration.ParsedMigration.MigrationType;
 import org.pragmatica.db.migration.AutocommitStatement.ConcurrentBuild;
 import org.pragmatica.db.migration.SchemaHistoryRepository.AppliedMigration;
+import org.pragmatica.db.migration.SchemaHistoryRepository.HistoryKey;
 import org.pragmatica.db.migration.SchemaHistoryRepository.MigrationProgress;
 import org.pragmatica.db.migration.SchemaHistoryRepository.MigrationStatus;
 import org.pragmatica.aether.pg.split.Statement;
@@ -477,7 +478,7 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
 
     private Promise<Integer> checkAndApplyRepeatable(ParsedMigration migration, SqlConnector connector, String nodeId) {
         return historyRepo.queryRepeatableChecksum(connector,
-                                                   migration.description())
+                                                   migration.entry().filename())
                           .flatMap(existing -> shouldApplyRepeatable(existing, migration)
                                                ? executeSingle(migration, connector, nodeId)
                                                : Promise.success(0));
@@ -663,19 +664,17 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
     }
 
     /// The history row, as the lock holder sees it now: applied means a `SUCCESS` row with this script's checksum
-    /// (a repeatable: the stored checksum of its description). A row with another checksum is NOT a skip: the insert
+    /// (a repeatable: the `SUCCESS` row of its script name). A row with another checksum is NOT a skip: the insert
     /// meets it and ends [MigrationError.HistoryRowCollision].
     private Promise<Boolean> appliedAlready(ParsedMigration migration, SqlConnector tx) {
         var checksum = migration.entry().checksum();
 
         return migration.type() == MigrationType.REPEATABLE
                ? historyRepo.queryRepeatableChecksum(tx,
-                                                     migration.description())
+                                                     migration.entry().filename())
                             .map(stored -> stored.fold(() -> false,
                                                        current -> current == checksum))
-               : historyRepo.queryProgress(tx,
-                                           migration.version(),
-                                           migration.type())
+               : historyRepo.queryProgress(tx, historyKey(migration))
                             .map(progress -> progress.fold(() -> false,
                                                            row -> row.status()
                                                                      .equals(MigrationStatus.SUCCESS) && row.checksum() == checksum));
@@ -718,10 +717,9 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
                                         String nodeId,
                                         long startNanos,
                                         boolean resumable) {
-        return resumable
-               ? historyRepo.queryProgress(connector,
-                                           migration.version(),
-                                           migration.type())
+        return resumable || migration.type() == MigrationType.REPEATABLE
+               ? historyRepo.queryProgress(connector, historyKey(migration))
+                            .map(progress -> progress.filter(row -> continues(migration, row)))
                             .flatMap(progress -> runAutocommitFrom(datasource,
                                                                    migration,
                                                                    connector,
@@ -730,6 +728,21 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
                                                                    startNanos,
                                                                    progress))
                : runAutocommitFresh(migration, connector, statements, nodeId, startNanos);
+    }
+
+    /// A versioned row is always continued (a changed script is then refused). A repeatable's row is continued only
+    /// for the checksum that wrote it: a changed repeatable runs from the first statement.
+    private static boolean continues(ParsedMigration migration, MigrationProgress row) {
+        return migration.type() != MigrationType.REPEATABLE || row.checksum() == migration.entry()
+                                                                                         .checksum();
+    }
+
+    private static HistoryKey historyKey(ParsedMigration migration) {
+        return HistoryKey.historyKey(migration.version(), migration.type(), migration.entry().filename());
+    }
+
+    private static HistoryKey versionedKey(int version) {
+        return HistoryKey.historyKey(version, MigrationType.VERSIONED, "");
     }
 
     /// Routes a versioned autocommit execution by its checkpoint state: no row ⇒ fresh; `SUCCESS` ⇒
@@ -813,8 +826,7 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
     /// untouched. The `markStatus` write is chained, not abandoned, so its own Promise is handled.
     private Promise<Unit> markFailedOnError(ParsedMigration migration, SqlConnector connector, Result<Unit> result) {
         return result.fold(cause -> historyRepo.markStatus(connector,
-                                                           migration.version(),
-                                                           migration.type(),
+                                                           historyKey(migration),
                                                            MigrationStatus.FAILED)
                                                .flatMap(_ -> cause.promise()),
                            Promise::success);
@@ -866,10 +878,7 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
                                                AutocommitStatement statement,
                                                int completed) {
         return tx.update(statement.text())
-                 .flatMap(_ -> historyRepo.updateProgress(tx,
-                                                          migration.version(),
-                                                          migration.type(),
-                                                          completed));
+                 .flatMap(_ -> historyRepo.updateProgress(tx, historyKey(migration), completed));
     }
 
     /// A statement that cannot run in a transaction (`CREATE INDEX CONCURRENTLY` and its kin) runs in autocommit and
@@ -883,10 +892,7 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
                         .fold(outcome -> outcome.fold(cause -> explainFailedBuild(migration, connector, statement, cause),
                                                       _ -> Promise.unitPromise()))
                         .flatMap(_ -> requireValidIndex(migration, connector, statement))
-                        .flatMap(_ -> historyRepo.updateProgress(connector,
-                                                                 migration.version(),
-                                                                 migration.type(),
-                                                                 completed));
+                        .flatMap(_ -> historyRepo.updateProgress(connector, historyKey(migration), completed));
     }
 
     /// F8 (design §2.4): a `CREATE INDEX CONCURRENTLY` cancelled by the statement timeout, or killed with its session,
@@ -1098,12 +1104,12 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
     /// to be re-runnable.
     private Promise<Unit> undoAndForget(ParsedMigration undoScript, int version, SqlConnector tx) {
         return tx.update(undoScript.entry().sql())
-                 .flatMap(_ -> historyRepo.removeMigration(tx, version, MigrationType.VERSIONED));
+                 .flatMap(_ -> historyRepo.removeMigration(tx, versionedKey(version)));
     }
 
     /// Tier 3: under the lock the row is read again; a serialized second runner finds it already gone and skips.
     private Promise<Unit> undoIfRecorded(ParsedMigration undoScript, int version, SqlConnector tx) {
-        return historyRepo.queryProgress(tx, version, MigrationType.VERSIONED)
+        return historyRepo.queryProgress(tx, versionedKey(version))
                           .flatMap(row -> row.fold(Promise::unitPromise,
                                                    _ -> undoAndForget(undoScript, version, tx)));
     }

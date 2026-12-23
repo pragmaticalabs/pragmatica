@@ -614,8 +614,8 @@ class MigrationFenceInJvmTest {
                                .await();
     }
 
-    private static final String REPEATABLE_ROW = "INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed)"
-                                                 + " VALUES (0, 'REPEATABLE', 'marks', 'R__marks.sql', %d, 'other', 0, 0, 'SUCCESS', 1)";
+    private static final String REPEATABLE_ROW = "INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key)"
+                                                 + " VALUES (0, 'REPEATABLE', 'marks', 'R__marks.sql', %d, 'other', 0, 0, 'SUCCESS', 1, 'R__marks.sql')";
 
     /// S17: a FIRST-run repeatable (no stored checksum) applies under the tier-3 lock; it is not mistaken for applied.
     @Test

@@ -80,6 +80,10 @@ public sealed interface SchemaHistoryEvolution {
         }
     }
 
+    /// `script_key` of every row that is not a repeatable: those are identified by `(version, type)` alone. Not the
+    /// empty string, which Oracle reads as NULL; no script name equals it, as each ends in `.sql`.
+    String NO_SCRIPT_KEY = "-";
+
     /// The history table's own name, before any schema qualification.
     String HISTORY_TABLE = "aether_schema_history";
     /// v1: the original 8-column history table, created only when absent (dialect-aware guard).
@@ -167,8 +171,20 @@ public sealed interface SchemaHistoryEvolution {
                 applied_by     VARCHAR(128) NOT NULL,
                 applied_at     %1$s       NOT NULL,
                 execution_ms   INTEGER      NOT NULL,
-                PRIMARY KEY (version, type)
-            """.formatted(bigintType(type))));
+                script_key     %2$s DEFAULT '%3$s' NOT NULL,
+                PRIMARY KEY (version, type, script_key)
+            """.formatted(bigintType(type), scriptKeyType(type), NO_SCRIPT_KEY)));
+    }
+
+    /// The type of `script_key`, the part of the primary key that names a repeatable script. At most
+    /// [ParsedMigration#MAX_SCRIPT_NAME_BYTES] bytes, inside every engine's key limit. It compares byte for byte: the
+    /// default collations of MySQL and SQL Server ignore case, which would make two scripts one row.
+    private static String scriptKeyType(DatabaseType type) {
+        return switch (type) {
+            case MYSQL, MARIADB -> "VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin";
+            case SQLSERVER -> "NVARCHAR(255) COLLATE Latin1_General_100_BIN2";
+            default -> "VARCHAR(255)";
+        };
     }
 
     /// Oracle has no `BIGINT` (ORA-00902); its 64-bit integer is `NUMBER(19)`.
