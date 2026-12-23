@@ -14,11 +14,14 @@ import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
 
 import org.junit.jupiter.api.Assertions;
@@ -28,8 +31,9 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// Starting a rollout of a blueprint commits, for every slice of that blueprint, the artifact the blueprint names.
-/// A blueprint version and the versions of its slices are independent, so the blueprint version is never a slice version.
+/// Every slice target and version routing a rollout commits names an artifact that the new blueprint names or that ran before the
+/// rollout, for that slice. A blueprint version and the versions of its slices are independent, so the blueprint version is never
+/// a slice version, and one slice's version is never another's: the blueprint and its two slices have three different versions here.
 ///
 /// Faked: consensus only. The committing node applies each command batch straight into the same `KVStore` the manager
 /// reads; the manager and the store are the production ones. The manager is called as the deploy route calls it: with
@@ -39,6 +43,11 @@ class DeploymentStartTargetsTest {
     private static final Version BLUEPRINT_VERSION = Version.version("2.0.0").unwrap();
     private static final Version FIRST_RUNNING = Version.version("1.0.0").unwrap();
     private static final Version SECOND_RUNNING = Version.version("3.3.0").unwrap();
+    private static final Artifact FIRST = artifact("org.test:first-slice:1.1.0");
+    private static final Artifact SECOND = artifact("org.test:second-slice:3.4.0");
+    private static final StrategyConfig BLUE_GREEN = new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds());
+    private static final StrategyConfig CANARY = new StrategyConfig.CanaryConfig(CanaryStage.defaultStages(),
+                                                                                 CanaryAnalysisConfig.DEFAULT);
 
     @Test
     void start_commitsBlueprintArtifacts_whenSliceVersionsEqualBlueprintVersion() {
@@ -48,30 +57,157 @@ class DeploymentStartTargetsTest {
 
     @Test
     void start_commitsBlueprintArtifacts_whenSliceVersionsDifferFromBlueprintVersion() {
-        assertStartCommitsBlueprintArtifacts(artifact("org.test:first-slice:1.1.0"),
-                                             artifact("org.test:second-slice:3.4.0"));
+        assertStartCommitsBlueprintArtifacts(FIRST, SECOND);
+    }
+
+    @Test
+    void start_commitsEachSlicesOwnVersionsAsItsRouting() {
+        var store = storeRunning(FIRST, SECOND);
+
+        started(activeManager(store), BLUE_GREEN);
+
+        assertRoutingsNameEachSlicesOwnVersions(store);
+    }
+
+    @Test
+    void rollback_restoresEachSlicesOwnVersion() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        assertRollbackRestoresTheRunningVersions(store, manager, deployment);
+    }
+
+    @Test
+    void rollback_restoresEachSlicesOwnVersion_afterLeaderChange() {
+        var store = storeRunning(FIRST, SECOND);
+        var deployment = started(activeManager(store), BLUE_GREEN);
+
+        assertRollbackRestoresTheRunningVersions(store, activeManager(store), deployment);
+    }
+
+    /// A promotion step rewrites every routing entry, and the entries are what the next leader restores the slice versions from.
+    @Test
+    void promote_keepsEachSlicesOwnVersions_soRollbackAfterLeaderChangeRestoresThem() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+        var deployment = started(manager, CANARY);
+
+        manager.promote(deployment.deploymentId()).onFailure(cause -> Assertions.fail("promote refused: " + cause.message()));
+
+        assertRoutingsNameEachSlicesOwnVersions(store);
+        assertRollbackRestoresTheRunningVersions(store, activeManager(store), deployment);
+    }
+
+    @Test
+    void activeRouting_namesEachSlicesOwnVersions_alsoAfterLeaderChange() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+
+        started(manager, BLUE_GREEN);
+
+        assertActiveRoutingsNameEachSlicesOwnVersions(manager);
+        assertActiveRoutingsNameEachSlicesOwnVersions(activeManager(store));
+    }
+
+    /// The versions of a slice the blueprint leaves alone are equal, so there is nothing to split its traffic between.
+    @Test
+    void activeRouting_isAbsent_forASliceTheBlueprintDoesNotChange() {
+        var unchanged = artifact("org.test:second-slice:3.3.0");
+        var store = storeRunning(FIRST, unchanged);
+        var manager = activeManager(store);
+
+        started(manager, BLUE_GREEN);
+
+        assertThat(committedArtifact(store, unchanged)).isEqualTo(unchanged.asString());
+        assertThat(manager.activeRouting(FIRST.base()).isPresent()).isTrue();
+        assertThat(manager.activeRouting(unchanged.base()).isPresent()).isFalse();
+    }
+
+    @Test
+    void start_isAccepted_whenTheFirstSliceAlreadyRunsAVersionEqualToTheBlueprintVersion() {
+        var first = artifact("org.test:first-slice:2.1.0");
+        var store = storeRunning(first, BLUEPRINT_VERSION, SECOND, SECOND_RUNNING);
+
+        started(activeManager(store), BLUE_GREEN);
+
+        assertThat(committedArtifacts(store, first, SECOND)).containsExactly(first.asString(), SECOND.asString());
+    }
+
+    @Test
+    void start_isRefused_whenEverySliceAlreadyRunsTheVersionTheBlueprintNames() {
+        var store = storeRunning(FIRST, FIRST.version(), SECOND, SECOND.version());
+
+        start(activeManager(store), BLUE_GREEN).onSuccess(_ -> Assertions.fail("a rollout that changes no slice was started"))
+                                               .onFailure(cause -> assertThat(cause).isInstanceOf(DeploymentError.SameVersionDeployment.class));
     }
 
     private static void assertStartCommitsBlueprintArtifacts(Artifact first, Artifact second) {
         var store = storeRunning(first, second);
-        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store);
 
-        manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
-        manager.start(BLUEPRINT,
-                      BLUEPRINT_VERSION,
-                      DeploymentStrategy.BLUE_GREEN,
-                      new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
-                      HealthThresholds.DEFAULT,
-                      CleanupPolicy.GRACE_PERIOD,
-                      3)
-               .onFailure(cause -> Assertions.fail("start refused: " + cause.message()));
-        assertThat(List.of(committedArtifact(store, first),
-                           committedArtifact(store, second))).as("artifacts named by the committed slice targets after starting blueprint " + BLUEPRINT)
+        started(activeManager(store), BLUE_GREEN);
+
+        assertThat(committedArtifacts(store, first, second)).as("artifacts named by the committed slice targets after starting blueprint " + BLUEPRINT)
                   .containsExactly(first.asString(),
                                    second.asString());
     }
 
+    private static void assertRollbackRestoresTheRunningVersions(KVStore<AetherKey, AetherValue> store,
+                                                                 DeploymentManager manager,
+                                                                 Deployment deployment) {
+        manager.rollback(deployment.deploymentId()).onFailure(cause -> Assertions.fail("rollback refused: " + cause.message()));
+
+        assertThat(committedArtifacts(store, FIRST, SECOND)).as("artifacts named by the committed slice targets after the rollback")
+                  .containsExactly("org.test:first-slice:1.0.0",
+                                   "org.test:second-slice:3.3.0");
+    }
+
+    private static void assertRoutingsNameEachSlicesOwnVersions(KVStore<AetherKey, AetherValue> store) {
+        assertThat(List.of(committedRouting(store, FIRST), committedRouting(store, SECOND))).as("old -> new version of each committed routing")
+                  .containsExactly("1.0.0 -> 1.1.0",
+                                   "3.3.0 -> 3.4.0");
+    }
+
+    private static void assertActiveRoutingsNameEachSlicesOwnVersions(DeploymentManager manager) {
+        assertThat(List.of(activeVersions(manager, FIRST), activeVersions(manager, SECOND))).as("old -> new version of each active routing")
+                  .containsExactly("1.0.0 -> 1.1.0",
+                                   "3.3.0 -> 3.4.0");
+    }
+
+    /// A manager activated over the committed state, as on the node that has just become leader.
+    private static DeploymentManager activeManager(KVStore<AetherKey, AetherValue> store) {
+        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store);
+
+        manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
+
+        return manager;
+    }
+
+    private static Result<Deployment> start(DeploymentManager manager, StrategyConfig config) {
+        return manager.start(BLUEPRINT,
+                             BLUEPRINT_VERSION,
+                             config instanceof StrategyConfig.CanaryConfig
+                             ? DeploymentStrategy.CANARY
+                             : DeploymentStrategy.BLUE_GREEN,
+                             config,
+                             HealthThresholds.DEFAULT,
+                             CleanupPolicy.GRACE_PERIOD,
+                             3);
+    }
+
+    private static Deployment started(DeploymentManager manager, StrategyConfig config) {
+        return start(manager, config).fold(cause -> Assertions.<Deployment> fail("start refused: " + cause.message()),
+                                           deployment -> deployment);
+    }
+
     private static KVStore<AetherKey, AetherValue> storeRunning(Artifact first, Artifact second) {
+        return storeRunning(first, FIRST_RUNNING, second, SECOND_RUNNING);
+    }
+
+    private static KVStore<AetherKey, AetherValue> storeRunning(Artifact first,
+                                                                Version firstRunning,
+                                                                Artifact second,
+                                                                Version secondRunning) {
         var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(),
                                                         DeploymentManagerImplStatusTest.stubSerializer(),
                                                         DeploymentManagerImplStatusTest.stubDeserializer());
@@ -81,8 +217,8 @@ class DeploymentStartTargetsTest {
         DeploymentManagerImplStatusTest.commit(store,
                                                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
                                                                                                  AppBlueprintValue.appBlueprintValue(blueprint)),
-                                                       runningTarget(first, FIRST_RUNNING),
-                                                       runningTarget(second, SECOND_RUNNING)));
+                                                       runningTarget(first, firstRunning),
+                                                       runningTarget(second, secondRunning)));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
 
         return store;
@@ -99,6 +235,28 @@ class DeploymentStartTargetsTest {
 
     private static Artifact artifact(String coordinates) {
         return Artifact.artifact(coordinates).unwrap();
+    }
+
+    private static List<String> committedArtifacts(KVStore<AetherKey, AetherValue> store, Artifact first, Artifact second) {
+        return List.of(committedArtifact(store, first), committedArtifact(store, second));
+    }
+
+    private static String committedRouting(KVStore<AetherKey, AetherValue> store, Artifact named) {
+        return store.get(VersionRoutingKey.versionRoutingKey(named.base()))
+                    .filter(VersionRoutingValue.class::isInstance)
+                    .map(VersionRoutingValue.class::cast)
+                    .map(routing -> versions(routing.oldVersion(), routing.newVersion()))
+                    .or("no committed routing");
+    }
+
+    private static String activeVersions(DeploymentManager manager, Artifact named) {
+        return manager.activeRouting(named.base())
+                      .map(routing -> versions(routing.oldVersion(), routing.newVersion()))
+                      .or("no active routing");
+    }
+
+    private static String versions(Version oldVersion, Version newVersion) {
+        return oldVersion.withQualifier() + " -> " + newVersion.withQualifier();
     }
 
     private static String committedArtifact(KVStore<AetherKey, AetherValue> store, Artifact named) {
