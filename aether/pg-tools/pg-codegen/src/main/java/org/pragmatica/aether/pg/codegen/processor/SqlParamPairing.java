@@ -164,26 +164,21 @@ public final class SqlParamPairing {
     /// tree is flat, so only the last operator encloses nothing: its right operand is whole, and its left operand is
     /// whole when it is the only operator. Any earlier one is itself an operand of a later operator.
     private static List<CstNavigator> containmentOperands(CstNavigator operatorExpression) {
-        var operands = operatorExpression.allChildren("AddExpr");
+        var operators = operatorExpression.operatorTexts("AddExpr");
 
-        if (operands.size() < 2 || !isContainment(lastOperator(operatorExpression))) {
+        if (operators.isEmpty() || !isContainment(operators.getLast())) {
             return List.of();
         }
+
+        var operands = operatorExpression.allChildren("AddExpr");
 
         return operands.size() == 2
                ? operands
                : List.of(operands.getLast());
     }
 
-    private static CstNavigator lastOperator(CstNavigator operatorExpression) {
-        return operatorExpression.allChildren("OtherOp")
-                                 .getLast();
-    }
-
-    private static boolean isContainment(CstNavigator operator) {
-        return operator.firstLeafText()
-                       .filter(text -> "@>".equals(text) || "<@".equals(text))
-                       .isPresent();
+    private static boolean isContainment(String operator) {
+        return "@>".equals(operator) || "<@".equals(operator);
     }
 
     /// Whether the outermost statement of `root` is an `INSERT` that names its columns.
