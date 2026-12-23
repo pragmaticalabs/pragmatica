@@ -13,12 +13,21 @@ import org.pragmatica.aether.deployment.cluster.UpgradeRunIndex;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunPlanner;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunPlanner.Member;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunService.Refusal;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UpgradeRunState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UpgradeRunValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UpgradeStop;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /// #1543 part F — the order a run replaces nodes in: cores first with the LEADER last (its replacement hands leadership over once, at the
 /// end, instead of once per node), then workers; a node already on the target is left out. Names sort within a group, so the order does not
@@ -83,5 +92,26 @@ class UpgradeRunWiringTest {
                                                                               .onSuccess(run -> org.junit.jupiter.api.Assertions.fail("started " + run))
                                                                               .onFailure(cause -> assertThat(cause).isInstanceOf(Refusal.class)
                                                                                                                    .isNotInstanceOf(Refusal.NothingToReplace.class));
+    }
+
+    /// Only a committed DEPARTED record is a departure: an ADMITTED one, or none, leaves the node merely absent.
+    @Test
+    @SuppressWarnings("unchecked")
+    void theObservation_readsCommittedDeparturesOfTheRunsOrder() {
+        var store = (KVStore<AetherKey, AetherValue>) mock(KVStore.class);
+        var index = UpgradeRunIndex.upgradeRunIndex();
+
+        index.put(new UpgradeRunValue("2.0.0", List.of(A, B, C), 0, "", UpgradeRunState.RUNNING, UpgradeStop.NONE, "", 1L, 1L, 1L));
+        when(store.getTyped(new NodeDepartureKey(A), NodeDepartureValue.class)).thenReturn(Option.some(departure(DepartureState.DEPARTED)));
+        when(store.getTyped(new NodeDepartureKey(B), NodeDepartureValue.class)).thenReturn(Option.some(departure(DepartureState.ADMITTED)));
+        when(store.getTyped(new NodeDepartureKey(C), NodeDepartureValue.class)).thenReturn(Option.none());
+
+        var inputs = new UpgradeRunWiring.Inputs(A, () -> true, store, null, index, () -> null, _ -> "", NodeReplacementService.unavailable(), () -> 7L);
+
+        assertThat(new UpgradeRunWiring.Env(inputs).observe().departed()).containsExactly(A);
+    }
+
+    private static NodeDepartureValue departure(DepartureState state) {
+        return new NodeDepartureValue(state, 1L, null, Option.none(), 1L);
     }
 }

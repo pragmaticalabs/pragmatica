@@ -137,6 +137,19 @@ class UpgradeRunReconcilerTest {
         assertThat(committed.get().reason()).contains("core-1").contains("no capacity");
     }
 
+    @Test
+    void aRefusedReplacement_keepsTheNodesTheRunPassedUnseen() {
+        var run = committed.get();
+
+        committed.set(run.with(run.index(), "", run.state(), run.stop(), UpgradeRunUnseen.adding("", new NodeId("earlier"), "gone"), 1L));
+        beginResult = new BeginResult.Refused("no capacity");
+
+        reconciler.reconcile().await();
+
+        assertThat(committed.get().state()).isEqualTo(UpgradeRunState.PAUSED);
+        assertThat(committed.get().reason()).contains("no capacity").contains("earlier (gone)");
+    }
+
     /// The replacement started but the run commit lost the race (a concurrent pause, a leader change): the next tick must ADOPT the live
     /// replacement rather than start it again, which the merged replacement service would refuse anyway.
     @Test
