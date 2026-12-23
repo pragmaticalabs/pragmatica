@@ -98,7 +98,7 @@ public final class StorageIdentityLock {
 
     private StorageIdentityLock(StorageId storageId, MountClaim claim) {
         this.storageId = storageId;
-        this.writerGate = WriterGate.writerGate(claim::release);
+        this.writerGate = claim.writerGate();
     }
 
     /// Who boots the node, which decides whether it may run without an id and what a refusal tells the operator.
@@ -259,7 +259,7 @@ public final class StorageIdentityLock {
     }
 
     private static Cause logHeld(Path volume, MountClaim.Held held) {
-        log.warn("Stream volume {} belongs to another node: one parent directory per node, so give each node's disk_path its own parent",
+        log.warn("Stream volume {} is already held: one parent directory per node, so give each node's disk_path its own parent",
                  volume);
 
         return held;

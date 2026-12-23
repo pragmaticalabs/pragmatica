@@ -229,6 +229,19 @@ class StorageIdentityLockTest {
         assertThat(StorageIdentityLock.acquire(volume, "node-1").unwrap().storageId()).as("the same id after the release").isEqualTo(first.storageId());
     }
 
+    @Test
+    void refusalOfTheSameHolder_namesTheWriterStillRunning_orSaysItWasNeverStopped() {
+        var lock = StorageIdentityLock.acquire(volume, "node-1").unwrap();
+
+        assertThat(failureOf(StorageIdentityLock.acquire(volume, "node-1")).message()).contains("never stopped");
+
+        var permit = lock.writerGate().permit("slow-writer").unwrap();
+        lock.release();
+
+        assertThat(failureOf(StorageIdentityLock.acquire(volume, "node-1")).message()).contains("slow-writer");
+        permit.giveBack();
+    }
+
     // --- (e) a torn mint ---
     @Test
     void partialIdFileLeftByACrashedMint_isRefusedVisibly_neverCompletedNorOverwritten() throws Exception {

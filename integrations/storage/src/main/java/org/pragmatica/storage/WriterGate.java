@@ -90,6 +90,22 @@ public final class WriterGate {
         }
     }
 
+    /// What the gate knows of its writers at one moment, for a refusal message, never for a decision. `oldestWriter` is the writer whose
+    /// permit has been out longest, a log by its file's path; empty when no permit is out.
+    public record Status(boolean closed, Option<String> oldestWriter) {
+        static Status status(boolean closed, Option<String> oldestWriter) {
+            return new Status(closed, oldestWriter);
+        }
+    }
+
+    /// The gate's [Status] now.
+    public Status status() {
+        synchronized (monitor) {
+            return Status.status(closed,
+                                 Option.from(permits.stream().map(permit -> permit.writer).findFirst()));
+        }
+    }
+
     /// A permit for `writer`, a name for messages; [Closed] once the gate is closed.
     public Result<Permit> permit(String writer) {
         synchronized (monitor) {

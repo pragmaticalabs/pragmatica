@@ -98,6 +98,37 @@ class MountClaimTest {
         assertThat(MountClaim.claim(mount, "node-a").isSuccess()).as("control: free after the release").isTrue();
     }
 
+    /// An operator who sees the refusal has to know what to wait for: the oldest writer still running, or a node nobody stopped.
+    @Test
+    void claim_refused_namesTheOldestRunningWriter_orSaysTheHolderWasNeverStopped() {
+        var gate = MountClaim.claim(mount, "node-a").unwrap().writerGate();
+
+        assertThat(messageForTheSameNode()).as("no permit out, gate open").contains("never stopped");
+
+        var oldest = gate.permit("oldest-writer").unwrap();
+        var younger = gate.permit("younger-writer").unwrap();
+
+        assertThat(messageForTheSameNode()).contains("oldest-writer").doesNotContain("younger-writer").doesNotContain("never stopped");
+        gate.close();
+        assertThat(messageForTheSameNode()).as("stopped, a writer still running").contains("oldest-writer");
+        oldest.giveBack();
+        assertThat(messageForTheSameNode()).contains("younger-writer").doesNotContain("oldest-writer");
+        younger.giveBack();
+        assertThat(MountClaim.claim(mount, "node-a").isSuccess()).as("control: the last permit released the claim").isTrue();
+    }
+
+    private String messageForTheSameNode() {
+        return failureOf(MountClaim.claim(mount, "node-a")).message();
+    }
+
+    /// A claim whose writers no gate counts says nothing about them.
+    @Test
+    void claim_refusedByAHolderWithoutAGate_claimsNothingAboutItsWriters() {
+        MountClaim.claim(mount, "node-a").unwrap();
+
+        assertThat(messageForTheSameNode()).contains("node-a").doesNotContain("never stopped").doesNotContain("still running");
+    }
+
     @Test
     void release_givesTheMountUp_soAnotherNodeMayClaimIt() throws IOException {
         var claim = MountClaim.claim(mount, "node-a").unwrap();

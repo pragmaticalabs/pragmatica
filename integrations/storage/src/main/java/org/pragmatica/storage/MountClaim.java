@@ -69,6 +69,7 @@ public final class MountClaim {
     private final FileChannel channel;
     private final FileLock lock;
     private final CountDownLatch released = new CountDownLatch(1);
+    private volatile Option<WriterGate> gate = Option.none();
 
     private MountClaim(Path file, Holder holder, FileChannel channel, FileLock lock) {
         this.file = file;
@@ -78,7 +79,12 @@ public final class MountClaim {
     }
 
     /// Another live node holds the mount. `holderNodeId` is empty and `holderPid` is -1 when the holder's file could not be read.
-    public record Held(Path file, String holderNodeId, long holderPid) implements Cause {
+    /// `writers` is what the holder's [#writerGate] knows of them; it is empty for a holder in another process and for a claim without a gate.
+    public record Held(Path file, String holderNodeId, long holderPid, Option<WriterGate.Status> writers) implements Cause {
+        static Held held(Path file, String holderNodeId, long holderPid, Option<WriterGate.Status> writers) {
+            return new Held(file, holderNodeId, holderPid, writers);
+        }
+
         @Override
         public String message() {
             var holder = holderNodeId.isEmpty()
@@ -86,10 +92,23 @@ public final class MountClaim {
                          : "node '" + holderNodeId + "' (process " + holderPid + ")";
 
             return "Storage mount " + file.getParent()
-                 + " is already claimed by " + holder
+                 + " is already claimed by " + holder + writers.map(Held::describe)
+                                                               .or("")
                  + "; two nodes must not share a disk tier. Give this node its own disk_path. The claim is an exclusive lock on " + file
                  + " that its holder's exit releases: if no such process exists, the mount is on a network filesystem"
                  + " whose lock service still holds it";
+        }
+
+        private static String describe(WriterGate.Status writers) {
+            return writers.oldestWriter()
+                          .fold(() -> describeIdle(writers.closed()),
+                                writer -> ", whose writer '" + writer + "' is still running");
+        }
+
+        private static String describeIdle(boolean closed) {
+            return closed
+                   ? ", which is giving it up now"
+                   : ", which was never stopped; no write is running";
         }
     }
 
@@ -108,6 +127,16 @@ public final class MountClaim {
                       .flatMap(real -> acquire(real.resolve(CLAIM_FILE),
                                                Holder.current(nodeId),
                                                System.nanoTime() + restartWait.nanos()));
+    }
+
+    /// A gate that gives this claim up once it is closed and its last permit is back. From here on a refusal of the mount names the
+    /// writer that is still running.
+    public WriterGate writerGate() {
+        var releasing = WriterGate.writerGate(this::release);
+
+        gate = Option.some(releasing);
+
+        return releasing;
     }
 
     /// Gives the mount up: the file is emptied and the lock dropped. Releasing again changes nothing, whoever holds the mount by then.
@@ -137,7 +166,11 @@ public final class MountClaim {
             }
 
             if (!here.holder.nodeId().equals(mine.nodeId()) || !here.releasedBefore(deadline)) {
-                return new Held(file, here.holder.nodeId(), here.holder.pid()).result();
+                return Held.held(file,
+                                 here.holder.nodeId(),
+                                 here.holder.pid(),
+                                 here.gate.map(WriterGate::status))
+                           .result();
             }
         }
     }
@@ -174,7 +207,11 @@ public final class MountClaim {
             // This JVM holds the file through a channel the registry does not know (another class loader).
             closeQuietly(channel);
 
-            return new Held(file, "", -1).result();
+            return Held.held(file,
+                             "",
+                             - 1,
+                             Option.none())
+                       .result();
         } catch (IOException e) {
             closeQuietly(channel);
 
@@ -187,7 +224,11 @@ public final class MountClaim {
 
         closeQuietly(channel);
 
-        return new Held(file, held.nodeId(), held.pid()).<MountClaim> result();
+        return Held.held(file,
+                         held.nodeId(),
+                         held.pid(),
+                         Option.none())
+                   .<MountClaim> result();
     }
 
     private static Result<MountClaim> record(FileChannel channel, FileLock lock, Path file, Holder mine) {

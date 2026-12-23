@@ -149,6 +149,7 @@ class WriterGateTest {
         startBlockedClose(log);
         gate.close();
         assertHeld("the log's close has not returned");
+        assertThat(gate.status().oldestWriter().or("nobody")).as("the hanging log is named by its path").isEqualTo(logFile().toString());
         cut.resume();
         assertReleasedOnce();
     }
