@@ -17,6 +17,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.utility.ULID;
 
 import org.junit.jupiter.api.Assertions;
 
@@ -103,6 +104,18 @@ class HttpRoutePublisherSubmissionRetryTest {
                                    .onFailure(cause -> assertThat(cause).isInstanceOf(SubmissionRefusal.class));
         assertThat(cluster.attempts()).as("the refused submission is not sent again").hasSize(1);
         assertThat(cluster.stored(KEY)).as("nothing was applied").isNull();
+    }
+
+    /// #4334: a node that was told of a refusing stamp mints its next publication above it, whatever its own clock says.
+    @Test
+    void publishRoutes_afterTheNodeWasToldOfARefusingStamp_isSubmittedAboveIt() {
+        var cluster = TwoCoreCluster.oneCore(SELF);
+        var refusing = ULID.ulidAbove(ULID.NIL, System.currentTimeMillis() + 3_600_000L);
+        cluster.submissionIds().raiseTo(refusing);
+
+        assertSucceeds(publish(publisher(cluster)));
+
+        assertThat(cluster.attempts().getFirst().submissionId().stamp().unwrap()).isGreaterThan(refusing);
     }
 
     private static void assertIsNotSuccess(Fate fate) {

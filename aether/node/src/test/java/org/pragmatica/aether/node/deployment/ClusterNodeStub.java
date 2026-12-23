@@ -14,6 +14,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -21,6 +22,9 @@ import org.pragmatica.lang.Unit;
 /// A `ClusterNode` whose `apply` is scripted and recorded.
 final class ClusterNodeStub implements ClusterNode<KVCommand<AetherKey>> {
     private final NodeId self;
+    private final SubmissionIds submissionIds = SubmissionIds.submissionIds();
+    /// The ids of the submissions the node FSM made, in order.
+    final List<CorrelationId> submitted = Collections.synchronizedList(new ArrayList<>());
     final List<List<KVCommand<AetherKey>>> applied = Collections.synchronizedList(new ArrayList<>());
     volatile Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> script = _ -> Promise.success(List.of());
 
@@ -31,6 +35,11 @@ final class ClusterNodeStub implements ClusterNode<KVCommand<AetherKey>> {
     @Override
     public NodeId self() {
         return self;
+    }
+
+    @Override
+    public SubmissionIds submissionIds() {
+        return submissionIds;
     }
 
     @Override
@@ -56,9 +65,11 @@ final class ClusterNodeStub implements ClusterNode<KVCommand<AetherKey>> {
         return (Promise<List<R>>)(Promise<?>) script.apply(commands);
     }
 
-    /// The node FSM submits under an id (#4333); the script sees the commands only.
+    /// The node FSM submits under an id (#4333), recorded in `submitted`; the script sees the commands only.
     @Override
     public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+        submitted.add(submissionId);
+
         return apply(commands);
     }
 }

@@ -12,6 +12,7 @@ import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CommittedOutcome;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -55,6 +56,7 @@ final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
 
     private static final ULID REFUSING_STAMP = ULID.ulid();
 
+    private final SubmissionIds submissionIds = SubmissionIds.submissionIds();
     private final NodeId self;
     private final IntUnaryOperator coreOfAttempt;
     private final Deque<Fate> script = new ArrayDeque<>();
@@ -102,6 +104,11 @@ final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
     @Override
     public NodeId self() {
         return self;
+    }
+
+    @Override
+    public SubmissionIds submissionIds() {
+        return submissionIds;
     }
 
     @Override
