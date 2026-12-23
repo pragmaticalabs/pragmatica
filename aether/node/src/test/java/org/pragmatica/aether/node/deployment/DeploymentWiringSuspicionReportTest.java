@@ -50,7 +50,8 @@ class DeploymentWiringSuspicionReportTest {
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
     private static final int CORES = 4;
     private static final long REPORT_MS = Timing.DEFAULT.suspicionReport();
-    private static final long HOLD_NS = Timing.DEFAULT.suspicionHold() * 1_000_000L;
+    /// The own reports sent while the hold passes ([#passTheHold]), all of them empty.
+    private static final long HOLD_REPORTS = Timing.DEFAULT.suspicionHold() / REPORT_MS;
 
     private static final Map<NodeId, MemberDescriptor> DEAD_CORE_AND_WORKER = Map.of(D,
                                                                                      withRole("core"),
@@ -74,7 +75,7 @@ class DeploymentWiringSuspicionReportTest {
             harness.router.route(SuspicionReportMessage.suspicionReportMessage(C, 1L, Set.of(D)));
             // The mailbox is serial: once a later report is counted, whatever the earlier ones submit has been submitted.
             harness.router.route(SuspicionReportMessage.suspicionReportMessage(B, 2L, Set.of(D)));
-            harness.awaitThat(() -> reportsCounted(harness) == 4.0);
+            harness.awaitThat(() -> reportsCounted(harness) == HOLD_REPORTS + 3.0);
             assertThat(departures(harness)).as("two peers name D, the leader's own report naming it has not arrived")
                       .isEmpty();
             clock.advance(REPORT_MS);
@@ -93,7 +94,7 @@ class DeploymentWiringSuspicionReportTest {
             passTheHold();
             harness.router.route(SuspicionReportMessage.suspicionReportMessage(B, 1L, Set.of(D)));
             clock.advance(2 * REPORT_MS);
-            harness.awaitThat(() -> reportsCounted(harness) == 4.0);
+            harness.awaitThat(() -> reportsCounted(harness) == HOLD_REPORTS + 3.0);
             assertThat(own.getLast().suspected()).as("the leader itself names D").containsExactly(D);
             assertThat(departures(harness)).as("two of four voters are no majority").isEmpty();
         }
@@ -174,10 +175,12 @@ class DeploymentWiringSuspicionReportTest {
         }
     }
 
-    /// One sample that starts the hold, then the hold itself: the next report is the first that may name anybody.
+    /// The whole hold, sampled every interval: the next report is the first that may name anybody.
     private void passTheHold() {
-        clock.advance(REPORT_MS);
-        monoNs.addAndGet(HOLD_NS);
+        for (var i = 0L; i < HOLD_REPORTS; i++) {
+            clock.advance(REPORT_MS);
+            monoNs.addAndGet(REPORT_MS * 1_000_000L);
+        }
     }
 
     private void bind(Fsm2Harness harness, QuorumLossDetector detector) {

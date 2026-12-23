@@ -98,6 +98,43 @@ class SuspicionReportSenderTest {
         assertHoldStartsOver();
     }
 
+    /// Failing input: the process pauses for the whole hold between two samples that both report the quorum held. Nothing sampled the
+    /// quorum in between, so the sample after the pause starts a new hold.
+    @Test
+    void pauseBetweenTwoHeldSamples_doesNotQualify() {
+        started(WALL);
+        intervals(1);
+
+        clock.jump(HOLD);
+
+        assertHoldStartedByTheLastSample();
+    }
+
+    /// Failing input: a voter that was qualified pauses for just longer than the longest gap the hold survives.
+    @Test
+    void pauseOfAQualifiedVoter_restartsTheHold() {
+        qualified();
+
+        clock.jump(TIMING.suspicionExpiry() + 1);
+
+        assertHoldStartedByTheLastSample();
+    }
+
+    /// Control for the two above: one missed tick, and then the longest gap the hold survives, leave the hold running from its first sample.
+    @Test
+    void missedTicks_keepTheHold() {
+        started(WALL);
+        intervals(1);
+
+        clock.jump(2 * REPORT);
+        clock.jump(TIMING.suspicionExpiry());
+        intervals((HOLD - 2 * REPORT - TIMING.suspicionExpiry()) / REPORT - 1);
+        assertThat(sent).as("inside the hold").allSatisfy(SuspicionReportSenderTest::namesNobody);
+
+        intervals(1);
+        assertThat(sent.getLast().suspected()).as("`HOLD` after the first sample").containsExactly(DEAD);
+    }
+
     /// Failing input: a named core reconnects, then leaves the dead set; the voter withdraws it by the next report.
     @Test
     void recoveredCore_isWithdrawnByTheNextReport() {
@@ -151,6 +188,22 @@ class SuspicionReportSenderTest {
         intervals(HOLD / REPORT);
         assertThat(sent.subList(before, sent.size())).as("inside the new hold")
                                                      .hasSize(14)
+                                                     .allSatisfy(SuspicionReportSenderTest::namesNobody);
+
+        intervals(1);
+        assertThat(sent.getLast().suspected()).as("after the new hold").containsExactly(DEAD);
+    }
+
+    /// The last sample itself reported the quorum held, so the new hold counts from it, one interval earlier than in
+    /// [#assertHoldStartsOver].
+    private void assertHoldStartedByTheLastSample() {
+        assertThat(sent.getLast()).as("the sample after the pause").satisfies(SuspicionReportSenderTest::namesNobody);
+
+        var before = sent.size();
+
+        intervals(HOLD / REPORT - 1);
+        assertThat(sent.subList(before, sent.size())).as("inside the new hold")
+                                                     .hasSize(13)
                                                      .allSatisfy(SuspicionReportSenderTest::namesNobody);
 
         intervals(1);

@@ -33,9 +33,12 @@ import static org.pragmatica.lang.Unit.unit;
 ///
 /// **Who is named.** A core that is dead here and not connected, and only while this node is *qualified*: its quorum-loss detector
 /// was armed and reported [QuorumReport#HELD] at every sample for the last `Timing.suspicionHold` ms. There is one sample per
-/// report. An unqualified node names nobody.
+/// report, and no two of them are more than [Timing#suspicionExpiry] apart. An unqualified node names nobody.
 /// - A verdict reached while this node was itself cut off is stale until its peers had time to refute it, so any other sample
 ///   restarts the hold, and so does the start of the process.
+/// - A paused process samples nothing, so two held samples do not show that the quorum was held between them. A gap longer than
+///   [Timing#suspicionExpiry], after which the leader has dropped this node's last report anyway, restarts the hold at the sample that
+///   ends it. A shorter gap, such as one missed tick, does not.
 /// - A detector that never armed answers `HELD` even below the threshold, so being armed is asked for separately.
 /// - `OBSERVER` does not qualify: it is answered before the threshold is looked at, so it hides a lost quorum.
 ///
@@ -58,9 +61,10 @@ public final class SuspicionReportSender {
     private final FsmTimers.TimerService clock;
     private final long interval;
     private final long holdNs;
+    private final long maxGapNs;
     private final AtomicLong seq;
-    /// The monotonic time of the first sample of the current unbroken run of qualifying ones.
-    private final AtomicReference<Option<Long>> heldSinceNs = new AtomicReference<>(none());
+    /// The current unbroken run of qualifying samples.
+    private final AtomicReference<Option<HeldRun>> heldRun = new AtomicReference<>(none());
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final AtomicReference<Option<Runnable>> armed = new AtomicReference<>(none());
 
@@ -94,6 +98,17 @@ public final class SuspicionReportSender {
         }
     }
 
+    /// The monotonic times (ns) of the first and the last sample of an unbroken run of qualifying ones.
+    private record HeldRun(long firstNs, long lastNs) {
+        private static HeldRun heldRun(long firstNs, long lastNs) {
+            return new HeldRun(firstNs, lastNs);
+        }
+
+        private long spanNs() {
+            return lastNs - firstNs;
+        }
+    }
+
     private SuspicionReportSender(NodeId self,
                                   Facts facts,
                                   Consumer<SuspicionReportMessage> transport,
@@ -106,6 +121,7 @@ public final class SuspicionReportSender {
         this.clock = clock;
         this.interval = timing.suspicionReport();
         this.holdNs = timing.suspicionHold() * NANOS_PER_MS;
+        this.maxGapNs = timing.suspicionExpiry() * NANOS_PER_MS;
         this.seq = new AtomicLong(wallClockMs.getAsLong());
     }
 
@@ -146,14 +162,21 @@ public final class SuspicionReportSender {
     }
 
     private boolean isQualified(long nowNs) {
-        var since = facts.holdsQuorum()
-                    ? some(heldSinceNs.get().or(nowNs))
-                    : Option.<Long> none();
+        var run = facts.holdsQuorum()
+                  ? some(runWithSampleAt(nowNs))
+                  : Option.<HeldRun> none();
 
-        heldSinceNs.set(since);
+        heldRun.set(run);
 
-        return since.filter(from -> nowNs - from >= holdNs)
-                    .isPresent();
+        return run.filter(held -> held.spanNs() >= holdNs)
+                  .isPresent();
+    }
+
+    /// The current run continued by a qualifying sample at `nowNs`, or a new run when there is none or the gap broke it.
+    private HeldRun runWithSampleAt(long nowNs) {
+        var firstNs = heldRun.get().filter(held -> nowNs - held.lastNs() <= maxGapNs).map(HeldRun::firstNs).or(nowNs);
+
+        return HeldRun.heldRun(firstNs, nowNs);
     }
 
     @Contract
