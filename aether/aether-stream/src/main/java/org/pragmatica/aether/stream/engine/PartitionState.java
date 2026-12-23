@@ -14,8 +14,8 @@ import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.lang.Option;
 
 
-/// The five states of one partition replica (streams spec 5.1). Shapes only: the transitions between them are not written yet, and nothing
-/// in production creates one.
+/// The five states of one partition replica (streams spec 5.1). [PartitionEngine] holds the transitions; nothing in production creates
+/// a state yet.
 ///
 /// **Storage identity.** Every replica is named by its [StorageId], never by a node address. Which node currently serves a [StorageId] is
 /// looked up when an effect is executed, and a lookup that finds none means "unreachable now". It is not a state, an event or an ISR change:
@@ -74,31 +74,53 @@ public sealed interface PartitionState {
         }
     }
 
-    /// The owner whose epoch start is committed. `isr` is the in-sync set of the metadata this owner last applied.
+    /// The owner whose epoch start is committed. `meta` is the metadata this owner last APPLIED: its epoch, in-sync set, `cf` and placement are
+    /// read from it, so they always belong to one revision.
+    ///
+    /// **Offsets are inclusive.** `highOffset` is the last record in the local log, `durableOffset` the last one known durable here, and
+    /// `highWatermark` the last one published; each is -1 while there is none, so an empty log reads -1. The storage reports exclusive bounds (the
+    /// next offset to assign, the first offset not known durable, 0 for an empty log). Whoever builds a state or an event from them passes the
+    /// bound minus one: a bound passed as it is names a record that is not durable, and it would be published.
+    ///
+    /// `fencedAt` is the highest epoch a probe fenced this replica at, none when no probe came.
     record Owner(StreamUid uid,
                  int partition,
-                 OwnerEpoch epoch,
-                 Set<StorageId> isr,
+                 PartitionMetaValue meta,
                  Map<StorageId, ReplicaProgress> followers,
+                 long highOffset,
                  long durableOffset,
                  long highWatermark,
                  long leaseExpiresAtMs,
+                 Option<OwnerEpoch> fencedAt,
                  AckTracker acks) implements PartitionState {
         public Owner {
-            isr = Set.copyOf(isr);
             followers = Map.copyOf(followers);
         }
 
         public static Owner owner(StreamUid uid,
                                   int partition,
-                                  OwnerEpoch epoch,
-                                  Set<StorageId> isr,
+                                  PartitionMetaValue meta,
                                   Map<StorageId, ReplicaProgress> followers,
+                                  long highOffset,
                                   long durableOffset,
                                   long highWatermark,
                                   long leaseExpiresAtMs,
+                                  Option<OwnerEpoch> fencedAt,
                                   AckTracker acks) {
-            return new Owner(uid, partition, epoch, isr, followers, durableOffset, highWatermark, leaseExpiresAtMs, acks);
+            return new Owner(uid,
+                             partition,
+                             meta,
+                             followers,
+                             highOffset,
+                             durableOffset,
+                             highWatermark,
+                             leaseExpiresAtMs,
+                             fencedAt,
+                             acks);
+        }
+
+        public OwnerEpoch epoch() {
+            return meta.epoch();
         }
 
         /// The replicas in the first phase of an ISR expand. Derived from the tracker, so the set and the offset each of them must reach

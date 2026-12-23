@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.stream.engine;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.IntStream;
+
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
+import org.pragmatica.aether.slice.kvstore.StorageId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamUid;
+import org.pragmatica.aether.stream.engine.PartitionState.Owner;
+import org.pragmatica.aether.stream.storage.RawRecord;
+import org.pragmatica.aether.stream.storage.StoredRecord;
+import org.pragmatica.lang.Option;
+
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import static org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart.partitionEpochStart;
+import static org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue.partitionMetaValue;
+import static org.pragmatica.aether.stream.engine.AckResolution.NotOwner.notOwner;
+import static org.pragmatica.aether.stream.engine.AckResolution.OutcomeUnknown.outcomeUnknown;
+import static org.pragmatica.aether.stream.engine.AckResolution.Published.published;
+import static org.pragmatica.aether.stream.engine.PartitionEffect.AppendLocal.appendLocal;
+import static org.pragmatica.aether.stream.engine.PartitionEffect.ClosePartition.closePartition;
+import static org.pragmatica.aether.stream.engine.PartitionEffect.CompleteAppends.completeAppends;
+import static org.pragmatica.aether.stream.engine.PartitionEffect.EmitReplicateBatch.emitReplicateBatch;
+import static org.pragmatica.aether.stream.engine.PartitionEffect.RefuseAppend.refuseAppend;
+import static org.pragmatica.aether.stream.engine.PartitionEvent.AppendRequested.appendRequested;
+import static org.pragmatica.aether.stream.engine.PartitionEvent.LeaseExpired.leaseExpired;
+import static org.pragmatica.aether.stream.engine.PartitionEvent.LeaseRenewed.leaseRenewed;
+import static org.pragmatica.aether.stream.engine.PartitionEvent.LocalSyncDone.localSyncDone;
+import static org.pragmatica.aether.stream.engine.PartitionEvent.MetaCommitted.metaCommitted;
+import static org.pragmatica.aether.stream.engine.PartitionEvent.ReplicaAck.replicaAck;
+import static org.pragmatica.aether.stream.engine.PartitionEvent.StreamTombstoned.streamTombstoned;
+import static org.pragmatica.aether.stream.engine.PartitionState.Closed.closed;
+import static org.pragmatica.aether.stream.engine.PartitionState.Unproven.unproven;
+import static org.pragmatica.aether.stream.storage.RawRecord.rawRecord;
+import static org.pragmatica.aether.stream.storage.StoredRecord.storedRecord;
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// The owner's steps (streams spec 5.1). `SELF` owns the partition; every scenario starts from an empty log and is driven by events alone, in
+/// the order the executor produces them: the append, then syncs and acks in either order.
+class PartitionEngineTest {
+    private static final StorageId SELF = storage(1);
+    private static final StorageId B = storage(2);
+    private static final StorageId C = storage(3);
+    private static final StorageId STRANGER = storage(9);
+    private static final StreamUid UID = StreamUid.streamUid(1, 1);
+    private static final StreamUid OTHER_LIFE = StreamUid.streamUid(1, 2);
+    private static final OwnerEpoch EPOCH = epoch(3);
+    private static final int PARTITION = 7;
+    private static final long NOW = 1_000L;
+    private static final long DEADLINE = 50_000L;
+    private static final long MARGIN = 2_500L;
+    private static final long LEASE_END = 9_000L;
+    private static final long LAPSED = LEASE_END - MARGIN;
+    private static final long REVISION = 10L;
+    private static final long REQUEST = 42L;
+    private static final PartitionEngine ENGINE = PartitionEngine.partitionEngine(SELF, MARGIN).unwrap();
+
+    private static StorageId storage(int n) {
+        return StorageId.storageId("00000000-0000-7000-8000-00000000000" + n).unwrap();
+    }
+
+    private static OwnerEpoch epoch(long seq) {
+        return OwnerEpoch.ownerEpoch(1, seq).unwrap();
+    }
+
+    private static PartitionMetaValue meta(StorageId owner, OwnerEpoch epoch, long revision, int cf, StorageId... isr) {
+        return partitionMetaValue(owner, owner, epoch, Set.of(isr), Set.of(SELF, B, C), List.of(start(EPOCH, 0)), none(), cf, revision);
+    }
+
+    private static PartitionMetaValue meta(int cf, StorageId... isr) {
+        return meta(SELF, EPOCH, REVISION, cf, isr);
+    }
+
+    private static PartitionMetaValue nextMeta(int cf, StorageId... isr) {
+        return meta(SELF, EPOCH, REVISION + 1, cf, isr);
+    }
+
+    private static PartitionEpochStart start(OwnerEpoch epoch, long offset) {
+        return partitionEpochStart(epoch, offset);
+    }
+
+    private static Owner owner(PartitionMetaValue meta) {
+        return owner(meta, -1, none());
+    }
+
+    private static Owner owner(PartitionMetaValue meta, long highOffset, Option<OwnerEpoch> fencedAt) {
+        return Owner.owner(UID, PARTITION, meta, Map.of(), highOffset, highOffset, highOffset, LEASE_END, fencedAt, AckTracker.ackTracker());
+    }
+
+    private static PartitionEvent append(int records) {
+        return appendRequested(REQUEST, raw(records), DEADLINE, NOW);
+    }
+
+    private static List<RawRecord> raw(int records) {
+        return IntStream.range(0, records).mapToObj(n -> rawRecord(n, new byte[]{(byte) n})).toList();
+    }
+
+    private static StoredRecord stored(long offset, int n) {
+        return storedRecord(offset, EPOCH, n, new byte[]{(byte) n});
+    }
+
+    private static PartitionEvent synced(long offset) {
+        return localSyncDone(offset, NOW);
+    }
+
+    private static PartitionEvent acked(StorageId from, long offset) {
+        return replicaAck(UID, EPOCH, from, offset, NOW);
+    }
+
+    private static PartitionEvent committed(PartitionMetaValue meta) {
+        return metaCommitted(meta, NOW);
+    }
+
+    private static StepResult run(PartitionState state, PartitionEvent... events) {
+        var result = StepResult.stepResult(state, List.of());
+
+        for (var event : events) {
+            result = ENGINE.step(result.state(), event);
+        }
+
+        return result;
+    }
+
+    private static Owner ownerIn(StepResult result) {
+        assertThat(result.state()).isInstanceOf(Owner.class);
+
+        return (Owner) result.state();
+    }
+
+    private static PartitionEffect completed(AckResolution... resolutions) {
+        return completeAppends(List.of(resolutions));
+    }
+
+    private static void assertParked(StepResult result, long... offsets) {
+        assertThat(result.effects()).noneMatch(PartitionEffect.CompleteAppends.class::isInstance);
+        assertThat(ownerIn(result).acks().waiters().stream().mapToLong(AckWaiter::offset)).containsExactly(box(offsets));
+    }
+
+    private static Long[] box(long... offsets) {
+        return Arrays.stream(offsets).boxed().toArray(Long[]::new);
+    }
+
+    @Test
+    void partitionEngine_refusesANegativeLeaseMargin() {
+        assertThat(PartitionEngine.partitionEngine(SELF, -1).isFailure()).isTrue();
+    }
+
+    @Nested
+    class Append {
+        @Test
+        void step_appendsAndReplicatesFromTheStartOfTheLog_whenTheLogIsEmpty() {
+            var result = run(owner(meta(2, SELF, B)), append(2));
+
+            assertThat(result.effects()).containsExactly(appendLocal(REQUEST, EPOCH, 0, raw(2)),
+                                                         emitReplicateBatch(EPOCH, Set.of(B), -1, none(), List.of(stored(0, 0), stored(1, 1)), -1));
+            assertParked(result, 0, 1);
+            assertThat(ownerIn(result).highOffset()).isEqualTo(1);
+            assertThat(ownerIn(result).durableOffset()).isEqualTo(-1);
+        }
+
+        /// The record before the batch was written by the epoch whose start is the last one at or below it, not by the owner's own epoch.
+        @Test
+        void step_namesTheEpochOfTheRecordBeforeTheBatch() {
+            var lineage = List.of(start(epoch(1), 0), start(epoch(2), 5), start(EPOCH, 8));
+            var meta = partitionMetaValue(SELF, SELF, EPOCH, Set.of(SELF, B), Set.of(SELF, B, C), lineage, none(), 2, REVISION);
+
+            assertThat(prevEpochAfter(meta, 4)).isEqualTo(some(epoch(1)));
+            assertThat(prevEpochAfter(meta, 5)).isEqualTo(some(epoch(2)));
+            assertThat(prevEpochAfter(meta, 7)).isEqualTo(some(epoch(2)));
+            assertThat(prevEpochAfter(meta, 8)).isEqualTo(some(EPOCH));
+        }
+
+        private static Option<OwnerEpoch> prevEpochAfter(PartitionMetaValue meta, long highOffset) {
+            var effects = run(owner(meta, highOffset, none()), append(1)).effects();
+
+            assertThat(effects).hasSize(2);
+            assertThat(effects.getLast()).isInstanceOf(PartitionEffect.EmitReplicateBatch.class);
+
+            return ((PartitionEffect.EmitReplicateBatch) effects.getLast()).prevEpoch();
+        }
+
+        @Test
+        void step_replicatesToAReplicaBeingAdded_andWaitsForIt() {
+            var state = owner(meta(1, SELF));
+            var adding = Owner.owner(UID, PARTITION, state.meta(), Map.of(), -1, -1, -1, LEASE_END, none(), AckTracker.ackTracker().beginExpand(C, -1));
+            var result = run(adding, append(1));
+
+            assertThat(result.effects()).contains(emitReplicateBatch(EPOCH, Set.of(C), -1, none(), List.of(stored(0, 0)), -1));
+            assertParked(run(result.state(), synced(0)), 0);
+            assertThat(run(result.state(), synced(0), acked(C, 0)).effects()).containsExactly(completed(published(0)));
+        }
+
+        @Test
+        void step_sendsNoBatch_whenTheOwnerIsAlone() {
+            assertThat(run(owner(meta(1, SELF)), append(1)).effects()).containsExactly(appendLocal(REQUEST, EPOCH, 0, raw(1)));
+        }
+
+        @Test
+        void step_refusesAndWritesNothing_whenNotAdmitted() {
+            var held = owner(meta(2, SELF, B));
+
+            assertRefused(held, append(0), AppendRefusal.NO_RECORDS);
+            assertRefused(owner(meta(2, SELF, B), -1, some(epoch(4))), append(1), AppendRefusal.FENCED);
+            assertRefused(held, appendRequested(REQUEST, raw(1), DEADLINE, LAPSED), AppendRefusal.LEASE_NOT_HELD);
+            assertRefused(owner(meta(2, SELF)), append(1), AppendRefusal.ISR_BELOW_CF);
+        }
+
+        private static void assertRefused(Owner owner, PartitionEvent request, AppendRefusal reason) {
+            var result = run(owner, request);
+
+            assertThat(result.effects()).containsExactly(refuseAppend(REQUEST, reason));
+            assertThat(result.state()).isEqualTo(owner);
+        }
+    }
+
+    @Nested
+    class Publish {
+        @Test
+        void step_publishes_onlyOnceTheOwnerAndEveryInSyncMemberHoldTheRecord() {
+            var appended = run(owner(meta(2, SELF, B, C)), append(1)).state();
+
+            assertParked(run(appended, synced(0), acked(B, 0)), 0);
+            assertParked(run(appended, acked(B, 0), acked(C, 0)), 0);
+
+            var syncedLast = run(appended, acked(B, 0), acked(C, 0), synced(0));
+            var ackedLast = run(appended, synced(0), acked(B, 0), acked(C, 0));
+
+            assertThat(syncedLast.effects()).containsExactly(completed(published(0)));
+            assertThat(ackedLast.effects()).containsExactly(completed(published(0)));
+            assertThat(ownerIn(ackedLast).highWatermark()).isZero();
+        }
+
+        @Test
+        void step_publishesTheAckedPrefix() {
+            var result = run(owner(meta(2, SELF, B)), append(3), synced(2), acked(B, 1));
+
+            assertThat(result.effects()).containsExactly(completed(published(0), published(1)));
+            assertThat(ownerIn(result).highWatermark()).isEqualTo(1);
+            assertThat(ownerIn(result).acks().waiters()).hasSize(1);
+        }
+
+        /// At `cf` 1 the other in-sync member still counts: a later raise of `cf` relies on its copy.
+        @Test
+        void step_waitsForTheOtherInSyncMember_forCfOne() {
+            var alone = run(owner(meta(1, SELF, B)), append(1), synced(0));
+
+            assertParked(alone, 0);
+            assertThat(run(alone.state(), acked(B, 0)).effects()).containsExactly(completed(published(0)));
+        }
+
+        /// An empty log reads -1. A sync that reports it must not make offset 0, the first record, durable.
+        @Test
+        void step_publishesNothing_whenTheSyncReportsAnEmptyLog() {
+            var result = run(owner(meta(1, SELF)), synced(-1), append(1), synced(-1));
+
+            assertParked(result, 0);
+            assertThat(ownerIn(result).durableOffset()).isEqualTo(-1);
+            assertThat(run(result.state(), synced(0)).effects()).containsExactly(completed(published(0)));
+        }
+
+        /// A report past the end of the log, or one that arrives late, never moves the durable offset past a record or back.
+        @Test
+        void step_keepsTheDurableOffsetWithinTheLog() {
+            var tooHigh = run(owner(meta(1, SELF)), append(1), synced(5));
+
+            assertThat(ownerIn(tooHigh).durableOffset()).isZero();
+            assertParked(run(tooHigh.state(), append(1)), 1);
+            assertThat(ownerIn(run(tooHigh.state(), synced(-1))).durableOffset()).isZero();
+        }
+
+        @Test
+        void step_staysParked_whenTheLeaseLapsedBetweenTheLastAckAndTheSync() {
+            var acked = run(owner(meta(2, SELF, B)), append(1), acked(B, 0)).state();
+            var lapsed = run(acked, localSyncDone(0, LAPSED));
+
+            assertParked(lapsed, 0);
+            assertThat(ownerIn(lapsed).highWatermark()).isEqualTo(-1);
+        }
+
+        @Test
+        void step_staysParked_whenFencedAtAHigherEpoch() {
+            var parked = ownerIn(run(owner(meta(2, SELF, B)), append(1), synced(0)));
+            var fenced = Owner.owner(UID, PARTITION, parked.meta(), parked.followers(), 0, 0, -1, LEASE_END, some(epoch(4)), parked.acks());
+
+            assertParked(run(fenced, acked(B, 0)), 0);
+        }
+
+        @Test
+        void step_ignoresAnAckThatIsNotOfThisLogAndTenure() {
+            var parked = run(owner(meta(2, SELF, B)), append(1), synced(0)).state();
+
+            assertIgnored(parked, replicaAck(OTHER_LIFE, EPOCH, B, 0, NOW));
+            assertIgnored(parked, replicaAck(UID, epoch(2), B, 0, NOW));
+            assertIgnored(parked, replicaAck(UID, epoch(4), B, 0, NOW));
+            assertIgnored(parked, acked(STRANGER, 0));
+            assertIgnored(parked, acked(SELF, 0));
+            assertIgnored(parked, acked(B, 1));
+        }
+
+        private static void assertIgnored(PartitionState state, PartitionEvent event) {
+            var result = run(state, event);
+
+            assertThat(result.effects()).isEmpty();
+            assertThat(result.state()).isEqualTo(state);
+        }
+
+        @Test
+        void step_recordsTheFurthestAckAndWhenItAdvanced() {
+            var state = run(owner(meta(2, SELF, B, C)), append(2)).state();
+            var result = run(state, acked(B, 1), replicaAck(UID, EPOCH, B, 0, NOW + 5), replicaAck(UID, EPOCH, B, 1, NOW + 6));
+
+            assertThat(ownerIn(result).followers()).isEqualTo(Map.of(B, ReplicaProgress.replicaProgress(1, NOW)));
+        }
+    }
+
+    @Nested
+    class AppliedMetadata {
+        /// The acks are complete and only the owner's own sync is missing when the removal of B leaves one member against a `cf` of two.
+        @Test
+        void step_endsParkedAppendsUnknown_whenTheInSyncSetDropsBelowCf() {
+            var acked = run(owner(meta(2, SELF, B)), append(1), acked(B, 0)).state();
+            var dropped = run(acked, committed(nextMeta(2, SELF)));
+
+            assertThat(dropped.effects()).containsExactly(completed(outcomeUnknown(0)));
+            assertThat(ownerIn(dropped).highWatermark()).isEqualTo(-1);
+            assertThat(run(dropped.state(), synced(0)).effects()).isEmpty();
+        }
+
+        @Test
+        void step_publishesInTheSameStep_whenTheRemovedMemberWasTheOnlyOneMissing() {
+            var waiting = run(owner(meta(2, SELF, B, C)), append(1), synced(0), acked(B, 0)).state();
+
+            assertThat(run(waiting, committed(nextMeta(2, SELF, B))).effects()).containsExactly(completed(published(0)));
+        }
+
+        /// A raise finds the record parked on B, exactly as it was before: neither published by the raise nor counted without B.
+        @Test
+        void step_keepsAnAppendParkedOnTheOtherMember_whenCfIsRaised() {
+            var raised = run(owner(meta(1, SELF, B)), append(1), synced(0), committed(nextMeta(2, SELF, B)));
+
+            assertParked(raised, 0);
+            assertThat(ownerIn(raised).meta().cf()).isEqualTo(2);
+            assertThat(run(raised.state(), acked(B, 0)).effects()).containsExactly(completed(published(0)));
+        }
+
+        /// What was published before the raise is held by every member the raise counts.
+        @Test
+        void step_publishedNothingTheOtherMemberLacks_whenCfIsRaised() {
+            var raised = ownerIn(run(owner(meta(1, SELF, B)), append(3), synced(2), acked(B, 1), committed(nextMeta(2, SELF, B))));
+
+            assertThat(raised.highWatermark()).isEqualTo(1);
+            assertThat(raised.followers().get(B).durableOffset()).isGreaterThanOrEqualTo(raised.highWatermark());
+        }
+
+        @Test
+        void step_changesNothing_whenTheRevisionIsNotNewer() {
+            var parked = run(owner(meta(2, SELF, B)), append(1), synced(0)).state();
+
+            assertThat(run(parked, committed(meta(B, epoch(4), REVISION, 2, SELF, B)))).isEqualTo(StepResult.stepResult(parked, List.of()));
+            assertThat(run(parked, committed(meta(SELF, EPOCH, REVISION - 1, 1, SELF)))).isEqualTo(StepResult.stepResult(parked, List.of()));
+        }
+
+        @Test
+        void step_endsOwnership_whenAnotherOwnerIsCommitted() {
+            var moved = meta(B, epoch(4), REVISION + 1, 2, SELF, B);
+            var result = run(owner(meta(2, SELF, B)), append(2), synced(1), committed(moved));
+
+            assertThat(result.state()).isEqualTo(unproven(UID, PARTITION, some(moved)));
+            assertThat(result.effects()).containsExactly(completed(notOwner(0, B), notOwner(1, B)));
+            assertThat(run(result.state(), acked(B, 1)).effects()).isEmpty();
+        }
+
+        /// This replica stays the appointed owner, so "not the owner" would be false: the client only learns that the outcome is unknown.
+        @Test
+        void step_endsOwnership_whenAHigherEpochIsCommittedForTheSameOwner() {
+            var bumped = meta(SELF, epoch(4), REVISION + 1, 2, SELF, B);
+            var result = run(owner(meta(2, SELF, B)), append(1), synced(0), committed(bumped));
+
+            assertThat(result.state()).isEqualTo(unproven(UID, PARTITION, some(bumped)));
+            assertThat(result.effects()).containsExactly(completed(outcomeUnknown(0)));
+        }
+
+        @Test
+        void step_completesNothing_whenOwnershipEndsWithNoParkedAppend() {
+            assertThat(run(owner(meta(2, SELF, B)), committed(meta(B, epoch(4), REVISION + 1, 2, SELF, B))).effects()).isEmpty();
+        }
+
+        /// A replica that cannot be reached is only silent. Whatever else happens to the owner meanwhile, the applied metadata stays as it is
+        /// and no change to it is proposed.
+        @Test
+        void step_neverRemovesASilentMember() {
+            var before = owner(meta(1, SELF, B, C));
+            PartitionState state = before;
+
+            for (var event : List.of(append(2), synced(1), acked(C, 1), leaseExpired(NOW), leaseRenewed(LEASE_END, NOW), append(1))) {
+                var result = run(state, event);
+
+                assertThat(result.effects()).noneMatch(PartitionEffect.ProposeMeta.class::isInstance);
+                assertThat(ownerIn(result).meta()).isEqualTo(before.meta());
+                state = result.state();
+            }
+
+            assertThat(((Owner) state).highOffset()).isEqualTo(2);
+            assertThat(((Owner) state).highWatermark()).isEqualTo(-1);
+        }
+    }
+
+    @Nested
+    class LeaseAndTombstone {
+        @Test
+        void step_stopsAdmittingAndPublishing_untilTheLeaseIsRenewed() {
+            var expired = run(owner(meta(2, SELF, B)), append(1), synced(0), leaseExpired(NOW));
+
+            assertParked(expired, 0);
+            assertThat(run(expired.state(), append(1)).effects()).containsExactly(refuseAppend(REQUEST, AppendRefusal.LEASE_NOT_HELD));
+
+            var acked = run(expired.state(), acked(B, 0));
+
+            assertParked(acked, 0);
+
+            var renewed = run(acked.state(), leaseRenewed(LEASE_END, NOW));
+
+            assertThat(renewed.effects()).containsExactly(completed(published(0)));
+            assertThat(ownerIn(renewed).leaseExpiresAtMs()).isEqualTo(LEASE_END);
+        }
+
+        @Test
+        void step_neverExtendsTheLease_whenItExpires() {
+            assertThat(ownerIn(run(owner(meta(1, SELF)), leaseExpired(LEASE_END + 1))).leaseExpiresAtMs()).isEqualTo(LEASE_END);
+        }
+
+        @Test
+        void step_failsParkedAppendsThenCloses_whenTheStreamIsTombstoned() {
+            var result = run(owner(meta(2, SELF, B)), append(2), streamTombstoned(NOW));
+
+            assertThat(result.state()).isEqualTo(closed(UID, PARTITION));
+            assertThat(result.effects()).containsExactly(completed(outcomeUnknown(0), outcomeUnknown(1)), closePartition());
+            assertThat(run(owner(meta(2, SELF, B)), streamTombstoned(NOW)).effects()).containsExactly(closePartition());
+        }
+    }
+
+    @Test
+    void step_changesNothing_forAStateOtherThanOwner() {
+        var closed = closed(UID, PARTITION);
+
+        assertThat(run(closed, append(1))).isEqualTo(StepResult.stepResult(closed, List.of()));
+    }
+}
