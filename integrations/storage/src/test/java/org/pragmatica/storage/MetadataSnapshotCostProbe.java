@@ -257,12 +257,16 @@ class MetadataSnapshotCostProbe {
         return (System.nanoTime() - started) / 1e6;
     }
 
-    /// The share of a snapshot that is not disk: capture, render with its hash, encode, read back.
+    /// The share of a snapshot that is not disk: capture, render with its hash, encode, read back, each once as
+    /// the production path does.
     private static double timedInMemoryPart(MetadataStore store) {
         var started = System.nanoTime();
-        var snapshot = MetadataSnapshot.metadataSnapshot(store.currentEpoch(), "node-1", store.listAllLifecycles(), store.listAllRefs());
-        var body = new MetadataSnapshot.Body(DefaultSnapshotManager.serializeSnapshot(snapshot), snapshot.contentHash());
-        var readsBack = SnapshotReadBack.matches(snapshot, body.text());
+        var epoch = store.currentEpoch();
+        var lifecycles = store.listAllLifecycles();
+        var refs = store.listAllRefs();
+        var body = MetadataSnapshot.render(epoch, lifecycles, refs);
+        var snapshot = new MetadataSnapshot(epoch, System.currentTimeMillis(), "node-1", lifecycles, refs, body.hash());
+        var readsBack = SnapshotReadBack.matches(snapshot, DefaultSnapshotManager.serializeBody(snapshot, body));
         var elapsed = (System.nanoTime() - started) / 1e6;
 
         assertThat(readsBack).isTrue();
