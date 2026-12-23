@@ -158,7 +158,7 @@ class AppHttpServerForwardBudgetTest {
         assertThat(response.payload().length).as("never the oversized payload").isLessThanOrEqualTo(network.rejectPayloadsOver);
         var answered = StubSerializer.lastEncoded;
         assertThat(answered.statusCode()).isEqualTo(502);
-        assertThat(new String(answered.body())).contains(AppHttpServerAdapter.RESPONSE_TOO_LARGE_DETAIL);
+        assertThat(new String(answered.body())).contains(ForwardReplySender.RESPONSE_TOO_LARGE_DETAIL);
         // #2791: the 502 is a problem document.
         assertThat(answered.headers().get("Content-Type")).startsWith("application/problem+json");
         var problem = ProblemDetailJson.CODEC.decode(answered.body()).unwrap();
