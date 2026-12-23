@@ -55,9 +55,10 @@ public final class BenchStores {
         return MemoryPartitionStorage.memoryPartitionStorage(instance, UID, partition, maxBytes).unwrap();
     }
 
-    /// Seals `storage` (which must come from [Volume#open]) up to `toOffset` inclusive: one block.
+    /// Seals `storage` (which must come from [Volume#open]) up to `toOffset` inclusive: one block. The harness has one copy
+    /// and seals only what it has appended, so `toOffset` is also the committed offset it passes.
     public static Promise<BlockIndexEntry> seal(PartitionStorage storage, long toOffset) {
-        return ((AhsePartitionStorage) storage).seal(toOffset);
+        return ((AhsePartitionStorage) storage).seal(toOffset, toOffset);
     }
 
     public record Volume(StorageInstance storage, Option<MemoryTier> memory) {
