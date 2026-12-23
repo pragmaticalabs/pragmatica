@@ -83,6 +83,7 @@ class SliceTargetWriterOrderingTest {
 
         @BeforeEach
         void activeManager() {
+            seed(store, BLUEPRINT_KEY, SliceTargetOverridePreservationTest.ownerBlueprint(V2));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
@@ -166,6 +167,7 @@ class SliceTargetWriterOrderingTest {
 
         @BeforeEach
         void startedDeployment() {
+            seed(store, BLUEPRINT_KEY, SliceTargetOverridePreservationTest.ownerBlueprint(V2));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 
@@ -231,8 +233,8 @@ class SliceTargetWriterOrderingTest {
 
         @BeforeEach
         void blueprintWithAnUntargetedSlice() {
-            var first = ResolvedSlice.resolvedSlice(BASE.withVersion(V1), 3, false).unwrap();
-            var second = ResolvedSlice.resolvedSlice(SECOND.withVersion(V1), 3, false).unwrap();
+            var first = ResolvedSlice.resolvedSlice(BASE.withVersion(V2), 3, false).unwrap();
+            var second = ResolvedSlice.resolvedSlice(SECOND.withVersion(V2), 3, false).unwrap();
 
             commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                              AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
@@ -267,6 +269,8 @@ class SliceTargetWriterOrderingTest {
             assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.BlueprintAbsent.class);
         }
 
+        /// The second slice ran no version before the rollout, so the only version it can be re-created at is the one its blueprint names,
+        /// never the first slice's old version.
         @Test
         void rollback_targetAbsent_blueprintCommitted_recreatesItAsBefore() {
             var deploymentId = startedDeployment();
@@ -278,7 +282,7 @@ class SliceTargetWriterOrderingTest {
             node.commitAllAsTheyArrive();
 
             assertThat(rolled.join().unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
-            assertThat(target(SECOND_KEY).map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V1));
+            assertThat(target(SECOND_KEY).map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
         }
 
         @Test

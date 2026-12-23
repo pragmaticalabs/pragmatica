@@ -447,6 +447,7 @@ class DeployRouteStatusTest {
                               HealthThresholds.DEFAULT,
                               CleanupPolicy.GRACE_PERIOD,
                               List.of(),
+                              Map.of(),
                               3,
                               now,
                               now);

@@ -235,6 +235,28 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
+    /// An append came while a cut of the partition was waiting or running: the record could fall under the cut, so it is refused
+    /// before it is written. The owner appends again once the cut's Promise has resolved.
+    record CutPending(String streamUid, int partition, String message) implements PartitionStorageError {
+        static final Fn2<CutPending, String, Integer> FACTORY = Causes.forTwoValues("Partition %2$d of stream %1$s is being cut: no append is accepted until the cut is over",
+                                                                                    CutPending::new);
+
+        static CutPending cutPending(String streamUid, int partition) {
+            return FACTORY.apply(streamUid, partition);
+        }
+    }
+
+    /// A sync of write `writeSeq` cannot be confirmed: a cut that removed records covered the writes through `cutSeq`, so the
+    /// record may be gone.
+    record SyncOvertakenByCut(long writeSeq, long cutSeq, String message) implements PartitionStorageError {
+        static final Fn2<SyncOvertakenByCut, Long, Long> FACTORY = Causes.forTwoValues("Write %d cannot be confirmed: a cut covered the writes through %d",
+                                                                                       SyncOvertakenByCut::new);
+
+        static SyncOvertakenByCut syncOvertakenByCut(long writeSeq, long cutSeq) {
+            return FACTORY.apply(writeSeq, cutSeq);
+        }
+    }
+
     /// A cut from `fromOffset` would remove offsets a sealed block already holds (the sealed range ends at `sealedEnd`).
     record CutBelowSealed(long fromOffset, long sealedEnd, String message) implements PartitionStorageError {
         static final Fn2<CutBelowSealed, Long, Long> FACTORY = Causes.forTwoValues("A cut from offset %d would remove sealed offsets: the sealed range ends at %d",
@@ -242,6 +264,17 @@ public sealed interface PartitionStorageError extends Cause {
 
         static CutBelowSealed cutBelowSealed(long fromOffset, long sealedEnd) {
             return FACTORY.apply(fromOffset, sealedEnd);
+        }
+    }
+
+    /// A seal through `toOffset` would cover records above `committedOffset`, the highest committed offset (-1 when nothing is):
+    /// a sealed block is immutable, so a record that may still be cut never enters one.
+    record SealAboveCommitted(long toOffset, long committedOffset, String message) implements PartitionStorageError {
+        static final Fn2<SealAboveCommitted, Long, Long> FACTORY = Causes.forTwoValues("Cannot seal through offset %d: only offsets through %d are committed",
+                                                                                       SealAboveCommitted::new);
+
+        static SealAboveCommitted sealAboveCommitted(long toOffset, long committedOffset) {
+            return FACTORY.apply(toOffset, committedOffset);
         }
     }
 

@@ -5,14 +5,18 @@
 package org.pragmatica.aether.update;
 
 import java.util.List;
+import java.util.Map;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
 import static org.pragmatica.aether.update.DeploymentError.InvalidTransition.invalidTransition;
 
 
+/// A rollout of one blueprint version. `oldVersion` and `newVersion` describe the rollout as a whole (`newVersion` is the blueprint's)
+/// and name no slice artifact: a slice's versions are its own, in `sliceVersions`.
 public record Deployment(String deploymentId,
                          String blueprintId,
                          Version oldVersion,
@@ -24,9 +28,21 @@ public record Deployment(String deploymentId,
                          HealthThresholds thresholds,
                          CleanupPolicy cleanupPolicy,
                          List<ArtifactBase> artifacts,
+                         Map<ArtifactBase, SliceVersions> sliceVersions,
                          int newInstances,
                          long createdAt,
                          long updatedAt) {
+    /// The version of one slice that ran before the rollout and the version the rolled-out blueprint names for it.
+    public record SliceVersions(Version oldVersion, Version newVersion) {
+        public static SliceVersions sliceVersions(Version oldVersion, Version newVersion) {
+            return new SliceVersions(oldVersion, newVersion);
+        }
+
+        public boolean isChanged() {
+            return ! oldVersion.equals(newVersion);
+        }
+    }
+
     public static Deployment deployment(String deploymentId,
                                         String blueprintId,
                                         Version oldVersion,
@@ -36,6 +52,7 @@ public record Deployment(String deploymentId,
                                         HealthThresholds thresholds,
                                         CleanupPolicy cleanupPolicy,
                                         List<ArtifactBase> artifacts,
+                                        Map<ArtifactBase, SliceVersions> sliceVersions,
                                         int newInstances) {
         var now = System.currentTimeMillis();
 
@@ -50,9 +67,15 @@ public record Deployment(String deploymentId,
                               thresholds,
                               cleanupPolicy,
                               List.copyOf(artifacts),
+                              Map.copyOf(sliceVersions),
                               newInstances,
                               now,
                               now);
+    }
+
+    /// The versions of the slice `base`; empty when the rollout does not include it or its versions are no longer committed.
+    public Option<SliceVersions> versionsOf(ArtifactBase base) {
+        return Option.option(sliceVersions.get(base));
     }
 
     public Result<Deployment> deploy() {
@@ -121,6 +144,7 @@ public record Deployment(String deploymentId,
                                              thresholds,
                                              cleanupPolicy,
                                              artifacts,
+                                             sliceVersions,
                                              newInstances,
                                              createdAt,
                                              System.currentTimeMillis()));
@@ -138,6 +162,7 @@ public record Deployment(String deploymentId,
                               thresholds,
                               cleanupPolicy,
                               artifacts,
+                              sliceVersions,
                               newInstances,
                               createdAt,
                               updatedAt);

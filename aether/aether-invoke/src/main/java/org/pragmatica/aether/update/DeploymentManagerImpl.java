@@ -5,15 +5,20 @@
 package org.pragmatica.aether.update;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
@@ -27,6 +32,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.TargetWrite;
+import org.pragmatica.aether.update.Deployment.SliceVersions;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
@@ -134,7 +140,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                     int instances) {
         return requireActive().flatMap(_ -> requireNoActiveDeployment(blueprintId))
                             .flatMap(_ -> resolveBlueprint(blueprintId))
-                            .flatMap(blueprint -> resolveSlicesAndCurrentVersion(blueprint, newVersion))
+                            .flatMap(this::checkNoSliceBeingDeployed)
+                            .flatMap(blueprint -> resolveSlices(blueprint, newVersion))
                             .flatMap(context -> createDeployment(context,
                                                                  blueprintId,
                                                                  newVersion,
@@ -181,13 +188,17 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
     @Override
     public Option<ActiveRouting> activeRouting(ArtifactBase artifactBase) {
-        return activeDeployments().filter(d -> containsArtifact(d, artifactBase))
-                                .findFirst()
-                                .map(d -> new ActiveRouting(d.routing(),
-                                                            d.oldVersion(),
-                                                            d.newVersion()))
-                                .map(Option::some)
-                                .orElse(none());
+        return Option.from(activeDeployments().filter(d -> containsArtifact(d, artifactBase)).findFirst()).flatMap(d -> activeRouting(d,
+                                                                                                                                      artifactBase));
+    }
+
+    /// Empty for a slice whose version the rollout does not change: there is nothing to split its traffic between.
+    private static Option<ActiveRouting> activeRouting(Deployment deployment, ArtifactBase base) {
+        return deployment.versionsOf(base)
+                         .filter(SliceVersions::isChanged)
+                         .map(versions -> new ActiveRouting(deployment.routing(),
+                                                            versions.oldVersion(),
+                                                            versions.newVersion()));
     }
 
     private Stream<Deployment> activeDeployments() {
@@ -265,43 +276,81 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                          running.getFirst().state()).result();
     }
 
-    private Result<SliceContext> resolveSlicesAndCurrentVersion(ExpandedBlueprint blueprint, Version newVersion) {
-        var artifacts = new ArrayList<ArtifactBase>();
-        var currentVersion = Option.<Version> none();
-
-        for (var slice : blueprint.loadOrder()) {
-            var base = slice.artifact().base();
-
-            artifacts.add(base);
-            if (currentVersion.isEmpty()) {
-                var target = kvStore.get(SliceTargetKey.sliceTargetKey(base))
-                                    .filter(SliceTargetValue.class::isInstance)
-                                    .map(SliceTargetValue.class::cast);
-
-                if (target.isEmpty()) {
-                    return noCurrentVersion(base.asString()).result();
-                }
-
-                currentVersion = Option.some(target.unwrap().currentVersion());
-            }
-        }
-
-        if (currentVersion.isEmpty()) {
-            return blueprintNotFound("empty blueprint").result();
-        }
-
-        var resolved = currentVersion.unwrap();
-
-        if (resolved.equals(newVersion)) {
-            return sameVersionDeployment(newVersion.toString()).result();
-        }
-
-        return Result.success(SliceContext.sliceContext(artifacts, resolved));
+    /// A slice base has one committed version routing, and a new leader restores a rollout's own versions from it, so at most one active
+    /// deployment holds a base. The refusal names the blueprint that holds it. This reads the deployments this leader knows and the start
+    /// commits later: two starts running at the same time can both pass.
+    private Result<ExpandedBlueprint> checkNoSliceBeingDeployed(ExpandedBlueprint blueprint) {
+        return Option.from(activeDeployments().filter(deployment -> sharesSlice(deployment, blueprint)).findFirst()).fold(() -> Result.success(blueprint),
+                                                                                                                          holder -> deploymentAlreadyExists(holder.blueprintId(),
+                                                                                                                                                            holder.deploymentId(),
+                                                                                                                                                            holder.state()).result());
     }
 
-    private record SliceContext(List<ArtifactBase> artifacts, Version currentVersion) {
-        static SliceContext sliceContext(List<ArtifactBase> artifacts, Version currentVersion) {
-            return new SliceContext(List.copyOf(artifacts), currentVersion);
+    private boolean sharesSlice(Deployment deployment, ExpandedBlueprint blueprint) {
+        return blueprint.loadOrder()
+                        .stream()
+                        .map(ResolvedSlice::artifact)
+                        .map(Artifact::base)
+                        .anyMatch(base -> containsArtifact(deployment, base));
+    }
+
+    /// Each slice's new version is the one `blueprint` names for it and its old version the one its own committed target names.
+    /// `newVersion` is the blueprint's version and only labels the refusal of a rollout that changes no slice.
+    private Result<SliceContext> resolveSlices(ExpandedBlueprint blueprint, Version newVersion) {
+        var named = blueprint.loadOrder().stream().map(ResolvedSlice::artifact).toList();
+
+        return firstRunningVersion(named).filter(sameVersionDeployment(newVersion.toString()),
+                                                 _ -> changesAnySlice(named))
+                                  .map(currentVersion -> sliceContext(named, currentVersion));
+    }
+
+    private Result<Version> firstRunningVersion(List<Artifact> named) {
+        return Option.from(named.stream().findFirst())
+                     .toResult(blueprintNotFound("empty blueprint"))
+                     .map(Artifact::base)
+                     .flatMap(first -> runningVersion(first).toResult(noCurrentVersion(first.asString())));
+    }
+
+    private SliceContext sliceContext(List<Artifact> named, Version currentVersion) {
+        return SliceContext.sliceContext(named.stream().map(Artifact::base).toList(),
+                                         named.stream()
+                                              .collect(Collectors.toMap(Artifact::base,
+                                                                        this::sliceVersions,
+                                                                        (first, _) -> first,
+                                                                        LinkedHashMap::new)),
+                                         currentVersion);
+    }
+
+    /// A slice with no committed target has run no other version, so its old version is the one the blueprint names too.
+    private SliceVersions sliceVersions(Artifact named) {
+        return SliceVersions.sliceVersions(runningVersion(named.base()).or(named.version()),
+                                           named.version());
+    }
+
+    private boolean changesAnySlice(List<Artifact> named) {
+        return ! named.stream()
+                      .allMatch(this::isRunning);
+    }
+
+    private boolean isRunning(Artifact named) {
+        return runningVersion(named.base()).filter(named.version()::equals)
+                             .isPresent();
+    }
+
+    private Option<Version> runningVersion(ArtifactBase base) {
+        return SliceTargetFence.committedTarget(kvStore,
+                                                SliceTargetKey.sliceTargetKey(base))
+                               .map(SliceTargetValue::currentVersion);
+    }
+
+    /// `currentVersion` is the first slice's, kept as the rollout's reported old version; the slices' own are in `sliceVersions`.
+    private record SliceContext(List<ArtifactBase> artifacts,
+                                Map<ArtifactBase, SliceVersions> sliceVersions,
+                                Version currentVersion) {
+        static SliceContext sliceContext(List<ArtifactBase> artifacts,
+                                         Map<ArtifactBase, SliceVersions> sliceVersions,
+                                         Version currentVersion) {
+            return new SliceContext(artifacts, sliceVersions, currentVersion);
         }
     }
 
@@ -324,6 +373,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                thresholds,
                                                cleanupPolicy,
                                                context.artifacts(),
+                                               context.sliceVersions(),
                                                instances);
 
         return deployment.deploy()
@@ -348,8 +398,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
     private Result<SliceContext> committedContext(Deployment deployment) {
         return blueprintKey(deployment).flatMap(key -> committedBlueprint(key).toResult(blueprintNotFound(deployment.blueprintId())))
-                           .flatMap(blueprint -> resolveSlicesAndCurrentVersion(blueprint,
-                                                                                deployment.newVersion()));
+                           .flatMap(blueprint -> resolveSlices(blueprint,
+                                                               deployment.newVersion()));
     }
 
     private static Result<Unit> requireSameBasis(Deployment deployment, SliceContext context, SliceContext committed) {
@@ -363,25 +413,32 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// #2662: the start writes as ONE fenced transaction, rebuilt from a fresh read on every submission: each base's target moved to the
-    /// new version over exactly the value read (with a witness on its owning blueprint), its version routing, and the deployment record.
-    /// A base whose target is not committed is created as before (the first slice's absence is already refused by
-    /// [#resolveSlicesAndCurrentVersion]; a later slice may have none after a register-only publish), but only as a create that expects
-    /// the target absent and witnesses the deployment's blueprint: when that blueprint is gone the start is refused rather than creating
-    /// a target nothing declares.
+    /// version the blueprint names for it over exactly the value read (with a witness on its owning blueprint), its version routing, and
+    /// the deployment record. A base whose target is not committed is created as before (the first slice's absence is already refused by
+    /// [#resolveSlices]; a later slice may have none after a register-only publish), but only as a create that expects the target absent
+    /// and witnesses the deployment's blueprint: when that blueprint is gone the start is refused rather than creating a target nothing
+    /// declares.
     ///
     /// Every target write also witnesses the deployment's blueprint. Two starts of one blueprint normally exclude each other on the routing
     /// and target of a slice both deploy; when the blueprint is republished with other slices between them they share none, and the
     /// witness is what refuses the one built before the republish.
     private Result<LeaderTransaction<AetherKey, AetherValue>> startTransaction(Deployment deployment,
                                                                                SliceContext context) {
-        var bases = context.artifacts().stream().distinct().toList();
         var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
-        var routing = VersionRoutingValue.versionRoutingValue(deployment.oldVersion(), deployment.newVersion());
 
-        bases.forEach(base -> others.add(routingPut(base, routing)));
+        context.sliceVersions()
+               .forEach((base, versions) -> others.add(routingPut(base,
+                                                                  versions,
+                                                                  deployment.routing())));
         others.add(recordMutation(deployment, Option.none()));
 
-        return Result.firstFailureOf(bases.stream().map(base -> startTargetWrite(base, deployment)).toList())
+        return Result.firstFailureOf(context.sliceVersions()
+                                            .entrySet()
+                                            .stream()
+                                            .map(slice -> startTargetWrite(slice.getKey(),
+                                                                           slice.getValue(),
+                                                                           deployment))
+                                            .toList())
                      .flatMap(writes -> blueprintKey(deployment).map(key -> witnessed(writes, key)))
                      .flatMap(writes -> SliceTargetFence.transaction(kvStore, writes, others));
     }
@@ -401,8 +458,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                              Stream.of(witness)).toList());
     }
 
-    private Result<TargetWrite> startTargetWrite(ArtifactBase base, Deployment deployment) {
-        return targetWrite(SliceTargetKey.sliceTargetKey(base), deployment, deployment.newVersion());
+    private Result<TargetWrite> startTargetWrite(ArtifactBase base, SliceVersions versions, Deployment deployment) {
+        return targetWrite(SliceTargetKey.sliceTargetKey(base), deployment, versions.newVersion());
     }
 
     /// The write of the base's target at `version` and the deployment's instance count: over the committed target, or, when none is
@@ -444,17 +501,20 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private Result<LeaderTransaction<AetherKey, AetherValue>> promoteTransaction(TrackedDeployment before,
                                                                                  Deployment updated) {
         var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
-        var routing = updated.routing();
-        var value = VersionRoutingValue.versionRoutingValue(updated.oldVersion(),
-                                                            updated.newVersion())
-                                       .withRouting(routing.newWeight(),
-                                                    routing.oldWeight());
 
-        updated.artifacts().stream().distinct().forEach(base -> others.add(routingPut(base, value)));
+        updated.artifacts().stream().distinct().forEach(base -> promotedRouting(base, updated).onPresent(others::add));
         others.add(recordMutation(updated,
                                   Option.some(before.stored())));
 
         return SliceTargetFence.transaction(kvStore, List.of(), others);
+    }
+
+    /// Nothing for a slice whose versions are not known: its routing is never written with another slice's versions.
+    private Option<Mutation<AetherKey, AetherValue>> promotedRouting(ArtifactBase base, Deployment updated) {
+        return updated.versionsOf(base)
+                      .map(versions -> routingPut(base,
+                                                  versions,
+                                                  updated.routing()));
     }
 
     private VersionRouting computePromoteRouting(Deployment deployment) {
@@ -519,7 +579,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// value read and witnesses its owning blueprint; a target that is not committed is created as before, witnessed by the deployment's
     /// blueprint. A base whose committed target names an owner that is not committed, or whose target is absent while the deployment's
     /// blueprint is not committed, is not restored: writing it would keep alive (or re-create) the target of a deleted blueprint, and there
-    /// is nothing left to roll back. The routing removal and the deployment record still commit, so the deployment ends.
+    /// is nothing left to roll back. Each base goes back to its own old version; one whose versions are not known (its routing was not
+    /// committed when this node restored the deployment) is not restored either, never to another slice's version. The routing
+    /// removal and the deployment record still commit, so the deployment ends.
     private Result<Deployment> commitRollback(TrackedDeployment before) {
         return before.deployment()
                      .rollback()
@@ -544,13 +606,16 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     private Option<TargetWrite> rollbackTargetWrite(ArtifactBase base, Deployment finalized) {
-        return targetWrite(SliceTargetKey.sliceTargetKey(base),
-                           finalized,
-                           finalized.oldVersion()).onFailure(cause -> log.info("Deployment {} rollback does not restore the target of {}: {}",
-                                                                               finalized.deploymentId(),
-                                                                               base,
-                                                                               cause.message()))
-                          .option();
+        return finalized.versionsOf(base)
+                        .toResult(noCurrentVersion(base.asString()))
+                        .flatMap(versions -> targetWrite(SliceTargetKey.sliceTargetKey(base),
+                                                         finalized,
+                                                         versions.oldVersion()))
+                        .onFailure(cause -> log.info("Deployment {} rollback does not restore the target of {}: {}",
+                                                     finalized.deploymentId(),
+                                                     base,
+                                                     cause.message()))
+                        .option();
     }
 
     /// The removal of the base's version routing over the value read; nothing when none is committed.
@@ -563,10 +628,17 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                                         Option.none()));
     }
 
-    private Mutation<AetherKey, AetherValue> routingPut(ArtifactBase base, VersionRoutingValue routing) {
+    /// The base's version routing: its own two versions, weighted by `routing`, over the value read.
+    private Mutation<AetherKey, AetherValue> routingPut(ArtifactBase base,
+                                                        SliceVersions versions,
+                                                        VersionRouting routing) {
         var key = VersionRoutingKey.versionRoutingKey(base);
+        var value = VersionRoutingValue.versionRoutingValue(versions.oldVersion(),
+                                                            versions.newVersion())
+                                       .withRouting(routing.newWeight(),
+                                                    routing.oldWeight());
 
-        return new Mutation<>(key, kvStore.get(key), Option.some(routing));
+        return new Mutation<>(key, kvStore.get(key), Option.some(value));
     }
 
     /// The deployment record over exactly the record the command was built from (none for a start), on every rebuild as on the first
@@ -853,9 +925,28 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                           thresholds,
                                           stored.cleanupPolicy(),
                                           artifacts,
+                                          committedVersions(artifacts),
                                           dv.newInstances(),
                                           dv.createdAt(),
                                           dv.updatedAt()));
+    }
+
+    /// The slices' own versions, from the version routing the start committed with the deployment record. A terminal deployment has none:
+    /// its routing is removed when it ends.
+    private Map<ArtifactBase, SliceVersions> committedVersions(List<ArtifactBase> bases) {
+        return bases.stream()
+                    .distinct()
+                    .flatMap(base -> committedVersions(base).stream())
+                    .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    private Option<Map.Entry<ArtifactBase, SliceVersions>> committedVersions(ArtifactBase base) {
+        return kvStore.get(VersionRoutingKey.versionRoutingKey(base))
+                      .filter(VersionRoutingValue.class::isInstance)
+                      .map(VersionRoutingValue.class::cast)
+                      .map(routing -> Map.entry(base,
+                                                SliceVersions.sliceVersions(routing.oldVersion(),
+                                                                            routing.newVersion())));
     }
 
     private List<ArtifactBase> parseArtifacts(String artifactsStr) {
