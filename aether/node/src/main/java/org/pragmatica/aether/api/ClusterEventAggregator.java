@@ -2238,55 +2238,57 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                                              String.valueOf(event.attemptedNodes().size()))));
     }
 
+    /// Scaling and reconciliation facts are decided on the leader and routed in process there, so no other node raises
+    /// them: they publish through [#emitLocal]. An owner gate would drop them whenever the leader is not the owner.
     @Contract
     public void onScaledUp(ScalingEvent.ScaledUp event) {
-        emit(new ScaleUp(hlcClock.now(),
-                         Severity.INFO,
-                         event.artifact().asString()
-                        + " scaled up from " + event.previousInstances()
-                        + " to " + event.newInstances()
-                        + " instances",
-                         Map.of("artifact",
-                                event.artifact().asString(),
-                                "previousInstances",
-                                String.valueOf(event.previousInstances()),
-                                "newInstances",
-                                String.valueOf(event.newInstances()))));
+        emitLocal(new ScaleUp(hlcClock.now(),
+                              Severity.INFO,
+                              event.artifact().asString()
+                             + " scaled up from " + event.previousInstances()
+                             + " to " + event.newInstances()
+                             + " instances",
+                              Map.of("artifact",
+                                     event.artifact().asString(),
+                                     "previousInstances",
+                                     String.valueOf(event.previousInstances()),
+                                     "newInstances",
+                                     String.valueOf(event.newInstances()))));
     }
 
     @Contract
     public void onScaledDown(ScalingEvent.ScaledDown event) {
-        emit(new ScaleDown(hlcClock.now(),
-                           Severity.INFO,
-                           event.artifact().asString()
-                          + " scaled down from " + event.previousInstances()
-                          + " to " + event.newInstances()
-                          + " instances",
-                           Map.of("artifact",
-                                  event.artifact().asString(),
-                                  "previousInstances",
-                                  String.valueOf(event.previousInstances()),
-                                  "newInstances",
-                                  String.valueOf(event.newInstances()))));
+        emitLocal(new ScaleDown(hlcClock.now(),
+                                Severity.INFO,
+                                event.artifact().asString()
+                               + " scaled down from " + event.previousInstances()
+                               + " to " + event.newInstances()
+                               + " instances",
+                                Map.of("artifact",
+                                       event.artifact().asString(),
+                                       "previousInstances",
+                                       String.valueOf(event.previousInstances()),
+                                       "newInstances",
+                                       String.valueOf(event.newInstances()))));
     }
 
     @Contract
     public void onScaleCapped(ScalingEvent.ScaleCapped event) {
-        emit(new ScaleCapped(hlcClock.now(),
-                             Severity.WARNING,
-                             event.artifact().asString()
-                            + " scaling capped at " + event.cappedAtInstances()
-                            + " instances (requested " + event.requestedInstances()
-                            + ", reason: " + event.reason()
-                            + ")",
-                             Map.of("artifact",
-                                    event.artifact().asString(),
-                                    "requestedInstances",
-                                    String.valueOf(event.requestedInstances()),
-                                    "cappedAtInstances",
-                                    String.valueOf(event.cappedAtInstances()),
-                                    "reason",
-                                    event.reason())));
+        emitLocal(new ScaleCapped(hlcClock.now(),
+                                  Severity.WARNING,
+                                  event.artifact().asString()
+                                 + " scaling capped at " + event.cappedAtInstances()
+                                 + " instances (requested " + event.requestedInstances()
+                                 + ", reason: " + event.reason()
+                                 + ")",
+                                  Map.of("artifact",
+                                         event.artifact().asString(),
+                                         "requestedInstances",
+                                         String.valueOf(event.requestedInstances()),
+                                         "cappedAtInstances",
+                                         String.valueOf(event.cappedAtInstances()),
+                                         "reason",
+                                         event.reason())));
     }
 
     @Contract
@@ -2312,7 +2314,7 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                      ? new ScaleUp(hlcClock.now(), Severity.INFO, summary, details)
                      : (ClusterEvent) new ScaleDown(hlcClock.now(), Severity.INFO, summary, details);
 
-        emit(event2);
+        emitLocal(event2);
     }
 
     @Contract
