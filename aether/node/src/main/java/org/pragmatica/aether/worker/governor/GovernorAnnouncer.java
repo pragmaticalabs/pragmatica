@@ -13,6 +13,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Contract;
@@ -46,13 +47,22 @@ public interface GovernorAnnouncer {
     boolean isGovernor();
     Option<NodeId> currentGovernor();
 
+    /// `incarnation` reads the incarnation tag of the content `committed` reads from.
     static GovernorAnnouncer governorAnnouncer(NodeId self,
                                                Supplier<String> community,
                                                Supplier<String> address,
                                                Supplier<Option<GovernorAnnouncementValue>> committed,
+                                               Supplier<IncarnationTag> incarnation,
                                                BooleanSupplier eligible,
                                                Function<GovernorAuthorityMessage.Request, Promise<GovernorAuthorityMessage.Response>> request) {
-        return governorAnnouncer(self, community, address, committed, eligible, request, DEFAULT_REANNOUNCE_INTERVAL);
+        return governorAnnouncer(self,
+                                 community,
+                                 address,
+                                 committed,
+                                 incarnation,
+                                 eligible,
+                                 request,
+                                 DEFAULT_REANNOUNCE_INTERVAL);
     }
 
     /// `reannounceInterval` is the timer's period; the default is the one the core's freshness window is sized from.
@@ -60,6 +70,7 @@ public interface GovernorAnnouncer {
                                                Supplier<String> community,
                                                Supplier<String> address,
                                                Supplier<Option<GovernorAnnouncementValue>> committed,
+                                               Supplier<IncarnationTag> incarnation,
                                                BooleanSupplier eligible,
                                                Function<GovernorAuthorityMessage.Request, Promise<GovernorAuthorityMessage.Response>> request,
                                                TimeSpan reannounceInterval) {
@@ -67,6 +78,7 @@ public interface GovernorAnnouncer {
                          Supplier<String> community,
                          Supplier<String> address,
                          Supplier<Option<GovernorAnnouncementValue>> committed,
+                         Supplier<IncarnationTag> incarnation,
                          BooleanSupplier eligible,
                          Function<GovernorAuthorityMessage.Request, Promise<GovernorAuthorityMessage.Response>> request,
                          TimeSpan reannounceInterval,
@@ -161,6 +173,7 @@ public interface GovernorAnnouncer {
                                                                     id,
                                                                     authority().map(GovernorAnnouncementValue::communityTerm)
                                                                              .or(0L),
+                                                                    incarnation.get(),
                                                                     address.get(),
                                                                     refreshing);
 
@@ -188,6 +201,7 @@ public interface GovernorAnnouncer {
                              community,
                              address,
                              committed,
+                             incarnation,
                              eligible,
                              request,
                              reannounceInterval,

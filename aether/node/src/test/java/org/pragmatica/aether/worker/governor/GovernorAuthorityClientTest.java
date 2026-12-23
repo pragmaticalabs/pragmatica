@@ -5,6 +5,7 @@
 package org.pragmatica.aether.worker.governor;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
@@ -59,7 +60,7 @@ class GovernorAuthorityClientTest {
     }
 
     private static GovernorAuthorityMessage.Request request(long id) {
-        return new GovernorAuthorityMessage.Request(WORKER, "community", id, 0, "host:9000", false);
+        return new GovernorAuthorityMessage.Request(WORKER, "community", id, 0, IncarnationTag.NONE, "host:9000", false);
     }
 
     private static GovernorAuthorityMessage.Response response(NodeId sender, String community, long id) {

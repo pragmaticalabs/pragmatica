@@ -17,6 +17,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.hlc.HlcClock;
@@ -84,11 +85,11 @@ class GovernorAuthorityTest {
     }
 
     private GovernorAuthorityMessage.Response request(NodeId worker, long expected) {
-        return authority.handle(new GovernorAuthorityMessage.Request(worker, "c", 1, expected, "host:9000", false)).await().unwrap();
+        return authority.handle(new GovernorAuthorityMessage.Request(worker, "c", 1, expected, IncarnationTag.NONE, "host:9000", false)).await().unwrap();
     }
 
     private GovernorAuthorityMessage.Response refresh(NodeId worker, long expected) {
-        return authority.handle(new GovernorAuthorityMessage.Request(worker, "c", 1, expected, "host:9000", true)).await().unwrap();
+        return authority.handle(new GovernorAuthorityMessage.Request(worker, "c", 1, expected, IncarnationTag.NONE, "host:9000", true)).await().unwrap();
     }
 
     @Test
@@ -227,7 +228,7 @@ class GovernorAuthorityTest {
         var granted = request(A, 0).authority().unwrap();
         var commitsAfterGrant = commits.get();
 
-        var answered = authority.handle(new GovernorAuthorityMessage.Request(A, "c", 1, granted.communityTerm(), "moved:9000", false)).await().unwrap().authority().unwrap();
+        var answered = authority.handle(new GovernorAuthorityMessage.Request(A, "c", 1, granted.communityTerm(), IncarnationTag.NONE, "moved:9000", false)).await().unwrap().authority().unwrap();
 
         assertThat(commits.get()).isEqualTo(commitsAfterGrant + 1);
         assertThat(answered.tcpAddress()).isEqualTo("moved:9000");
@@ -256,16 +257,16 @@ class GovernorAuthorityTest {
         var epoch = new AtomicReference<>(Epoch.ZERO);
         var observing = GovernorAuthority.governorAuthority(CORE, cluster, store, () -> true, _ -> members.get(), _ -> true, epoch::get, HlcClock.hlcClock(CORE), UNBATCHED, 1);
         leader(CORE, 1);
-        var granted = observing.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, "host:9000", false)).await().unwrap().authority().unwrap();
+        var granted = observing.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, IncarnationTag.NONE, "host:9000", false)).await().unwrap().authority().unwrap();
         var commitsAfterGrant = commits.get();
 
         epoch.set(Epoch.epoch(0L, 1L, 0));
-        var edge = observing.handle(new GovernorAuthorityMessage.Request(A, "c", 1, granted.communityTerm(), "host:9000", false)).await().unwrap().authority().unwrap();
+        var edge = observing.handle(new GovernorAuthorityMessage.Request(A, "c", 1, granted.communityTerm(), IncarnationTag.NONE, "host:9000", false)).await().unwrap().authority().unwrap();
 
         assertThat(commits.get()).isEqualTo(commitsAfterGrant);
         assertThat(edge.observedCoreEpoch()).isEqualTo(Epoch.ZERO);
 
-        var refreshed = observing.handle(new GovernorAuthorityMessage.Request(A, "c", 1, granted.communityTerm(), "host:9000", true)).await().unwrap().authority().unwrap();
+        var refreshed = observing.handle(new GovernorAuthorityMessage.Request(A, "c", 1, granted.communityTerm(), IncarnationTag.NONE, "host:9000", true)).await().unwrap().authority().unwrap();
 
         assertThat(commits.get()).isEqualTo(commitsAfterGrant + 1);
         assertThat(refreshed.observedCoreEpoch()).isEqualTo(Epoch.epoch(0L, 1L, 0));
@@ -296,8 +297,8 @@ class GovernorAuthorityTest {
             TimeSpan.timeSpan(60).seconds(), 2);
         leader(CORE, 1);
 
-        var first = batched.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, "host:9000", false));
-        var second = batched.handle(new GovernorAuthorityMessage.Request(other, "d", 2, 0, "host:9001", false));
+        var first = batched.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, IncarnationTag.NONE, "host:9000", false));
+        var second = batched.handle(new GovernorAuthorityMessage.Request(other, "d", 2, 0, IncarnationTag.NONE, "host:9001", false));
 
         assertThat(first.await().unwrap().authority().unwrap().governorId()).isEqualTo(A);
         assertThat(second.await().unwrap().authority().unwrap().governorId()).isEqualTo(other);
@@ -312,7 +313,7 @@ class GovernorAuthorityTest {
             () -> Epoch.ZERO, HlcClock.hlcClock(CORE));
         leader(CORE, 1);
 
-        var pending = core.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, "host:9000", false));
+        var pending = core.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, IncarnationTag.NONE, "host:9000", false));
 
         assertThat(commits.get()).as("nothing is submitted before the window closes").isZero();
         assertThat(pending.await(BOUND).unwrap().authority().unwrap().governorId()).isEqualTo(A);
@@ -327,7 +328,7 @@ class GovernorAuthorityTest {
             () -> Epoch.ZERO, HlcClock.hlcClock(CORE), TimeSpan.timeSpan(300).millis(), 16);
         leader(CORE, 1);
 
-        var pending = batched.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, "host:9000", false));
+        var pending = batched.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, IncarnationTag.NONE, "host:9000", false));
         leader(new NodeId("replacement-core"), 2);
 
         assertThat(pending.await(BOUND).unwrap().authority().isEmpty()).isTrue();
@@ -343,11 +344,11 @@ class GovernorAuthorityTest {
         leader(CORE, 1);
         failNext.set(true);
 
-        var lost = batched.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, "host:9000", false)).await(BOUND);
+        var lost = batched.handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, IncarnationTag.NONE, "host:9000", false)).await(BOUND);
 
         assertThat(lost.isFailure()).isTrue();
         assertThat(store.get(KEY).isEmpty()).isTrue();
-        var retried = batched.handle(new GovernorAuthorityMessage.Request(A, "c", 2, 0, "host:9000", false)).await(BOUND);
+        var retried = batched.handle(new GovernorAuthorityMessage.Request(A, "c", 2, 0, IncarnationTag.NONE, "host:9000", false)).await(BOUND);
 
         assertThat(retried.unwrap().authority().unwrap().governorId()).isEqualTo(A);
     }

@@ -17,6 +17,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.hlc.HlcClock;
@@ -74,7 +75,7 @@ class GovernorAuthorityRaceTest {
     }
 
     private GovernorAuthorityMessage.Response request(GovernorAuthority authority, NodeId worker, long expected) {
-        return authority.handle(new GovernorAuthorityMessage.Request(worker, "c", 1, expected, "host:9000", false)).await().unwrap();
+        return authority.handle(new GovernorAuthorityMessage.Request(worker, "c", 1, expected, IncarnationTag.NONE, "host:9000", false)).await().unwrap();
     }
 
     /// Two grantable nominations built from the same empty base: A reads previous=none as the
@@ -139,7 +140,7 @@ class GovernorAuthorityRaceTest {
     @Test
     void storeLeaderButInactiveEngine_refusesWithFailureAndWritesNothing() {
         activeLeader.set(false);
-        var result = authority().handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, "host:9000", false)).await();
+        var result = authority().handle(new GovernorAuthorityMessage.Request(A, "c", 1, 0, IncarnationTag.NONE, "host:9000", false)).await();
         assertThat(result.isFailure()).isTrue();
         assertThat(store.get(KEY).isEmpty()).isTrue();
     }
