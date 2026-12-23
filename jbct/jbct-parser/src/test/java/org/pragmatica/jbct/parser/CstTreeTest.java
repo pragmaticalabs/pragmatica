@@ -9,6 +9,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.parser.v6.Java25Lexer;
@@ -21,10 +22,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 
 /// Pins the kind index of [CstTree]: for every node of a file and every kind, the lookups below the node return exactly
-/// the nodes a plain recursive walk finds, in the same order (#4336).
+/// the nodes a plain recursive walk finds, in the same order (#4336). For every node it also pins the child list against
+/// the stream of children.
 class CstTreeTest {
     private static final String NESTED = """
     package p;
@@ -99,6 +102,20 @@ class CstTreeTest {
     }
 
     @Test
+    void childLists_refuseChanges() {
+        var branches = CstNodes.findAll(parse(NESTED), node -> node instanceof Cursor.Branch);
+
+        assertThat(branches.stream().map(node -> CstNodes.children(node).size())).contains(1, 2, 3);
+        assertThat(branches).allSatisfy(node -> {
+            var children = CstNodes.children(node);
+
+            assertThatThrownBy(() -> children.add(node)).isInstanceOf(UnsupportedOperationException.class);
+            assertThatThrownBy(() -> children.set(0, node)).isInstanceOf(UnsupportedOperationException.class);
+            assertThatThrownBy(() -> children.remove(0)).isInstanceOf(UnsupportedOperationException.class);
+        });
+    }
+
+    @Test
     void parses_shareNoTree() {
         var first = parse(NESTED);
         var second = parse(NESTED);
@@ -138,12 +155,41 @@ class CstTreeTest {
                 }
             }
 
+            var children = streamedChildren(node);
+            var childKinds = children.stream().map(Cursor::kindId).collect(Collectors.toSet());
+
+            if (!childList(node).equals(children)) {
+                mismatches.add("childList of " + start);
+            }
+
+            if (!CstNodes.children(node).equals(children)) {
+                mismatches.add("children of " + start);
+            }
+
+            for (var kind : RuleKind.values()) {
+                if (CstNodes.hasChildOfRule(node, kind) != childKinds.contains(kind.kindId())) {
+                    mismatches.add("hasChildOfRule " + kind + " of " + start);
+                }
+            }
+
             if (!indexes(CstNodes.findAllMethods(node)).equals(plainMethods(node))) {
                 mismatches.add("findAllMethods below " + start);
             }
         }
 
         return mismatches;
+    }
+
+    private static List<Cursor> childList(Cursor node) {
+        return node instanceof Cursor.Branch branch
+               ? branch.childList()
+               : List.of();
+    }
+
+    private static List<Cursor> streamedChildren(Cursor node) {
+        return node instanceof Cursor.Branch branch
+               ? branch.children().toList()
+               : List.of();
     }
 
     private static Map<RuleKind, List<Integer>> byKind(Cursor start) {

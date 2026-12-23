@@ -1,6 +1,7 @@
 package org.pragmatica.jbct.parser;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.WeakHashMap;
 import java.util.stream.IntStream;
@@ -176,6 +177,30 @@ public sealed interface Cursor permits Cursor.Leaf, Cursor.Branch, Cursor.ErrorN
         public Stream<Cursor> children() {
             return cst().children(idx)
                       .mapToObj(i -> wrap(tree, i));
+        }
+
+        /// The nodes of [#children()] as an unmodifiable list, built without a stream.
+        public List<Cursor> childList() {
+            var children = new Cursor[childCount()];
+            int child = cst().firstChildAt(idx);
+
+            for (int i = 0; i < children.length; i++) {
+                children[i] = wrap(tree, child);
+                child = cst().nextSiblingAt(child);
+            }
+
+            return List.of(children);
+        }
+
+        /// Whether a direct child has the kind. Creates no cursors.
+        public boolean hasChildOfKind(RuleKind kind) {
+            for (int c = cst().firstChildAt(idx); c != CstArray.NO_NODE; c = cst().nextSiblingAt(c)) {
+                if (cst().kindAt(c) == kind.kindId()) {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         public Stream<Cursor> descendants() {

@@ -23,7 +23,7 @@ public final class CstNodes {
     /// Direct children of the node. Empty for `Leaf` and `ErrorNode`.
     public static List<Cursor> children(Cursor node) {
         return switch (node) {
-            case Cursor.Branch b -> b.children().toList();
+            case Cursor.Branch b -> b.childList();
             case Cursor.Leaf _, Cursor.ErrorNode _ -> List.of();
         };
     }
@@ -206,13 +206,7 @@ public final class CstNodes {
     }
 
     public static boolean hasChildOfRule(Cursor node, RuleKind kind) {
-        for (var child : children(node)) {
-            if (child.kindIs(kind)) {
-                return true;
-            }
-        }
-
-        return false;
+        return node instanceof Cursor.Branch branch && branch.hasChildOfKind(kind);
     }
 
     public static int count(Cursor root, RuleKind kind) {
