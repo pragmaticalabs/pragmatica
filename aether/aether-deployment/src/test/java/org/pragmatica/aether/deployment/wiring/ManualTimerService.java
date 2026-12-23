@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
+import org.pragmatica.lang.Contract;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -48,6 +50,16 @@ final class ManualTimerService implements FsmTimers.TimerService {
                .toList()
                .forEach(this::runAtDueTime);
         nowMs = target;
+    }
+
+    /// Runs the armed entries of exactly `delayMs` and no other, each at its own due time: a test that orders two timers against each other fires the
+    /// later one without the earlier one.
+    @Contract
+    void fire(long delayMs) {
+        snapshot().stream()
+               .filter(entry -> !entry.cancelled && !entry.ran && entry.delayMs == delayMs)
+               .toList()
+               .forEach(this::runAtDueTime);
     }
 
     /// Moves time to `now + ms` FIRST, then runs every due body. A body hands its tick to the consumer thread, which reads the injected clock when
