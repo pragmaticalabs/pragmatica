@@ -84,7 +84,6 @@ public class AetherCli implements Runnable {
     /// context; the context's `api_key_env` is consulted only then (the credential follows the
     /// endpoint's source, never the other way round).
     private boolean endpointFromContext;
-
     /// True when neither `--connect` nor `--config` pinned the endpoint, so a REPL session moves with the context.
     private boolean sessionFollowsContext;
 
@@ -133,7 +132,6 @@ public class AetherCli implements Runnable {
         cli.tlsSkipVerify = containsTlsSkipVerify(args);
         cli.httpOps = cli.buildHttpOperations();
         cli.installSessionEndpoint();
-
         extractApiKeyArg(args).orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
                         .onPresent(org.pragmatica.aether.cli.cluster.ClusterHttpClient::setExplicitApiKey);
         org.pragmatica.aether.cli.cluster.ClusterHttpClient.setRequestTimeout(resolveRequestTimeoutDuration(args));

@@ -378,10 +378,12 @@ class AetherCliPostBootstrapKeyTest {
         registerOtherCluster(OTHER_KEY);
         var run = runRepl("status", "cluster use other", "cluster status", "status", "exit");
 
-        assertThat(keysOf(requests)).as("keys the first context received; output:\n%s", run.output())
+        assertThat(keysOf(requests)).as("keys the first context received; output:\n%s",
+                                        run.output())
                   .isNotEmpty()
                   .containsOnly(BOOTSTRAP_KEY);
-        assertThat(keysOf(otherRequests)).as("keys the new context received; output:\n%s", run.output())
+        assertThat(keysOf(otherRequests)).as("keys the new context received; output:\n%s",
+                                             run.output())
                   .hasSizeGreaterThan(1)
                   .containsOnly(OTHER_KEY);
     }
