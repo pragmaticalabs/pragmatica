@@ -60,6 +60,7 @@ import org.pragmatica.aether.http.adapter.RouteDecorator;
 import org.pragmatica.aether.http.adapter.SliceRouter;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.storage.LocalDiskTier;
+import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.StorageTier;
 import org.pragmatica.aether.http.handler.HttpResponseData;
@@ -885,6 +886,8 @@ class AppHttpServerIngestGateTest {
         private String readResponse(Socket socket) {
             var out = new ByteArrayOutputStream();
             var buffer = new byte[4096];
+            var started = System.nanoTime();
+            var ending = "end of stream";
 
             try {
                 int read;
@@ -897,9 +900,12 @@ class AppHttpServerIngestGateTest {
                 }
             } catch (IOException e) {
                 // reset after the answer: what arrived is what counts
+                ending = e.toString();
             }
 
-            return out.toString(StandardCharsets.ISO_8859_1);
+            return out.size() > 0
+                   ? out.toString(StandardCharsets.ISO_8859_1)
+                   : "no response: " + ending + " after " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms";
         }
 
         private boolean finalResponseComplete(String text) {
@@ -925,12 +931,15 @@ class AppHttpServerIngestGateTest {
             }
         }
 
+        /// The status of the first line. An exchange that produced no status fails here, naming how it ended: a number
+        /// standing for "nothing was answered" would hide the cause.
         private int status(String text) {
             var parts = text.lines().findFirst().orElse("").split(" ");
 
-            return parts.length > 1
-                   ? Integer.parseInt(parts[1])
-                   : -1;
+            assertThat(parts[0]).as("the server answered a status line; the exchange produced: '%s'", text)
+                                .startsWith("HTTP/");
+
+            return Integer.parseInt(parts[1]);
         }
     }
 
@@ -1253,11 +1262,19 @@ class AppHttpServerIngestGateTest {
     }
 
     private void aRouteMayDeclareMoreFilesThanTheDecodersDefaultCap(Protocol protocol) throws Exception {
+        contentTier = _ -> memoryContent();
         start(protocol, defaults(), 10 * MIB);
 
         assertThat(statusOf(protocol, "/api/manyfiles/", multipart(filesOf(150)))).as("150 files, limit 200").isEqualTo(200);
         assertThat(statusOf(protocol, "/api/manyfiles/", multipart(filesOf(250)))).as("250 files, limit 200").isEqualTo(413);
         assertThat(served.get()).isEqualTo(1);
+    }
+
+    /// Content storage held in memory, for a many-file upload whose subject is not the disk. On disk every file of the
+    /// body is a block written and forced on its own, one after another: 150 of them take seconds on a quiet host, and a
+    /// loaded one outlasts the client's read bound.
+    static StorageTier memoryContent() {
+        return MemoryTier.memoryTier(64L * MIB);
     }
 
     static Part[] filesOf(int count) {

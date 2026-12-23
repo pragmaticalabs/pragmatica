@@ -19,7 +19,6 @@ import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.serialization.SystemTags;
@@ -47,7 +46,7 @@ class StreamKeysCodecTest {
     @Test
     void keys_roundTripThroughTheCodec() {
         var uid = StreamUid.streamUid(11L, 22L);
-        var group = ConsumerGroupId.consumerGroupId("orders/eu", "100%", Option.some(""));
+        var group = ConsumerGroupId.consumerGroupId("orders/eu", "100%");
         var keys = List.<AetherKey>of(StreamNameIndexKey.streamNameIndexKey(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap()),
                                       StreamDefKey.streamDefKey(uid),
                                       PartitionMetaKey.partitionMetaKey(uid, 3).unwrap(),
