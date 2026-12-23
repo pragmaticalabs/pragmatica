@@ -79,6 +79,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CrossBlueprintDependencyTest {
     private static final String SHOP = "org.example:shop:1.0.0";
     private static final String SHOP_V2 = "org.example:shop:2.0.0";
+    private static final String PAYMENTS_BEFORE = "org.example:payments:0.9.0";
     private static final String PAYMENTS = "org.example:payments:1.0.0";
     private static final Set<NodeId> CORES = Set.of(CORE_1, CORE_2, CORE_3);
     private static final List<Artifact> SLICES = List.of(ORDERS, ORDERS_V2, BILLING);
@@ -293,21 +294,29 @@ class CrossBlueprintDependencyTest {
         assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::cause)).isNotEqualTo(Option.some("blueprint-rejected"));
     }
 
-    /// The refused blueprint stays stored; once the owner is gone a rollout may start it. Red when: the cluster goes on treating it as refused
-    /// (its slices lose their dependency order), before or after a leader change.
+    /// The refused blueprint stays stored; once the owner is gone a rollout may start it. A rollout needs its first slice to run already, so an
+    /// earlier payments version runs BILLING and the refused one adds ORDERS. Red when: the cluster goes on treating it as refused (its slices
+    /// lose their dependency order), before or after a leader change.
     @Test
     void ownerDeleted_thenTheRefusedBlueprintIsRolledOut_itsSlicesKeepTheirDependencies() {
-        storePaymentsAsBeforeTheRule();
+        LcSupport.publish(h, blueprint(PAYMENTS_BEFORE, false, "attempt-p0", slice(BILLING, 3, 2, Set.of())));
+        nodesFollowTheirGoals();
+        LcSupport.publish(h,
+                          blueprint(PAYMENTS, false, "attempt-p", slice(BILLING, 3, 2, Set.of()), slice(ORDERS, 3, 2, Set.of(BILLING))));
+        h.advanceBySeconds(120);
+        assertThat(ownerOf(ORDERS)).as("control: the shop keeps its slice").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(dependenciesOf(ORDERS)).as("control: the payments blueprint is refused").isEmpty();
+
         deleteShop();
         start(PAYMENTS).onFailure(cause -> Assertions.fail(cause.message()));
         h.advanceBySeconds(120);
 
-        assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
-        assertThat(dependenciesOf(BILLING)).containsExactly(ORDERS);
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(dependenciesOf(ORDERS)).containsExactly(BILLING);
 
         changeLeader(() -> {});
-        assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
-        assertThat(dependenciesOf(BILLING)).as("after a leader change").containsExactly(ORDERS);
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(dependenciesOf(ORDERS)).as("after a leader change").containsExactly(BILLING);
     }
 
     /// Red when: removing a refused blueprint erases what the cluster knows about the slice of its owner.
