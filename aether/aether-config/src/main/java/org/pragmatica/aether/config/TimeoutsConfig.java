@@ -12,52 +12,37 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 public record TimeoutsConfig(InvocationTimeouts invocation,
                              ForwardingTimeouts forwarding,
                              DeploymentTimeouts deployment,
-                             RollingUpdateTimeouts rollingUpdate,
                              ClusterTimeouts cluster,
-                             ConsensusTimeouts consensus,
                              ElectionTimeouts election,
                              SwimTimeouts swim,
                              ObservabilityTimeouts observability,
                              DhtTimeouts dht,
-                             WorkerTimeouts worker,
-                             SecurityTimeouts security,
-                             RepositoryTimeouts repository,
                              ScalingTimeouts scaling,
                              StorageMaintenanceTimeouts storageMaintenance) {
     public static TimeoutsConfig timeoutsConfig() {
         return new TimeoutsConfig(InvocationTimeouts.invocationTimeouts(),
                                   ForwardingTimeouts.forwardingTimeouts(),
                                   DeploymentTimeouts.deploymentTimeouts(),
-                                  RollingUpdateTimeouts.rollingUpdateTimeouts(),
                                   ClusterTimeouts.clusterTimeouts(),
-                                  ConsensusTimeouts.consensusTimeouts(),
                                   ElectionTimeouts.electionTimeouts(),
                                   SwimTimeouts.swimTimeouts(),
                                   ObservabilityTimeouts.observabilityTimeouts(),
                                   DhtTimeouts.dhtTimeouts(),
-                                  WorkerTimeouts.workerTimeouts(),
-                                  SecurityTimeouts.securityTimeouts(),
-                                  RepositoryTimeouts.repositoryTimeouts(),
                                   ScalingTimeouts.scalingTimeouts(),
                                   StorageMaintenanceTimeouts.storageMaintenanceTimeouts());
     }
 
     /// #420 — the DHT timeouts replaced, the rest kept; lets a boot test shorten
-    /// `anti_entropy_interval` without restating fourteen sibling records.
+    /// `anti_entropy_interval` without restating nine sibling records.
     public TimeoutsConfig withDht(DhtTimeouts dht) {
         return new TimeoutsConfig(invocation,
                                   forwarding,
                                   deployment,
-                                  rollingUpdate,
                                   cluster,
-                                  consensus,
                                   election,
                                   swim,
                                   observability,
                                   dht,
-                                  worker,
-                                  security,
-                                  repository,
                                   scaling,
                                   storageMaintenance);
     }
@@ -68,16 +53,11 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         return new TimeoutsConfig(invocation,
                                   forwarding,
                                   deployment,
-                                  rollingUpdate,
                                   cluster,
-                                  consensus,
                                   election,
                                   swim,
                                   observability,
                                   dht,
-                                  worker,
-                                  security,
-                                  repository,
                                   scaling,
                                   storageMaintenance);
     }
@@ -85,13 +65,10 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     /// `maxRetries` (`timeouts.invocation.max_retries`, default 3) bounds the NotSent re-routes of one typed
     /// slice-to-slice call (#2807): a call the transport provably refused to write goes to another instance, at most
     /// this many times. A call that may have reached its target (timeout, departed target, callee failure) is never
-    /// re-sent. `retryBaseDelay` has no reader: a re-route goes to another instance at once.
-    public record InvocationTimeouts(TimeSpan timeout,
-                                     TimeSpan invokerTimeout,
-                                     TimeSpan retryBaseDelay,
-                                     int maxRetries) {
+    /// re-sent.
+    public record InvocationTimeouts(TimeSpan timeout, TimeSpan invokerTimeout, int maxRetries) {
         public static InvocationTimeouts invocationTimeouts() {
-            return new InvocationTimeouts(timeSpan(15).seconds(), timeSpan(20).seconds(), timeSpan(100).millis(), 3);
+            return new InvocationTimeouts(timeSpan(15).seconds(), timeSpan(20).seconds(), 3);
         }
     }
 
@@ -150,12 +127,6 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         }
     }
 
-    public record RollingUpdateTimeouts(TimeSpan kvOperation, TimeSpan terminalRetention, TimeSpan cleanupGracePeriod) {
-        public static RollingUpdateTimeouts rollingUpdateTimeouts() {
-            return new RollingUpdateTimeouts(timeSpan(30).seconds(), timeSpan(1).hours(), timeSpan(5).minutes());
-        }
-    }
-
     /// `coreAbsence` and `communityAbsence` are the two halves of ONE mechanism (#590) and their
     /// ordering is a correctness invariant, not a tuning preference.
     ///
@@ -208,12 +179,6 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         }
     }
 
-    public record ConsensusTimeouts(TimeSpan syncRetryInterval, TimeSpan cleanupInterval, TimeSpan proposalTimeout) {
-        public static ConsensusTimeouts consensusTimeouts() {
-            return new ConsensusTimeouts(timeSpan(5).seconds(), timeSpan(60).seconds(), timeSpan(8).seconds());
-        }
-    }
-
     public record ElectionTimeouts(TimeSpan baseDelay, TimeSpan perRankDelay, TimeSpan retryDelay) {
         public static ElectionTimeouts electionTimeouts() {
             return new ElectionTimeouts(timeSpan(2).seconds(), timeSpan(1).seconds(), timeSpan(500).millis());
@@ -228,17 +193,9 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
 
     public record ObservabilityTimeouts(TimeSpan metricsSlidingWindow,
                                         TimeSpan eventLoopProbe,
-                                        TimeSpan samplerRecalculation,
-                                        TimeSpan invocationCleanup,
-                                        int traceStoreCapacity,
-                                        int alertHistorySize) {
+                                        TimeSpan invocationCleanup) {
         public static ObservabilityTimeouts observabilityTimeouts() {
-            return new ObservabilityTimeouts(timeSpan(2).hours(),
-                                             timeSpan(100).millis(),
-                                             timeSpan(5).seconds(),
-                                             timeSpan(60).seconds(),
-                                             50_000,
-                                             100);
+            return new ObservabilityTimeouts(timeSpan(2).hours(), timeSpan(100).millis(), timeSpan(60).seconds());
         }
     }
 
@@ -252,40 +209,14 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         }
     }
 
-    public record WorkerTimeouts(TimeSpan heartbeatInterval, TimeSpan heartbeatTimeout, TimeSpan metricsAggregation) {
-        public static WorkerTimeouts workerTimeouts() {
-            return new WorkerTimeouts(timeSpan(500).millis(), timeSpan(2).seconds(), timeSpan(5).seconds());
-        }
-    }
-
-    public record SecurityTimeouts(TimeSpan websocketAuth, TimeSpan dnsQuery, TimeSpan certRenewalRetry) {
-        public static SecurityTimeouts securityTimeouts() {
-            return new SecurityTimeouts(timeSpan(5).seconds(), timeSpan(10).seconds(), timeSpan(1).hours());
-        }
-    }
-
-    public record RepositoryTimeouts(TimeSpan httpTimeout, TimeSpan locateTimeout) {
-        public static RepositoryTimeouts repositoryTimeouts() {
-            return new RepositoryTimeouts(timeSpan(30).seconds(), timeSpan(10).seconds());
-        }
-    }
-
     /// #675: the three `auto_heal_*` keys are the operator surface of the three auto-heal timings the
     /// runtime reads (`AutoHealConfig`); `Main.resolveAutoHeal` carries them across. Their defaults ARE
     /// `AutoHealConfig`'s, so an absent key and `AutoHealConfig.DEFAULT` cannot disagree.
-    public record ScalingTimeouts(TimeSpan evaluationInterval,
-                                  TimeSpan warmupPeriod,
-                                  TimeSpan sliceCooldown,
-                                  TimeSpan communityCooldown,
-                                  TimeSpan autoHealStartupCooldown,
+    public record ScalingTimeouts(TimeSpan autoHealStartupCooldown,
                                   TimeSpan autoHealProvisioningTimeout,
                                   TimeSpan autoHealSwimHintsTtl) {
         public static ScalingTimeouts scalingTimeouts() {
-            return new ScalingTimeouts(timeSpan(1).seconds(),
-                                       timeSpan(30).seconds(),
-                                       timeSpan(10).seconds(),
-                                       timeSpan(60).seconds(),
-                                       AutoHealConfig.DEFAULT_STARTUP_COOLDOWN,
+            return new ScalingTimeouts(AutoHealConfig.DEFAULT_STARTUP_COOLDOWN,
                                        AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT,
                                        AutoHealConfig.DEFAULT_SWIM_HINTS_TTL);
         }
