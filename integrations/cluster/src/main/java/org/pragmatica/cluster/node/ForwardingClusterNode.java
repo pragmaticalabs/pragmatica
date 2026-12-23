@@ -11,6 +11,7 @@ import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -18,7 +19,6 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.lang.utils.Causes;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,7 +32,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// **What a failed `apply` says.** [ForwardingError.General] refusals mean the commands were not sent. [ForwardingError.OutcomeUnknown]
 /// means they were handed to the transport and no answer came before the wait ended or this node stopped: they may have been applied. Any
-/// other cause is the core's own answer, relayed as text.
+/// other cause is the core's own answer: typed if the core knows the submission as committed (#4333), otherwise relayed as text.
 public final class ForwardingClusterNode<C extends Command> implements ClusterNode<C> {
     private static final Logger log = LoggerFactory.getLogger(ForwardingClusterNode.class);
     /// How long `apply` waits for the core's answer; also the longest the request frame may sit in an offline buffer.
@@ -58,9 +58,7 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
 
         @SuppressWarnings("unchecked")
         Unit complete(ForwardApplyResponse<?> response) {
-            response.error()
-                    .onPresent(errorMessage -> answer.fail(Causes.cause(errorMessage)))
-                    .onEmpty(() -> answer.succeed(response.results()));
+            answer.resolve(response.answer());
 
             return Unit.unit();
         }
@@ -150,6 +148,12 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
 
     @Override
     public <R> Promise<List<R>> apply(List<C> commands) {
+        return apply(CorrelationId.randomCorrelationId(), commands);
+    }
+
+    /// The id travels with the commands (#4333): a retry normally reaches another core, which recognises the submission by it.
+    @Override
+    public <R> Promise<List<R>> apply(CorrelationId submissionId, List<C> commands) {
         var peers = peerArray;
 
         if (peers.length == 0) {
@@ -167,7 +171,9 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
             return ForwardingError.General.NODE_STOPPED.promise();
         }
         // The caller stops waiting at the same moment, so the frame must not outlive it in an offline buffer (#1996).
-        network.send(target, new ForwardApplyRequest<>(self(), correlationId, commands), applyWait);
+        network.send(target,
+                     ForwardApplyRequest.forwardApplyRequest(self(), correlationId, submissionId, commands),
+                     applyWait);
 
         return promise.timeout(applyWait)
                       .onResultRun(() -> pendingRequests.remove(correlationId))

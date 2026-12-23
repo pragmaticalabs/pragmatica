@@ -18,11 +18,11 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.Retry;
 import org.pragmatica.lang.utils.Retry.BackoffStrategy;
 
@@ -102,7 +102,7 @@ class ForwardingClusterNodeOutcomeTest {
         var node = node(Set.of(CORE), LONG);
         var pending = node.apply(commands());
 
-        node.onForwardApplyResponse(new ForwardApplyResponse<>(CORE, sent.getFirst().correlationId(), List.of(), Option.some("refused by core")));
+        node.onForwardApplyResponse(ForwardApplyResponse.forwardApplyResponse(CORE, sent.getFirst().correlationId(), Causes.cause("refused by core")));
 
         var cause = failure(pending);
         assertThat(cause.message()).isEqualTo("refused by core");
@@ -114,7 +114,7 @@ class ForwardingClusterNodeOutcomeTest {
         var node = node(Set.of(CORE), LONG);
         var pending = node.<String>apply(commands());
 
-        node.onForwardApplyResponse(new ForwardApplyResponse<>(CORE, sent.getFirst().correlationId(), List.of("ok"), Option.none()));
+        node.onForwardApplyResponse(ForwardApplyResponse.forwardApplyResponse(CORE, sent.getFirst().correlationId(), List.of("ok")));
 
         pending.await()
                .onFailure(cause -> fail(cause.message()))

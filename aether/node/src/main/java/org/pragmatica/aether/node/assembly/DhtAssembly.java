@@ -447,10 +447,12 @@ public sealed interface DhtAssembly {
                             .or(false);
     }
 
+    /// The core submits under the caller's submission id and never mints one here (#4333): a worker's retry that reaches
+    /// this core after another one must be the same submission.
     @SuppressWarnings({"unchecked", "rawtypes", "JBCT-RET-01"})
-    private static void handleForwardApplyRequest(ForwardApplyRequest request,
-                                                  RabiaNode<KVCommand<AetherKey>> clusterNode) {
-        clusterNode.apply((List) request.commands())
+    static void handleForwardApplyRequest(ForwardApplyRequest request, RabiaNode<KVCommand<AetherKey>> clusterNode) {
+        clusterNode.apply(request.submissionId(),
+                          (List) request.commands())
                    .onSuccess(results -> sendSuccessResponse(clusterNode,
                                                              request,
                                                              (List) results))
@@ -463,7 +465,7 @@ public sealed interface DhtAssembly {
     private static void sendSuccessResponse(RabiaNode<KVCommand<AetherKey>> clusterNode,
                                             ForwardApplyRequest request,
                                             List<?> results) {
-        var response = new ForwardApplyResponse<>(clusterNode.self(), request.correlationId(), results, Option.empty());
+        var response = ForwardApplyResponse.forwardApplyResponse(clusterNode.self(), request.correlationId(), results);
 
         clusterNode.network().send(request.sender(), response);
     }
@@ -472,10 +474,7 @@ public sealed interface DhtAssembly {
     private static void sendFailureResponse(RabiaNode<KVCommand<AetherKey>> clusterNode,
                                             ForwardApplyRequest request,
                                             Cause cause) {
-        var response = new ForwardApplyResponse<>(clusterNode.self(),
-                                                  request.correlationId(),
-                                                  List.of(),
-                                                  Option.some(cause.message()));
+        var response = ForwardApplyResponse.forwardApplyResponse(clusterNode.self(), request.correlationId(), cause);
 
         clusterNode.network().send(request.sender(), response);
     }

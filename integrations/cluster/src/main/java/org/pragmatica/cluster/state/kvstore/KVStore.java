@@ -1117,8 +1117,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// write (no committed value, or a non-fenced one) passes: there is no chain to fence yet.
     /// Deterministic for the same reason as the arms above: reads only committed storage and the
     /// incoming value. A rejected write mutates nothing and emits NO notification; callers detect
-    /// the loss by re-reading committed state after the apply (batch merging makes the applier's
-    /// return value unattributable — see [VersionFenced]).
+    /// the loss by re-reading committed state after the apply (the applier's return value does not
+    /// report it — see [VersionFenced]).
     private boolean staleSuccessorWrite(K key, Object incoming) {
         return incoming instanceof VersionFenced in
                && storage.get(key) instanceof VersionFenced stored
@@ -1289,7 +1289,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     }
 
     /// The serializer used for snapshot serialization. [StateMachine#createBatch] reuses it to
-    /// derive a deterministic content-based batch id.
+    /// derive the command-hash part of a batch id.
     @Override
     public Serializer serializer() {
         return serializer;

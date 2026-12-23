@@ -579,10 +579,10 @@ public sealed interface AetherValue {
         /// the committed value and PUTTING a merged one. The read happens when the command is built;
         /// the Put applies later, after consensus. Two BEST_EFFORT slice failures that are both
         /// in flight before either applies therefore both read the same base and each Put the other's
-        /// id away — and the loser is decided by SHA-256 batch-id order (`RabiaEngine.pendingBatches`
-        /// is a `ConcurrentSkipListMap` keyed by a content hash and every proposal site takes
-        /// `firstEntry()`), NOT by submission order, so this is a coin flip on the happy path rather
-        /// than a narrow window needing a failed consensus round.
+        /// id away: the Put decided first is lost. `RabiaEngine.pendingBatches` is ordered by batch id,
+        /// which starts with the submission time (#4333), so the older one is proposed first, as a
+        /// preference and not a guarantee. This happens on the happy path, not only in a narrow window
+        /// needing a failed consensus round.
         ///
         /// Fencing the record makes the applier reject the second writer instead of letting it
         /// silently overwrite the first. Rejection alone does not preserve the id — the write is
@@ -2563,9 +2563,8 @@ public sealed interface AetherValue {
         /// #930 — carries the same explicit `unrecognised` disposition as
         /// [SliceNodeValue#failedSliceNodeValue(Cause, Unrecognised)], for the same reason.
         ///
-        /// **No production caller reaches this factory.** Both production sites that build a FAILED
-        /// `NodeArtifactValue` — `NodeDeploymentState.updateSliceStateWithRetry` and
-        /// `updateSliceStateWithExtraCommandsAndRetry` — construct the record directly, copying
+        /// **No production caller reaches this factory.** The one production site that builds a FAILED
+        /// `NodeArtifactValue`, `NodeDeploymentState.nodeArtifactValueFor`, constructs the record directly, copying
         /// `fatal` across from the already-classified `SliceNodeValue` rather than re-classifying.
         /// So the `fatal` flag is decided exactly once per failure, at `failedSliceNodeValue`. Kept
         /// with the explicit parameter rather than deleted so that a future caller cannot reach a
@@ -3332,7 +3331,7 @@ public sealed interface AetherValue {
         /// site therefore derives from the CURRENT committed value and bumps by exactly one — which
         /// all six existing sites already did ([#withDesiredCount] and friends bump; the two
         /// bootstrap seeds write against an absent key, which the fence does not guard). A rejected
-        /// write is invisible in the apply result (batch merging), so writers confirm by re-reading
+        /// write is invisible in the apply result, so writers confirm by re-reading
         /// committed state and checking their change landed.
         @Override
         public long fenceVersion() {
@@ -3604,8 +3603,9 @@ public sealed interface AetherValue {
 
     /// One partition's consumer assignment, written by the group coordinator on every rebalance.
     ///
-    /// [EpochBearing] on `epoch` (#2626): Rabia commits pending batches in content-hash order, not submission
-    /// order, so two rebalances submitted within one commit latency can commit the OLDER assignment last — a new
+    /// [EpochBearing] on `epoch` (#2626): Rabia prefers submission-time order for pending batches but does not
+    /// guarantee it, so two rebalances submitted within one commit latency can commit the OLDER assignment
+    /// last — a new
     /// consumer starved, or a departed one keeping its partitions, with nothing to re-derive it. Every rebalance
     /// stamps all its partitions with `Epoch(incarnation, leaderTerm, counter)`, and the applier refuses a Put
     /// whose epoch is strictly older than the committed one, so the newest rebalance stands whatever order the
