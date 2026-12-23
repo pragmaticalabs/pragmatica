@@ -192,8 +192,8 @@ sealed interface Writes {
     }
 
     /// One attempt did not confirm: its timer ran out or consensus reported a failure. A late apply the notification path
-    /// missed counts as confirmation; otherwise the same version-fenced write is resubmitted under the same
-    /// submission id (#4333), up to the attempt bound.
+    /// missed counts as confirmation; otherwise the same version-fenced write is resubmitted, up to the attempt bound, under
+    /// the same submission id unless a probe sent another list last (#4333).
     static Transition attemptFailed(NodeFsm fsm, Transition t, Artifact artifact) {
         var rec = t.instance(artifact);
 
@@ -236,7 +236,8 @@ sealed interface Writes {
         return cancelTimers(t, artifact, write).issuing((next, correlation) -> resubmit(fsm,
                                                                                         next,
                                                                                         artifact,
-                                                                                        write.retried(correlation)));
+                                                                                        write.retried(correlation,
+                                                                                                      fsm::newSubmissionId)));
     }
 
     private static Transition resubmit(NodeFsm fsm, Transition t, Artifact artifact, InFlight write) {

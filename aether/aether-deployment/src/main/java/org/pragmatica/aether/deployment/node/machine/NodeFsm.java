@@ -15,7 +15,7 @@ import org.pragmatica.consensus.rabia.CorrelationId;
 /// The node deployment state machine as a pure function (spec R-3.1.1): `step(model, input)` returns the next model and
 /// the effects as data (R-3.1.2). Nothing here touches a clock, a scheduler, a store or the network except through the
 /// injected `wallClock` (R-3.1.4: committed timestamps and the escalation age), the injected `submissionIds` (#4333: one id per
-/// decided batch) and the effects it returns.
+/// new submission) and the effects it returns.
 ///
 /// The node needs no monotonic clock: its only intervals are timers it asks the interpreter to run, and the park age,
 /// which is a committed-time comparison on the wall clock as B-158 has it.
@@ -31,7 +31,7 @@ public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock, Supplier<Cor
         return wallClock.getAsLong();
     }
 
-    /// The id of a batch decided now. Ids sort in the order they were minted, so batches decided in one step are proposed in order.
+    /// The id of a new submission. Ids sort in the order they were minted, so batches decided in one step are proposed in order.
     CorrelationId newSubmissionId() {
         return submissionIds.get();
     }

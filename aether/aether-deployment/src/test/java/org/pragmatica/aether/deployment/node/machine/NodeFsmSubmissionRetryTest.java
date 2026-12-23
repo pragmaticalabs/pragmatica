@@ -28,8 +28,9 @@ import static org.pragmatica.aether.deployment.node.machine.NodeHarness.ARTIFACT
 import static org.pragmatica.aether.deployment.node.machine.NodeHarness.G1;
 import static org.pragmatica.aether.deployment.node.machine.NodeHarness.G2;
 
-/// #4333: consensus recognises a repeated submission only by an equal id over an equal command list. Every attempt of one write
-/// carries both unchanged; a write that is decided again, or rebuilt from a newer mirror into another list, is another submission.
+/// #4333: consensus recognises a repeated submission only by an equal id over an equal command list. Across the attempts and probes
+/// of one write, two consecutive submissions share an id if and only if their lists are equal; a write that is decided again is
+/// another submission.
 class NodeFsmSubmissionRetryTest {
     private static final StreamRegistryEntry REF = StreamRegistryEntry.blueprint(ResourceAddress.resourceAddress("app:orders:1.0.0").unwrap(),
                                                                                   RetentionPolicy.retentionPolicy(),
@@ -167,7 +168,7 @@ class NodeFsmSubmissionRetryTest {
 
         /// The same id over another list would let consensus answer "applied" for commands it never applied.
         @Test
-        void aProbeWhoseRebuildChangedTheList_isAnotherSubmission_andTheNextAttemptRepeatsTheFirst() {
+        void aProbeWhoseRebuildChangedTheList_isAnotherSubmission_andSoIsTheNextAttempt() {
             var h = losing(new NodeHarness(), submit -> writes(submit, SliceObservedState.ACTIVE));
 
             h.scriptWith(LocalStep.DESCRIBE_ACTIVE, () -> LocalOutcome.described(List.of("handle"), List.of(acquire(refCount(h) + 1))));
@@ -190,10 +191,11 @@ class NodeFsmSubmissionRetryTest {
                         assertOneSubmission(ofOneAttempt);
                     });
             assertThat(probes(submits).stream().map(NodeFsmEffect.Submit::submissionId).distinct())
-                    .as("a new attempt forgets the list its predecessor's probes resubmitted")
+                    .as("each attempt sent its own list in between")
                     .hasSize(3);
             assertThat(attempts(submits)).hasSize(3);
-            assertOneSubmission(attempts(submits));
+            assertThat(attempts(submits)).extracting(NodeFsmEffect.Submit::commands).containsOnly(first.commands());
+            assertThat(attempts(submits)).extracting(NodeFsmEffect.Submit::submissionId).as("a probe sent another list before each retry").doesNotHaveDuplicates();
         }
 
         /// The mirror moves between the probes. Only the last list is remembered, so a list that returns after another one is a new

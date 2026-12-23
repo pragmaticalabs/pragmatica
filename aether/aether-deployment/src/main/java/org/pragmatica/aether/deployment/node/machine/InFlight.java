@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.node.machine;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
@@ -21,8 +22,9 @@ import static org.pragmatica.lang.Option.some;
 /// retry is the same version-fenced Put (R-3.4.4); `cycle` counts FAILED-write cycles (N19). `probing` is the write probe's
 /// state for the current attempt (spec O1, R-3.4.4).
 ///
-/// `submissionId` is minted with `commands`, before the first attempt, and every retry keeps both (#4333): however many attempts
-/// reach consensus they are one submission, so an attempt that commits late cannot apply these commands over a later write.
+/// `submissionId` is the id the current attempt submitted `commands` under (#4333). Across all attempts and probes of one write,
+/// two consecutive submissions share an id if and only if their lists are equal: a retry keeps the id unless a probe sent another
+/// list last, and then it takes a new one. Under the old id consensus could answer the retry from the attempt before that list.
 /// `correlation` names one attempt, for its settlement and its timers.
 public record InFlight(long correlation,
                        CorrelationId submissionId,
@@ -43,21 +45,21 @@ public record InFlight(long correlation,
     /// - `resubmissions`: the correlations of this attempt's probe resubmissions. Their settlements are metric-only: they never
     ///   advance the attempt counter and never start a retry.
     /// - `rebuild`: the rebuild a probe has under way, if any.
-    /// - `last`: the last batch a probe of this attempt resubmitted, with its submission id (#4333). The next probe that rebuilds
-    ///   an equal batch repeats that submission. Every step within the attempt carries it; a new attempt forgets it.
+    /// - `last`: the list submitted last for this write, by its attempt or by a probe, with its id (#4333). It starts as the
+    ///   attempt's own; the next submission repeats the id only for an equal list.
     public record Probing(List<LocalStep> builders,
                           long submittedAtMs,
                           int fired,
                           List<Long> resubmissions,
                           Option<Rebuild> rebuild,
-                          Option<Resubmission> last) {
+                          Submission last) {
         public Probing {
             builders = List.copyOf(builders);
             resubmissions = List.copyOf(resubmissions);
         }
 
-        public static Probing probing(List<LocalStep> builders) {
-            return new Probing(builders, 0L, 0, List.of(), none(), none());
+        public static Probing probing(List<LocalStep> builders, Submission first) {
+            return new Probing(builders, 0L, 0, List.of(), none(), first);
         }
 
         public Probing submittedAt(long now) {
@@ -76,34 +78,35 @@ public record InFlight(long correlation,
             return new Probing(builders, submittedAtMs, fired, resubmissions, none(), last);
         }
 
-        public Probing resubmitted(long correlation, Resubmission resubmission) {
+        public Probing resubmitted(long correlation, Submission submission) {
             var all = new ArrayList<>(resubmissions);
 
             all.add(correlation);
 
-            return new Probing(builders, submittedAtMs, fired, all, none(), some(resubmission));
+            return new Probing(builders, submittedAtMs, fired, all, none(), submission);
         }
 
-        public Probing restarted() {
-            return new Probing(builders, 0L, 0, List.of(), none(), none());
-        }
-
-        /// The id of the last resubmission, if `batch` is the list it carried.
-        public Option<CorrelationId> submissionIdOf(List<KVCommand<AetherKey>> batch) {
-            return last.filter(resubmission -> resubmission.commands()
-                                                           .equals(batch))
-                       .map(Resubmission::submissionId);
+        public Probing restarted(Submission next) {
+            return new Probing(builders, 0L, 0, List.of(), none(), next);
         }
     }
 
-    /// A batch a probe resubmitted, and the id it was submitted under.
-    public record Resubmission(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
-        public Resubmission {
+    /// A list handed to consensus, and the id it was submitted under.
+    public record Submission(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+        public Submission {
             commands = List.copyOf(commands);
         }
 
-        public static Resubmission resubmission(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
-            return new Resubmission(submissionId, commands);
+        public static Submission submission(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+            return new Submission(submissionId, commands);
+        }
+
+        /// The submission that follows this one: the same if `next` is the same list, otherwise a new decision with a new id. Only the
+        /// last list counts, so a list that returns after another one is a new decision too.
+        public Submission followedBy(List<KVCommand<AetherKey>> next, Supplier<CorrelationId> newId) {
+            return next.equals(commands)
+                   ? this
+                   : submission(newId.get(), next);
         }
     }
 
@@ -175,19 +178,22 @@ public record InFlight(long correlation,
                             1,
                             purpose,
                             cycle,
-                            Probing.probing(builders));
+                            Probing.probing(builders, Submission.submission(submissionId, commands)));
     }
 
-    public InFlight retried(long newCorrelation) {
+    /// The next attempt: the same `commands`, under the same id only if they were also submitted last.
+    public InFlight retried(long newCorrelation, Supplier<CorrelationId> newId) {
+        var submission = probing.last().followedBy(commands, newId);
+
         return new InFlight(newCorrelation,
-                            submissionId,
+                            submission.submissionId(),
                             version,
                             state,
                             commands,
                             attempt + 1,
                             purpose,
                             cycle,
-                            probing.restarted());
+                            probing.restarted(submission));
     }
 
     public InFlight withProbing(Probing next) {

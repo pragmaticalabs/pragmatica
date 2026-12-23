@@ -9,7 +9,6 @@ import java.util.List;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
-import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Option;
 
 import static org.pragmatica.lang.Option.none;
@@ -262,6 +261,9 @@ sealed interface Probes {
                                                     legs));
     }
 
+    /// #4333: a batch equal to the list submitted last for this write, by the attempt or by a probe, is the same submission and
+    /// keeps its id. Any other batch is a new decision from a newer mirror and gets its own id; the lists sent before it can still
+    /// commit late (#4334).
     private static Transition submitted(NodeFsm fsm,
                                         Transition t,
                                         Artifact artifact,
@@ -269,35 +271,21 @@ sealed interface Probes {
                                         List<KVCommand<AetherKey>> batch,
                                         long correlation,
                                         int probe) {
-        var submissionId = submissionOf(fsm, write, batch);
-        var recorded = write.withProbing(write.probing()
-                                              .resubmitted(correlation,
-                                                           InFlight.Resubmission.resubmission(submissionId, batch)));
+        var submission = write.probing().last().followedBy(batch, fsm::newSubmissionId);
+        var recorded = write.withProbing(write.probing().resubmitted(correlation, submission));
 
         return t.update(artifact,
                         rec -> rec.withWrite(some(recorded)))
                 .emit(new NodeFsmEffect.Submit(t.incarnation(),
                                                artifact,
                                                correlation,
-                                               submissionId,
+                                               submission.submissionId(),
                                                write.attempt(),
                                                probe,
                                                batch))
                 .emit(new NodeFsmEffect.Log(NodeFsmEffect.Level.INFO,
                                             line(fsm, PROBE_LINE, artifact, write, probe)))
                 .emit(NodeFsm.submission("probe_resubmit"));
-    }
-
-    /// #4333: a batch equal to the attempt's own is the same submission and keeps its id, and so is a batch equal to the last one
-    /// a probe of this attempt resubmitted. Any other batch is a new decision from a newer mirror and gets its own id; the
-    /// attempt's batch can still commit late (#4334). Only the last resubmission is remembered: a list that returns after
-    /// another one is a new decision too.
-    private static CorrelationId submissionOf(NodeFsm fsm, InFlight write, List<KVCommand<AetherKey>> batch) {
-        return batch.equals(write.commands())
-               ? write.submissionId()
-               : write.probing()
-                      .submissionIdOf(batch)
-                      .or(fsm::newSubmissionId);
     }
 
     /// The attempt's `WRITE_CONFIRM` ran out: one line and one metric arm, whether or not the expiry then confirms from the mirror.
