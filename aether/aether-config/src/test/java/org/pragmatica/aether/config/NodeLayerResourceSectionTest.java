@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// and an unknown key in a section the node layer registers is still refused.
 class NodeLayerResourceSectionTest {
     private static final Path REPOSITORY_ROOT = Path.of("..", "..");
-    private static final Pattern LITERAL = Pattern.compile("\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])+'");
+    private static final Pattern LITERAL = Pattern.compile("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"|'(?:\\\\.[^']*+|[^'\\\\])'");
     private static final Pattern ANNOTATION_OPENING = Pattern.compile("@ResourceQualifier\\(");
 
     @Test

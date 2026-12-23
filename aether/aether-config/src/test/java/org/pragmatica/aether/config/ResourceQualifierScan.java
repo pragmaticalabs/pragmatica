@@ -29,8 +29,10 @@ final class ResourceQualifierScan {
     static final String PROBE_KEY = "resource_probe_key";
 
     /// String literals, character literals and trailing comments match first and leave group 1 empty, so an annotation
-    /// is found anywhere on its line but never inside one of them.
-    private static final Pattern ANNOTATION = Pattern.compile("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])+'|//[^\\n]*"
+    /// is found anywhere on its line but never inside one of them. The literal loops are possessive: a plain
+    /// alternation under `*` overflows the stack on a long literal.
+    private static final Pattern ANNOTATION = Pattern.compile("\"[^\"\\\\\\n]*+(?:\\\\.[^\"\\\\\\n]*+)*+\""
+                                                              + "|'(?:\\\\.[^'\\n]*+|[^'\\\\\\n])'|//[^\\n]*"
                                                               + "|@ResourceQualifier\\s*\\(([^)]*)\\)");
     private static final Pattern TYPE = Pattern.compile("\\btype\\s*=\\s*([\\w.]+)\\.class");
     private static final Pattern CONFIG = Pattern.compile("\\bconfig\\s*=\\s*\"([^\"]*)\"");
