@@ -1359,7 +1359,8 @@ final class CtmTenureWorld implements AutoCloseable {
         var clear = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true);
 
         await("the delete committed").atMost(Duration.ofSeconds(10)).until(() -> acceptedWritesOf(mark) >= 2);
-        var raisedNotAdopted = storedMarkOf(node).isEmpty() && ctm.marks().read(node).marked() && !ctm.marks().read(node).adopted();
+        // The clear has no answer yet, so the record is not `marked`, but its warning is still open.
+        var raisedNotAdopted = storedMarkOf(node).isEmpty() && ctm.marks().read(node).warningOpen() && !ctm.marks().read(node).adopted();
         var endsBefore = tickEnds.get();
 
         recheckReleased.set(true);

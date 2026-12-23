@@ -415,6 +415,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         awaitReapGivenUp(givenUp);
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
         assertThat(forcedClear().await().isSuccess()).as("the retry of the clear succeeded").isTrue();
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED) > 0);
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isEqualTo(1);
     }
 
