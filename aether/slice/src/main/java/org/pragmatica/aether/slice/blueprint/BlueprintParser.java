@@ -17,6 +17,7 @@ import org.pragmatica.aether.slice.blueprint.DeploymentConfig.Strategy;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -94,13 +95,7 @@ public interface BlueprintParser {
         doc.rawValue("security", "overrides")
            .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("security.overrides",
                                                                           "a [security.overrides] section")));
-        doc.getSection("security.overrides")
-           .forEach((route, level) -> {
-                        if (!isSecurityLevel(level)) {
-                            refusals.add(UnappliableValue.unappliableValue("security.overrides." + route,
-                                                                           "one of: public, optional, authenticated, api_key, bearer_token, role:<name>"));
-                        }
-                    });
+        doc.getSection("security.overrides").forEach((route, level) -> requireSecurityLevel(route, level, refusals));
         // Read unconditionally: [#parseDeploymentConfig] skips them when the table has no strategy or schema_required.
         var _ = doc.getDouble("deployment", "max_error_rate");
         var _ = doc.getLong("deployment", "max_latency_ms");
@@ -111,6 +106,15 @@ public interface BlueprintParser {
                                   .toList()).mapToUnit();
     }
 
+    @Contract
+    private static void requireSecurityLevel(String route, String level, List<Cause> refusals) {
+        if (!isSecurityLevel(level)) {
+            refusals.add(UnappliableValue.unappliableValue("security.overrides." + route,
+                                                           "one of: public, optional, authenticated, api_key, bearer_token, role:<name>"));
+        }
+    }
+
+    @Contract
     private static void collectStageRefusals(TomlDocument doc, List<Cause> refusals) {
         var stages = doc.getTableArray("deployment.canary.stages").orElse(() -> inlineCanaryStages(doc)).or(List.of());
 
