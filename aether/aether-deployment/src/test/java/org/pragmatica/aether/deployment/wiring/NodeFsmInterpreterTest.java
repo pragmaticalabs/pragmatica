@@ -487,7 +487,8 @@ class NodeFsmInterpreterTest {
                 rig.localOps.held.add(LocalStep.LOAD);
                 rig.permit(ORDERS).permit(BILLING).goal(ORDERS, SliceGoal.LOADED).goal(BILLING, SliceGoal.LOADED).enter();
 
-                rig.awaitThat(() -> rig.cluster.submissions.size() >= 2);
+                rig.awaitThat(() -> !rig.cluster.submissions.isEmpty());
+                rig.settle();
 
                 assertThat(rig.cluster.submissions)
                     .as("one apply per loading row")
