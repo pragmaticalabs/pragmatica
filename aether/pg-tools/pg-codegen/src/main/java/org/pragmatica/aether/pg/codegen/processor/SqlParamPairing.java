@@ -74,8 +74,9 @@ public final class SqlParamPairing {
     /// The parameters of `bindOrder` that may not be bound as one document: each has an occurrence outside the positions
     /// that take a whole value, or none the tree shows. Those positions are a `VALUES` item of an `INSERT`, a `SET`
     /// value, an operand of a comparison, of `BETWEEN`, of `@>` / `<@`, of `IS [NOT] DISTINCT FROM` and of
-    /// `IS [NOT] NULL`, bare, parenthesised or cast to `json`/`jsonb`. Read off the tree alone, so a column the schema
-    /// does not pair counts too.
+    /// `IS [NOT] NULL`, bare, parenthesised or cast to `json`/`jsonb`. A `@>` / `<@` operand counts only when no other
+    /// operator or subscript encloses the containment. Read off the tree alone, so a column the schema does not pair
+    /// counts too.
     public static Set<String> outsideWholeValue(CstNode root, List<String> bindOrder) {
         var whole = new HashSet<String>();
         var elsewhere = new HashSet<String>();
@@ -117,7 +118,7 @@ public final class SqlParamPairing {
                                   : List.of();
             case "BetweenExpr" -> node.allChildren("AddExpr");
             case "IsExpr" -> testedOperands(node);
-            case "TypeCastExpr" -> containmentOperands(node);
+            case "AddExpr" -> wholeTypeCast(node).map(SqlParamPairing::containmentOperands).or(List.of());
             default -> List.of();
         };
     }
@@ -158,6 +159,15 @@ public final class SqlParamPairing {
 
     private static boolean isNullTestWord(String word) {
         return "ISNULL".equalsIgnoreCase(word) || "NOTNULL".equalsIgnoreCase(word);
+    }
+
+    /// The `TypeCastExpr` that is all of `node`, through single-child wrappers only. The grammar binds `@>` and `<@`
+    /// tighter than `||`, `^`, `*`, `+`, `-` and subscript, PostgreSQL does not: under any of them the tree's
+    /// containment operand is really an operand of that enclosing operator.
+    private static Option<CstNavigator> wholeTypeCast(CstNavigator node) {
+        return "TypeCastExpr".equals(node.rule())
+               ? Option.present(node)
+               : Walker.onlyRule(node).flatMap(SqlParamPairing::wholeTypeCast);
     }
 
     /// Both operands of `@>` and `<@`. The grammar hangs those operators under the expression a `::` follows, so a cast
