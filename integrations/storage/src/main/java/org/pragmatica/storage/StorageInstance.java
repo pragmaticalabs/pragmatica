@@ -773,11 +773,14 @@ final class DefaultStorageInstance implements StorageInstance {
     /// pointed at may be gone, so a marker does not make the block exist -- the tiers are asked.
     ///
     /// A claim whose write has not reached its ack point is no record of a block either (SB-02): the tiers are
-    /// asked, so `exists` answers what `get` would find.
+    /// asked, so `exists` answers what `get` would find. The same holds for a record whose bytes are in doubt (#4427).
     private boolean holdsOwnedRecord(BlockId id) {
-        return ! metadataStore.isUnacknowledged(id) && metadataStore.getLifecycle(id)
-                                                                    .map(lc -> !lc.cacheOnly())
-                                                                    .or(false);
+        return ! metadataStore.isUnacknowledged(id)
+               && metadataStore.bytesInDoubt(id)
+                               .isEmpty()
+               && metadataStore.getLifecycle(id)
+                               .map(lc -> !lc.cacheOnly())
+                               .or(false);
     }
 
     /// Fetches the block through the read waterfall only when no node-private tier holds it, and copies it
