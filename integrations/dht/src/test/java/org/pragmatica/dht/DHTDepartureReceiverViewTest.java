@@ -162,8 +162,11 @@ class DHTDepartureReceiverViewTest {
     /// `lost`: keys no survivor holds. `owedKeys`: every key a drainer named as owed at its close, once per drainer. `refused`: keys of a
     /// page a survivor nacked.
     private record Outcome(List<String> lost, List<String> owedKeys, Set<String> refused, Map<NodeId, DeparturePushReport> reports) {
+        /// The keys lost against the promise. A push whose window ends owes the operator the name of each key it could not confirm, so a
+        /// reported key is not lost silently (#4426). A key a survivor refused counts even when reported: that is a delivery the
+        /// receiver's view broke (#1818 L1), not a window that ended.
         List<String> broken() {
-            return lost;
+            return lost.stream().filter(key -> !owedKeys.contains(key) || refused.contains(key)).toList();
         }
 
         @Override
