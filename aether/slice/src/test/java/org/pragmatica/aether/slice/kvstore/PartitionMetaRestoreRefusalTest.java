@@ -96,6 +96,11 @@ class PartitionMetaRestoreRefusalTest {
         assertThat(restores(twin)).as("the applier installs the twin").isTrue();
     }
 
+    private static void assertInstalled(PartitionMetaValue value) {
+        assertThat(value.restoreRefusal()).isEqualTo(Option.none());
+        assertThat(restores(value)).as("the applier installs it").isTrue();
+    }
+
     //----- one test per refusal class
     @Test
     void aCfBelowOne_isRefused() {
@@ -132,11 +137,11 @@ class PartitionMetaRestoreRefusalTest {
                             meta(B, B, E2, AB, TWO_STARTS, fence(A), 2));
     }
 
+    /// A lost copy takes a member out of `isr`, the owner included and down to none, and leaves the epoch started: such a value is legal.
     @Test
-    void aStartedEpochWithItsOwnerOutsideTheIsr_isRefused() {
-        assertRefusedOnlyAs(RestoreRefusal.STARTED_OWNER_OUTSIDE_ISR,
-                            meta(B, B, E2, Set.of(A, C), TWO_STARTS, NO_FENCE, 2),
-                            meta(B, B, E3, Set.of(A, C), TWO_STARTS, NO_FENCE, 2));
+    void aStartedEpochWithItsOwnerOutsideTheIsr_isInstalled() {
+        assertInstalled(meta(B, B, E2, Set.of(), TWO_STARTS, NO_FENCE, 2));
+        assertInstalled(meta(B, B, E2, Set.of(A, C), TWO_STARTS, NO_FENCE, 2));
     }
 
     @Test
