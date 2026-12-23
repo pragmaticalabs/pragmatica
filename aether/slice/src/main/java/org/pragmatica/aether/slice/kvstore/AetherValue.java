@@ -391,7 +391,7 @@ public sealed interface AetherValue {
         }
 
         /// #1497 — the one availability floor for every writer that has no explicit value: `ceil(n/2)`, the
-        /// blueprint default. CLI/REST deploy, `addSliceTargetCommand`, A/B tests and rollback used to write
+        /// blueprint default. CLI/REST deploy, `addSliceTargetCommand` and rollback used to write
         /// `minInstances == instances`; the #1488 drain guard then could never drain an owner of such a slice,
         /// so a surplus drain deferred forever. `minInstances` also feeds the autoscaler's floor, but the
         /// autoscaler never scales a slice below 3 (#1495: its floor is `max(minInstances, 3)`), so a slice
@@ -3051,42 +3051,6 @@ public sealed interface AetherValue {
         /// cluster FSM's stall warning (#2773) both ask this, so the warning names the lever only when the route would accept it.
         public boolean canRetryManually() {
             return this == FAILED || this == PENDING;
-        }
-    }
-
-    record AbTestValue(String testId,
-                       ArtifactBase artifactBase,
-                       Version baselineVersion,
-                       String variantVersionsJson,
-                       String state,
-                       String splitRuleJson,
-                       int newWeight,
-                       int oldWeight,
-                       String blueprintId,
-                       long createdAt,
-                       long updatedAt) implements AetherValue {
-        public static AbTestValue abTestValue(String testId,
-                                              ArtifactBase artifactBase,
-                                              Version baselineVersion,
-                                              String variantVersionsJson,
-                                              String state,
-                                              String splitRuleJson,
-                                              int newWeight,
-                                              int oldWeight,
-                                              String blueprintId,
-                                              long createdAt,
-                                              long updatedAt) {
-            return new AbTestValue(testId,
-                                   artifactBase,
-                                   baselineVersion,
-                                   variantVersionsJson,
-                                   state,
-                                   splitRuleJson,
-                                   newWeight,
-                                   oldWeight,
-                                   blueprintId,
-                                   createdAt,
-                                   updatedAt);
         }
     }
 

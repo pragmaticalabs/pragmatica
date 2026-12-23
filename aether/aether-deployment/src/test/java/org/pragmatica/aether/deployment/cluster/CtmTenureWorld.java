@@ -56,6 +56,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testing.Pause;
 import org.pragmatica.testlogging.LogCapture;
 
 import org.apache.logging.log4j.Level;
@@ -216,6 +217,9 @@ final class CtmTenureWorld implements AutoCloseable {
     private static final String RECHECK_ENTRY = "recheckUnconfirmed";
     private final AtomicBoolean recheckParked = new AtomicBoolean();
     private final AtomicBoolean recheckReleased = new AtomicBoolean();
+    /// A tick has begun to enter the hold, and how long the first one takes to (#4363: the gap in which another tenure's tick reaches the same entry).
+    private final AtomicBoolean recheckEntering = new AtomicBoolean();
+    private final AtomicLong holdEntryMillis = new AtomicLong();
     private final LogCapture capture;
     private final ClusterTopologyManagerRecord ctm;
 
@@ -1087,7 +1091,7 @@ final class CtmTenureWorld implements AutoCloseable {
     CommittedMarkDelete committedMarkDeleteOfAnAdoptedAndOfARaisedEntry(NodeId adopted, NodeId raised) {
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.setUnconfirmedMarks(() -> Map.of(adopted, mark()));
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed mark, so the control below
         // reads a drop of a real adopted entry, not one that was never there.
         reactivate();
@@ -1111,6 +1115,25 @@ final class CtmTenureWorld implements AutoCloseable {
     record UndeliveredMarkDelete(boolean adopted, boolean storeEmpty, long recheckTicks, long markCommits, long unconfirmedEvents) {}
 
     UndeliveredMarkDelete recheckAfterAnUndeliveredDeleteOfAnAdoptedMark(NodeId node) {
+        return recheckAfterAnUndeliveredDelete(node, this::reactivate);
+    }
+
+    /// #4363: as above, with a re-check of an OLDER tenure still entering the hold when the adopting tenure schedules its own. Both must be held: a tick of the
+    /// adopting tenure that passes the hold reads the mark before its delete, and its write and warning are then counted as acts after the delete.
+    UndeliveredMarkDelete recheckAfterAnUndeliveredDeleteWhileAnOlderTickEntersTheHold(NodeId node) {
+        holdEntryMillis.set(300);
+
+        return recheckAfterAnUndeliveredDelete(node, this::reactivateWhileAnOlderTickEntersTheHold);
+    }
+
+    @Contract
+    private void reactivateWhileAnOlderTickEntersTheHold() {
+        reactivate();
+        await("a re-check of the older tenure entered the hold").atMost(Duration.ofSeconds(10)).until(recheckEntering::get);
+        reactivate();
+    }
+
+    private UndeliveredMarkDelete recheckAfterAnUndeliveredDelete(NodeId node, Runnable adoption) {
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
         var deleted = new AtomicBoolean();
         var markReads = new AtomicLong();
@@ -1123,9 +1146,9 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && deleted.get()
                                       ? Map.of()
                                       : Map.of(node, neverSeen));
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
-        reactivate();
+        adoption.run();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
         var adopted = ctm.adoptedMarks().contains(node);
 
@@ -1134,13 +1157,17 @@ final class CtmTenureWorld implements AutoCloseable {
         var storeEmpty = ctm.persistedMarks().get().get().isEmpty();
         var readsBefore = markReads.get();
         var endsBefore = tickEnds.get();
+        // A tick of the set-up tenure may have listed the node before the hold was set: only the listings after this point are the held ticks'.
+        var listingsBefore = countOf(listings, node);
 
         recheckReleased.set(true);
         await("the re-check read the marks and ran to its last act").atMost(Duration.ofSeconds(10))
                                                                       .until(() -> markReads.get() > readsBefore && tickEnds.get() > endsBefore);
         // A listing the tick issued is answered at once; its effect (the event, the mark write) follows. No listing: nothing follows.
         await("a listing of the node, if any, has had its effect").atMost(Duration.ofSeconds(10))
-                                                                  .until(() -> countOf(listings, node) == 0 || unconfirmedEventsOf(node) > 0 || commitsOf(mark) > 0);
+                                                                  .until(() -> countOf(listings, node) == listingsBefore
+                                                                               || unconfirmedEventsOf(node) > 0
+                                                                               || commitsOf(mark) > 0);
 
         return new UndeliveredMarkDelete(adopted, storeEmpty, tickEnds.get() - endsBefore, commitsOf(mark), unconfirmedEventsOf(node));
     }
@@ -1169,7 +1196,7 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && deleted.get()
                                       ? Map.of()
                                       : Map.of(node, neverSeen));
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
         reactivate();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
@@ -1224,7 +1251,7 @@ final class CtmTenureWorld implements AutoCloseable {
         committedValues.put(mark, adoptedValue);
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.setUnconfirmedMarks(() -> markReadThenReplaced(replaceOnRead, node, adoptedValue, otherValue));
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
         reactivate();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
@@ -1389,7 +1416,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
 
         ctm.setHierarchyStateWriter(recordingWriter());
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         ctm.activate();
         await().atMost(Duration.ofSeconds(10)).until(recheckParked::get);
         ctm.unconfirmedReaps().add(node);
@@ -1401,7 +1428,8 @@ final class CtmTenureWorld implements AutoCloseable {
 
     @Contract
     private void parkTheRecheck() {
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        recheckEntering.set(true);
+        Pause.pause(Duration.ofMillis(holdEntryMillis.getAndSet(0)));
         recheckParked.set(true);
         await().atMost(Duration.ofSeconds(60)).until(recheckReleased::get);
     }
