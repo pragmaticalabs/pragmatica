@@ -402,9 +402,7 @@ public sealed interface Blueprints {
     }
 
     private static ClusterModel removeKnown(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
-        var owned = ownedSlices(m, id, expanded);
-
-        if (owned.stream().anyMatch(slice -> m.routings.containsKey(slice.artifact().base()))) {
+        if (expanded.loadOrder().stream().anyMatch(slice -> updating(m, id, slice.artifact()))) {
             ctx.warn("blueprint-delete-refused",
                      id.asString(),
                      "Cannot delete blueprint '" + id.asString() + "': a rolling update is active");
@@ -412,9 +410,20 @@ public sealed interface Blueprints {
             return m;
         }
 
+        var owned = ownedSlices(m, id, expanded);
+
         dropPendingTargets(m, id, expanded);
 
         return removeOwned(m, ctx, id, owned);
+    }
+
+    /// A rolling update of `id`'s own slice runs between two versions and this is one of them. Both blueprints are refused, whichever of them the
+    /// target names. The routing of a slice another blueprint owns does not hold `id` back.
+    private static boolean updating(ClusterModel m, BlueprintId id, Artifact artifact) {
+        return routingNames(m, artifact.base(), artifact.version()) && m.targets.get(artifact.base())
+                                                                                .map(target -> SliceOwnership.mayChange(target,
+                                                                                                                        id))
+                                                                                .or(false);
     }
 
     private static List<ResolvedSlice> ownedSlices(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
