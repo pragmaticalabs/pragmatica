@@ -385,10 +385,19 @@ public final class AppendLog implements AutoCloseable {
     }
 
     private static Result<LogExtent> inspect(Path file, int bufferBytes, long processPromise) {
+        return inspect(file, bufferBytes, processPromise, Result::unitResult);
+    }
+
+    /// [#inspect] with `endWindowProbe` run after the scan and before its end is judged (test seam for a writer that moves the log
+    /// in that window, #4410).
+    static Result<LogExtent> inspect(Path file,
+                                     int bufferBytes,
+                                     long processPromise,
+                                     Supplier<Result<Unit>> endWindowProbe) {
         return Files.exists(file)
                ? Result.lift(t -> new WalError.OpenFailed(file,
                                                           String.valueOf(t.getMessage())),
-                             () -> scanExtent(file, bufferBytes, processPromise))
+                             () -> scanExtent(file, bufferBytes, processPromise, endWindowProbe))
                        .flatMap(scan -> scan)
                        .flatMap(extent -> withHistory(file, extent))
                : missingFileEnd(file, false, processPromise).map(_ -> LogExtent.EMPTY);
@@ -421,10 +430,25 @@ public final class AppendLog implements AutoCloseable {
                                               int maxRecords,
                                               long startPosition,
                                               long heldBound) {
+        return readRange(file, fromOffset, maxRecords, startPosition, heldBound, Result::unitResult);
+    }
+
+    /// [#readRange] with `endWindowProbe` run after the scan and before its end is judged (test seam, as [#inspect]'s).
+    static Result<RangePage> readRange(Path file,
+                                       long fromOffset,
+                                       int maxRecords,
+                                       long startPosition,
+                                       long heldBound,
+                                       Supplier<Result<Unit>> endWindowProbe) {
         return Files.exists(file)
                ? Result.lift(t -> new FileError.ReadFailed(file,
                                                            String.valueOf(t.getMessage())),
-                             () -> rangeScan(file, fromOffset, maxRecords, startPosition, heldBound))
+                             () -> rangeScan(file,
+                                             fromOffset,
+                                             maxRecords,
+                                             startPosition,
+                                             heldBound,
+                                             endWindowProbe))
                        .flatMap(scan -> scan)
                : missingFileEnd(file, false, heldBound).map(_ -> RangePage.EMPTY);
     }
@@ -437,7 +461,10 @@ public final class AppendLog implements AutoCloseable {
 
     /// Streaming scan: one reusable buffer, CRC updated chunk by chunk. Imperative I/O leaf, as [#writeSynced].
     @SuppressWarnings("JBCT-EX-01")
-    private static Result<LogExtent> scanExtent(Path file, int bufferBytes, long processPromise) throws IOException {
+    private static Result<LogExtent> scanExtent(Path file,
+                                                int bufferBytes,
+                                                long processPromise,
+                                                Supplier<Result<Unit>> endWindowProbe) throws IOException {
         var size = Files.size(file);
         var chunk = new byte[Math.max(bufferBytes, HEADER_BYTES)];
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
@@ -474,7 +501,13 @@ public final class AppendLog implements AutoCloseable {
 
         var extent = new LogExtent(low, last, validEnd, size);
 
-        return endAt(file, validEnd, size, last, processPromise).map(_ -> extent);
+        return endWindowProbe.get()
+                             .flatMap(_ -> endAt(file,
+                                                 extent.validBytes(),
+                                                 extent.fileBytes(),
+                                                 extent.headOffset(),
+                                                 processPromise))
+                             .map(_ -> extent);
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -1575,7 +1608,8 @@ public final class AppendLog implements AutoCloseable {
                                                long fromOffset,
                                                int maxRecords,
                                                long startPosition,
-                                               long processPromise) throws IOException {
+                                               long processPromise,
+                                               Supplier<Result<Unit>> endWindowProbe) throws IOException {
         var chunk = new byte[REPLAY_BUFFER_BYTES];
         var window = ByteBuffer.wrap(chunk);
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
@@ -1629,7 +1663,22 @@ public final class AppendLog implements AutoCloseable {
 
         return records.size() == maxRecords
                ? success(page)
-               : endAt(file, position, size, last, processPromise).map(_ -> page);
+               : rangeEnd(file, page, size, last, processPromise, endWindowProbe);
+    }
+
+    private static Result<RangePage> rangeEnd(Path file,
+                                              RangePage page,
+                                              long size,
+                                              long last,
+                                              long processPromise,
+                                              Supplier<Result<Unit>> endWindowProbe) {
+        return endWindowProbe.get()
+                             .flatMap(_ -> endAt(file,
+                                                 page.endPosition(),
+                                                 size,
+                                                 last,
+                                                 processPromise))
+                             .map(_ -> page);
     }
 
     /// The one end decision of every AppendLog reader (C-A2-5): a reader of WAL file `file` may end an answer after record
