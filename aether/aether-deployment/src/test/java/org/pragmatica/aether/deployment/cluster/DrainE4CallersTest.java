@@ -86,7 +86,7 @@ class DrainE4CallersTest {
 
         handlerRunsWhileTheReadIsHeld(Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
 
-        assertThat(world.ctm().failedReaps()).as("the reap ended confirmed").isEmpty();
+        assertThat(world.ctm().marks().read(A).retryDue()).as("the reap ended confirmed: no retry is due").isFalse();
 
         assertThat(world.handlersRun()).as("the confirmed handler, once").containsExactly("reapAnswered");
     }
@@ -121,7 +121,7 @@ class DrainE4CallersTest {
         await().atMost(SETTLE).until(() -> world.heldReads() == 1);
         assertThat(world.handlersRun()).as("the terminal handler ran with the read still unanswered").containsExactly("reapAnswered");
         assertThat(world.ctm().e4Issues()).containsKey(A);
-        assertThat(world.ctm().failedReaps()).as("the reap ended confirmed, not failed").isEmpty();
+        assertThat(world.ctm().marks().read(A).retryDue()).as("the reap ended confirmed, not failed: no retry is due").isFalse();
     }
 
     /// The terminal handler is held at its first effect until the read has committed.
