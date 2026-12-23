@@ -53,7 +53,7 @@ class StreamResourceValidatorCommittedRowTest {
     /// T-155 (U arm): the replication and confirmation factors of a committed stream cannot change, in either direction.
     @Nested
     class Factors {
-        private static final String REFUSAL = FIELD + "::replication-factors-immutable";
+        private static final String REFUSAL = FIELD + "::" + StreamResourceValidator.RULE_FACTORS_IMMUTABLE;
 
         @Test
         void aLowerReplicationFactor_refusesThePublish_namingTheRule() {

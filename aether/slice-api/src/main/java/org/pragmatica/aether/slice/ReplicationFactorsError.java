@@ -49,7 +49,7 @@ public sealed interface ReplicationFactorsError extends Cause {
             return resource
                  + " is committed with " + committed
                  + " and is now declared with " + declared
-                 + "; the replication policy of a live resource is not changed in place";
+                 + "; the replication policy of a live resource is not changed in place: destroy the stream and create it again";
         }
     }
 

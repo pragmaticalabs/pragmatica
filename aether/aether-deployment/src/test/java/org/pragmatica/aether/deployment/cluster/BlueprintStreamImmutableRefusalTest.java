@@ -131,7 +131,7 @@ class BlueprintStreamImmutableRefusalTest {
             var row = seed(factors(3, 2));
 
             assertRefused(publishArtifact(stream("partitions = 4\nreplication_factor = 2\nconfirmation_factor = 2")),
-                          StreamResourceValidator.RULE_DURABILITY_ONLY_INCREASES);
+                          StreamResourceValidator.RULE_FACTORS_IMMUTABLE);
             assertThat(committedRow()).isEqualTo(row);
             assertThat(cluster.batches).isEmpty();
         }
@@ -141,7 +141,7 @@ class BlueprintStreamImmutableRefusalTest {
             var row = seed(factors(2, 2));
 
             assertRefused(publishArtifact(stream("partitions = 4\nreplication_factor = 3\nconfirmation_factor = 2")),
-                          "replication-factors-immutable");
+                          StreamResourceValidator.RULE_FACTORS_IMMUTABLE);
             assertThat(committedRow()).isEqualTo(row);
             assertThat(cluster.batches).isEmpty();
         }
