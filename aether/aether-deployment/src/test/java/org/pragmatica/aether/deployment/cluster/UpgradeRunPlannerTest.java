@@ -376,6 +376,31 @@ class UpgradeRunPlannerTest {
         assertThat(aborted.reason()).contains("aborted by an operator").contains("core-1");
     }
 
+    @Test
+    void theNamesSurviveAPause_causedByAnotherNodesKeptBothReplacement() {
+        var paused = next(running(), with(without(cluster(), C1), W1, record(NodeReplacementPhase.FAILED_KEPT_BOTH, "x")));
+
+        assertThat(paused.state()).isEqualTo(UpgradeRunState.PAUSED);
+        assertThat(paused.reason()).contains("worker-1").contains("settle").contains("core-1");
+    }
+
+    @Test
+    void theNamesSurviveTheAdoptionOfALiveReplacement() {
+        var adopted = next(running(), with(without(cluster(), C1), C2, record(NodeReplacementPhase.PROVISIONING, "")));
+
+        assertThat(adopted.inFlight()).isEqualTo("core-2");
+        assertThat(adopted.reason()).contains("core-1");
+    }
+
+    /// Only a DONE replacement says the node was upgraded: a rolled-back one to the same target left it on the old version.
+    @Test
+    void anAbsentNodeWhoseReplacementToThisTargetWasRolledBack_isNamed() {
+        var ended = next(running(), with(upgraded(C1), C1, record(NodeReplacementPhase.ROLLED_BACK, "never joined")));
+
+        assertThat(ended.state()).isEqualTo(UpgradeRunState.COMPLETED);
+        assertThat(ended.reason()).contains("core-1");
+    }
+
     /// The whole run, each node replaced through its record, the cluster shrinking and growing as it does in production.
     @Test
     void aRunThatReplacedEveryNode_endsWithAnEmptyReason() {
