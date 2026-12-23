@@ -5853,7 +5853,8 @@ public sealed interface AetherValue {
                                   Set<StorageId> replicas,
                                   List<PartitionEpochStart> epochStarts,
                                   Option<FenceTarget> pendingFence,
-                                  int cf) implements AetherValue, LeaderAuthorized, TransitionFenced {
+                                  int cf,
+                                  long revision) implements AetherValue, LeaderAuthorized, TransitionFenced {
             public PartitionMetaValue {
                 isr = Set.copyOf(isr);
                 replicas = Set.copyOf(replicas);
@@ -5867,8 +5868,17 @@ public sealed interface AetherValue {
                                                                 Set<StorageId> replicas,
                                                                 List<PartitionEpochStart> epochStarts,
                                                                 Option<FenceTarget> pendingFence,
-                                                                int cf) {
-                return new PartitionMetaValue(owner, activeOwner, epoch, isr, replicas, epochStarts, pendingFence, cf);
+                                                                int cf,
+                                                                long revision) {
+                return new PartitionMetaValue(owner,
+                                              activeOwner,
+                                              epoch,
+                                              isr,
+                                              replicas,
+                                              epochStarts,
+                                              pendingFence,
+                                              cf,
+                                              revision);
             }
 
             /// A committed value of another type cannot sit under the key; it is read as no value (a first write).
