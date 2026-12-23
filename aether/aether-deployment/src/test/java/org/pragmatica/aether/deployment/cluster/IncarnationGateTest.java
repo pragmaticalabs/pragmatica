@@ -231,6 +231,142 @@ class IncarnationGateTest {
         assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isZero();
     }
 
+    /// #4284: the departure is newer than the call, so the late answer is of the departed node: a later join is a new node.
+    @Test
+    void joinAfterALateAnswer_ofACallIssuedBeforeTheDeparture_isNotCounted() {
+        var late = Promise.<Unit>promise();
+        var issued = issuePending(late);
+
+        gate.forget(NODE);
+        answer(late, issued);
+        gate.bump(NODE);
+
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isZero();
+    }
+
+    /// #4284: the departure is older than the call (NodeRemoved, then the reap), so the answer counts.
+    @Test
+    void joinAfterACallIssuedAfterTheDeparture_isCountedOnce() {
+        var pending = Promise.<Unit>promise();
+
+        gate.forget(NODE);
+        answer(pending, issuePending(pending));
+        gate.bump(NODE);
+
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isEqualTo(1.0);
+    }
+
+    /// #4284: two calls in flight across the departure: the answer of the one issued before it adds nothing while the other is still pending.
+    @Test
+    void joinAfterTheOlderOfTwoCallsAnswered_isNotCounted() {
+        var older = Promise.<Unit>promise();
+        var issuedOlder = issuePending(older);
+
+        gate.forget(NODE);
+        issuePending(Promise.promise());
+        answer(older, issuedOlder);
+        gate.bump(NODE);
+
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isZero();
+    }
+
+    /// #4284: the same two calls, both answered: the one issued after the departure counts.
+    @Test
+    void joinAfterBothCallsAcrossADepartureAnswered_isCountedOnce() {
+        var older = Promise.<Unit>promise();
+        var newer = Promise.<Unit>promise();
+        var issuedOlder = issuePending(older);
+
+        gate.forget(NODE);
+        var issuedNewer = issuePending(newer);
+        answer(older, issuedOlder);
+        answer(newer, issuedNewer);
+        gate.bump(NODE);
+
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isEqualTo(1.0);
+    }
+
+    /// #4284: both calls are older than the departure: the first answer must not use the departure up for the second.
+    @Test
+    void joinAfterTwoCallsIssuedBeforeTheDepartureAnswered_isNotCounted() {
+        var first = Promise.<Unit>promise();
+        var second = Promise.<Unit>promise();
+        var issuedFirst = issuePending(first);
+        var issuedSecond = issuePending(second);
+
+        gate.forget(NODE);
+        answer(first, issuedFirst);
+        answer(second, issuedSecond);
+        gate.bump(NODE);
+
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isZero();
+    }
+
+    /// #4284: a join between the departure and the late answer does not make the departure older than the call.
+    @Test
+    void joinAfterALateAnswer_withADepartureAndAJoinInBetween_isNotCounted() {
+        var late = Promise.<Unit>promise();
+        var issued = issuePending(late);
+
+        gate.forget(NODE);
+        gate.bump(NODE);
+        answer(late, issued);
+        gate.bump(NODE);
+
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isZero();
+    }
+
+    /// #4284: with no departure learned, a join while the call is in flight leaves its answer counting for the next join.
+    @Test
+    void joinAfterAnAnswer_withOnlyAJoinInBetween_isCountedOnce() {
+        var pending = Promise.<Unit>promise();
+        var issued = issuePending(pending);
+
+        gate.bump(NODE);
+        answer(pending, issued);
+        gate.bump(NODE);
+
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).isEqualTo(1.0);
+    }
+
+    @Test
+    void clearBetweenIssueAndAnswer_dropsTheOldCall_andKeepsTheNewTenuresCall() {
+        assertOnlyTheNewTenuresCallCounts(gate::clear);
+    }
+
+    @Test
+    void endTenureBetweenIssueAndAnswer_dropsTheOldCall_andKeepsTheNewTenuresCall() {
+        assertOnlyTheNewTenuresCallCounts(gate::endTenure);
+    }
+
+    /// #4284: a call and a departure of the old tenure decide nothing about a call of the new one, which answers while the old is still counted
+    /// as in flight or after it.
+    private void assertOnlyTheNewTenuresCallCounts(Runnable tenureChange) {
+        var old = Promise.<Unit>promise();
+        var current = Promise.<Unit>promise();
+        var issuedOld = issuePending(old);
+
+        gate.forget(NODE);
+        tenureChange.run();
+        var issuedCurrent = issuePending(current);
+        answer(old, issuedOld);
+        gate.bump(NODE);
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).as("the old tenure's answer").isZero();
+
+        answer(current, issuedCurrent);
+        gate.bump(NODE);
+        assertThat(total(IncarnationGate.JOIN_AFTER_ISSUE_TOTAL)).as("the new tenure's answer").isEqualTo(1.0);
+    }
+
+    private Promise<Unit> issuePending(Promise<Unit> pending) {
+        return gate.decide(NODE, Option.none()).issue(() -> pending);
+    }
+
+    private static void answer(Promise<Unit> pending, Promise<Unit> issued) {
+        pending.succeed(Unit.unit());
+        assertThat(issued.await(BOUND).isSuccess()).as("control: the call was issued and answered").isTrue();
+    }
+
     /// 3.6 "gate hold": the synchronous part of the provider call is timed inside the monitor.
     @Test
     void gateHold_recordsOneSampleCoveringTheBlockingCall() {
