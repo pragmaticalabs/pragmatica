@@ -79,9 +79,9 @@ class DHTDepartureReceiverViewTest {
         }
     }
 
-    /// #4426: a push that listed its keys and whose window ends before all of them are confirmed. Only one survivor answers (pages to
-    /// the others are accepted and never arrive), so a key owed only to the others is still owed at the deadline, on any host and
-    /// without a delay.
+    /// #4426: a push that listed its keys and whose window ends before all of them are confirmed. No survivor answers (pages to
+    /// them are accepted and never arrive), so every key is still owed at the deadline, on any host and without a delay. Silencing only
+    /// some is not enough: a key goes to several survivors, and with at most RF of them each one is a target.
     /// Such a key may die with the drainers; what the push owes the operator is its name.
     @Test
     void windowEndsBeforeAllKeysAreConfirmed_everyLostKeyIsReported() {
@@ -99,7 +99,7 @@ class DHTDepartureReceiverViewTest {
             trials++;
 
             var drainers = topology.drainers();
-            var silent = topology.names().stream().map(NodeId::new).filter(id -> !drainers.contains(id)).skip(1).collect(Collectors.toSet());
+            var silent = topology.names().stream().map(NodeId::new).filter(id -> !drainers.contains(id)).collect(Collectors.toSet());
             var outcome = losses(topology.names(), drainers, drainers, drainers, null, silent);
 
             lost += outcome.lost().size();
