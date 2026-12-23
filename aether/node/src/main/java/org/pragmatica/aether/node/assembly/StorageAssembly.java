@@ -24,7 +24,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.storage.DelegatedStorageAdapter;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -102,7 +102,7 @@ public sealed interface StorageAssembly {
     /// What `artifactStorage` reads from the assembly built so far.
     record ArtifactStorageInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 ClusterNode<KVCommand<AetherKey>> clusterNode,
                                  DistributedDHTClient dhtClient,
                                  Map<String, StorageFactory.StorageSetup> storageSetups) {}
 
@@ -183,7 +183,7 @@ public sealed interface StorageAssembly {
         // held, never resuming — the leader-change detection-blindness bug). DeploymentMetricsScheduler
         // is leader-pinned via toggleDeploymentMetricsOnLeaderChange instead of task-assignment.
         // #231 Step 2: the remaining control-plane components (CDM, LoadBalancer, ControlLoop,
-        // RollbackManager, AbTestManager, DeploymentManager, StorageAdapter, StreamingCoordinator)
+        // RollbackManager, DeploymentManager, StorageAdapter, StreamingCoordinator)
         // are leader-pinned via their toggle*OnLeaderChange routes in collectRouteEntries / allEntries below.
         // #250: real demotion + GC, fanned out across every storage setup this node holds via
         // StorageFactory.composite* -- `artifacts`, `content` and `streams` (`storageSetups`, built

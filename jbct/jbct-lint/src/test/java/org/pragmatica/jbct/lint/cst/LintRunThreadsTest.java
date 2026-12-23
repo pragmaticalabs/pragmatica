@@ -119,11 +119,10 @@ class LintRunThreadsTest {
         var format = Invocation.format(Surface.CLI, FormatAction.WRITE).fold(cause -> fail(cause.message()),
                                                                              asked -> asked);
         var before = Files.readString(file(6));
-        var death = new IllegalStateException("file 5");
+        var death = new AssertionError("file 5");
 
         assertSame(death,
-                   assertThrows(IllegalStateException.class,
-                                () -> perform(format, 8, source -> dyingOn("C05", death, source))));
+                   assertThrows(AssertionError.class, () -> perform(format, 8, source -> dyingOn("C05", death, source))));
         assertFalse(before.replace("06", "04").equals(Files.readString(file(4))),
                     "the file before was formatted");
         assertEquals(before, Files.readString(file(6)));
@@ -133,8 +132,8 @@ class LintRunThreadsTest {
     @Test
     void perform_reportsTheFirstFileInListOrder_whenTwoDie() {
         var laterDied = new CountDownLatch(1);
-        var first = new IllegalStateException("C03");
-        var thrown = assertThrows(IllegalStateException.class,
+        var first = new AssertionError("C03");
+        var thrown = assertThrows(AssertionError.class,
                                   () -> perform(Invocation.lint(Surface.CLI),
                                                 8,
                                                 source -> dying(source, laterDied, first)));
@@ -142,11 +141,11 @@ class LintRunThreadsTest {
         assertSame(first, thrown);
     }
 
-    private static Result<Cursor> dying(String source, CountDownLatch laterDied, RuntimeException first) {
+    private static Result<Cursor> dying(String source, CountDownLatch laterDied, AssertionError first) {
         if (source.contains("class C09{")) {
             laterDied.countDown();
 
-            throw new IllegalStateException("C09");
+            throw new AssertionError("C09");
         }
 
         if (source.contains("class C03{")) {
@@ -156,7 +155,7 @@ class LintRunThreadsTest {
         return dyingOn("C03", first, source);
     }
 
-    private static Result<Cursor> dyingOn(String name, RuntimeException death, String source) {
+    private static Result<Cursor> dyingOn(String name, AssertionError death, String source) {
         if (source.contains("class " + name + "{")) {
             throw death;
         }

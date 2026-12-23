@@ -149,7 +149,7 @@ All keys implement the `AetherKey` sealed interface. Each key type represents a 
 | `AppBlueprintKey` | `app-blueprint/{name}:{version}` | Application blueprints |
 | `NodeArtifactKey` | `node-artifact/{nodeId}/{artifact}` | Compound - deployment + endpoints per node-artifact |
 | `NodeRoutesKey` | `node-routes/{nodeId}/{artifact}` | Compound - HTTP routes grouped by artifact per node |
-| `VersionRoutingKey` | `version-routing/{artifact}` | Traffic splitting during rolling updates |
+| `VersionRoutingKey` | `version-routing/{artifact}` | Recorded routing value of a rollout; does not split traffic yet |
 | `RollingUpdateKey` | `rolling-update/{updateId}` | Rolling update state and configuration |
 | `PreviousVersionKey` | `previous-version/{artifact}` | Previous version for rollback support |
 | `AlertThresholdKey` | `alert-threshold/{metric}` | Per-metric alert thresholds |

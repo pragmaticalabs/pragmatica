@@ -729,25 +729,19 @@ var config = AetherNodeConfig.builder()
 
 ## Worker Configuration
 
-```toml
-[worker]
-group_name = "default"
-zone = "local"
-```
+There is no `[worker]` section. Worker nodes were folded into the node layer (#3922): a node that carries `[worker]`
+or `[worker.swim]` is refused at load, with an error naming the key and `removed in rc6`. Every key the section held
+was read by no production code (its only consumer, the worker group-splitting chain, was deleted in #673,
+2026-09-14). Two of them have a live home elsewhere, and the refusal says where:
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `group_name` | string | `"default"` | Logical group name for this worker pool. Parsed, validated and stored; **read by no production code** (see below) |
-| `zone` | string | `"local"` | Zone identifier. Parsed, validated and stored; **read by no production code** (see below). Not the same knob as the `AETHER_ZONE` environment variable |
-| `max_group_size` | — | — | **Removed (#673, 2026-09-14).** A present key is refused at parse: worker group splitting was never wired, and communities are one per source (`<source>-w-0`). Remove the key from any `[worker]` table. |
-| `core_nodes` | string list | `[]` | Core node addresses. Parsed and stored on `WorkerConfig`; **read by no production code** today |
-| `swim.indirect_probes` | int | `3` | Indirect probes per suspected member. Parsed and stored on `SwimSettings`; **read by no production code** today |
-| `swim.max_piggyback` | int | `8` | Maximum piggybacked updates per SWIM message. Parsed and stored on `SwimSettings`; **read by no production code** today |
+| Former key | Where it lives now |
+|------------|--------------------|
+| `[worker] cluster_port` | `[cluster.ports] cluster` |
+| `[worker] zone` | the `AETHER_ZONE` environment variable |
+| `[worker.swim] period`, `probe_timeout`, `suspect_timeout` | `[timeouts.swim]` |
 
-Both keys above are parsed, validated and stored on `AetherNodeConfig`, and then **read by nothing**. Their only
-consumer was the worker group-splitting chain (`GroupMembershipTracker` → `GroupAssignment.computeGroups`), which
-was never wired into a live node and was deleted in #673 (2026-09-14). Setting either key changes no behaviour
-today; they are documented because they are still accepted, not because they do anything.
+Any other former key (`group_name`, `core_nodes`, `max_group_size`, `swim.indirect_probes`, `swim.max_piggyback`) has no
+replacement: delete it. Worker membership uses the cluster SWIM settings.
 
 NodeId-derived zones were removed in #592 (2026-08-17). A node's zone is no longer inferred by splitting its id at
 the last dash — that was identifier parsing rather than zone awareness, and it put `node-1` in a zone called
@@ -1032,22 +1026,22 @@ pool.max_connections = 10
 
 ### Blueprint `[deployment]`
 
-The deployment policy table in the blueprint itself (not `resources.toml`). It exists only when `strategy` is present; without it the blueprint has no deployment config.
+The deployment policy table in the blueprint itself (`blueprint.toml`, or the text submitted to publish), not `resources.toml`. It takes effect when `strategy` or `schema_required` is present; `schema_required` is resolved once at publish and stored with the blueprint. A `[deployment]` table in `resources.toml` has no effect, and publishing the artifact raises the `deployment-table-in-resources` deploy warning.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `strategy` | string | none (table ignored) | `rolling`, `canary` or `blue-green` |
+| `strategy` | string | `rolling` when `schema_required` is present; otherwise the table is ignored | `rolling`, `canary` or `blue-green` |
 | `max_error_rate` | double | `0.01` | Error-rate ceiling. Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
 | `max_latency_ms` | long | `500` | Latency ceiling (ms). Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
-| `drain_timeout_ms` | long | `300000` | Drain timeout (ms). Parsed and stored on `DeploymentConfig`; **read by no production code** today. The drain timeout in effect comes from `aether deploy` (`blueGreen.drainTimeoutMs`) |
+| `drain_timeout_ms` | long | `300000` | Drain timeout (ms). Parsed and stored on `DeploymentConfig`; **read by no production code** today. The value given to `aether deploy` (`blueGreen.drainTimeoutMs`) is accepted, and nothing acts on it either |
 | `schema_required` | boolean | `true` | Whether the deployment requires its schema migrations |
 
 Canary stages are an array of tables, `[[deployment.canary.stages]]`, used with `strategy = "canary"`. When the array is absent the defaults are `(traffic_percent, observation_minutes)` = (1,5), (5,5), (25,10), (50,10), (100,0).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `traffic_percent` | integer | `5` | Share of traffic routed to the new version in this stage. Any number is accepted and truncated to an integer; no range is checked |
-| `observation_minutes` | integer | `5` | Minutes to observe the stage. Any number is accepted and truncated to an integer; no range is checked |
+| `traffic_percent` | integer | `5` | Stage percentage. Not read by the node, and rollouts do not split traffic by percentage. Any number is accepted and truncated to an integer; no range is checked |
+| `observation_minutes` | integer | `5` | Intended observation time for the stage. Not read by the node. Any number is accepted and truncated to an integer; no range is checked |
 
 A non-numeric value falls back to the default `5`. The stages are parsed and stored on `DeploymentConfig`; no production code reads them today.
 

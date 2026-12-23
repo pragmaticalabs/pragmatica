@@ -131,6 +131,9 @@ public class CstParsingUtilitiesRule implements CstLintRule {
                                                                                     "I18n.parseZoneOffset",
                                                                                     "org.pragmatica.lang.parse.I18n"));
 
+    /// The fixed text each pattern starts with. A method that contains none of them has no match, so the regex is not run (#4336).
+    private static final List<String> FIXED_TEXTS = PATTERNS.stream().map(ParsingPattern::fixedText).toList();
+
     // Combined regex for all patterns
     private static final Pattern COMBINED_PATTERN;
     private static final Map<String, ParsingPattern> PATTERN_MAP;
@@ -165,6 +168,11 @@ public class CstParsingUtilitiesRule implements CstLintRule {
 
     private Stream<Diagnostic> findJdkParsing(Cursor method, LintContext ctx) {
         var methodText = memberDeclText(method);
+
+        if (FIXED_TEXTS.stream().noneMatch(methodText::contains)) {
+            return Stream.empty();
+        }
+
         var matcher = COMBINED_PATTERN.matcher(methodText);
 
         return Stream.iterate(matcher.find(),
@@ -210,5 +218,17 @@ public class CstParsingUtilitiesRule implements CstLintRule {
                                     + ".");
     }
 
-    private record ParsingPattern(String jdkPattern, String pragmaticaMethod, String importPath) {}
+    private record ParsingPattern(String jdkPattern, String pragmaticaMethod, String importPath) {
+        private static final String OPTIONAL_WHITESPACE = "\\s*";
+
+        /// The pattern up to its first optional whitespace, without the escapes: `new URL` for `new URL\s*\(`.
+        String fixedText() {
+            var end = jdkPattern.indexOf(OPTIONAL_WHITESPACE);
+            var fixed = end < 0
+                        ? jdkPattern
+                        : jdkPattern.substring(0, end);
+
+            return fixed.replace("\\", "");
+        }
+    }
 }

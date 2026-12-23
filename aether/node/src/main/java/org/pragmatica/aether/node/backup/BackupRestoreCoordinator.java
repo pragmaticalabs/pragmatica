@@ -50,6 +50,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.lang.Cause;
@@ -84,13 +85,18 @@ import static org.pragmatica.lang.Result.success;
 /// 4. **The KV already holds backed-up state** → commit `SKIPPED_EXISTING_STATE`. A live cluster is never
 ///    restored over; the backup's lineage gate (#1532) protects the remote instead.
 /// 5. **`[backup] restore = fresh`** → commit `FRESH`.
-/// 6. **Read the backup head**: none → `FRESH` (genesis follows); decodable → restore it; unreadable or
-///    unreachable → BLOCKED: one `BACKUP_RESTORE_BLOCKED` warning, retry with backoff capped at
+/// 6. **Read the backup head**: none → `FRESH` (genesis follows); decodable, with every value admissible → restore it; unreadable,
+///    unreachable or holding an inadmissible value → BLOCKED: one `BACKUP_RESTORE_BLOCKED` warning, retry with backoff capped at
 ///    [#MAX_BACKOFF], never a silent fresh boot and never a crash loop. The warning names the failed step and the exits, and
 ///    predicts neither (#3300): with no committed marker, fix what failed (the next retry reads the source again) or restart with
 ///    `[backup] restore = fresh`; once an `IN_PROGRESS` marker is committed, step 2 never reads `restore` again, so the restore
 ///    resumes once what the failed step names is readable again at the source, and if it cannot be repaired there a whole-cluster
 ///    cold start with `fresh` is the exit.
+///
+/// **An inadmissible value blocks the whole backup.** Every read by the restore, a resumed one included, judges the whole decoded document before anything is
+/// submitted: one [TransitionFenced] value with a [TransitionFenced#restoreRefusal] blocks the pass, so under a fresh decision nothing is
+/// installed and no marker is committed. The applier refuses such a value too; it judges one transaction at a time, so on its own it would
+/// leave the earlier chunks installed.
 ///
 /// **The restore.** Every git step runs on the backup worker ([KvBackupService#onWorker]), so a restore
 /// never races a flush on the same working tree. Entries are applied in `LeaderTransaction`s of at most
@@ -181,6 +187,8 @@ public final class BackupRestoreCoordinator {
                 /// `git show` cannot tell a missing object from a git or IO failure, so neither is claimed.
                 COMMIT_UNREADABLE("commit unreadable: the backup document at the commit could not be read"),
                 DOCUMENT_UNDECODABLE("document undecodable: the backup document at the commit does not decode"),
+                /// The document decodes, but holds a value the applier refuses to install into an absent key.
+                VALUE_INADMISSIBLE("value inadmissible: the backup document holds values no restore may install"),
                 /// Read from the backup ref, not from the commit: `git log`, then each backup commit whose subject names no header.
                 HISTORY_UNREADABLE("history unreadable: the backup history reachable from the backup ref could not be read"),
                 INCARNATION_MISSING("incarnation missing: the backup holds no cluster incarnation");
@@ -605,6 +613,7 @@ public final class BackupRestoreCoordinator {
         return GitBackupRepository.required(service.repository().readFile(commit, GitBackupRepository.FILE))
                                   .mapError(RestoreError.Blocked.at(Step.COMMIT_UNREADABLE))
                                   .flatMap(text -> decoded(service, text))
+                                  .flatMap(BackupRestoreCoordinator::admissible)
                                   .flatMap(document -> loaded(service, commit, ref, document));
     }
 
@@ -612,6 +621,35 @@ public final class BackupRestoreCoordinator {
         return service.codec()
                       .decode(text)
                       .mapError(RestoreError.Blocked.at(Step.DOCUMENT_UNDECODABLE));
+    }
+
+    /// The document itself when it holds no value a restore may not install; otherwise the failure names every such entry with its reason.
+    private static Result<BackupDocument> admissible(BackupDocument document) {
+        var refusals = restoreRefusals(document);
+
+        return refusals.isEmpty()
+               ? success(document)
+               : RestoreError.Blocked.blocked(Step.VALUE_INADMISSIBLE,
+                                              Causes.cause(String.join("; ", refusals)))
+                                     .result();
+    }
+
+    private static List<String> restoreRefusals(BackupDocument document) {
+        return document.entries()
+                       .entrySet()
+                       .stream()
+                       .flatMap(entry -> restoreRefusal(entry).stream())
+                       .sorted()
+                       .toList();
+    }
+
+    private static Option<String> restoreRefusal(Map.Entry<AetherKey, AetherValue> entry) {
+        return Option.some(entry.getValue())
+                     .filter(TransitionFenced.class::isInstance)
+                     .map(TransitionFenced.class::cast)
+                     .flatMap(TransitionFenced::restoreRefusal)
+                     .map(reason -> entry.getKey()
+                                         .asString() + ": " + reason.message());
     }
 
     private static Result<Loaded> loaded(KvBackupService service, String commit, String ref, BackupDocument document) {

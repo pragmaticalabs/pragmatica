@@ -6,10 +6,14 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.FenceTarget;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 
 
@@ -21,6 +25,9 @@ import org.pragmatica.lang.Option;
 /// Every row names the components it changes; every other component must be equal to the committed one. A write that matches no row is
 /// refused, including a write equal to the committed value: a no-op is not a step of the model.
 ///
+/// The one component no row names is `revision`: EVERY row raises it by exactly one. That is not judged here but by the applier's successor
+/// fence, for which `PartitionMetaValue` is `VersionFenced`, so [#admits] alone does not say that a write will be applied.
+///
 /// | Step | Legal when |
 /// |---|---|
 /// | first write | `activeOwner == owner`, `owner` in `isr`, `isr` within `replicas`, `\|isr\| >= cf >= 1`, no `pendingFence`, `epochStarts` empty or the one start `(epoch, 0)` |
@@ -30,8 +37,97 @@ import org.pragmatica.lang.Option;
 /// | FinishIsrExpand | same owner and epoch; `isr` plus one, within the committed `replicas` |
 /// | CommitEpochStart | same owner and epoch; no committed start for the epoch; the appended start is `(epoch, offset)` with `offset` at least the last one; `activeOwner := owner`; `isr` becomes `{owner}` at `cf == 1`, else gains `owner` |
 /// | CfRaise | same everything but `cf`, which rises; admitted only when the committed `\|isr\| >= newCf` |
+///
+/// **A restore** installs a backed-up value without the table: its history is not there to step from. [#restoreRefusal] judges that value alone, by what
+/// every value the rows reach has in common, so a value the table produced is never refused. It is weaker than the table: it cannot tell that
+/// the committed history really led to the value. Neither `|isr| < cf` nor an owner outside `isr` under a committed start is refused, although no
+/// row yields either: a lost copy leaves such a value, and refusing it would lose the partition's metadata.
 final class PartitionMetaTransitions {
     private PartitionMetaTransitions() {}
+
+    /// Why a backed-up value may not be installed by a restore: each constant is one rule every reachable value keeps. A value is *started* when
+    /// its `epoch` has a committed start. No rule asks for the owner or the active owner to be in the ISR: an owner that just moved, a copy that
+    /// shrank away and a lost copy each leave one outside it.
+    enum RestoreRefusal implements Cause {
+        CF_BELOW_ONE("cf is below 1", value -> value.cf() < 1),
+        ISR_OUTSIDE_REPLICAS("isr holds a node that is not a replica",
+                             value -> !value.replicas()
+                                            .containsAll(value.isr())),
+        OWNER_NOT_A_REPLICA("owner is not a replica",
+                            value -> !value.replicas()
+                                           .contains(value.owner())),
+        ACTIVE_OWNER_NOT_A_REPLICA("activeOwner is not a replica",
+                                   value -> !value.replicas()
+                                                  .contains(value.activeOwner())),
+        STARTED_UNDER_ANOTHER_OWNER("the epoch has a committed start but activeOwner is not the owner",
+                                    value -> hasStartForCurrentEpoch(value) && !value.activeOwner()
+                                                                                     .equals(value.owner())),
+        START_EPOCHS_NOT_RISING("epochStarts epochs do not strictly rise",
+                                value -> !startEpochsRise(value.epochStarts())),
+        START_OFFSETS_DECREASE("epochStarts offsets decrease or start below 0",
+                               value -> !startOffsetsHold(value.epochStarts())),
+        START_AFTER_EPOCH("epochStarts holds an epoch above the committed one",
+                          PartitionMetaTransitions::startsAfterEpoch),
+        PENDING_FENCE_MISMATCH("pendingFence is not one the committed steps can leave", value -> !fenceHolds(value));
+        private final String message;
+        private final Predicate<PartitionMetaValue> refuses;
+        RestoreRefusal(String message, Predicate<PartitionMetaValue> refuses) {
+            this.message = message;
+            this.refuses = refuses;
+        }
+        @Override
+        public String message() {
+            return message;
+        }
+    }
+
+    /// The first rule a restore of `value` breaks, none when it may be installed.
+    static Option<Cause> restoreRefusal(PartitionMetaValue value) {
+        return Option.from(Stream.of(RestoreRefusal.values())
+                                 .filter(refusal -> refusal.refuses.test(value))
+                                 .map(Cause.class::cast)
+                                 .findFirst());
+    }
+
+    private static boolean startEpochsRise(List<PartitionEpochStart> starts) {
+        return IntStream.range(1,
+                               starts.size())
+                        .allMatch(at -> starts.get(at)
+                                              .epoch()
+                                              .compareTo(starts.get(at - 1).epoch()) > 0);
+    }
+
+    private static boolean startOffsetsHold(List<PartitionEpochStart> starts) {
+        return IntStream.range(0,
+                               starts.size())
+                        .allMatch(at -> starts.get(at)
+                                              .startOffset() >= lastStartOffset(starts.subList(0, at)));
+    }
+
+    private static boolean startsAfterEpoch(PartitionMetaValue value) {
+        return value.epochStarts()
+                    .stream()
+                    .anyMatch(start -> start.epoch()
+                                            .compareTo(value.epoch()) > 0);
+    }
+
+    /// Before the epoch's start the fence is exactly what the bump set. CommitEpochStart keeps it, and by then the owner is the active one, so what
+    /// remains is any other replica or nothing.
+    private static boolean fenceHolds(PartitionMetaValue value) {
+        return hasStartForCurrentEpoch(value)
+               ? value.pendingFence()
+                      .fold(() -> true,
+                            fence -> isOtherReplica(value,
+                                                    fence.node()))
+               : value.pendingFence()
+                      .equals(fenceFor(value,
+                                       value.owner()));
+    }
+
+    private static boolean isOtherReplica(PartitionMetaValue value, StorageId node) {
+        return ! node.equals(value.owner()) && value.replicas()
+                                                    .contains(node);
+    }
 
     static boolean admits(Option<PartitionMetaValue> committed, PartitionMetaValue incoming) {
         return committed.fold(() -> isFirstWrite(incoming), from -> isStep(from, incoming));

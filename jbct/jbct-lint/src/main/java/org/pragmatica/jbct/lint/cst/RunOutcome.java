@@ -203,6 +203,14 @@ public sealed interface RunOutcome permits RunOutcome.unused {
         }
     }
 
+    /// jbct itself failed on this file, with an exception or a stack overflow; the message says so and names the rule
+    /// when one was running (#4392).
+    record Crashed(String message) implements LintOutcome, FormatOutcome {
+        public static Crashed crashed(String message) {
+            return new Crashed(message);
+        }
+    }
+
     /// The file could not be parsed; the outcome of every activity that file was to do.
     record ParseFailed(String message) implements LintOutcome, FormatOutcome {
         public static ParseFailed parseFailed(String message) {
@@ -417,9 +425,9 @@ public sealed interface RunOutcome permits RunOutcome.unused {
                          .or(0);
         }
 
-        /// False exactly when the verdict is INCOMPLETE or NOTHING_COLLECTED.
+        /// False exactly when the verdict is INCOMPLETE, CRASHED or NOTHING_COLLECTED.
         public boolean executionSuccessful() {
-            return verdict.kind() != Kind.INCOMPLETE && verdict.kind() != Kind.NOTHING_COLLECTED;
+            return verdict.kind() == Kind.CLEAN || verdict.kind() == Kind.FINDINGS;
         }
 
         /// The SARIF notification level: `error` when the execution was not successful, `note` when it was.
@@ -474,7 +482,10 @@ public sealed interface RunOutcome permits RunOutcome.unused {
             return switch (file.lint()) {
                 case ReadFailed read -> some(Unanalysed.unanalysed(file.file(), read.message()));
                 case ParseFailed parse -> some(Unanalysed.unanalysed(file.file(), parse.message()));
-                default -> none();
+                case Crashed crash -> some(Unanalysed.unanalysed(file.file(), crash.message()));
+                default -> file.format() instanceof Crashed(var message)
+                           ? some(Unanalysed.unanalysed(file.file(), message))
+                           : none();
             };
         }
     }
@@ -527,16 +538,18 @@ public sealed interface RunOutcome permits RunOutcome.unused {
         }
     }
 
-    /// How the run ended, ordered: CLEAN < FINDINGS < INCOMPLETE; NOTHING_COLLECTED when the plan holds no file.
+    /// How the run ended, ordered: CLEAN < FINDINGS < INCOMPLETE < CRASHED (jbct itself failed on a file,
+    /// #4392); NOTHING_COLLECTED when the plan holds no file.
     enum Kind {
         CLEAN,
         FINDINGS,
         INCOMPLETE,
-        NOTHING_COLLECTED
+        NOTHING_COLLECTED,
+        CRASHED
     }
 
     /// The verdict of a run: a function of the tallies, the plan and the invocation; `failure` is the sentence a
-    /// build failure carries, present for FINDINGS and INCOMPLETE.
+    /// build failure carries, present for FINDINGS, INCOMPLETE and CRASHED.
     record Verdict(Kind kind, Option<String> failure) {
         public static Verdict clean() {
             return new Verdict(Kind.CLEAN, none());
@@ -548,6 +561,10 @@ public sealed interface RunOutcome permits RunOutcome.unused {
 
         public static Verdict incomplete(String failure) {
             return new Verdict(Kind.INCOMPLETE, some(failure));
+        }
+
+        public static Verdict crashed(String failure) {
+            return new Verdict(Kind.CRASHED, some(failure));
         }
 
         public static Verdict nothingCollected() {

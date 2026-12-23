@@ -25,7 +25,7 @@ public sealed interface AckResolution {
         }
     }
 
-    /// Committed metadata appointed `newOwner` while the append was parked.
+    /// Committed metadata appointed `newOwner` while the append was parked. The record may survive at the new owner, so a retry may duplicate it.
     record NotOwner(long offset, StorageId newOwner) implements AckResolution {
         public static NotOwner notOwner(long offset, StorageId newOwner) {
             return new NotOwner(offset, newOwner);

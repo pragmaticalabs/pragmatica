@@ -20,6 +20,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -35,10 +37,12 @@ import com.sun.management.UnixOperatingSystemMXBean;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /// #2016 / #2731: the cluster-port helper issues from a window outside the ephemeral range under cross-JVM locks, probes the protocols a node binds (UDP cluster, TCP cluster, UDP SWIM),
 /// and no node test goes back to reserving its cluster port over TCP alone.
@@ -538,6 +542,98 @@ class ClusterTestPortsTest {
         } finally {
             child.kill();
         }
+    }
+
+    /// #4377: a lock file this user cannot open is not a held port. Counted as held, it hid the cause: on a host where another
+    /// user's files covered most of the window the allocation failed and said only that 200 attempts had been made. Read-only
+    /// mode stands in for "owned by another user": both make the write-open fail. The lock directory is the test's own: the
+    /// shared one holds other users' files, whose mode this user cannot change.
+    @Test
+    void unopenableLockFile_isItsOwnReason_withCountPathAndError(@TempDir Path lockDir) throws IOException {
+        var port = ClusterTestPorts.WINDOW.first();
+        var skips = new ArrayList<ClusterTestPorts.Skip>();
+
+        createUnwritable(lockFile(lockDir, port));
+        createUnwritable(lockFile(lockDir, port + SWIM));
+
+        assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(lockDir, () -> port, skips))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("lock held 0")
+            .hasMessageContaining("lock not openable 200")
+            .hasMessageContaining(lockFile(lockDir, port).toString())
+            .hasMessageContaining("AccessDeniedException");
+        assertThat(skips).hasSize(200).allSatisfy(skip -> assertThat(skip.cause().toString()).startsWith("LockUnopenable"));
+    }
+
+    /// #4377: an allocation fails only when the window has no free port. Every candidate of a 350-port window is blocked but
+    /// one, and the walk starts just past it, so it is reached last, far beyond the 200 attempts of the injected seam.
+    @Test
+    void allocation_walksTheWholeWindow_andFindsTheOnlyFreePort() {
+        var target = IntStream.generate(() -> unlockedFreeCandidate(0))
+                              .limit(2_000)
+                              .filter(port -> port - 10 >= ClusterTestPorts.WINDOW.first()
+                                              && port + 339 <= ClusterTestPorts.WINDOW.last())
+                              .findFirst()
+                              .orElseThrow();
+        var window = new ClusterTestPorts.Window(target - 10, target + 339, ClusterTestPorts.WINDOW.ephemeral());
+
+        IntStream.rangeClosed(window.first(), window.last() - SWIM)
+                 .filter(port -> port != target && port != target + SWIM)
+                 .filter(port -> ClusterTestPorts.reserve(port))
+                 .forEach(port -> reservations.add(new int[] {port}));
+
+        assertThat(ClusterTestPorts.freeClusterPort(window, target + 1, new ArrayList<>())).isEqualTo(target);
+    }
+
+    @Test
+    void heldLock_isCountedAsHeld_withTheWindowSize() {
+        var port = ClusterTestPorts.freeClusterPort();
+
+        assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> port))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("(" + ClusterTestPorts.WINDOW.size() + " ports)")
+            .hasMessageContaining("lock held 200")
+            .hasMessageContaining("lock not openable 0");
+    }
+
+    @Test
+    void busyProbes_areCountedPerProtocol() throws IOException {
+        var port = occupiableClusterCandidate(true);
+
+        try (var udp = new DatagramSocket(port);
+             var swim = new DatagramSocket(port + SWIM)) {
+            assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> port))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("probe busy: cluster UDP 200, cluster TCP 0, SWIM UDP 200");
+        }
+    }
+
+    /// A lock file is shared by every user of the host, so whoever creates it leaves it writable by all of them. A directory of
+    /// the test's own, so that the lock file is new and this user's in every run.
+    @Test
+    void createdLockFile_isWritableByEveryUser(@TempDir Path lockDir) throws IOException {
+        var port = ClusterTestPorts.WINDOW.first();
+
+        ClusterTestPorts.prepareLockDir(lockDir);
+        assertThat(ClusterTestPorts.reserve(lockDir, port)).isTrue();
+        try {
+            assertThat(Files.getPosixFilePermissions(lockFile(lockDir, port))).contains(PosixFilePermission.GROUP_WRITE,
+                                                                                        PosixFilePermission.OTHERS_WRITE);
+            assertThat(Files.getPosixFilePermissions(lockDir)).contains(PosixFilePermission.GROUP_WRITE,
+                                                                        PosixFilePermission.OTHERS_WRITE);
+        } finally {
+            ClusterTestPorts.unreserve(lockDir, port);
+        }
+    }
+
+    private static Path lockFile(Path lockDir, int port) {
+        return lockDir.resolve(port + ".lock");
+    }
+
+    private static void createUnwritable(Path file) throws IOException {
+        Files.createFile(file);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("r--r--r--"));
+        assumeFalse(Files.isWritable(file), "this user writes read-only files (root)");
     }
 
     /// Positive controls: each probe must read a port this test holds as taken, or "free" is vacuous.

@@ -15,7 +15,7 @@ import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.health.WorkerEndpointDirectory;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
@@ -94,7 +94,7 @@ class ReplacementDialMechanismTest {
 
     @SuppressWarnings("unchecked")
     private static boolean initiator(Option<VoterConfiguration> installed, Set<NodeId> connected, long isolatedForNanos) {
-        var node = (RabiaNode<KVCommand<AetherKey>>) Mockito.mock(RabiaNode.class);
+        var node = (WorkerNode<KVCommand<AetherKey>>) Mockito.mock(WorkerNode.class);
         var network = Mockito.mock(ClusterNetwork.class);
 
         Mockito.when(node.voterConfiguration()).thenReturn(installed);

@@ -50,9 +50,10 @@ Interactive CLI for managing Aether clusters.
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `-c, --connect <host:port>` | Node address to connect to | active cluster context, else `localhost:8080` |
+| `-c, --connect, --endpoint <host:port>` | Node address to connect to | active cluster context, else `localhost:8080` |
 | `--config <path>` | Path to aether.toml config file | |
-| `-k, --api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `--api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `-k, --tls-skip-verify` | Skip TLS certificate verification (insecure) | off |
 | `-h, --help` | Show help | |
 | `-V, --version` | Show version | |
 
@@ -62,9 +63,11 @@ Interactive CLI for managing Aether clusters.
 and `cluster use`) is dialled with the credential its `api_key_env` names; only when no context is set
 does the built-in `localhost:8080` default apply. `cluster` subcommands that take `--cluster <name>`
 target that entry instead of the context. So with a context set, a local compose node needs
-`--connect localhost:8080` explicitly. **The credential follows the endpoint's source:** the
+`--connect localhost:8080` explicitly. A blank `--connect`/`--endpoint` or `--cluster` value (an empty
+shell variable, `-c=`) is not an absent option: it is refused before anything is sent. **The credential follows the endpoint's source:** the
 context's `api_key_env` is sent only when the context supplied the endpoint; `--connect` sends only
-`--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key or nothing. A `--config` path that
+`--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key, or the explicit key when X has none. An explicit
+`--api-key`/`AETHER_API_KEY` takes precedence over the context's key. A `--config` path that
 does not exist warns and uses the localhost default, never the context. A registry that cannot be
 read, a context naming no entry, or an entry without an endpoint each warn on stderr and fall back
 to the localhost default; `--cluster` on an entry without an endpoint is refused by name.
@@ -710,27 +713,28 @@ datasource.
 
 #### deploy
 
-Unified deployment management for zero-downtime deployments. Supports immediate, canary, blue-green, and rolling strategies through a single command.
+Unified deployment management. Supports immediate, canary, blue-green, and rolling strategies through a single command.
+
+**Rollouts do not split traffic by percentage yet.** Canary, blue-green and rolling run the old and new versions side by side, and the new version does real work before any `promote`. See [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).
 
 ```bash
 # Immediate deployment (default)
 aether deploy <group:artifact:version>
 
-# Canary deployment — progressive traffic shift with health monitoring
+# Canary deployment: one stage; no percentage of traffic is split off
 aether deploy <group:artifact:version> --canary [--traffic <percent>]
 
-# Blue-green deployment — atomic switchover with instant rollback
+# Blue-green deployment: both versions run; no atomic switch
 aether deploy <group:artifact:version> --blue-green
 
-# Rolling deployment — gradual instance replacement with traffic control
+# Rolling deployment: both versions run; no gradual shift
 aether deploy <group:artifact:version> --rolling
 
-# Common options (all strategies):
+# Common options (rollout strategies):
 #   -n, --instances <n>      Number of new version instances (default: 3; fewer is refused, #1495)
-#   --error-rate <rate>      Max error rate threshold 0.0-1.0 (default: 0.01)
-#   --latency <ms>           Max latency threshold in ms (default: 500)
-#   --manual-approval        Require manual approval for routing changes
-#   --cleanup <policy>       IMMEDIATE, GRACE_PERIOD, MANUAL (default: GRACE_PERIOD)
+#   --error-rate <rate>      Max error rate threshold 0.0-1.0 (default: 0.01); stored, not evaluated
+#   --latency <ms>           Max latency threshold in ms (default: 500); stored, not evaluated
+#   --manual-approval        No effect: every promote is manual
 
 # List active deployments
 aether deploy list
@@ -738,13 +742,13 @@ aether deploy list
 # Show deployment status
 aether deploy status <deploymentId>
 
-# Advance deployment (promote canary stage, switch blue-green, shift rolling traffic)
+# Advance the rollout's recorded routing value
 aether deploy promote <deploymentId>
 
 # Rollback to previous version
 aether deploy rollback <deploymentId>
 
-# Finalize deployment (cleanup old version)
+# Finalize deployment, keeping the new version
 aether deploy complete <deploymentId>
 ```
 
@@ -756,25 +760,25 @@ aether deploy complete <deploymentId>
 | `<coords> --rolling` | Start rolling deployment |
 | `list` | List active deployments |
 | `status <id>` | Show deployment status |
-| `promote <id>` | Advance deployment (next canary stage, switch traffic, shift routing) |
+| `promote <id>` | Advance the recorded routing value; `--traffic` is ignored |
 | `rollback <id>` | Rollback to previous version |
-| `complete <id>` | Finalize and cleanup |
+| `complete <id>` | Finalize, keeping the new version |
 
 Example canary workflow:
 ```bash
-# Start canary: deploy v2.0.0 with progressive traffic shift
+# Start canary: v2.0.0 runs alongside the current version
 aether deploy org.example:my-service:2.0.0 --canary -n 3
 
-# Check deployment health
+# Check the rollout
 aether deploy status abc123
 
-# Promote through stages: 1% -> 5% -> 25% -> 50% -> 100%
-aether deploy promote abc123
-aether deploy promote abc123
-aether deploy promote abc123
+# Records 100 % new (a CLI canary has one stage)
 aether deploy promote abc123
 
-# Or rollback if issues detected
+# Finalize
+aether deploy complete abc123
+
+# Or, instead of completing, roll back (nothing does this for you)
 aether deploy rollback abc123
 ```
 
@@ -786,70 +790,29 @@ aether deploy org.example:my-service:2.0.0 --blue-green -n 3
 # Verify green is ready
 aether deploy status bg-xyz
 
-# Switch traffic atomically
+# Record green as 100 %
 aether deploy promote bg-xyz
 
-# If issues, instant rollback
-aether deploy rollback bg-xyz
-
-# When satisfied, complete and clean up
+# Finalize, keeping green
 aether deploy complete bg-xyz
+
+# Or, instead of completing, restore blue
+aether deploy rollback bg-xyz
 ```
 
 Example rolling deployment workflow:
 ```bash
-# Start rolling deployment: deploy 3 instances of v2.0.0 with 0% traffic
+# Start rolling deployment: 3 instances of v2.0.0 alongside the current version
 aether deploy org.example:order-processor:2.0.0 --rolling -n 3
 
-# Gradually shift traffic
-aether deploy promote abc123    # shift to next traffic stage
+# Record the new version as 100 % (one step)
+aether deploy promote abc123
 
-# Complete and cleanup old version
+# Complete
 aether deploy complete abc123
 
-# Or rollback if issues detected
+# Or, instead of completing, roll back
 aether deploy rollback abc123
-```
-
-#### ab-test
-
-A/B testing management:
-
-```bash
-# Create an A/B test with variant definitions
-aether ab-tests create -a <artifact> --variants <v1=ver1,v2=ver2>
-
-# List active A/B tests
-aether ab-tests list
-
-# Show test status
-aether ab-tests status <testId>
-
-# Show per-variant metrics
-aether ab-tests metrics <testId>
-
-# Conclude test and promote winner
-aether ab-tests conclude <testId> --winner <variant>
-```
-
-| Subcommand | Description |
-|------------|-------------|
-| `create -a <artifact> --variants <v1=ver1,v2=ver2>` | Create A/B test |
-| `list` | List active tests |
-| `status <testId>` | Show test status |
-| `metrics <testId>` | Show per-variant metrics |
-| `conclude <testId> --winner <variant>` | Conclude test |
-
-Example workflow:
-```bash
-# Create A/B test: 50/50 split between v1.0.0 and v2.0.0
-aether ab-tests create -a org.example:my-service --variants control=1.0.0,experiment=2.0.0
-
-# Monitor per-variant metrics
-aether ab-tests metrics ab-001
-
-# Conclude test and promote winner
-aether ab-tests conclude ab-001 --winner experiment
 ```
 
 #### invocation-metrics
@@ -1096,6 +1059,13 @@ aether> nodes
 
 aether> exit
 ```
+
+Each line stands on its own: its `--api-key` and the cluster its `--cluster` names end with the line. A session
+started without `--connect`/`--config` follows the active cluster context, so the lines after `cluster use <name>`
+or `cluster bootstrap` target that cluster with its key. A session started with `--connect` or `--config` stays
+on that endpoint. An explicit key (`--api-key` or `AETHER_API_KEY` given to the session) takes precedence: it is
+sent by every line without its own `--api-key`, and follows `cluster use` to the new cluster. A `--cluster X`
+line still uses X's saved key when X has one.
 
 ### Examples
 

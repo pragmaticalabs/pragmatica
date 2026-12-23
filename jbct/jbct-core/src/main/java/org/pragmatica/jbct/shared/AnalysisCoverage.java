@@ -29,23 +29,31 @@ import static org.pragmatica.lang.Option.some;
 /// *the goal ran and could not read what it was pointed at* (this record's `UNPARSEABLE` clause).
 /// They call for different actions, and none of them is a pass.
 ///
-/// `unparseable` counts files that could not be READ or could not be PARSED. Either way the rules
-/// never ran on them, which is the only distinction a coverage claim cares about; the per-file line
-/// logged where the failure happened carries the specific cause. It can never exceed `collected`,
-/// because every increment happens inside the loop over the collected set.
-public record AnalysisCoverage(int collected, int unparseable) {
+/// `unparseable` counts files that could not be READ or could not be PARSED; `crashed` counts files the tool itself failed
+/// on (#4392), which says nothing about whether they parse. Either way the file was not analysed, which is what a coverage
+/// claim cares about; the per-file line logged where the failure happened carries the specific cause. Together they can
+/// never exceed `collected`, because every increment happens inside the loop over the collected set.
+public record AnalysisCoverage(int collected, int unparseable, int crashed) {
+    public static AnalysisCoverage analysisCoverage(int collected, int unparseable, int crashed) {
+        return new AnalysisCoverage(collected, unparseable, crashed);
+    }
+
     public static AnalysisCoverage analysisCoverage(int collected, int unparseable) {
-        return new AnalysisCoverage(collected, unparseable);
+        return analysisCoverage(collected, unparseable, 0);
+    }
+
+    public int unanalysed() {
+        return unparseable + crashed;
     }
 
     /// Files the rules actually ran on — the number a summary line means when it says "checked".
     public int analysed() {
-        return collected - unparseable;
+        return collected - unanalysed();
     }
 
     /// True when the run cannot speak for every file it collected.
     public boolean isPartial() {
-        return unparseable > 0;
+        return unanalysed() > 0;
     }
 
     /// The coverage clause for a summary line: `2 file(s)` when the run covered everything it
@@ -56,20 +64,41 @@ public record AnalysisCoverage(int collected, int unparseable) {
     /// has to be updated to keep working.
     public String render() {
         return isPartial()
-               ? analysed() + " of " + collected + " file(s), " + unparseable + " UNPARSEABLE"
+               ? analysed() + " of " + collected + " file(s)" + gapClauses()
                : collected + " file(s)";
     }
 
+    /// What the gap consists of, e.g. `, 2 UNPARSEABLE, 1 CRASHED`; empty when there is none.
+    public String gapClauses() {
+        return (unparseable > 0
+                ? ", " + unparseable + " UNPARSEABLE"
+                : "") + (crashed > 0
+                         ? ", " + crashed + " CRASHED"
+                         : "");
+    }
+
     /// The coverage-gap sentence, present only when there is a gap — see the class note on rendering
-    /// the failure rather than the success. Opens with `Parse errors: N` so anything already grepping
-    /// for that line keeps matching, and says outright that the run is not evidence about the files
-    /// it never read, which is the sentence #740 established for the same failure one state earlier.
+    /// the failure rather than the success. A read or parse gap opens with `Parse errors: N` so anything already grepping
+    /// for that line keeps matching, a tool failure with `Tool failures: N`; both say outright that the run is not evidence
+    /// about the files it never analysed, which is the sentence #740 established for the same failure one state earlier.
     public Option<String> gapReport(String goalName) {
         return isPartial()
-               ? some("Parse errors: " + unparseable
-                     + " — " + unparseable
-                     + " file(s) could not be read or parsed and were NOT analysed by JBCT " + goalName
-                     + ". This is a COVERAGE GAP, not a pass: this run is not evidence about those file(s).")
+               ? some((unparseable > 0
+                       ? gapSentence("Parse errors", unparseable, "could not be read or parsed", goalName)
+                       : "") + (unparseable > 0 && crashed > 0
+                                ? " "
+                                : "") + (crashed > 0
+                                         ? gapSentence("Tool failures", crashed, "made jbct fail", goalName)
+                                         : ""))
                : none();
+    }
+
+    private static String gapSentence(String label, int count, String what, String goalName) {
+        return label
+             + ": " + count
+             + " — " + count
+             + " file(s) " + what
+             + " and were NOT analysed by JBCT " + goalName
+             + ". This is a COVERAGE GAP, not a pass: this run is not evidence about those file(s).";
     }
 }

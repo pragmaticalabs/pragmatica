@@ -40,10 +40,9 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.worker.metrics.SpokesmanPingLoop;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
@@ -80,7 +79,7 @@ public sealed interface ClusterBootstrapAssembly {
     /// What `bootstrapModule` reads from the assembly built so far.
     record BootstrapModuleInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 WorkerNode<KVCommand<AetherKey>> clusterNode,
                                  LeaderTerm leaderTerm,
                                  AetherNode.EpochSources epochSources,
                                  HlcClock hlcClock,
@@ -132,7 +131,7 @@ public sealed interface ClusterBootstrapAssembly {
     /// What `bootstrapRouting` reads from the assembly built so far.
     record BootstrapRoutingInputs(AetherNodeConfig config,
                                   KVStore<AetherKey, AetherValue> kvStore,
-                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                  WorkerNode<KVCommand<AetherKey>> clusterNode,
                                   DHTNode dhtNode,
                                   LeaderTerm leaderTerm,
                                   AtomicReference<DHTConfig> cacheDhtConfig,
@@ -141,7 +140,6 @@ public sealed interface ClusterBootstrapAssembly {
                                   Supplier<Long> rabiaTermSupplier,
                                   ClusterTopologyManager clusterTopologyManager,
                                   DeploymentManager deploymentManager,
-                                  AbTestManager abTestManager,
                                   ArrayList<MessageRouter.Entry<?>> allEntries,
                                   LeaderReconciler leaderReconciler,
                                   BootstrapModule bootstrapModule,
@@ -208,7 +206,6 @@ public sealed interface ClusterBootstrapAssembly {
         var dhtSettlement = in.dhtSettlement();
         var clusterTopologyManager = in.clusterTopologyManager();
         var deploymentManager = in.deploymentManager();
-        var abTestManager = in.abTestManager();
         var leaderReconciler = in.leaderReconciler();
         var bootstrapModule = in.bootstrapModule();
         var epochSources = in.epochSources();
@@ -226,8 +223,7 @@ public sealed interface ClusterBootstrapAssembly {
                                    .onPut(AetherKey.BackupRestoreKey.class,
                                           (KVStoreNotification.ValuePut<AetherKey.BackupRestoreKey, AetherValue.BackupRestoreValue> put) -> onRestoreDecision(put,
                                                                                                                                                               bootstrapModule,
-                                                                                                                                                              deploymentManager,
-                                                                                                                                                              abTestManager))
+                                                                                                                                                              deploymentManager))
                                    .onPut(AetherKey.ClusterConfigKey.class,
                                           (KVStoreNotification.ValuePut<AetherKey.ClusterConfigKey, AetherValue.ClusterConfigValue> put) -> onClusterConfigPut(put,
                                                                                                                                                                clusterTopologyManager,
@@ -421,17 +417,15 @@ public sealed interface ClusterBootstrapAssembly {
     /// at leader gain or on its task-group activation — does so BEFORE the restore lands, and sees an empty
     /// KV. A terminal restore decision re-drives each such component that has no put listener of its own
     /// for the keys it loaded: the bootstrap config seed (refused by the restore gate), the rollout manager
-    /// (`DeploymentKey`) and the A/B test manager (`AbTestKey`). Components that listen for puts of their
+    /// (`DeploymentKey`). Components that listen for puts of their
     /// restored keys are covered by those listeners, because the restore's writes publish ordinary puts.
     @Contract
     static void onRestoreDecision(KVStoreNotification.ValuePut<AetherKey.BackupRestoreKey, AetherValue.BackupRestoreValue> put,
                                   BootstrapModule bootstrapModule,
-                                  DeploymentManager deploymentManager,
-                                  AbTestManager abTestManager) {
+                                  DeploymentManager deploymentManager) {
         if (put.cause().value().outcome().isTerminal()) {
             bootstrapModule.retryIfNeeded();
             deploymentManager.reloadRestoredState();
-            abTestManager.reloadRestoredState();
         }
     }
 

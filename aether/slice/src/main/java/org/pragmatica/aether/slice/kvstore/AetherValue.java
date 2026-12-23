@@ -391,7 +391,7 @@ public sealed interface AetherValue {
         }
 
         /// #1497 — the one availability floor for every writer that has no explicit value: `ceil(n/2)`, the
-        /// blueprint default. CLI/REST deploy, `addSliceTargetCommand`, A/B tests and rollback used to write
+        /// blueprint default. CLI/REST deploy, `addSliceTargetCommand` and rollback used to write
         /// `minInstances == instances`; the #1488 drain guard then could never drain an owner of such a slice,
         /// so a surplus drain deferred forever. `minInstances` also feeds the autoscaler's floor, but the
         /// autoscaler never scales a slice below 3 (#1495: its floor is `max(minInstances, 3)`), so a slice
@@ -579,10 +579,10 @@ public sealed interface AetherValue {
         /// the committed value and PUTTING a merged one. The read happens when the command is built;
         /// the Put applies later, after consensus. Two BEST_EFFORT slice failures that are both
         /// in flight before either applies therefore both read the same base and each Put the other's
-        /// id away — and the loser is decided by SHA-256 batch-id order (`RabiaEngine.pendingBatches`
-        /// is a `ConcurrentSkipListMap` keyed by a content hash and every proposal site takes
-        /// `firstEntry()`), NOT by submission order, so this is a coin flip on the happy path rather
-        /// than a narrow window needing a failed consensus round.
+        /// id away: the Put decided first is lost. `RabiaEngine.pendingBatches` is ordered by batch id,
+        /// which starts with the submission time (#4333), so the older one is proposed first, as a
+        /// preference and not a guarantee. This happens on the happy path, not only in a narrow window
+        /// needing a failed consensus round.
         ///
         /// Fencing the record makes the applier reject the second writer instead of letting it
         /// silently overwrite the first. Rejection alone does not preserve the id — the write is
@@ -2026,6 +2026,16 @@ public sealed interface AetherValue {
             return admits(committed.filter(DrainLedger.class::isInstance).map(DrainLedger.class::cast).or(EMPTY));
         }
 
+        /// The one reason a restore never installs a ledger by its state; see [#restoreRefusal].
+        static final Cause NOT_BACKED_UP = Causes.cause("The drain ledger is not part of a backup");
+
+        /// Always refused: the ledger is runtime state of the running cluster and no backup carries it, so no backed-up ledger exists to judge. Its
+        /// first-write rule ([#admitsFrom] of none) still holds under a restore.
+        @Override
+        public Option<Cause> restoreRefusal() {
+            return Option.some(NOT_BACKED_UP);
+        }
+
         /// #3413 P5c, G36: the ONE admission function. This ledger N is a legal step from `previous` P (the empty ledger for a first write) iff
         /// (1) every entry of P, by identity (target, acceptId, life), either stays in N's queue without losing `started`, or has left and has a
         /// new end naming that identity (INV-L2 admits at most one per target) whose (started, cause, authorized) is a row of [DrainEndTable#ADMISSIBLE]; (2) no end of P is
@@ -2553,9 +2563,8 @@ public sealed interface AetherValue {
         /// #930 — carries the same explicit `unrecognised` disposition as
         /// [SliceNodeValue#failedSliceNodeValue(Cause, Unrecognised)], for the same reason.
         ///
-        /// **No production caller reaches this factory.** Both production sites that build a FAILED
-        /// `NodeArtifactValue` — `NodeDeploymentState.updateSliceStateWithRetry` and
-        /// `updateSliceStateWithExtraCommandsAndRetry` — construct the record directly, copying
+        /// **No production caller reaches this factory.** The one production site that builds a FAILED
+        /// `NodeArtifactValue`, `NodeDeploymentState.nodeArtifactValueFor`, constructs the record directly, copying
         /// `fatal` across from the already-classified `SliceNodeValue` rather than re-classifying.
         /// So the `fatal` flag is decided exactly once per failure, at `failedSliceNodeValue`. Kept
         /// with the explicit parameter rather than deleted so that a future caller cannot reach a
@@ -3054,42 +3063,6 @@ public sealed interface AetherValue {
         }
     }
 
-    record AbTestValue(String testId,
-                       ArtifactBase artifactBase,
-                       Version baselineVersion,
-                       String variantVersionsJson,
-                       String state,
-                       String splitRuleJson,
-                       int newWeight,
-                       int oldWeight,
-                       String blueprintId,
-                       long createdAt,
-                       long updatedAt) implements AetherValue {
-        public static AbTestValue abTestValue(String testId,
-                                              ArtifactBase artifactBase,
-                                              Version baselineVersion,
-                                              String variantVersionsJson,
-                                              String state,
-                                              String splitRuleJson,
-                                              int newWeight,
-                                              int oldWeight,
-                                              String blueprintId,
-                                              long createdAt,
-                                              long updatedAt) {
-            return new AbTestValue(testId,
-                                   artifactBase,
-                                   baselineVersion,
-                                   variantVersionsJson,
-                                   state,
-                                   splitRuleJson,
-                                   newWeight,
-                                   oldWeight,
-                                   blueprintId,
-                                   createdAt,
-                                   updatedAt);
-        }
-    }
-
     /// Committed assignee of one consumer group's partition (#1271). Written by the leader-only
     /// `ConsumerAssignmentWriter`; read by every node's attach admission and by the applier's cross-key
     /// guard on [StreamCursorCheckpointValue] writes. `epoch` is `Epoch(rabiaTerm, assignmentTerm)`, so it
@@ -3358,7 +3331,7 @@ public sealed interface AetherValue {
         /// site therefore derives from the CURRENT committed value and bumps by exactly one — which
         /// all six existing sites already did ([#withDesiredCount] and friends bump; the two
         /// bootstrap seeds write against an absent key, which the fence does not guard). A rejected
-        /// write is invisible in the apply result (batch merging), so writers confirm by re-reading
+        /// write is invisible in the apply result, so writers confirm by re-reading
         /// committed state and checking their change landed.
         @Override
         public long fenceVersion() {
@@ -3630,8 +3603,9 @@ public sealed interface AetherValue {
 
     /// One partition's consumer assignment, written by the group coordinator on every rebalance.
     ///
-    /// [EpochBearing] on `epoch` (#2626): Rabia commits pending batches in content-hash order, not submission
-    /// order, so two rebalances submitted within one commit latency can commit the OLDER assignment last — a new
+    /// [EpochBearing] on `epoch` (#2626): Rabia prefers submission-time order for pending batches but does not
+    /// guarantee it, so two rebalances submitted within one commit latency can commit the OLDER assignment
+    /// last — a new
     /// consumer starved, or a departed one keeping its partitions, with nothing to re-derive it. Every rebalance
     /// stamps all its partitions with `Epoch(incarnation, leaderTerm, counter)`, and the applier refuses a Put
     /// whose epoch is strictly older than the committed one, so the newest rebalance stands whatever order the
@@ -5800,6 +5774,13 @@ public sealed interface AetherValue {
                                 .fold(this::isFirstWrite, this::isStepFrom);
             }
 
+            /// Why a restore may not install this value, none when it may; see [StreamDefRestoreRefusal]. A tombstoned definition is installed as it
+            /// was backed up, although no stream begins tombstoned: it keeps the old stream identity from coming back.
+            @Override
+            public Option<Cause> restoreRefusal() {
+                return StreamDefRestoreRefusal.restoreRefusal(this);
+            }
+
             /// Removal is legal only once the stream is tombstoned: a live stream is retired through its lifecycle, never deleted from under it.
             @Override
             public boolean admitsRemoval() {
@@ -5846,6 +5827,18 @@ public sealed interface AetherValue {
         /// the last COMMITTED epoch start, D-1), the ISR, the placement, the epoch lineage and the fence target. `cf` is the partition's effective
         /// confirmation factor (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: every step is a row of the one table in
         /// [PartitionMetaTransitions], the single enforcer of I-6, P-1, the strictly increasing epoch and `|isr| >= cf`.
+        ///
+        /// [VersionFenced]: `revision` advances by exactly one per write. The other components repeat (the ISR grows by a member, loses it, and
+        /// is what it was), so a late duplicate of a step finds the value it was built on again; while the key exists the revision never comes
+        /// back, and the applier refuses the duplicate. A first write is admitted at any revision, because there is none to follow.
+        ///
+        /// A restore installs a backed-up value unchanged, at the revision it was backed up with, although such a value is mostly no legal first
+        /// write: the applier admits it into an absent key from a transaction that witnesses the restore decision, unless [#restoreRefusal] names
+        /// a reason. A restored `|isr|` may be below `cf`.
+        ///
+        /// The fence holds only while the key exists: a removal followed by a first write is not fenced, so an old step would be admitted
+        /// again. No production code writes or removes this value yet. A future remover must remove it together with the stream definition,
+        /// and a proposer must not re-stamp an old step over an absent key.
         record PartitionMetaValue(StorageId owner,
                                   StorageId activeOwner,
                                   OwnerEpoch epoch,
@@ -5853,7 +5846,8 @@ public sealed interface AetherValue {
                                   Set<StorageId> replicas,
                                   List<PartitionEpochStart> epochStarts,
                                   Option<FenceTarget> pendingFence,
-                                  int cf) implements AetherValue, LeaderAuthorized, TransitionFenced {
+                                  int cf,
+                                  long revision) implements AetherValue, LeaderAuthorized, TransitionFenced, VersionFenced {
             public PartitionMetaValue {
                 isr = Set.copyOf(isr);
                 replicas = Set.copyOf(replicas);
@@ -5867,8 +5861,22 @@ public sealed interface AetherValue {
                                                                 Set<StorageId> replicas,
                                                                 List<PartitionEpochStart> epochStarts,
                                                                 Option<FenceTarget> pendingFence,
-                                                                int cf) {
-                return new PartitionMetaValue(owner, activeOwner, epoch, isr, replicas, epochStarts, pendingFence, cf);
+                                                                int cf,
+                                                                long revision) {
+                return new PartitionMetaValue(owner,
+                                              activeOwner,
+                                              epoch,
+                                              isr,
+                                              replicas,
+                                              epochStarts,
+                                              pendingFence,
+                                              cf,
+                                              revision);
+            }
+
+            @Override
+            public long fenceVersion() {
+                return revision;
             }
 
             /// A committed value of another type cannot sit under the key; it is read as no value (a first write).
@@ -5877,6 +5885,12 @@ public sealed interface AetherValue {
                 return PartitionMetaTransitions.admits(committed.filter(PartitionMetaValue.class::isInstance)
                                                                 .map(PartitionMetaValue.class::cast),
                                                        this);
+            }
+
+            /// Why a restore may not install this value, none when it may; see [PartitionMetaTransitions].
+            @Override
+            public Option<Cause> restoreRefusal() {
+                return PartitionMetaTransitions.restoreRefusal(this);
             }
 
             /// Removal needs no state of this value: that a stream may be deleted is decided on its `StreamDefValue` (tombstoned), by the

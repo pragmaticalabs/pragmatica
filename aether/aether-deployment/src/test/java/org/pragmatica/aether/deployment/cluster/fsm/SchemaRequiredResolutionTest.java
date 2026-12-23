@@ -22,6 +22,7 @@ import org.pragmatica.aether.deployment.schema.SchemaOrchestratorService;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
+import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -62,7 +63,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// #555 — `schemaRequired` was silently reverted to `true` at three of the four call sites of
 /// `ClusterDeploymentManager.Blueprint.blueprint(...)` in this class, because only the 4-arg
 /// overload (which hardcodes `schemaRequired=true`) was used instead of resolving it from the
-/// owning blueprint's `resources.toml` the way `handleAppBlueprintChange` already does.
+/// stored blueprint the way `handleAppBlueprintChange` already does.
 ///
 /// Two of the three sites are leader-restore paths (`restoreAppBlueprint`, `restoreSliceTarget`,
 /// both driven from `rebuildStateFromKVStore` on FSM activation). The third —
@@ -82,26 +83,18 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// module `aether-control`) built a *fresh* `SliceTargetValue` with `Option.none()` for the owner,
 /// so a real autoscale event reached `handleSliceTargetChange` with no owner and fell through to
 /// the unowned-slice default (`true`) — i.e. `schemaRequired` still reverted on a genuine
-/// autoscale, and identically on an `AbTestManager.targetPreservingOverrides` write (module
-/// `aether-invoke`). Both producers now carry the owner: the autoscaler threads it through
-/// `ClusterController.Blueprint.owningBlueprint`, and `AbTestManager` reads it from the current
-/// value alongside the override fields it already re-read
+/// autoscale. The producer now carries the owner: the autoscaler threads it through
+/// `ClusterController.Blueprint.owningBlueprint`
 /// `[verified: aether-control ControlLoopOwnerPreservationTest — nested ProducerPreservesOwner for
 /// the producer half, and OwnerSurvivesLeaderRestore for the restore half, which feeds the value the
-/// autoscaler actually emits into a real ClusterDeploymentContext; aether-invoke
-/// SliceTargetOverridePreservationTest — nested AbTestPromotePreservesOverrides]`.
+/// autoscaler actually emits into a real ClusterDeploymentContext]`.
 ///
-/// Both halves name their nested class deliberately. `SliceTargetOverridePreservationTest`'s other
-/// nested class, `DeploymentUpdatePreservesOverrides`, exercises `DeploymentManagerImpl` rather than
-/// `AbTestManager`, so a reader checking "does this cover the A/B producer?" could otherwise land on
-/// the half that does not support the sentence. There is likewise no separate test in `aether/node`;
+/// Both halves name their nested class deliberately. There is no separate test in `aether/node`;
 /// the restore coverage lives in the nested class named above.
 ///
-/// Each of the three nested classes named here was mutation-probed rather than merely resolved: the
-/// producer and restore halves redden when `owningBlueprint()` is replaced by `none()` in
-/// `ControlLoopContext.applyScaling` or at the `ControlLoop.onSliceTargetPut` feeder, and
-/// `AbTestPromotePreservesOverrides` reddens when it is replaced in
-/// `AbTestManager.targetPreservingOverrides`.
+/// Both nested classes named here were mutation-probed rather than merely resolved: they redden when
+/// `owningBlueprint()` is replaced by `none()` in `ControlLoopContext.applyScaling` or at the
+/// `ControlLoop.onSliceTargetPut` feeder.
 ///
 /// The consumer-side resolution this class pins is therefore **not** obsoleted by #698 and must
 /// not be removed as a redundant workaround: `SliceTargetValue` carries no `schemaRequired` field,
@@ -165,31 +158,21 @@ class SchemaRequiredResolutionTest {
         return Artifact.artifact("org.example:" + name + ":1.0.0").unwrap();
     }
 
-    /// A minimal but complete blueprint document. `id` is required for `BlueprintParser.parse` to
-    /// succeed at all; a non-empty `[[slices]]` is required because `Blueprint.blueprint(...)`
-    /// rejects an empty slice list (`EMPTY_SLICES`), which would otherwise make `parse(...).option()`
-    /// collapse to `none()` regardless of `schema_required`; and `[deployment].strategy` is required
-    /// for `schema_required` to be read at all (an absent `strategy` short-circuits
-    /// `parseDeploymentConfig` to `none()` before `schema_required` is ever consulted).
-    private static String resourcesToml(BlueprintId owner, boolean schemaRequired) {
-        return """
-               id = "%s"
-
-               [[slices]]
-               artifact = "org.example:seed-slice:1.0.0"
-
-               [deployment]
-               strategy = "rolling"
-               schema_required = %s
-               """.formatted(owner.asString(), schemaRequired);
+    /// The stored blueprint as a publish leaves it: `schemaRequired` is a field of the record (#4397).
+    private static ExpandedBlueprint published(BlueprintId owner, List<ResolvedSlice> loadOrder, boolean schemaRequired) {
+        return ExpandedBlueprint.expandedBlueprint(owner,
+                                                   loadOrder,
+                                                   Option.none(),
+                                                   SecurityOverrides.EMPTY,
+                                                   schemaRequired);
     }
 
     private void seedOwningBlueprint(BlueprintId owner, boolean schemaRequired) {
         // Empty loadOrder: this entry exists only so resolveSchemaRequired(owner) has a
-        // resources.toml to read via a direct KV lookup — it is not meant to drive
+        // stored blueprint to read via a direct KV lookup — it is not meant to drive
         // handleAppBlueprintChange (this harness never bridges KV Put notifications to FSM
         // events; see dispatchSliceTargetPut for why the live-path tests dispatch directly).
-        var expanded = ExpandedBlueprint.expandedBlueprint(owner, List.of(), Option.some(resourcesToml(owner, schemaRequired)));
+        var expanded = published(owner, List.of(), schemaRequired);
         kvStore.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
     }
 
@@ -263,7 +246,7 @@ class SchemaRequiredResolutionTest {
     @Nested
     class LeaderRestorePath {
         /// `restoreAppBlueprint` restores from `rebuildStateFromKVStore`, called on Active onEntry.
-        /// The blueprint's own resources.toml — the very entry being restored — is what
+        /// The stored blueprint — the very record being restored — is what
         /// `resolveSchemaRequired` re-reads, so restoring a schema_required=false blueprint must
         /// not upgrade it to true on leader failover.
         @Test
@@ -274,7 +257,7 @@ class SchemaRequiredResolutionTest {
             var sliceArtifact = artifact("orders-api");
             var slice = ResolvedSlice.resolvedSlice(sliceArtifact, 3, 2, false, Set.of())
                                      .unwrap();
-            var expanded = ExpandedBlueprint.expandedBlueprint(owner, List.of(slice), Option.some(resourcesToml(owner, false)));
+            var expanded = published(owner, List.of(slice), false);
             kvStore.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
 
             harness.dispatch(new Activate());
@@ -294,7 +277,7 @@ class SchemaRequiredResolutionTest {
             var sliceArtifact = artifact("billing-api");
             var slice = ResolvedSlice.resolvedSlice(sliceArtifact, 3, 2, false, Set.of())
                                      .unwrap();
-            var expanded = ExpandedBlueprint.expandedBlueprint(owner, List.of(slice), Option.some(resourcesToml(owner, true)));
+            var expanded = published(owner, List.of(slice), true);
             kvStore.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
 
             harness.dispatch(new Activate());
@@ -358,7 +341,7 @@ class SchemaRequiredResolutionTest {
 
     /// #760 review TEST GAP 4: `resolveSchemaRequired` (`ClusterDeploymentState.java:1215-1236`) logs
     /// at two different levels depending on whether it actually resolved a value or fell through to
-    /// the historical default — WARN when unresolved (missing blueprint entry, unparsable TOML, or
+    /// the historical default — WARN when unresolved (missing blueprint entry, or
     /// no declared `deploymentConfig`), DEBUG when a declared `schema_required` was found. Neither
     /// branch had a log-level test before this class; every existing `SchemaRequiredResolutionTest`
     /// case above asserts only the resolved boolean, not which level reported how it got there. An
