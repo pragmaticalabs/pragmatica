@@ -25,12 +25,17 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
@@ -191,6 +196,202 @@ class CrossBlueprintDependencyTest {
         h.advanceBySeconds(120);
 
         assertNothingOfPaymentsRuns();
+    }
+
+    /// Red when: a new leader deploys a stored blueprint that declares another blueprint's slice, leaves its apply open, or says nothing.
+    @Test
+    void newLeader_closesTheOpenApplyOfABlueprintThatMayNotOwnItsSlices() {
+        h.clearLog();
+        changeLeader(() -> storeOpen(payments("attempt-p"), h.wallMs));
+
+        assertNothingOfPaymentsRuns();
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
+        assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.FAILED));
+        assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::cause)).isEqualTo(Option.some("blueprint-rejected"));
+        assertThat(h.warns("blueprint-rejected")).hasSize(1);
+    }
+
+    /// No target is committed, so the apply that opened first decides, in both directions. Red when: the owner depends on the order in which
+    /// the stored blueprints are read.
+    @Test
+    void newLeader_withNoTargetCommitted_givesTheSliceToTheApplyOpenedFirst() throws IOException {
+        emptyCluster();
+        changeLeader(() -> {
+            storeOpen(payments("attempt-p"), 2L);
+            storeOpen(shop("attempt-s", Set.of()), 1L);
+        });
+        assertThat(ownerOf(ORDERS)).as("the shop opened first").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(targetOf(BILLING)).isEqualTo(Option.none());
+
+        emptyCluster();
+        changeLeader(() -> {
+            storeOpen(shop("attempt-s", Set.of()), 2L);
+            storeOpen(payments("attempt-p"), 1L);
+        });
+        assertThat(ownerOf(ORDERS)).as("payments opened first").isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(targetOf(BILLING)).isEqualTo(Option.some(BILLING.version()));
+    }
+
+    /// The refusal closed the apply, and the owner's target is not committed yet. Red when: a new leader forgets the refusal, so the refused
+    /// blueprint takes the slice from its owner.
+    @Test
+    void newLeader_keepsARefusalThatIsAlreadyClosed() throws IOException {
+        emptyCluster();
+        changeLeader(() -> {
+            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+            h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
+                   DeploymentOutcomeValue.failed(List.of(ORDERS.asString()), "blueprint-rejected", h.wallMs, 2L, "attempt-p"));
+            storeOpen(shop("attempt-s", Set.of()), h.wallMs);
+        });
+
+        assertNothingOfPaymentsRuns();
+    }
+
+    /// Red when: a blueprint that was only registered, so deploys nothing, keeps the slice from the blueprint that deploys it.
+    @Test
+    void publish_ofASliceAnotherBlueprintOnlyRegistered_deploysAndOwnsIt() throws IOException {
+        emptyCluster();
+        service.publishFromArtifact(PAYMENTS, true).await().onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+        publish(SHOP, ORDERS);
+
+        assertConflict(start(PAYMENTS));
+        assertNothingOfPaymentsRuns();
+    }
+
+    /// The shop's target is still in flight when its next version is registered. Red when: the registration hides the shop's ownership, so
+    /// the other blueprint deploys.
+    @Test
+    void registeringTheOwnersNextVersion_doesNotFreeTheSlice() throws IOException {
+        emptyCluster();
+        publishWithoutDraining(SHOP, ORDERS);
+        h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)), blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
+        publishWithoutDraining(PAYMENTS, BILLING);
+        h.drain();
+
+        assertThat(h.warns("blueprint-rejected")).hasSize(1);
+        assertNothingOfPaymentsRuns();
+    }
+
+    /// Red when: deleting the owner does not free its slice, or the reconcile that runs between the notifications of the republish closes the
+    /// new attempt with the refusal of the old one.
+    @Test
+    void ownerDeleted_thenTheOtherBlueprintPublishes_deploys() {
+        storePaymentsAsBeforeTheRule();
+        deleteShop();
+        var version = Outcomes.successorVersion(outcomeOf(PAYMENTS));
+
+        h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)), DeploymentOutcomeValue.inProgress(h.wallMs, version, "attempt-p2"));
+        h.seed(new DeploymentApplyKey(blueprintId(PAYMENTS)), new DeploymentApplyValue("attempt-p2", Option.none(), h.wallMs));
+        h.advanceBySeconds(10);
+        h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p2"));
+        h.advanceBySeconds(120);
+
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::attemptId)).isEqualTo(Option.some("attempt-p2"));
+        assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::cause)).isNotEqualTo(Option.some("blueprint-rejected"));
+    }
+
+    /// The refused blueprint stays stored; once the owner is gone a rollout may start it. Red when: the cluster goes on treating it as refused
+    /// (its slices lose their dependency order), before or after a leader change.
+    @Test
+    void ownerDeleted_thenTheRefusedBlueprintIsRolledOut_itsSlicesKeepTheirDependencies() {
+        storePaymentsAsBeforeTheRule();
+        deleteShop();
+        start(PAYMENTS).onFailure(cause -> Assertions.fail(cause.message()));
+        h.advanceBySeconds(120);
+
+        assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(dependenciesOf(BILLING)).containsExactly(ORDERS);
+
+        changeLeader(() -> {});
+        assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(dependenciesOf(BILLING)).as("after a leader change").containsExactly(ORDERS);
+    }
+
+    /// Red when: removing a refused blueprint erases what the cluster knows about the slice of its owner.
+    @Test
+    void removalOfTheRefusedBlueprint_changesNothingOfTheOwners() throws IOException {
+        emptyCluster();
+        LcSupport.publish(h, shop("attempt-s", Set.of(BILLING)));
+        storePaymentsAsBeforeTheRule();
+        h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS)));
+        h.advanceBySeconds(120);
+
+        assertThat(dependenciesOf(ORDERS)).containsExactly(BILLING);
+        assertThat(Idx.members(h.model().dependents, BILLING).toList()).containsExactly(ORDERS);
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
+    }
+
+    /// Every slice of the refused blueprint runs, for its owner. Red when: the refused deployment is reported as a success.
+    @Test
+    void refusedBlueprint_whoseSlicesAllRunForTheirOwner_isNotReportedDeployed() {
+        nodesFollowTheirGoals();
+        assertThat(running(ORDERS)).as("control: the shop runs").isNotEmpty();
+        LcSupport.publish(h, blueprint(PAYMENTS, false, "attempt-p", slice(ORDERS, 3, 2, Set.of())));
+        h.advanceBySeconds(120);
+
+        assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.FAILED));
+        assertThat(h.submits(ClusterModel.SubmitKind.SUCCEEDED)
+                    .stream()
+                    .flatMap(submit -> submit.transaction().mutations().stream())
+                    .map(KVCommand.Mutation::key)).doesNotContain(new DeploymentOutcomeKey(blueprintId(PAYMENTS)));
+    }
+
+    /// Red when: a refused blueprint declares its routes, live or after a leader change.
+    @Test
+    void refusedBlueprint_declaresNoRoutes() {
+        var route = DeclaredRoute.declaredRoute("GET", "/billing");
+        var value = AppBlueprintValue.appBlueprintValue(payments("attempt-p").blueprint(), false, "attempt-p", Map.of(BILLING, List.of(route)));
+        var key = DeclaredRouteKey.declaredRouteKey(BILLING, route.httpMethod(), route.pathTemplate()).unwrap();
+
+        LcSupport.publish(h, value);
+        h.advanceBySeconds(120);
+        assertThat(h.store.get(key)).as("live").isEqualTo(Option.none());
+
+        changeLeader(() -> {});
+        assertThat(h.store.get(key)).as("after a leader change").isEqualTo(Option.none());
+    }
+
+    private void changeLeader(Runnable whileThereIsNone) {
+        h.deliver(new ClusterInput.Deactivate());
+        whileThereIsNone.run();
+        h.commitLeader(FsmHarness.SELF, 2L);
+        h.drain();
+        h.activate();
+        h.advanceBySeconds(120);
+    }
+
+    private void deleteShop() {
+        h.seedRemove(new AppBlueprintKey(blueprintId(SHOP)));
+        h.advanceBySeconds(30);
+        assertThat(targetOf(ORDERS)).as("control: the shop's target is removed").isEqualTo(Option.none());
+    }
+
+    /// The three records of a publish, with the apply opened at `openedAt`; the FSM is not drained.
+    private void storeOpen(AppBlueprintValue value, long openedAt) {
+        var id = value.blueprint().id();
+
+        h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(openedAt, 1L, value.attemptId()));
+        h.seed(new DeploymentApplyKey(id), new DeploymentApplyValue(value.attemptId(), Option.none(), openedAt));
+        h.seed(new AppBlueprintKey(id), value);
+    }
+
+    private static AppBlueprintValue payments(String attempt) {
+        return blueprint(PAYMENTS, false, attempt, slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS)));
+    }
+
+    private static AppBlueprintValue shop(String attempt, Set<Artifact> dependencies) {
+        return blueprint(SHOP, false, attempt, slice(ORDERS, 3, 2, dependencies));
+    }
+
+    private Option<DeploymentOutcomeValue> outcomeOf(String blueprint) {
+        return h.store.getTyped(new DeploymentOutcomeKey(blueprintId(blueprint)), DeploymentOutcomeValue.class);
+    }
+
+    private List<Artifact> dependenciesOf(Artifact artifact) {
+        return Idx.members(h.model().dependencies, artifact).toList();
     }
 
     private void assertNothingOfPaymentsRuns() {
