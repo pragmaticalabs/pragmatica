@@ -917,7 +917,7 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.activate();
         lendMark(node);
-        ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+        clearOnTheLoan(node).await();
         assertThat(countOf(listings, node)).as("the clear read the labels").isPositive();
         assertThat(statusReads.stream().filter(attestedInstance(node)::equals).count()).as("the clear read the instance by id")
                   .isPositive();
@@ -933,7 +933,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         lendMark(node);
 
-        return effectsAfterReplacement(() -> ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true),
+        return effectsAfterReplacement(() -> clearOnTheLoan(node),
                                        () -> countOf(listings, node) >= 1,
                                        () -> labels.succeed(List.of()),
                                        dropLine("operator clear of", node),
@@ -951,7 +951,7 @@ final class CtmTenureWorld implements AutoCloseable {
         scriptedStatuses.put(attestedInstance(node), status);
         lendMark(node);
 
-        return effectsAfterReplacement(() -> ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true),
+        return effectsAfterReplacement(() -> clearOnTheLoan(node),
                                        () -> statusReads.stream()
                                                         .anyMatch(attestedInstance(node)::equals),
                                        () -> status.fail(Causes.cause("test status read failure")),
@@ -967,7 +967,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         lendMark(node);
 
-        return effectsAfterReplacement(() -> ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true),
+        return effectsAfterReplacement(() -> clearOnTheLoan(node),
                                        () -> acceptedWritesOf(mark) >= 1,
                                        () -> delete.succeed(Unit.unit()),
                                        dropLine("operator clear of", node),
@@ -989,7 +989,7 @@ final class CtmTenureWorld implements AutoCloseable {
     /// answer), and the operator's forced clear runs with no tenure change. Returns what it left behind.
     ClearOutcome undisturbedForcedClear(NodeId node) {
         markedForAForcedClear(node);
-        ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+        clearOnTheLoan(node).await();
 
         return clearOutcomeOf(node);
     }
@@ -1950,7 +1950,7 @@ final class CtmTenureWorld implements AutoCloseable {
     private Promise<Unit> clearIssuedAndTenureReplaced(NodeId node, Callable<Boolean> issued) {
         var clear = new AtomicReference<Promise<Unit>>();
 
-        replaceTenureWhilePending(() -> clear.set(ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)),
+        replaceTenureWhilePending(() -> clear.set(clearOnTheLoan(node)),
                                   issued);
 
         return clear.get();
@@ -2290,15 +2290,26 @@ final class CtmTenureWorld implements AutoCloseable {
         return "instance-" + node.id();
     }
 
-    /// The mark of `node` is lent ONCE, to the first read of the calling thread, which is the entry of the clear: the periodic re-check and the
-    /// activations of the world read from other threads or after the loan, and find none (a re-check that took the loan would list the node itself).
+    /// The mark of `node` is lent to the calling thread until its clear has been issued ([#clearOnTheLoan]), however often the clear reads it: the clear reads
+    /// the store again once it holds its attempt (#4363). The periodic re-check and the activations of the world read from other threads or after the loan, and
+    /// find none (a re-check that took the loan would list the node itself).
     private void lendMark(NodeId node) {
         var lender = Thread.currentThread();
 
         markLoan.set(Map.of(node, mark()));
         ctm.setUnconfirmedMarks(() -> Thread.currentThread() == lender
-                                      ? markLoan.getAndSet(Map.of())
+                                      ? markLoan.get()
                                       : Map.of());
+    }
+
+    /// Issues the operator's forced clear of `node` and ends the loan of [#lendMark] when the call returns, before the answer: the clear reads the store in the
+    /// call only.
+    private Promise<Unit> clearOnTheLoan(NodeId node) {
+        var clear = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true);
+
+        markLoan.set(Map.of());
+
+        return clear;
     }
 
     /// Runs `trigger`, waits until `issued` (the async step is in flight under tenure e), and replaces the tenure. Asserts the tenure was replaced.
