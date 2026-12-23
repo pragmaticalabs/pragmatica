@@ -443,6 +443,41 @@ resolvable for existing blocks. Re-encrypting already-written blocks under the n
 **Migration limitation.** There is no path from an existing plaintext tier to an encrypted one in
 rc4 — enabling `encrypted = true` (or `streams_encrypted = true`) is new-instance/fresh-data only.
 
+## Stream Storage Identity and WAL Directory
+
+Each node's stream data is tied to one id, kept in the file `storage-id` in the node's **stream volume**.
+
+| What | Where | Set by |
+|---|---|---|
+| Stream volume | `stream-segments/` beside the `artifacts` disk path (`/data/aether/stream-segments` by default) | `[storage.artifacts] disk_path` |
+| Id file | `<volume>/storage-id`: one UUID, written once | the node, on an empty volume; an operator, on upgrade |
+| Claim | `<volume>/.storage-identity/`: an exclusive file lock | the node, while it runs |
+| WAL files | `<volume>/<nodeId>/wal`, or `<wal_path>/<nodeId>` | `[storage.streams] wal_path` |
+| WAL disk marker | `<wal_path>/<id>/`, only with an explicit `wal_path` | the node at the mint; an operator, on upgrade |
+
+`wal_path` is the only key of `[storage.streams]` that places data. Give each node a volume of its own, under a parent
+directory of its own: a volume held by another running node or process is refused, and there is no takeover.
+
+**What a node does at boot:**
+
+- Empty volume (a root-level `lost+found` does not count): it mints an id.
+- Volume with an id: it uses it. With `wal_path` set, `<wal_path>/<id>` must be readable.
+- Refused, leaving the volume as found: data but no id file (in the volume, or in `<wal_path>/<nodeId>`); an id file that
+  is not one UUID; an explicit `disk_path` or `wal_path` that does not exist (never created); a missing
+  `<wal_path>/<id>`; a volume that is gone although the node recorded that it was used; a volume held by another
+  writer. The message names the path and what to do.
+- The volume cannot be created, claimed or written, and nothing shows earlier data: a production node refuses to boot.
+  An embedded node (Ember, Forge), or a production node with `AETHER_ALLOW_NON_DURABLE_STREAMS=true`, boots and keeps
+  no stream data on disk: a restart loses records that no other node holds.
+
+**Not detected:** a cloned volume on two hosts (membership refuses the joining node); a volume rolled back or restored
+from an old copy; another node's volume mounted in this node's place; an unmounted volume or WAL disk whose mount point
+exists, which looks empty; `wal_path` removed from the configuration of a volume that has an id; a network filesystem
+without a working lock service. A container with no volume gets a new id each time it is recreated.
+
+Upgrading a node that already has stream data: see
+[Upgrading to 1.0.0-rc6](../operators/runbooks/deployment.md#upgrading-to-100-rc6-storage-identity).
+
 ## Shared Storage Tier Configuration
 
 ### `[storage.<instance>.shared]` — #249
