@@ -849,7 +849,9 @@ Since old deployment keys (`RollingUpdateKey`, `CanaryDeploymentKey`, `BlueGreen
 
 ### 11.1 Concurrent Deployments
 
-Only one active deployment per blueprint is allowed. Attempting a second deployment for the same `group:artifact` (any version) returns `DeploymentError.DeploymentAlreadyExists`.
+Only one active deployment per blueprint is allowed. The check compares the blueprint coordinates (`group:artifact:version`) named by the start request: a second start with the same coordinates while one is active returns `DeploymentError.DeploymentAlreadyExists` (409), and two concurrent starts of them leave one active deployment. The check does not refuse a start that names another version of the same `group:artifact`.
+
+Promote, rollback and complete are each written as one transaction conditioned on the deployment record they were decided on. A command that loses to another is refused (`InvalidTransition` or `DeploymentChanged`, 409) and writes nothing. The full list of refusals is in [Refused deployment commands](../reference/management-api.md#refused-deployment-commands).
 
 ### 11.2 Mixed Blueprint and Standalone Slices
 
@@ -857,11 +859,11 @@ If a slice exists as standalone (no `owningBlueprint`) and is also part of a blu
 
 ### 11.3 Partial Failure During Batch Apply
 
-If the consensus batch apply fails (timeout, leader change), the deployment transitions to `ROLLING_BACK` and the auto-rollback mechanism handles cleanup.
+The record, routing and slice targets that a command changes are written in one transaction, so the write applies whole or not at all. If the apply fails or times out, the command returns `DeploymentError.ConsensusFailure` (500); the transaction may still commit afterwards, and the deployment is not rolled back automatically. Check the deployment before sending another command.
 
 ### 11.4 Leader Failover During Deployment
 
-Same as current behavior: the new leader restores `DeploymentKey` entries from KV-Store and resumes managing active deployments. The evaluation loop (for canary) is restarted.
+Same as current behavior: the new leader restores `DeploymentKey` entries from KV-Store and resumes managing active deployments. No canary evaluation loop runs: every promote is manual. A write submitted by the previous leader is not applied, and a command on an ended deployment returns `InvalidTransition` (409) naming its state.
 
 ### 11.5 Blueprint With Changed Slice Set
 
