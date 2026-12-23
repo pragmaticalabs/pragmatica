@@ -7,6 +7,7 @@ package org.pragmatica.aether.node;
 import java.util.Locale;
 import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
@@ -53,6 +54,11 @@ import static org.pragmatica.lang.Result.success;
 ///   released. The OS drops the lock when the process dies (also on `kill -9`), so there is no stale-lock cleanup.
 ///   POSIX trap: closing ANY descriptor of a locked file drops this process's lock on it, so a file is opened at most
 ///   once per JVM (the `HELD` map, under the class monitor).
+/// - **A lock file another user owns is still lockable.** Lock files are never deleted, so a host that two users test on keeps
+///   files one of them cannot write. Whoever creates a file leaves it writable by every user; a file that is not writable all
+///   the same (created before that, under the creator's umask) is taken with a SHARED lock on it, which excludes whoever can
+///   write it, plus an exclusive lock on `<port>.foreign.lock`, which excludes the others who cannot. Reading such a file as
+///   taken (the behaviour before this) left only the ports without one, and 200 draws could all be refused.
 /// - **No socket held it at issue time:** cluster UDP, cluster TCP and SWIM UDP are probed on the wildcard address,
 ///   the address the node binds.
 ///
@@ -71,9 +77,9 @@ public final class ClusterTestPorts {
     static final int MIN_WINDOW_PORTS = 1_000;
     static final Path LOCK_DIR = Path.of("/tmp/aether-test-ports");
     static final Window WINDOW = Window.choose(EphemeralRange.ofThisHost());
-    private static final Map<Integer, FileChannel> HELD = new ConcurrentHashMap<>();
+    private static final Map<Integer, List<FileChannel>> HELD = new ConcurrentHashMap<>();
     /// #2902: locks a TEST took ahead of an allocation attempt ([#reserve]); an attempt adopts them instead of racing for them.
-    private static final Map<Integer, FileChannel> RESERVED = new ConcurrentHashMap<>();
+    private static final Map<Integer, List<FileChannel>> RESERVED = new ConcurrentHashMap<>();
 
     static {
         prepareLockDir();
@@ -188,7 +194,7 @@ public final class ClusterTestPorts {
             }
         }
 
-        /// The lock step refused a port of the candidate: this JVM already holds it (issued, or reserved and not adopted), the lock file
+        /// The lock step refused a port of the candidate: this JVM already holds it (issued, or reserved and not adopted), a lock file
         /// could not be opened, or another JVM holds the OS lock. No probe ran.
         record LockRefused() implements SkipCause {
             static LockRefused lockRefused() {
@@ -340,7 +346,7 @@ public final class ClusterTestPorts {
     /// Drops the reservation of every port in `ports` that is still reserved (an issued port is not touched).
     static synchronized void unreserve(int... ports) {
         for (int port : ports) {
-            closeQuietly(RESERVED.remove(port));
+            release(RESERVED.remove(port));
         }
     }
 
@@ -408,39 +414,81 @@ public final class ClusterTestPorts {
 
     private static void releaseFirst(int[] ports, int count) {
         for (int i = 0; i < count; i++) {
-            closeQuietly(HELD.remove(ports[i]));
+            release(HELD.remove(ports[i]));
         }
     }
 
-    /// Caller holds the class monitor. Opens the lock file only when this JVM holds no descriptor for it (POSIX trap).
-    private static boolean lock(int port, Map<Integer, FileChannel> into) {
-        if (HELD.containsKey(port) || RESERVED.containsKey(port)) {
+    /// Caller holds the class monitor. Opens a lock file only when this JVM holds no descriptor for it (POSIX trap).
+    private static boolean lock(int port, Map<Integer, List<FileChannel>> into) {
+        if (heldHere(port)) {
             return false;
         }
-        FileChannel channel;
+        var file = LOCK_DIR.resolve(port + ".lock");
+        var channels = Files.exists(file) && !Files.isWritable(file)
+                       ? lockUnwritable(file, LOCK_DIR.resolve(port + ".foreign.lock"))
+                       : lockExclusive(file).map(List::of);
+
+        channels.onPresent(taken -> into.put(port, taken));
+        return channels.isPresent();
+    }
+
+    /// The exclusive companion first: it keeps out the others who cannot write `file` either, since shared locks on `file`
+    /// do not exclude one another. The shared lock on `file` then keeps out whoever can write it.
+    private static Option<List<FileChannel>> lockUnwritable(Path file, Path companion) {
+        return lockExclusive(companion).flatMap(held -> lockShared(file).map(shared -> List.of(held, shared))
+                                                                  .onEmpty(() -> closeQuietly(held)));
+    }
+
+    /// Creates `file` if absent and leaves it writable by every user. Empty when it cannot be opened or is locked.
+    private static Option<FileChannel> lockExclusive(Path file) {
         try {
-            channel = FileChannel.open(LOCK_DIR.resolve(port + ".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            var channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+
+            openToEveryUser(file);
+            return lockOrClose(channel, false);
         } catch (IOException e) {
-            return false;  // e.g. a lock file another user owns: read as taken, which is the safe answer
+            return Option.empty();  // read as taken, which is the safe answer
         }
+    }
+
+    private static Option<FileChannel> lockShared(Path file) {
+        try {
+            return lockOrClose(FileChannel.open(file, StandardOpenOption.READ), true);
+        } catch (IOException e) {
+            return Option.empty();  // read as taken, which is the safe answer
+        }
+    }
+
+    private static Option<FileChannel> lockOrClose(FileChannel channel, boolean shared) {
         FileLock lock;
         try {
-            lock = channel.tryLock();
+            lock = channel.tryLock(0L, Long.MAX_VALUE, shared);
         } catch (IOException | OverlappingFileLockException e) {
             lock = null;
         }
         if (lock == null) {
             closeQuietly(channel);
-            return false;
+            return Option.empty();
         }
-        into.put(port, channel);
-        return true;
+        return Option.some(channel);
+    }
+
+    /// Only the owner may change the mode; for anyone else the file is already writable, or it would not have opened.
+    private static void openToEveryUser(Path file) {
+        try {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-rw-rw-"));
+        } catch (IOException | UnsupportedOperationException e) {
+            // not the owner, or no POSIX attributes
+        }
+    }
+
+    private static void release(List<FileChannel> channels) {
+        if (channels != null) {
+            channels.forEach(ClusterTestPorts::closeQuietly);
+        }
     }
 
     private static void closeQuietly(FileChannel channel) {
-        if (channel == null) {
-            return;
-        }
         try {
             channel.close();
         } catch (IOException e) {
