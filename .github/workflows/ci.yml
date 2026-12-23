@@ -210,6 +210,12 @@ jobs:
           python3 -B -m unittest discover -s tools -p test_check_test_ports.py
           python3 -B tools/check-test-ports.py
 
+      # #1209: the README stays on the published release, so this compares its own two places and reads no pom.
+      - name: README versions agree
+        run: |
+          python3 -B -m unittest discover -s tools -p test_readme_versions.py
+          python3 -B tools/check-readme-versions.py
+
       # The Ember shard planner (#1643): every Ember test class lands in exactly one shard, for any shard count, and a class
       # with no weight plans at the default. The weights regenerate from a CI run's reports (tools/regen-shard-weights.py).
       - name: Ember shard planner pins
