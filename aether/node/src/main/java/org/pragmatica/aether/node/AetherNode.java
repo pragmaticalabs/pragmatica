@@ -3249,6 +3249,7 @@ public interface AetherNode extends ManageableNode {
                                                                  admissionSeam,
                                                                  deploymentMeters,
                                                                  operatorWarningSink,
+                                                                 () -> drainProcedure.state() != DrainProcedure.DrainState.INACTIVE,
                                                                  identityRefusedExit);
 
         sliceRowsRef.set(deploymentWiring.sliceRows());

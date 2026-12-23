@@ -42,7 +42,9 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
+import org.pragmatica.utility.warning.OperatorWarnings;
 import org.pragmatica.aether.deployment.wiring.FsmTimers;
 import org.pragmatica.aether.deployment.wiring.NodeReadySender;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -121,7 +123,8 @@ public final class DeploymentWiring {
                              boolean worker,
                              MeterRegistry registry,
                              EngineMarkerGuard guard,
-                             Node node) {
+                             Node node,
+                             Runnable ownDeparted) {
         this.engine = engine;
         this.worker = worker;
         this.registry = registry;
@@ -133,17 +136,19 @@ public final class DeploymentWiring {
         bindings.put("B20.LineageMint", "marker=" + engine);
         bindings.put("B21.SliceRows", nodeTarget("fsm2:SliceRowSource.observed"));
         this.routes = Fsm2Routes.fsm2Routes(routeTargets(node, this::deliverToNode, this::deliverToCluster));
-        this.nodeSide = nodeSideOf(worker, node.self());
+        this.nodeSide = nodeSideOf(worker, node.self(), ownDeparted);
         this.quorumMonitor = nodeSide.map(holder -> QuorumServingMonitor.quorumServingMonitor(holder));
     }
 
     /// The core's one [NodeSideHolder] (lane L7a, OneNodeSidePerNode), at the Init of its record on the global ring (a core record
     /// is on the global ring, C-4137-1); a worker holds none (worker records wait for Q-D). The core's record route writes it; the
-    /// NodeReady sender reads it (lane L7c, [#bindNodeReady]), and lane L7h's quorum monitor steps and reads it.
-    private static Option<NodeSideHolder> nodeSideOf(boolean worker, NodeId self) {
+    /// NodeReady sender reads it (lane L7c, [#bindNodeReady]), and lane L7h's quorum monitor steps and reads it. `ownDeparted` runs once, on its own
+    /// thread, when the record the holder applied says this node has departed.
+    private static Option<NodeSideHolder> nodeSideOf(boolean worker, NodeId self, Runnable ownDeparted) {
         return worker
                ? Option.none()
-               : Option.some(NodeSideHolder.nodeSideHolder(NodeSide.nodeSide(self, MembershipSlice.GLOBAL_RING)));
+               : Option.some(NodeSideHolder.nodeSideHolder(NodeSide.nodeSide(self, MembershipSlice.GLOBAL_RING),
+                                                           ownDeparted));
     }
 
     /// The core's quorum timer (lane L7h, membership N-3/A-3): one `NodeQuorumTick` per leader heartbeat interval, and
@@ -188,13 +193,15 @@ public final class DeploymentWiring {
     }
 
     /// The node's wiring: builds the engine marker guard over the node's own committed mirror (a refused node exits through `exit`), and records
-    /// every binding. The guard's window is `engineMismatchWindowMs`.
+    /// every binding. The guard's window is `engineMismatchWindowMs`. A core whose own committed record says it has departed exits through
+    /// `exit` too ([#ownDeparted]), unless `draining` says the node's drain already runs.
     public static DeploymentWiring deploymentWiring(AetherNodeConfig config,
                                                     boolean worker,
                                                     KVStore<AetherKey, AetherValue> store,
                                                     AdmissionSeam admissions,
                                                     MeterRegistry registry,
                                                     OperatorWarningSink warnings,
+                                                    BooleanSupplier draining,
                                                     Runnable exit) {
         var guard = EngineMarkerGuard.engineMarkerGuard(config.deploymentEngine(),
                                                         config.self(),
@@ -218,9 +225,35 @@ public final class DeploymentWiring {
                                                () -> store.notificationRevision()
                                                           .or(0L),
                                                store::isReplaying,
-                                               admissions));
+                                               admissions),
+                                      () -> ownDeparted(config.self(), draining, warnings, exit));
 
         return listeningForInstalls(wiring, store);
+    }
+
+    /// This node applied its own departed record: the majority removed it, and its NodeId cannot serve again, so one operator warning says so
+    /// and the node exits through `exit`. A node whose drain already runs keeps the drain's own exit: it is leaving as planned, and the drain's
+    /// grace deadline bounds it.
+    private static Unit ownDeparted(NodeId self,
+                                    BooleanSupplier draining,
+                                    OperatorWarningSink warnings,
+                                    Runnable exit) {
+        if (draining.getAsBoolean()) {
+            log.info("Node {} applied its own departed record while draining; the drain exits the node", self.id());
+
+            return Unit.unit();
+        }
+
+        OperatorWarnings.raise(log,
+                               warnings,
+                               OperatorWarningCode.NODE_REMOVED_BY_MAJORITY,
+                               self.id(),
+                               "Node {} was removed by the majority; start it under a fresh NodeId. The node exits now, and a restart under"
+                              + " the same NodeId exits again.",
+                               self.id());
+        exit.run();
+
+        return Unit.unit();
     }
 
     /// D8: on an FSM2 worker every replay item of the store, the replica feed's and the metadata channel's alike, tells the node FSM which snapshot it
@@ -241,13 +274,14 @@ public final class DeploymentWiring {
     }
 
     /// The routes resolve the interpreters when an input arrives, not when the routes are built: the system is assembled after the route table
-    /// is, and a notification can only arrive once the table is wired.
+    /// is, and a notification can only arrive once the table is wired. `ownDeparted` runs once when this core applied its own departed record.
     public static DeploymentWiring deploymentWiring(DeploymentEngine engine,
                                                     boolean worker,
                                                     MeterRegistry registry,
                                                     EngineMarkerGuard guard,
-                                                    Node node) {
-        return new DeploymentWiring(engine, worker, registry, guard, node);
+                                                    Node node,
+                                                    Runnable ownDeparted) {
+        return new DeploymentWiring(engine, worker, registry, guard, node, ownDeparted);
     }
 
     private boolean deliverToNode(NodeFsmInput input, long revision, boolean replay) {
