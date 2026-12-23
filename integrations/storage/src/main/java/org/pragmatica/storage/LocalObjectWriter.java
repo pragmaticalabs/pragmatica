@@ -51,6 +51,8 @@ final class LocalObjectWriter implements ObjectWriter {
     private Promise<Unit> unwinding;
     private boolean pumping;
 
+    private volatile Runnable onStored = () -> {};
+
     LocalObjectWriter(LocalContentStore store,
                       StorageInstance storage,
                       ContentStoreConfig config,
@@ -64,6 +66,13 @@ final class LocalObjectWriter implements ObjectWriter {
         this.spec = spec;
         this.id = id;
         this.buffer = new byte[config.chunkSizeBytes()];
+    }
+
+    @Override
+    public Unit onBlockStored(Runnable stored) {
+        onStored = stored;
+
+        return unit();
     }
 
     @Override
@@ -197,6 +206,7 @@ final class LocalObjectWriter implements ObjectWriter {
     private void blockSettled(Result<BlockId> result) {
         Option<Release> release;
 
+        result.onSuccess(_ -> onStored.run());
         synchronized (lock) {
             inFlight--;
             result.fold(this::markFailed, _ -> unit());
@@ -293,6 +303,7 @@ final class LocalObjectWriter implements ObjectWriter {
                                                        chunks.stream().map(BlockId::hexString).toList());
 
         return unwindOnFailure(storage.put(manifest.toBytes())
+                                      .withSuccess(_ -> onStored.run())
                                       .flatMap(manifestId -> unwindOnFailure(writeEntry(manifestId, digest, size),
                                                                              List.of(manifestId))),
                                chunks);
