@@ -376,12 +376,10 @@ public final class SchemaRoutes implements RouteSource {
     /// #543 condition 2: `SchemaOrchestratorServiceInstance`'s single-flight fence is an
     /// in-process `ConcurrentHashMap`, not a KV-transactional lock — it serializes calls on ONE
     /// node and does nothing for a second node mutating the same schema row concurrently.
-    /// Leader-binding closes that gap without a distributed lock of its own, the same way AB-test
-    /// mutations already rely on exactly one node ever running at a time
-    /// (`AbTestRoutes.requireLeader`) — not reused directly: that helper raises a bare `Cause`,
-    /// which `ProblemResponses` cannot distinguish from a genuine server fault and answers 500 for.
-    /// This uses the [HttpStatusAware]-typed [SchemaRouteError.SchemaNotLeader] (409) instead, so
-    /// the caller can tell "retry the leader" from "the cluster broke".
+    /// Leader-binding closes that gap without a distributed lock of its own: exactly one node runs
+    /// the operation at a time. The refusal is the [HttpStatusAware]-typed
+    /// [SchemaRouteError.SchemaNotLeader] (409), so the caller can tell "retry the leader" from
+    /// "the cluster broke"; a bare `Cause` would be answered 500.
     ///
     /// review round 1 SHOULD-FIX 5: this check is itself check-then-act, undisclosed until now.
     /// `node.isLeader()` is read once, here; the manager call it guards runs afterward with no

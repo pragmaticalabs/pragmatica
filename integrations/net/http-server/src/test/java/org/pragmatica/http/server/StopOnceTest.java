@@ -63,6 +63,19 @@ class StopOnceTest {
         assertThat(third.await(timeSpan(10).seconds()).isSuccess()).isTrue();
     }
 
+    @Test
+    void stop_firstCallerGivesUp_aLaterCallerStillGetsTheRealOutcome() {
+        stop().cancel();
+
+        var later = stop();
+
+        assertThat(later.isResolved()).as("the stop is still running").isFalse();
+
+        running.resolve(Result.unitResult());
+
+        assertThat(later.await(timeSpan(10).seconds()).isSuccess()).isTrue();
+    }
+
     private Promise<Unit> stop() {
         return stopOnce.stop(() -> {
             runs.incrementAndGet();

@@ -49,7 +49,6 @@ Migration execution/history now lives in the shared [`db-migrations`](../../db-m
 | 129 | Endpoint Config | Complete | `[endpoints.*]` sections in aether.toml for infrastructure endpoints |
 | 130 | Deployment State Machine (RFC-0014) | Complete | Documented CDM/NDM handoff protocol, 11-state lifecycle, schema migration gate, dependency-gated activation, failure classification (fatal/transient), quorum loss/restoration, reconciliation algorithm, blueprint atomicity, drain eviction protocol |
 | 131 | Consensus Operation Retry | Complete | All NDM consensus operations (state transitions, topic subscriptions, scheduled tasks, endpoints) use unified `applyWithRetry` with 30s timeout × 2 retries. Prevents activation failures under consensus pipeline saturation |
-| 135 | A/B Testing | Complete | Deterministic traffic split by request context (header, cookie, percentage), ScopedValue variant propagation |
 
 ## Scaling & Control
 
@@ -380,17 +379,17 @@ the rows disagree.
 known to have overclaimed at row level: row 39 (`Alert management`) read `Complete` while `AlertForwarder`
 was never constructed in production (#926). It now reads `Partial`, and the wiring was fixed
 in #957 -- which is what correcting ONE row looks like, not evidence that the rest have
-been checked. Read the total as "230 rows asserting a capability", not as 230 working
+been checked. Read the total as "229 rows asserting a capability", not as 229 working
 capabilities.
 
 | Status | Count |
 |--------|-------|
-| Complete | 171 |
+| Complete | 170 |
 | Cluster-tested | 0 |
 | Battle-tested | 23 |
 | Partial | 26 |
 | Planned | 10 |
-| Total | 230 |
+| Total | 229 |
 <!-- END GENERATED STATISTICS -->
 
 **Highest-priority gap** (a priority, not a status — the row's completion level is in the
