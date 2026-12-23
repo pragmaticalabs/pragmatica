@@ -30,6 +30,7 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.General
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.PARTITION_BELOW_ZERO;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.MemoryConfig.BYTE_CAP_NOT_POSITIVE;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.MemoryConfig.CHUNK_BYTES_NOT_POSITIVE;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.SyncOvertakenByCut.syncOvertakenByCut;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.TruncateBelowSealed.truncateBelowSealed;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
@@ -78,6 +79,8 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     private final List<StoredRecord> chunk = new ArrayList<>();
     /// Replaced under `writeLock` only; immutable, so a reader without the lock sees one consistent state.
     private volatile Log log;
+    /// The last write sequence when a cut last removed records, -1 before any: touched under `writeLock` only.
+    private long cutSeq = -1;
 
     private MemoryPartitionStorage(StorageInstance instance,
                                    StreamUid streamUid,
@@ -142,10 +145,17 @@ public final class MemoryPartitionStorage implements PartitionStorage {
         return locked(() -> appendAll(epoch, records));
     }
 
-    /// Immediate: a memory stream has nothing to wait for (spec 4.1, "immediate for MEMORY").
+    /// Immediate: a memory stream has nothing to wait for (spec 4.1, "immediate for MEMORY"). A write a cut covered is refused, as
+    /// [AhsePartitionStorage] does.
     @Override
     public Promise<Long> sync(long writeSeq) {
-        return locked(() -> openLog().map(_ -> writeSeq)).async();
+        return locked(() -> openLog().flatMap(_ -> confirmed(writeSeq))).async();
+    }
+
+    private Result<Long> confirmed(long writeSeq) {
+        return writeSeq > cutSeq
+               ? success(writeSeq)
+               : syncOvertakenByCut(writeSeq, cutSeq).result();
     }
 
     @Override
@@ -365,6 +375,7 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     private Log cutTo(Log next, List<StoredRecord> kept) {
         chunk.clear();
         chunk.addAll(kept);
+        cutSeq = next.writeSeq();
 
         return publish(next);
     }

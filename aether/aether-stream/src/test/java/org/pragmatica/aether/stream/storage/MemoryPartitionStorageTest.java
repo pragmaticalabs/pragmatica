@@ -348,5 +348,22 @@ class MemoryPartitionStorageTest {
             assertThat(storage.truncateFrom(10).await().unwrap()).isEqualTo(3L);
             assertThat(storage.bounds().cutGeneration()).isZero();
         }
+
+        @Test
+        void sync_ofARecordACutRemoved_isSyncOvertakenByCut_andALaterWriteIsConfirmed() {
+            var storage = storage(ROOMY, 1 << 20);
+            var kept = storage.append(epoch(1, 1), 1L, payloadOf(1, PAYLOAD_BYTES)).unwrap();
+            var removed = storage.append(epoch(1, 1), 2L, payloadOf(2, PAYLOAD_BYTES)).unwrap();
+
+            storage.truncateFrom(5).await().unwrap();
+            assertThat(storage.sync(removed.writeSeq()).await().unwrap()).as("a cut that removes nothing").isEqualTo(removed.writeSeq());
+
+            assertThat(storage.truncateFrom(kept.offset() + 1).await().unwrap()).isEqualTo(removed.offset());
+            var later = storage.append(epoch(1, 1), 3L, payloadOf(3, PAYLOAD_BYTES)).unwrap();
+
+            assertThat(failureOf(storage.sync(removed.writeSeq()).await()))
+                .isEqualTo(PartitionStorageError.SyncOvertakenByCut.syncOvertakenByCut(removed.writeSeq(), removed.writeSeq()));
+            assertThat(storage.sync(later.writeSeq()).await().unwrap()).isEqualTo(later.writeSeq());
+        }
     }
 }

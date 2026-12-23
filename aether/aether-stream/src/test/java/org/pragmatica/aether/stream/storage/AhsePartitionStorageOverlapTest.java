@@ -79,7 +79,9 @@ class AhsePartitionStorageOverlapTest {
 
         answerOf(storage.seal(9)).unwrap();
 
-        assertThat(served(7)).as("every record accepted after the cut is served").containsAll(accepted());
+        assertThat(appended).as("no record is accepted while the cut waits")
+                            .hasSize(3)
+                            .allSatisfy(answer -> assertThat(failureOf(answer)).isEqualTo(pendingCut()));
         assertThat(failureOf(answerOf(cut))).isEqualTo(cutBelowSealed(7, 9));
         assertThat(served(5)).containsExactly("5=0", "6=1", "7=2", "8=3", "9=4");
     }
@@ -349,14 +351,6 @@ class AhsePartitionStorageOverlapTest {
     }
 
     // ---- answers
-    /// `offset=first payload byte` of every record of [#appendNew] the storage accepted.
-    private List<String> accepted() {
-        return IntStream.range(0, appended.size())
-                        .boxed()
-                        .flatMap(index -> appended.get(index).option().map(AppendResult::offset).map(offset -> offset + "=" + (NEW + index)).stream())
-                        .toList();
-    }
-
     /// `offset=first payload byte` of every record a read from `fromOffset` answers.
     private List<String> served(long fromOffset) {
         return read(fromOffset).records().stream().map(AhsePartitionStorageOverlapTest::named).toList();
