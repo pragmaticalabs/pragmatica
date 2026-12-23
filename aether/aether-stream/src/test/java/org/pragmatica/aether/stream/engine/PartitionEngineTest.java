@@ -691,6 +691,9 @@ class PartitionEngineTest {
         @Test
         void step_stillWaitsForTheInSyncMembers_whenACandidateIsGivenUp() {
             var parked = run(owner(meta(2, SELF, B)), LONG_LEASE, append(1), acked(C, -1), append(1), synced(1), acked(B, 0));
+
+            assertAdding(parked, C);
+
             var abandoned = run(parked.state(), ticked(LAGGED));
 
             assertAdding(abandoned);
