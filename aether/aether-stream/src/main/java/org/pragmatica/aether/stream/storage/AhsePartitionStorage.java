@@ -73,7 +73,6 @@ public final class AhsePartitionStorage implements PartitionStorage {
     private final AtomicReference<Promise<Unit>> tail = new AtomicReference<>(Promise.success(Unit.unit()));
 
     private final Object appendLock = new Object();
-
     private volatile Supplier<Result<Unit>> tailWindowProbe = Result::unitResult;  // test seam: runs between a read's look at the extent and its scan of the log tail
 
     private AhsePartitionStorage(StorageInstance storage,
