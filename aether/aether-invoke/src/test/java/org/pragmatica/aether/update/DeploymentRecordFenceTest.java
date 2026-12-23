@@ -344,7 +344,10 @@ class DeploymentRecordFenceTest {
         /// A start that survived this would record 1.0.0 as the version to roll back to, while 3.0.0 is what runs.
         @Test
         void start_otherDeploymentRunsToCompletionFirst_refused() {
-            beforeNextCommit(() -> succeeded(manager.complete(succeeded(start(NEXT)).deploymentId())));
+            beforeNextCommit(() -> {
+                publish(BASE.withVersion(NEXT));
+                succeeded(manager.complete(succeeded(start(NEXT)).deploymentId()));
+            });
 
             assertThat(causeOf(start())).isInstanceOf(DeploymentError.StartBasisChanged.class);
             assertThat(activeRecords()).isEmpty();
