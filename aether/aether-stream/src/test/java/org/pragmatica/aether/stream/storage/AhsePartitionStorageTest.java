@@ -5,6 +5,7 @@
 package org.pragmatica.aether.stream.storage;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
@@ -23,6 +24,7 @@ import org.pragmatica.aether.stream.storage.PartitionStorageError.NothingToSeal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
 import static org.pragmatica.aether.stream.storage.BlockFixtures.failureOf;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordExceedsBlock.recordExceedsBlock;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealAboveCommitted.sealAboveCommitted;
 import static org.pragmatica.aether.stream.storage.StreamsFixture.appendDurable;
 import static org.pragmatica.aether.stream.storage.StreamsFixture.refOf;
@@ -88,6 +90,51 @@ class AhsePartitionStorageTest {
         assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(last);
         assertThat(storage.bounds().sealedOffset()).isEqualTo(10);
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).usingRecursiveComparison().isEqualTo(before);
+    }
+
+    // ---- a seal never offers a block over the instance's limit
+    @Test
+    void seal_whenTheRangePacksOverTheBlockLimit_sealsWhatFits_andTheNextCallSealsTheRest() {
+        limitBlocksTo(blockBytes(6));
+
+        var last = appendDurable(storage, 10);
+        var before = storage.read(0, ALL, BYTES).await().unwrap().records();
+        var first = storage.seal(last, last).await().unwrap();
+
+        assertThat(first.endOffset()).as("the longest prefix that fits, to the byte").isEqualTo(5);
+        assertThat(first.blockBytes()).isEqualTo(blockBytes(6));
+        assertThat(fixture.log().stats().truncatedUpto()).as("nothing above the block is truncated").isEqualTo(5);
+        assertThat(storage.bounds().sealedOffset()).isEqualTo(6);
+        assertThat(storage.read(6, ALL, BYTES).await().unwrap().records()).as("the rest is still in the log").hasSize(4);
+
+        var second = storage.seal(last, last).await().unwrap();
+
+        assertThat(second.baseOffset()).isEqualTo(6);
+        assertThat(second.endOffset()).isEqualTo(last);
+        assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(last);
+        assertThat(everyRecord(last)).usingRecursiveComparison().isEqualTo(before);
+    }
+
+    @Test
+    void seal_whenOneByteShortOfTheRange_endsOneRecordEarlier() {
+        limitBlocksTo(blockBytes(6) - 1);
+
+        var last = appendDurable(storage, 10);
+
+        assertThat(storage.seal(last, last).await().unwrap().endOffset()).isEqualTo(4);
+        assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(4);
+    }
+
+    @Test
+    void seal_whenOneRecordAloneIsOverTheBlockLimit_isRefused_andOffersNothing() {
+        limitBlocksTo(blockBytes(1) - 1);
+
+        var last = appendDurable(storage, 3);
+
+        assertThat(failureOf(storage.seal(last, last).await())).isEqualTo(recordExceedsBlock(0, blockBytes(1), blockBytes(1) - 1));
+        assertThat(fixture.events).isEmpty();
+        assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(NOTHING_TRUNCATED);
+        assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).hasSize(3);
     }
 
     @Test
@@ -303,6 +350,28 @@ class AhsePartitionStorageTest {
 
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records().getFirst().epoch()).isEqualTo(written);
         assertThat(storage.bounds().lastEpoch().unwrap()).isEqualTo(written);
+    }
+
+    private void limitBlocksTo(int maxBlockBytes) {
+        storage.close();
+        fixture = StreamsFixture.withBlockLimit(root.resolve("limited"), maxBlockBytes);
+        storage = fixture.open();
+    }
+
+    /// The size of a block of `count` records as [StreamsFixture#appendDurable] writes them, taken from the encoder.
+    private static int blockBytes(int count) {
+        return StreamBlockCodec.encode(BlockFixtures.block(0, count, 4, AhsePartitionStorage.MINI_INDEX_STRIDE)).unwrap().length;
+    }
+
+    /// The records `[0, last]`, one read per block or tail piece: a read stops at the end of a block.
+    private List<StoredRecord> everyRecord(long last) {
+        var found = new ArrayList<StoredRecord>();
+
+        while (found.size() <= last) {
+            found.addAll(storage.read(found.size(), ALL, BYTES).await().unwrap().records());
+        }
+
+        return found;
     }
 
     private void sealTwoBlocks() {

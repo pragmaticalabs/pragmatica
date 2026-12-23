@@ -43,7 +43,7 @@ import static org.pragmatica.lang.Unit.unit;
 /// Each instance has its own name, tier configuration, and metadata tracking.
 public interface StorageInstance {
     /// The largest block an instance accepts unless built with another limit (`max_block_bytes` in the instance's
-    /// `[storage.<name>]` section). A put, putRef or swapRef of more bytes fails with [StorageError.BlockTooLarge]
+    /// `[storage.<name>]` section). A put, putRef, swapRef or seal of more bytes fails with [StorageError.BlockTooLarge]
     /// before anything is claimed or written. Callers that split larger content (the content store, the artifact
     /// store) cut it into blocks that fit: the content store refuses, when it is provisioned, a chunk size whose
     /// blocks would not ([ContentStoreConfig#validatedAgainst]).
@@ -332,8 +332,9 @@ public interface StorageInstance {
     ///      existing record may belong to a write still in flight;
     ///   2. `refName` is pointed at the block, with [#putRef]'s counting;
     ///   3. [AppendLog#sealedThrough] advances to `toOffset`, which is what lets [AppendLog#truncate] pass it.
-    /// The maximum block size does not apply to a seal: the sealer chooses the range, and `streams`, the only
-    /// instance that seals, has no cap.
+    /// A block over the instance's maximum block size ([#maxBlockBytes]) is refused with [StorageError.BlockTooLarge]
+    /// before anything is written: the room a disk guard keeps for a seal is one maximum block, so a larger one could find
+    /// the volume too full for good. The sealer cuts its range so that the packed block fits.
     /// A failure at any step leaves the log's seal bound where it was, so its records stay. "Durable" here
     /// means a tier reporting [StorageTier#isDurable] -- the local disk, or an S3 tier built from config (#249): an
     /// in-memory DHT tier never counts (#1544), and an instance with no
@@ -1207,7 +1208,8 @@ final class DefaultStorageInstance implements StorageInstance {
     /// guard's band below the critical watermark. This is the one place the capability is created.
     @Override
     public Promise<BlockId> seal(AppendLog log, long fromOffset, long toOffset, String refName, byte[] block) {
-        return checkSealable(fromOffset, toOffset).async()
+        return checkSealable(fromOffset, toOffset).flatMap(_ -> checkBlockSize(block))
+                            .async()
                             .flatMap(_ -> storeDurably(block,
                                                        new AhseDiskGuard.ReclaimProgress()))
                             .map(id -> repointRef(refName, id).current())
@@ -2012,6 +2014,12 @@ final class DefaultStorageInstance implements StorageInstance {
                     .anyMatch(StorageTier::isDurable)
                ? Result.unitResult()
                : StorageError.NoDurableTier.noDurableTier(name).result();
+    }
+
+    private Result<Unit> checkBlockSize(byte[] block) {
+        return block.length > maxBlockBytes
+               ? StorageError.BlockTooLarge.blockTooLarge(block.length, maxBlockBytes).result()
+               : Result.unitResult();
     }
 
     /// A write-through put whatever the instance's policy. A block this instance already holds is

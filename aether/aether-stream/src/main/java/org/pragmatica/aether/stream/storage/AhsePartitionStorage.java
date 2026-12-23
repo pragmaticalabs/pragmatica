@@ -35,6 +35,7 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.CutPend
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.LIMIT_NOT_POSITIVE;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.OFFSET_BELOW_ZERO;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.NothingToSeal.nothingToSeal;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordExceedsBlock.recordExceedsBlock;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordUnattributed.recordUnattributed;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealAboveCommitted.sealAboveCommitted;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealRangeIncomplete.sealRangeIncomplete;
@@ -361,8 +362,13 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     // ---- seal
     /// Seals `[sealedOffset, toOffset]` of the log into one block: the block is durable, then the anchor naming it is
-    /// durable, then the log is truncated through `toOffset`. Resolves with the index entry of the new block. `toOffset` must be
-    /// durable in the log; a seal of nothing fails with [PartitionStorageError.NothingToSeal].
+    /// durable, then the log is truncated through the block's end. Resolves with the index entry of the new block. `toOffset` must
+    /// be durable in the log; a seal of nothing fails with [PartitionStorageError.NothingToSeal].
+    ///
+    /// One call seals one block, and a block never exceeds the instance's maximum block size ([StorageInstance#maxBlockBytes]):
+    /// where the packed range would, the block ends at the last record that fits. The entry's `endOffset` may therefore be below
+    /// `toOffset`; the records above it stay in the log, and the caller seals again. A record that fits no block even alone is
+    /// refused with [PartitionStorageError.RecordExceedsBlock], and nothing is offered to the instance.
     ///
     /// A seal never covers a record above the committed offset: `toOffset` above `committedOffset` is refused with
     /// [PartitionStorageError.SealAboveCommitted]. Both offsets are inclusive, and -1 says that nothing is committed. The caller
@@ -386,7 +392,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
         return packed(fromOffset, toOffset).async()
                      .flatMap(packed -> storeBlock(current, packed))
-                     .flatMap(entry -> log.truncate(toOffset)
+                     .flatMap(entry -> log.truncate(entry.endOffset())
                                           .async()
                                           .map(_ -> entry));
     }
@@ -424,7 +430,28 @@ public final class AhsePartitionStorage implements PartitionStorage {
                              _ -> nothingToSeal(fromOffset, toOffset))
                      .flatMap(_ -> count(fromOffset, toOffset))
                      .flatMap(count -> uncut(() -> sealPage(fromOffset, count)))
-                     .flatMap(records -> PackedBlock.packedBlock(streamUid, partition, fromOffset, toOffset, records));
+                     .flatMap(records -> packedPrefix(fromOffset, records));
+    }
+
+    /// The block of the longest prefix of `records`, the log's records from `fromOffset`, that fits the instance's maximum block
+    /// size.
+    private Result<PackedBlock> packedPrefix(long fromOffset, List<StoredRecord> records) {
+        return Verify.ensure(StreamBlockCodec.fittingRecords(records,
+                                                             MINI_INDEX_STRIDE,
+                                                             storage.maxBlockBytes()),
+                             Verify.Is::positive,
+                             _ -> exceedsBlock(records.getFirst()))
+                     .flatMap(count -> PackedBlock.packedBlock(streamUid,
+                                                               partition,
+                                                               fromOffset,
+                                                               fromOffset + count - 1,
+                                                               records.subList(0, count)));
+    }
+
+    private Cause exceedsBlock(StoredRecord record) {
+        return recordExceedsBlock(record.offset(),
+                                  StreamBlockCodec.singleRecordBytes(record, MINI_INDEX_STRIDE),
+                                  storage.maxBlockBytes());
     }
 
     private Result<List<StoredRecord>> sealPage(long fromOffset, int count) {

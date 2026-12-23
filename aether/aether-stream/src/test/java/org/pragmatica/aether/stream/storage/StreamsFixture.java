@@ -26,6 +26,7 @@ import org.pragmatica.storage.LocalDiskTier;
 import org.pragmatica.storage.MetadataStore;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.StorageTier;
+import org.pragmatica.storage.WritePolicy;
 
 import static org.pragmatica.aether.stream.storage.BlockFixtures.UID;
 import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
@@ -76,6 +77,20 @@ final class StreamsFixture {
                                      .unwrap();
 
         return new StreamsFixture(streams.storage());
+    }
+
+    /// [#over(Path)] with an instance that accepts blocks of at most `maxBlockBytes`.
+    static StreamsFixture withBlockLimit(Path root, int maxBlockBytes) {
+        var disk = LocalDiskTier.localDiskTier(root.resolve("blocks"), MAX_BYTES).unwrap().open().unwrap();
+
+        return new StreamsFixture(StorageInstance.storageInstance("streams",
+                                                                  List.<StorageTier>of(disk),
+                                                                  MetadataStore.inMemoryMetadataStore("streams"),
+                                                                  WritePolicy.WRITE_THROUGH,
+                                                                  Option.some(root.resolve("logs")),
+                                                                  AppendLog.TornTailSink.logOnly(),
+                                                                  _ -> {},
+                                                                  maxBlockBytes));
     }
 
     /// The log `name` as the storage's `openLog` opens it.
