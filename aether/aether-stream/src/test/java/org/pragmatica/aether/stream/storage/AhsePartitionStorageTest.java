@@ -23,6 +23,7 @@ import org.pragmatica.aether.stream.storage.PartitionStorageError.NothingToSeal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
 import static org.pragmatica.aether.stream.storage.BlockFixtures.failureOf;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealAboveCommitted.sealAboveCommitted;
 import static org.pragmatica.aether.stream.storage.StreamsFixture.appendDurable;
 import static org.pragmatica.aether.stream.storage.StreamsFixture.refOf;
 
@@ -57,7 +58,7 @@ class AhsePartitionStorageTest {
 
         fixture.anchorOverride = () -> Causes.cause("anchor tier down").promise();
 
-        assertThat(storage.seal(last).await().isFailure()).isTrue();
+        assertThat(storage.seal(last, last).await().isFailure()).isTrue();
         assertThat(fixture.events).containsExactly("seal", "putAnchor");
         assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(NOTHING_TRUNCATED);
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).hasSize(10);
@@ -70,7 +71,7 @@ class AhsePartitionStorageTest {
 
         fixture.sealOverride = () -> Causes.cause("block tier down").promise();
 
-        assertThat(storage.seal(last).await().isFailure()).isTrue();
+        assertThat(storage.seal(last, last).await().isFailure()).isTrue();
         assertThat(fixture.events).containsExactly("seal");
         assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(NOTHING_TRUNCATED);
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).hasSize(10);
@@ -81,7 +82,7 @@ class AhsePartitionStorageTest {
         var last = appendDurable(storage, 10);
         var before = storage.read(0, ALL, BYTES).await().unwrap().records();
 
-        storage.seal(last).await().unwrap();
+        storage.seal(last, last).await().unwrap();
 
         assertThat(fixture.events).containsExactly("seal", "putAnchor");
         assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(last);
@@ -94,7 +95,7 @@ class AhsePartitionStorageTest {
         appendDurable(storage, 100);
 
         for (var offset = 0L; offset < 100; offset++) {
-            storage.seal(offset).await().unwrap();
+            storage.seal(offset, offset).await().unwrap();
 
             assertThat(storage.bounds().sealedOffset()).isEqualTo(offset + 1);
         }
@@ -107,19 +108,49 @@ class AhsePartitionStorageTest {
             var last = appendDurable(storage, 1);
 
             fixture.anchorOverride = () -> Causes.cause("anchor tier down").promise();
-            storage.seal(last).await();
+            storage.seal(last, last).await();
             fixture.anchorOverride = null;
-            storage.seal(last).await().unwrap();
+            storage.seal(last, last).await().unwrap();
         }
 
         assertThat(fixture.anchorVersions).doesNotHaveDuplicates().isSorted();
+    }
+
+    // ---- a seal never covers a record above the committed offset
+    @Test
+    void seal_throughTheCommittedOffset_isAllowed() {
+        appendDurable(storage, 10);
+
+        assertThat(storage.seal(6, 6).await().unwrap().endOffset()).isEqualTo(6L);
+        assertThat(storage.bounds().sealedOffset()).isEqualTo(7L);
+    }
+
+    @Test
+    void seal_oneAboveTheCommittedOffset_isRefused_andSealsNothing() {
+        appendDurable(storage, 10);
+
+        assertThat(failureOf(storage.seal(7, 6).await())).isEqualTo(sealAboveCommitted(7, 6));
+        assertThat(failureOf(storage.seal(0, -1).await())).as("nothing is committed").isEqualTo(sealAboveCommitted(0, -1));
+        assertThat(fixture.events).isEmpty();
+        assertThat(storage.bounds().sealedOffset()).isZero();
+    }
+
+    /// The follower's log holds 10 durable records and the owner has told it of the commit of 0 to 3 only.
+    @Test
+    void seal_onAFollowerThatKnowsAnOlderCommittedOffset_sealsOnlyUpToIt() {
+        var logEnd = appendDurable(storage, 10);
+
+        assertThat(failureOf(storage.seal(logEnd, 3).await())).isEqualTo(sealAboveCommitted(logEnd, 3));
+        assertThat(storage.seal(3, 3).await().unwrap().endOffset()).isEqualTo(3L);
+        assertThat(storage.bounds().sealedOffset()).isEqualTo(4L);
+        assertThat(storage.truncateFrom(4).await().unwrap()).as("the records above it can still be cut").isEqualTo(4L);
     }
 
     @Test
     void seal_aboveTheDurableTail_isNothingToSeal() {
         appendDurable(storage, 3);
 
-        assertThat(failureOf(storage.seal(9).await())).isInstanceOf(NothingToSeal.class);
+        assertThat(failureOf(storage.seal(9, 9).await())).isInstanceOf(NothingToSeal.class);
         assertThat(fixture.events).isEmpty();
     }
 
@@ -212,7 +243,7 @@ class AhsePartitionStorageTest {
     @Test
     void restart_afterASealWithATail_givesTheSameBoundsAndReads() {
         appendDurable(storage, 10);
-        storage.seal(4).await().unwrap();
+        storage.seal(4, 4).await().unwrap();
         var bounds = storage.bounds();
         var reads = storage.read(0, ALL, BYTES).await().unwrap().records();
 
@@ -226,7 +257,7 @@ class AhsePartitionStorageTest {
     @Test
     void restart_withAnAnchorAndNoWalTail_isOpened_andAppendsContinueAfterTheSealedRange() {
         var last = appendDurable(storage, 10);
-        storage.seal(last).await().unwrap();
+        storage.seal(last, last).await().unwrap();
         var bounds = storage.bounds();
 
         storage.close();
@@ -276,7 +307,7 @@ class AhsePartitionStorageTest {
 
     private void sealTwoBlocks() {
         appendDurable(storage, 10);
-        storage.seal(4).await().unwrap();
-        storage.seal(9).await().unwrap();
+        storage.seal(4, 4).await().unwrap();
+        storage.seal(9, 9).await().unwrap();
     }
 }

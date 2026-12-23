@@ -77,7 +77,7 @@ class AhsePartitionStorageOverlapTest {
         sealedThenTail();
         fixture.beforeSeal = () -> cutThenAppend(7);
 
-        answerOf(storage.seal(9)).unwrap();
+        answerOf(storage.seal(9, 9)).unwrap();
 
         assertThat(appended).as("no record is accepted while the cut waits")
                             .hasSize(3)
@@ -91,7 +91,7 @@ class AhsePartitionStorageOverlapTest {
         appendDurable(storage, 10);
         fixture.beforeSeal = () -> startCut(7);
 
-        answerOf(storage.seal(4)).unwrap();
+        answerOf(storage.seal(4, 4)).unwrap();
 
         assertThat(cutAnsweredInTheWindow).as("the cut ran inside the seal").isFalse();
         assertThat(answerOf(cut).unwrap()).isEqualTo(7L);
@@ -102,7 +102,7 @@ class AhsePartitionStorageOverlapTest {
     @Test
     void truncateFrom_duringAReclaim_runsAfterTheReclaim() {
         sealedThenTail();
-        answerOf(storage.seal(9)).unwrap();
+        answerOf(storage.seal(9, 9)).unwrap();
         appendDurable(storage, 5);
         fixture.beforeAnchor = () -> startCut(12);
 
@@ -119,7 +119,7 @@ class AhsePartitionStorageOverlapTest {
         appendDurable(storage, 10);
         fixture.beforeSeal = () -> cutThenAppend(7);
 
-        answerOf(storage.seal(4)).unwrap();
+        answerOf(storage.seal(4, 4)).unwrap();
 
         assertThat(appended).allSatisfy(answer -> assertThat(failureOf(answer)).isEqualTo(pendingCut()));
         assertThat(answerOf(cut).unwrap()).isEqualTo(7L);
@@ -131,7 +131,7 @@ class AhsePartitionStorageOverlapTest {
         appendDurable(storage, 10);
         fixture.beforeSeal = () -> cutThenAppendBatch(7);
 
-        answerOf(storage.seal(4)).unwrap();
+        answerOf(storage.seal(4, 4)).unwrap();
 
         assertThat(failureOf(batch)).isEqualTo(pendingCut());
         assertThat(answerOf(cut).unwrap()).isEqualTo(7L);
@@ -143,7 +143,7 @@ class AhsePartitionStorageOverlapTest {
         appendDurable(storage, 10);
         fixture.beforeSeal = () -> startCut(2);
 
-        answerOf(storage.seal(4)).unwrap();
+        answerOf(storage.seal(4, 4)).unwrap();
 
         assertThat(failureOf(answerOf(cut))).isEqualTo(cutBelowSealed(2, 4));
         assertThat(append(OLD_EPOCH, NEW).unwrap().offset()).isEqualTo(10L);
@@ -204,7 +204,7 @@ class AhsePartitionStorageOverlapTest {
         sealedThenTail();
         fixture.beforeSeal = storage::close;
 
-        var overtaken = answerOf(storage.seal(9));
+        var overtaken = answerOf(storage.seal(9, 9));
 
         assertThat(fixture.anchorVersions).as("the anchor writes: the first seal's only").hasSize(1);
         assertThat(failureOf(overtaken)).isEqualTo(closedPartition());
@@ -228,14 +228,14 @@ class AhsePartitionStorageOverlapTest {
         appendDurable(storage, 5);
         storage.close();
 
-        assertThat(failureOf(answerOf(storage.seal(4)))).isEqualTo(closedPartition());
+        assertThat(failureOf(answerOf(storage.seal(4, 4)))).isEqualTo(closedPartition());
         assertThat(fixture.anchorVersions).isEmpty();
     }
 
     @Test
     void reclaimBefore_afterClose_isClosed() {
         sealedThenTail();
-        answerOf(storage.seal(9)).unwrap();
+        answerOf(storage.seal(9, 9)).unwrap();
         storage.close();
 
         assertThat(failureOf(answerOf(storage.reclaimBefore(5)))).isEqualTo(closedPartition());
@@ -280,7 +280,7 @@ class AhsePartitionStorageOverlapTest {
     /// One block, `[0, 4]`, and the durable records 5 to 9 in the log.
     private void sealedThenTail() {
         appendDurable(storage, 5);
-        answerOf(storage.seal(4)).unwrap();
+        answerOf(storage.seal(4, 4)).unwrap();
         appendDurable(storage, 5);
     }
 
@@ -288,7 +288,7 @@ class AhsePartitionStorageOverlapTest {
     private void sealWithALostAnswer() {
         sealedThenTail();
         fixture.anchorAnswerLost = true;
-        assertThat(answerOf(storage.seal(9)).isFailure()).as("control: the seal failed").isTrue();
+        assertThat(answerOf(storage.seal(9, 9)).isFailure()).as("control: the seal failed").isTrue();
         fixture.anchorAnswerLost = false;
         assertThat(storage.bounds().sealedOffset()).as("control: the sealed end did not move").isEqualTo(5L);
     }

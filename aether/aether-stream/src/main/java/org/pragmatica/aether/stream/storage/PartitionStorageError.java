@@ -267,6 +267,17 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
+    /// A seal through `toOffset` would cover records above `committedOffset`, the highest committed offset (-1 when nothing is):
+    /// a sealed block is immutable, so a record that may still be cut never enters one.
+    record SealAboveCommitted(long toOffset, long committedOffset, String message) implements PartitionStorageError {
+        static final Fn2<SealAboveCommitted, Long, Long> FACTORY = Causes.forTwoValues("Cannot seal through offset %d: only offsets through %d are committed",
+                                                                                       SealAboveCommitted::new);
+
+        static SealAboveCommitted sealAboveCommitted(long toOffset, long committedOffset) {
+            return FACTORY.apply(toOffset, committedOffset);
+        }
+    }
+
     /// A seal asked for `[fromOffset, toOffset]`, which is empty or reaches above the durable tail.
     record NothingToSeal(long fromOffset, long toOffset, String message) implements PartitionStorageError {
         static final Fn2<NothingToSeal, Long, Long> FACTORY = Causes.forTwoValues("Nothing to seal in the range %d to %d: it is empty or above the durable tail",

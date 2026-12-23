@@ -361,9 +361,14 @@ public final class AhsePartitionStorage implements PartitionStorage {
     /// durable, then the log is truncated through `toOffset`. Resolves with the index entry of the new block. `toOffset` must be
     /// durable in the log; a seal of nothing fails with [PartitionStorageError.NothingToSeal].
     ///
+    /// A seal never covers a record above the committed offset: `toOffset` above `committedOffset` is to be refused with
+    /// [PartitionStorageError.SealAboveCommitted]. Both offsets are inclusive, and -1 says that nothing is committed. The caller
+    /// passes the value it committed itself (a follower: the one it learned from the owner), never its own log end: this storage
+    /// knows what is durable here and cannot know what is committed.
+    ///
     /// A failure before the anchor is durable leaves the records in the log, and so readable; a failure of the truncate
     /// leaves the block indexed and the records in the log, which the next seal and any restart tolerate.
-    public Promise<BlockIndexEntry> seal(long toOffset) {
+    public Promise<BlockIndexEntry> seal(long toOffset, long committedOffset) {
         return exclusive(() -> sealFrom(extent.get(), toOffset));
     }
 
