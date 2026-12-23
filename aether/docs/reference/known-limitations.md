@@ -217,10 +217,10 @@ Two related corrections made with this section: a topic `idempotencyKey` is the 
 
 **Limit.** A core's failure departure is committed only on a majority of the committed voters' reports ([guarantees §3](guarantees.md#3-cluster--availability--liveness)). Other removal behaviour has not moved to that rule:
 
-- **A planned drain ends as a failure.** The drain an operator orders runs on the node's own procedure and writes no drain into the node record. The node exits, the other cores see it dead, and the record ends as `DEPARTED` with drain outcome `NONE_UNPLANNED_FAILURE`.
-- **A replacement core is not yet a committed voter.** It gets no node record, so its reports are not counted and it is not in the total. The committed voter list can then be smaller than the running cluster, and a dead core may stay `ACTIVE` in its node record (for example one of two committed voters) while the older eviction path still removes it.
-- **Removal of a Rabia voter still rests on one observer.** The older path changes the voter roster on the leader's own view of the node; no majority of voters is asked.
-- **Only a committed departed record halts a core.** A removed core that has no node record never gets one, so it does not halt on it. The older path writes no departed record either, so a core that only it removed does not halt on this rule.
+- **A planned drain ends as a failure.** The drain an operator orders runs on the node's own procedure and writes no drain into the node record. The node exits, the other cores see it dead, and the record ends as `DEPARTED` with drain outcome `NONE_UNPLANNED_FAILURE`. `[verified: aether/ember/src/test/java/org/pragmatica/aether/ember/EmberFailureDepartureTest.java]`
+- **A replacement core is not yet a committed voter.** It gets no node record, so its reports are not counted and it is not in the total. The committed voter list can then be smaller than the running cluster, and a dead core may stay `ACTIVE` in its node record (for example one of two committed voters) while the older eviction path still removes it. `[mechanism: SuspicionTally counts committed voters only]`
+- **Removal of a Rabia voter still rests on one observer.** The older path changes the voter roster on the leader's own view of the node; no majority of voters is asked. `[mechanism: the voter roster change reads the leader's view]`
+- **Only a committed departed record halts a core.** A removed core that has no node record never gets one, so it does not halt on it. The older path writes no departed record either, so a core that only it removed does not halt on this rule. `[mechanism: DeploymentWiring.ownDeparted reads the node's own committed record]`
 
 ## Re-running bootstrap with a live cluster's name
 
