@@ -15,6 +15,8 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -44,6 +46,7 @@ import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.BlockStat;
 import org.pragmatica.storage.ByteRange;
 import org.pragmatica.storage.ContentStore;
+import org.pragmatica.storage.ContentStoreConfig;
 import org.pragmatica.storage.Cursor;
 import org.pragmatica.storage.DegradeReporter;
 import org.pragmatica.storage.KeyShard;
@@ -801,28 +804,123 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         assertThat(statusOf(Protocol.H3, "/api/manyfiles/", multipart(filesOf(150)))).as("an answer, not an idled-out connection").isIn(200, 503);
     }
 
-    /// A disk whose next block write, once `armed`, is held for `stall` before it reaches the disk; every other call goes
-    /// straight through.
-    private static final class StallingTier implements StorageTier {
-        private final StorageTier disk;
-        private final AtomicBoolean armed;
-        private final TimeSpan stall;
+    // ---- the stall bound counts from the last completed block write (#4354)
 
-        private StallingTier(StorageTier disk, AtomicBoolean armed, TimeSpan stall) {
-            this.disk = disk;
-            this.armed = armed;
-            this.stall = stall;
+    /// The configured `idle_timeout`, which is also the bound on an `accept` with no block write completing.
+    private static final TimeSpan SHORT_STALL_BOUND = timeSpan(2).seconds();
+
+    /// Thirty small files arrive in one chunk, two block writes each (block and manifest), each far under the bound and
+    /// their sum far over it: storage is progressing the whole time, so the upload is stored.
+    @Test
+    void manySmallWritesUnderTheStallBound_whoseSumExceedsIt_areNotRefusedAsStalled() throws Exception {
+        contentTier = _ -> StallingTier.slowTier(memoryContent(), stallNextWrite, timeSpan(100).millis());
+        start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), 10 * MIB);
+        stallNextWrite.set(true);
+        var parts = new Part[30];
+
+        for (var index = 0; index < parts.length; index++) {
+            parts[index] = new Part("f" + index, "f" + index + ".bin", random(64, index));
         }
 
+        var started = System.nanoTime();
+        var status = statusOf(Protocol.H1, "/api/manyfiles/", multipart(parts));
+
+        assertThat(status).as("every block write completed within the stall bound").isEqualTo(200);
+        assertThat(System.nanoTime() - started).as("control: the writes together outlasted the bound")
+                                               .isGreaterThan(SHORT_STALL_BOUND.nanos());
+        assertThat(served.get()).isEqualTo(1);
+    }
+
+    /// One file of a full write window of blocks, the n-th completing n steps after the start: the commit waits for all of
+    /// them in one `accept`, longer than the bound, while no two completions are further apart than a step.
+    @Test
+    void aMultiBlockCommit_whoseBlocksOutlastTheStallBound_isNotRefusedAsStalled() throws Exception {
+        var blocks = ContentStoreConfig.DEFAULT_WRITE_WINDOW;
+        var fileBytes = blocks * ContentStoreConfig.contentStoreConfig().chunkSizeBytes();
+        contentTier = _ -> StallingTier.staggeredTier(memoryContent(), stallNextWrite, blocks, timeSpan(800).millis());
+        start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), fileBytes + MIB);
+        stallNextWrite.set(true);
+
+        var started = System.nanoTime();
+        var status = statusOf(Protocol.H1, "/api/manyfiles/", multipart(new Part("big", "big.bin", random(fileBytes, 7))));
+
+        assertThat(status).as("a block completed within every stall bound").isEqualTo(200);
+        assertThat(System.nanoTime() - started).as("control: the blocks together outlasted the bound")
+                                               .isGreaterThan(SHORT_STALL_BOUND.nanos());
+        assertThat(served.get()).isEqualTo(1);
+    }
+
+    /// The other half: a block write that never completes ends the upload at the bound.
+    @Test
+    void aBlockWriteThatNeverCompletes_isRefusedAsStalled() throws Exception {
+        contentTier = _ -> StallingTier.hungTier(memoryContent(), stallNextWrite);
+        start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), 10 * MIB);
+        stallNextWrite.set(true);
+
+        assertThat(statusOf(Protocol.H1, "/api/manyfiles/", multipart(filesOf(3)))).as("a never-completing block write is answered, not waited on")
+                                                                                   .isEqualTo(503);
+        assertThat(served.get()).isZero();
+    }
+
+    /// A disk whose block writes go through `onPut`, which may delay or swallow them; every other call goes straight
+    /// through.
+    private static final class StallingTier implements StorageTier {
+        private final StorageTier disk;
+        private final Function<Supplier<Promise<Unit>>, Promise<Unit>> onPut;
+
+        private StallingTier(StorageTier disk, Function<Supplier<Promise<Unit>>, Promise<Unit>> onPut) {
+            this.disk = disk;
+            this.onPut = onPut;
+        }
+
+        /// The next block write, once `armed`, is held for `stall` before it reaches the disk.
         static StallingTier stallingTier(StorageTier disk, AtomicBoolean armed, TimeSpan stall) {
-            return new StallingTier(disk, armed, stall);
+            return new StallingTier(disk,
+                                    write -> armed.compareAndSet(true, false)
+                                             ? delayed(stall, write)
+                                             : write.get());
+        }
+
+        /// Every block write, once `armed`, is held for `delay`.
+        static StallingTier slowTier(StorageTier disk, AtomicBoolean armed, TimeSpan delay) {
+            return new StallingTier(disk,
+                                    write -> armed.get()
+                                             ? delayed(delay, write)
+                                             : write.get());
+        }
+
+        /// Once `armed`, the n-th of the first `count` block writes is held for n times `step`, so writes issued together
+        /// complete one `step` apart; later writes go straight through.
+        static StallingTier staggeredTier(StorageTier disk, AtomicBoolean armed, int count, TimeSpan step) {
+            var writes = new AtomicInteger();
+
+            return new StallingTier(disk,
+                                    write -> armed.get()
+                                             ? staggered(writes.incrementAndGet(), count, step, write)
+                                             : write.get());
+        }
+
+        private static Promise<Unit> staggered(int ordinal, int count, TimeSpan step, Supplier<Promise<Unit>> write) {
+            return ordinal <= count
+                   ? delayed(timeSpan(ordinal * step.millis()).millis(), write)
+                   : write.get();
+        }
+
+        /// The next block write, once `armed`, never completes.
+        static StallingTier hungTier(StorageTier disk, AtomicBoolean armed) {
+            return new StallingTier(disk,
+                                    write -> armed.compareAndSet(true, false)
+                                             ? Promise.promise()
+                                             : write.get());
+        }
+
+        private static Promise<Unit> delayed(TimeSpan delay, Supplier<Promise<Unit>> write) {
+            return Promise.<Unit>promise(delay, Result::unitResult).flatMap(_ -> write.get());
         }
 
         @Override
         public Promise<Unit> put(BlockId id, byte[] content) {
-            return armed.compareAndSet(true, false)
-                   ? Promise.<Unit>promise(stall, Result::unitResult).flatMap(_ -> disk.put(id, content))
-                   : disk.put(id, content);
+            return onPut.apply(() -> disk.put(id, content));
         }
 
         @Override
