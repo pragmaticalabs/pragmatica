@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.node.AetherNode;
@@ -78,8 +79,8 @@ class EmberClusterTeardownWiringTest {
                                                                                    some(START_FAILED))));
         var outcome = harness.cluster().handleStartResults(results,
                                                            Map.of("wire-3", START_FAILED.message()));
-        // Only the nodes that STARTED are stopped; the failed one's stop is never invoked.
-        harness.assertOutcomeWaitsForTheClear(outcome, List.of(0, 1));
+        // The failed node is stopped too: a failed start does not stop the node, and the clear forgets it (#3923).
+        harness.assertOutcomeWaitsForTheClear(outcome, List.of(0, 1, 2));
         assertThat(outcome.await(SETTLED)).isEqualTo(START_FAILED.result());
         harness.assertRegistryEmpty();
     }
@@ -159,14 +160,14 @@ class EmberClusterTeardownWiringTest {
 
     @Test
     @Timeout(30)
-    void handleStartResults_stopsEachStartedNodeExactlyOnce_andNeverTheFailedOne() {
+    void handleStartResults_stopsEachRegisteredNodeExactlyOnce_theFailedOneIncluded() {
         var harness = Harness.seeded(3);
         var outcome = harness.cluster().handleStartResults(harness.oneFailedOfThree(), Map.of("wire-3", START_FAILED.message()));
 
         harness.stops().forEach(stop -> stop.succeed(unit()));
 
         assertThat(outcome.await(SETTLED)).isEqualTo(START_FAILED.result());
-        assertThat(harness.stopCalls()).containsExactly(1, 1, 0);
+        assertThat(harness.stopCalls()).containsExactly(1, 1, 1);
     }
 
     @Test
@@ -179,6 +180,42 @@ class EmberClusterTeardownWiringTest {
 
         assertThat(outcome.await(SETTLED)).isEqualTo(success(unit()));
         assertThat(harness.stopCalls()).containsExactly(1, 1, 1);
+    }
+
+    /// #3923: a held-back node was constructed, so it holds its stream volume; the clear forgets it, so the teardown stops it first.
+    @Test
+    @Timeout(30)
+    void abortStart_stopsAHeldBackNode() {
+        assertHeldBackNodeStopped(harness -> harness.cluster().abortStart(START_FAILED, Map.of()));
+    }
+
+    @Test
+    @Timeout(30)
+    void handleStartResults_stopsAHeldBackNode() {
+        assertHeldBackNodeStopped(harness -> harness.cluster()
+                                                    .handleStartResults(harness.oneFailedOfThree(),
+                                                                        Map.of("wire-3", START_FAILED.message())));
+    }
+
+    @Test
+    @Timeout(30)
+    void stop_stopsAHeldBackNode() {
+        assertHeldBackNodeStopped(harness -> harness.cluster().stop());
+    }
+
+    private static void assertHeldBackNodeStopped(Function<Harness, Promise<Unit>> teardown) {
+        var harness = Harness.seeded(3);
+        var heldStops = new AtomicInteger();
+
+        harness.cluster().adoptHeldBackNode("wire-held", fakeNode(nodeId("wire-held").unwrap(), heldStops));
+        var outcome = teardown.apply(harness);
+
+        harness.stops().forEach(stop -> stop.succeed(unit()));
+        outcome.await(SETTLED);
+
+        assertThat(outcome.isResolved()).isTrue();
+        assertThat(heldStops.get()).as("stops of the held-back node").isEqualTo(1);
+        assertThat(harness.cluster().heldBackNode("wire-held").isPresent()).isFalse();
     }
 
     private static EmberCluster.NodeStartResult started(String id, int slot) {
