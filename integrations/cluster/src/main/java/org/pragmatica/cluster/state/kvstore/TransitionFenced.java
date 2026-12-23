@@ -12,7 +12,8 @@ import org.pragmatica.lang.Option;
 /// A [KVCommand.LeaderTransaction] mutation whose new value is `TransitionFenced` is refused when [#admitsFrom], given the committed value
 /// or none, says the step is illegal (G36: a first write is a step from the empty value, so it is judged too); a removal of a committed
 /// `TransitionFenced` value is refused when [#admitsRemoval] says it is not. The decision is a pure function of the committed value and the
-/// incoming one, so every replica refuses identically and a refused transaction applies none of its mutations.
+/// incoming one, so every replica refuses identically and a refused transaction applies none of its mutations. The one write judged by
+/// [#admitsRestored] instead is a restore's, into an absent key.
 ///
 /// **Why the substrate and not the writer:** the single transition function the writer calls is a convention; a writer that skips it, or a
 /// future second writer, commits whatever it proposes. The applier is the one place every committed ledger passes.
@@ -25,4 +26,11 @@ public interface TransitionFenced {
     boolean admitsFrom(Option<Object> committed);
     /// True iff this committed value may be removed.
     boolean admitsRemoval();
+
+    /// True iff the restore may install this value into an absent key although it is no legal first write ([#admitsFrom] of none). Asked only of
+    /// a transaction that witnesses the committed [RestoreAuthority] while that decision admits restore writes; every other fence still judges the
+    /// write. A pure function of this value. False by default: the type has no restore admission and keeps the first-write rule.
+    default boolean admitsRestored() {
+        return false;
+    }
 }
