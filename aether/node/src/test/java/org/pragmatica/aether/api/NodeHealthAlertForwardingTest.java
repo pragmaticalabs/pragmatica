@@ -116,7 +116,7 @@ class NodeHealthAlertForwardingTest {
     @Test
     void unparsableWebhookUrlBesideAGoodOne_stillDeliversToTheGoodOne() throws InterruptedException {
         alertManager.withAlertForwarder(AlertConfig.alertConfig(List.of("http://bad host/hook", goodUrl())));
-        alertManager.onNodeFailed(FAILED, OBSERVER);
+        assertThatCode(() -> alertManager.onNodeFailed(FAILED, OBSERVER)).doesNotThrowAnyException();
         assertThat(nextRequest()).contains(ALERT_ID);
     }
 
