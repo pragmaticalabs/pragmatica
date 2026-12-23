@@ -38,7 +38,6 @@ All configurable timeouts in a single table, grouped by TOML section.
 |----------|---------|-------------|
 | `timeout` | `15s` | Maximum time for a single slice invocation |
 | `invoker_timeout` | `20s` | Outer timeout wrapping invocation + retry overhead |
-| `retry_base_delay` | `100ms` | Not read by any invocation path: a NotSent re-route goes to another instance at once, with no backoff |
 | `max_retries` | `3` | Most NotSent re-routes of one slice-to-slice call (see "Retry behavior" below). It never re-sends a call that may have run; `0` or less disables re-routing |
 
 ### `[timeouts.forwarding]`
@@ -67,14 +66,6 @@ All configurable timeouts in a single table, grouped by TOML section.
 | `apply_deadline` | `15m` | FSM2 only (the LEGACY engine ignores this key). Longest an open blueprint apply may stay unresolved (not every declared slice ACTIVE), in unpaused time, measured from when the leader first saw it; slice progress does not reset the clock (#970). Past it the apply reaches a terminal: ROLLED_BACK under ALL_OR_NOTHING, FAILED under BEST_EFFORT, cause `apply-deadline-exceeded`, with the `apply-deadline-exceeded` warning. Must be positive. The clock restarts when the leader changes, so leader tenures shorter than the deadline can postpone it indefinitely (see #3120). Recovery: republish or delete the blueprint |
 | `apply_schema_pause_max` | `2h` | FSM2 only (ignored by LEGACY). Most time an open schema migration (PENDING or MIGRATING datasource of the blueprint) may pause the `apply_deadline` clock; a FAILED datasource does not pause it. `0` disables the pause. Must not be negative |
 
-### `[timeouts.rolling_update]`
-
-| TOML Key | Default | Description |
-|----------|---------|-------------|
-| `kv_operation` | `30s` | Timeout for KV-Store operations during rolling updates |
-| `terminal_retention` | `1h` | How long completed/failed rolling update records are retained |
-| `cleanup_grace_period` | `5m` | Grace period before cleaning up old version artifacts |
-
 The automatic-rollback cooldown is not a node timeout: it is cluster-wide policy, set in the committed
 cluster TOML under `[rollback] cooldown` (see the deploy guide).
 
@@ -95,14 +86,6 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 > has to stop serving before the core hands its work to other nodes, and the gap between the two is the
 > hand-off margin. Both defaults are multiples of the 1s `ping_interval`, the cadence at which the
 > evidence actually arrives; a threshold below that interval would fence on a single missed ping.
-
-### `[timeouts.consensus]`
-
-| TOML Key | Default | Description |
-|----------|---------|-------------|
-| `sync_retry_interval` | `5s` | Interval for retrying consensus state synchronization |
-| `cleanup_interval` | `60s` | Interval for cleaning up old consensus phases |
-| `proposal_timeout` | `8s` | Maximum time to wait for a consensus proposal to complete |
 
 ### `[timeouts.election]`
 
@@ -126,10 +109,7 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 |----------|---------|-------------|
 | `metrics_sliding_window` | `2h` | Retention window for metrics history |
 | `event_loop_probe` | `100ms` | Interval for event loop lag probing |
-| `sampler_recalculation` | `5s` | Interval for recalculating adaptive sampling rates |
 | `invocation_cleanup` | `60s` | Interval for cleaning up stale invocation tracking entries |
-| `trace_store_capacity` | `50000` | Maximum number of traces in the ring buffer (count, not duration) |
-| `alert_history_size` | `100` | Maximum number of alerts retained in history (count, not duration) |
 
 ### `[timeouts.dht]`
 
@@ -138,46 +118,18 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 | `operation` | `30s` | Timeout for individual DHT get/put operations |
 | `anti_entropy_interval` | `30s` | Interval for anti-entropy digest exchange between replicas |
 
-### `[timeouts.worker]`
-
-| TOML Key | Default | Description |
-|----------|---------|-------------|
-| `heartbeat_interval` | `500ms` | Interval for worker heartbeat messages to governor |
-| `heartbeat_timeout` | `2s` | Time without heartbeat before a worker is considered unhealthy |
-| `metrics_aggregation` | `5s` | Interval for aggregating worker metrics |
-
-### `[timeouts.security]`
-
-| TOML Key | Default | Description |
-|----------|---------|-------------|
-| `websocket_auth` | `5s` | Maximum time for WebSocket authentication handshake |
-| `dns_query` | `10s` | Timeout for DNS resolution queries |
-| `cert_renewal_retry` | `1h` | Delay between certificate renewal retry attempts on failure |
-
-### `[timeouts.repository]`
-
-| TOML Key | Default | Description |
-|----------|---------|-------------|
-| `http_timeout` | `30s` | Timeout for HTTP artifact downloads from remote repositories |
-| `locate_timeout` | `10s` | Timeout for locating artifacts in local repository |
-
 ### `[timeouts.scaling]`
 
 | TOML Key | Default | Description |
 |----------|---------|-------------|
-| `evaluation_interval` | `1s` | Interval for auto-scaler evaluation tick |
-| `warmup_period` | `30s` | Suppression period after slice activation before scaling decisions |
-| `slice_cooldown` | `10s` | Minimum time between scaling actions for a single slice |
-| `community_cooldown` | `60s` | Minimum time between scaling actions for a worker community |
 | `auto_heal_startup_cooldown` | `15s` | Delay before the leader's first formation check after activation (`ClusterTopologyManagerRecord.activateWithFormation`). Reaches the runtime via `Main.resolveAutoHeal` (#675). |
 | `auto_heal_provisioning_timeout` | `60s` | Window an auto-heal replacement is granted to boot and join; also the provisioning-circuit backoff once three consecutive provisions fail, the drain grace before the leader reaps a drained node, and the reap re-check interval (`ClusterTopologyManagerRecord`). Reaches the runtime via `Main.resolveAutoHeal` (#675). |
 | `auto_heal_swim_hints_ttl` | `15s` | How long a one-shot SWIM suspect keeps a node SUSPECTED in the quiesce health hint before the hint decays (`MembershipFsm`, #68); the membership state itself is unaffected. Reaches the runtime via `Main.resolveAutoHeal` (#675). |
 
 **`auto_heal_retry` was removed (#675).** It parsed into `TimeoutsConfig` and no code path read it;
 the runtime's auto-heal reconcile cadence is not a configured value. A leftover `auto_heal_retry` line
-is ignored like any other unknown key in `aether.toml` (the node config has no unknown-key gate);
-`[operations.auto_heal]` tunables in the CLUSTER config, by contrast, are refused at bootstrap (PF-26)
-because that parser can. The three `auto_heal_*` keys above are the three auto-heal timings the runtime
+is refused at load like any other unknown key in a node-owned section (#3922), and so are
+`[operations.auto_heal]` tunables in the CLUSTER config, at bootstrap (PF-26). The three `auto_heal_*` keys above are the three auto-heal timings the runtime
 honours, and all three are wired: `auto_heal_startup_cooldown = "42s"` reaches `AutoHealConfig.startupCooldown()`,
 `auto_heal_provisioning_timeout = "42s"` reaches the provisioning-circuit backoff and
 `auto_heal_swim_hints_ttl = "42s"` reaches the SUSPECTED-hint decay (`MainAutoHealResolutionTest`). Their
@@ -188,6 +140,22 @@ defaults are `AutoHealConfig`'s own constants, so an absent key and the runtime 
 | TOML Key | Default | Description |
 |----------|---------|-------------|
 | `interval` | `5m` | Cadence of the periodic storage maintenance tick (`StorageMaintenanceDriver`) that runs tier demotion, tier promotion and garbage collection, in that order; on startup `AetherNode` logs `Storage maintenance enabled: demotion+promotion+GC cadence=<interval>, storage setups=<names>`. The promotion cycle runs on its own thread, so a slow shared-tier read never delays the tick, and a tick that finds the previous cycle still running skips promotion |
+
+### Removed keys (#3922)
+
+These 25 keys were parsed and never read by any node component. Since rc6 the node layer refuses a file that
+sets any of them, with an error naming the key and `removed in rc6`; delete the line to load the file.
+
+| Section | Removed keys |
+|---------|--------------|
+| `[timeouts.invocation]` | `retry_base_delay` |
+| `[timeouts.rolling_update]` | `kv_operation`, `terminal_retention`, `cleanup_grace_period` |
+| `[timeouts.consensus]` | `sync_retry_interval`, `cleanup_interval`, `proposal_timeout`, `phase_stall_check`, `git_persistence` |
+| `[timeouts.observability]` | `sampler_recalculation`, `trace_store_capacity`, `alert_history_size`, `dashboard_broadcast` |
+| `[timeouts.worker]` | `heartbeat_interval`, `heartbeat_timeout`, `metrics_aggregation` |
+| `[timeouts.security]` | `websocket_auth`, `dns_query`, `cert_renewal_retry` |
+| `[timeouts.repository]` | `http_timeout`, `locate_timeout` |
+| `[timeouts.scaling]` | `evaluation_interval`, `warmup_period`, `slice_cooldown`, `community_cooldown` |
 
 ### Other Timeout-Related Configuration
 
@@ -277,14 +245,6 @@ Every `period`, each node probes one random peer. If the direct probe fails with
 
 Typical detection latency: 1-2 seconds (vs 15s-2min with TCP disconnect detection).
 
-### Consensus Timing
-
-| Timeout | Purpose |
-|---------|---------|
-| `proposal_timeout` (8s) | Maximum time for a single Rabia consensus round |
-| `sync_retry_interval` (5s) | Catches up nodes that fell behind |
-| `cleanup_interval` (60s) | Removes phases older than 100 behind current |
-
 ### Leader Election
 
 Election timing uses staggered delays to minimize contention:
@@ -317,22 +277,10 @@ If any transition exceeds its timeout, the slice transitions to FAILED. The `max
 
 `activation_chain` (90s) is the time budget for the slice's post-loading activation sub-chain (registering for invocation, publishing topic/stream subscriptions and scheduled tasks, config registration, route publication, and transitioning to ACTIVE) — it does not include the separate `loading` phase timeout. A slice with many dependencies needs the chain timeout to cover the cumulative activation time across that sub-chain.
 
-### Rolling Updates
-
-| Timeout | Purpose |
-|---------|---------|
-| `kv_operation` (30s) | KV-Store reads/writes during update orchestration |
-| `cleanup_grace_period` (5m) | Old version artifact cleanup after successful update |
-| `terminal_retention` (1h) | How long completed update records stay visible in API |
-
 ## Scaling and Control
 
 | Timeout | Purpose |
 |---------|---------|
-| `evaluation_interval` (1s) | How often the auto-scaler evaluates metrics |
-| `warmup_period` (30s) | Suppresses scaling decisions for newly activated slices |
-| `slice_cooldown` (10s) | Prevents rapid scale up/down oscillation per slice |
-| `community_cooldown` (60s) | Prevents rapid scaling across a worker community |
 | `auto_heal_startup_cooldown` (15s) | Formation-check delay after leader activation — see `[timeouts.scaling]` above (#675). |
 | `auto_heal_provisioning_timeout` (60s) | Replacement boot window, provisioning-circuit backoff, drain grace — see `[timeouts.scaling]` above (#675). |
 | `auto_heal_swim_hints_ttl` (15s) | SUSPECTED-hint decay in the quiesce gate — see `[timeouts.scaling]` above (#675). |
@@ -353,25 +301,7 @@ Anti-entropy runs periodically: each node compares partition digests with its re
 |---------|---------|
 | `metrics_sliding_window` (2h) | How long historical metrics are retained |
 | `event_loop_probe` (100ms) | Frequency of event loop lag measurement |
-| `sampler_recalculation` (5s) | How often adaptive sampling rates are adjusted |
 | `invocation_cleanup` (60s) | Cleanup interval for stale invocation tracking entries |
-| `trace_store_capacity` (50,000) | Maximum traces in the ring buffer |
-| `alert_history_size` (100) | Maximum alerts retained in history |
-
-## Security
-
-| Timeout | Purpose |
-|---------|---------|
-| `websocket_auth` (5s) | WebSocket clients must authenticate within this window |
-| `dns_query` (10s) | DNS resolution timeout for node discovery |
-| `cert_renewal_retry` (1h) | Retry interval when certificate renewal fails |
-
-## Repository
-
-| Timeout | Purpose |
-|---------|---------|
-| `http_timeout` (30s) | Maximum time for downloading artifacts from remote Maven repositories |
-| `locate_timeout` (10s) | Maximum time for locating artifacts in local repository |
 
 ## Configuration Profiles
 
@@ -383,7 +313,6 @@ Aggressive timeouts for fast failure detection and quick recovery. Suitable for 
 [timeouts.invocation]
 timeout = "10s"
 invoker_timeout = "15s"
-retry_base_delay = "50ms"
 max_retries = 2
 
 [timeouts.forwarding]
@@ -401,11 +330,6 @@ reconciliation_interval = "3s"
 ping_interval = "500ms"
 channel_protection = "10s"
 
-[timeouts.scaling]
-evaluation_interval = "500ms"
-warmup_period = "15s"
-slice_cooldown = "5s"
-
 [timeouts.observability]
 event_loop_probe = "50ms"
 
@@ -421,7 +345,6 @@ Relaxed timeouts with larger windows. Suitable for batch processing or high-volu
 [timeouts.invocation]
 timeout = "60s"
 invoker_timeout = "90s"
-retry_base_delay = "200ms"
 max_retries = 5
 
 [timeouts.forwarding]
@@ -438,15 +361,8 @@ period = "2s"
 probe_timeout = "1s"
 suspect_timeout = "10s"
 
-[timeouts.scaling]
-evaluation_interval = "5s"
-warmup_period = "60s"
-slice_cooldown = "30s"
-community_cooldown = "120s"
-
 [timeouts.observability]
 metrics_sliding_window = "6h"
-trace_store_capacity = 200000
 ```
 
 ### Resilient Profile
@@ -457,7 +373,6 @@ Generous retries and long retention. Suitable for clusters with unreliable netwo
 [timeouts.invocation]
 timeout = "45s"
 invoker_timeout = "60s"
-retry_base_delay = "500ms"
 max_retries = 5
 
 [timeouts.forwarding]
@@ -473,19 +388,10 @@ activation_chain = "5m"
 transition_retry_delay = "5s"
 max_lifecycle_retries = 120
 
-[timeouts.rolling_update]
-kv_operation = "60s"
-terminal_retention = "6h"
-cleanup_grace_period = "15m"
-
 [timeouts.cluster]
 hello = "10s"
 reconciliation_interval = "10s"
 channel_protection = "30s"
-
-[timeouts.consensus]
-sync_retry_interval = "10s"
-proposal_timeout = "10s"
 
 [timeouts.swim]
 period = "2s"
@@ -497,13 +403,8 @@ auto_heal_startup_cooldown = "30s"
 auto_heal_provisioning_timeout = "90s"
 auto_heal_swim_hints_ttl = "20s"
 
-[timeouts.security]
-cert_renewal_retry = "30m"
-
 [timeouts.observability]
 metrics_sliding_window = "12h"
-alert_history_size = 500
-trace_store_capacity = 100000
 ```
 
 ## Interaction Effects
@@ -514,13 +415,9 @@ Certain timeouts have ordering constraints. Violating these constraints may caus
 |------------|--------|
 | `invoker_timeout` > `invocation.timeout` | Invoker wraps invocation; must allow time for retries |
 | `invocation.timeout` > `forwarding.app_timeout` | Forwarding is one step within invocation |
-| `worker.heartbeat_timeout` > `worker.heartbeat_interval` | Must allow at least one heartbeat cycle |
 | `swim.suspect_timeout` > 2 x `swim.period` | Node needs at least two probe rounds before being declared dead |
 | `swim.period` > `swim.probe_timeout` | Probe must complete within a single round |
 | `deployment.activation_chain` >= `deployment.activating` | Chain covers one or more activations |
-| `consensus.cleanup_interval` > `consensus.sync_retry_interval` | Sync must have time to catch up before cleanup runs |
-| `scaling.warmup_period` > `scaling.evaluation_interval` | Multiple evaluations should occur during warmup |
-| `scaling.community_cooldown` >= `scaling.slice_cooldown` | Community-level decisions should be less frequent |
 | `election.base_delay` > `election.retry_delay` | Initial election should take longer than retries |
 
 ---

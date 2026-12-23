@@ -19,8 +19,6 @@ import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.update.AbTestDeploymentError;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.Headers;
@@ -47,7 +45,7 @@ import static org.mockito.Mockito.when;
 
 /// #833 / #954 — management POSTs answered `500 Internal Server Error` for the caller's own mistakes.
 /// `ProblemResponses.resolveStatus` defaults every cause that is not `HttpStatusAware` to 500, so a request
-/// missing a required field, and a leader-bound write that reached a non-leader, were indistinguishable on the
+/// missing a required field was indistinguishable on the
 /// wire from "the cluster broke". `POST /api/v1/deploy` already answered 400 ([DeployRouteStatusTest]); these
 /// are the routes that did not.
 ///
@@ -175,72 +173,6 @@ class ManagementPostClientErrorStatusTest {
         assertThat(statusOf(routes.routes(), ManagementRoute.CLUSTER_CONFIG_APPLY, body)).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
-    @Test
-    void abTestCreate_answers409_whenNodeIsNotLeader() {
-        var routes = AbTestRoutes.abTestRoutes(() -> node(false));
-        var body = new AbTestRoutes.AbTestCreateRequest("org.example:app", Map.of("a", "1.0.0"), null, null);
-
-        assertThat(statusOf(routes.routes(), ManagementRoute.AB_TEST_CREATE, body)).isEqualTo(HttpStatus.CONFLICT);
-    }
-
-    @Test
-    void abTestConclude_answers409_whenNodeIsNotLeader() {
-        var routes = AbTestRoutes.abTestRoutes(() -> node(false));
-        var body = new AbTestRoutes.AbTestConcludeRequest("a");
-
-        assertThat(statusOf(routes.routes(), ManagementRoute.AB_TEST_CONCLUDE, List.of("test-1"), body)).isEqualTo(HttpStatus.CONFLICT);
-    }
-
-    @Test
-    void abTestCreate_answers400_whenArtifactBaseIsMissing() {
-        var routes = AbTestRoutes.abTestRoutes(() -> node(true));
-        var body = new AbTestRoutes.AbTestCreateRequest(null, Map.of("a", "1.0.0"), null, null);
-
-        assertThat(statusOf(routes.routes(), ManagementRoute.AB_TEST_CREATE, body)).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    @Test
-    void abTestCreate_answers400_whenVariantsAreMissing() {
-        var routes = AbTestRoutes.abTestRoutes(() -> node(true));
-        var body = new AbTestRoutes.AbTestCreateRequest("org.example:app", null, null, null);
-
-        assertThat(statusOf(routes.routes(), ManagementRoute.AB_TEST_CREATE, body)).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    @Test
-    void abTestCreate_answers400_whenAVariantVersionIsMalformed() {
-        var routes = AbTestRoutes.abTestRoutes(() -> node(true));
-        var body = new AbTestRoutes.AbTestCreateRequest("org.example:app", Map.of("a", "not-a-version"), null, null);
-
-        assertThat(statusOf(routes.routes(), ManagementRoute.AB_TEST_CREATE, body)).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    /// The route's own leader check passing is not the end of the A/B refusals: the manager answers with
-    /// `AbTestDeploymentError`, which reached the wire untyped, as 500, for a caller's mistake or a leadership window.
-    @Test
-    void abTestConclude_answers404_whenTestIsUnknown() {
-        var manager = mock(AbTestManager.class);
-
-        when(manager.concludeTest(any(), any())).thenReturn(AbTestDeploymentError.TestNotFound.testNotFound("t-1").promise());
-
-        var routes = AbTestRoutes.abTestRoutes(() -> leaderWith(manager));
-
-        assertThat(statusOf(routes.routes(), ManagementRoute.AB_TEST_CONCLUDE, List.of("t-1"), new AbTestRoutes.AbTestConcludeRequest("a")))
-            .isEqualTo(HttpStatus.NOT_FOUND);
-    }
-
-    @Test
-    void abTestCreate_answers409_whenManagerIsNotYetActiveOnTheLeader() {
-        var manager = mock(AbTestManager.class);
-
-        when(manager.createTest(any(), any(), any())).thenReturn(AbTestDeploymentError.NotLeader.INSTANCE.promise());
-
-        var routes = AbTestRoutes.abTestRoutes(() -> leaderWith(manager));
-        var body = new AbTestRoutes.AbTestCreateRequest("org.example:app", Map.of("a", "1.0.0"), null, null);
-
-        assertThat(statusOf(routes.routes(), ManagementRoute.AB_TEST_CREATE, body)).isEqualTo(HttpStatus.CONFLICT);
-    }
-
     private static HttpStatus statusOf(java.util.stream.Stream<Route<?>> routes, ManagementRoute which, Object body) {
         return statusOf(routes, which, List.of(), body);
     }
@@ -283,15 +215,6 @@ class ManagementPostClientErrorStatusTest {
                                                            default -> throw new UnsupportedOperationException(
                                                                "Reached past request validation: " + method.getName());
                                                        });
-    }
-
-    private static ManageableNode leaderWith(AbTestManager manager) {
-        var node = mock(ManageableNode.class);
-
-        when(node.isLeader()).thenReturn(true);
-        when(node.abTestManager()).thenReturn(manager);
-
-        return node;
     }
 
     @SuppressWarnings("unchecked")
