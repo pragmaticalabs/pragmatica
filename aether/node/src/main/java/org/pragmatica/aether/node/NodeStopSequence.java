@@ -154,9 +154,10 @@ sealed interface NodeStopSequence {
     static Result<Unit> inOrder(String name, List<Runnable> calls) {
         var results = calls.stream().map(NodeStopSequence::called).toList();
 
-        results.stream().filter(Result::isFailure)
-                      .skip(1)
-                      .forEach(result -> result.onFailure(cause -> logged(name, cause)));
+        results.stream()
+               .filter(Result::isFailure)
+               .skip(1)
+               .forEach(result -> result.onFailure(cause -> logged(name, cause)));
 
         return Result.firstFailureOf(results).mapToUnit();
     }

@@ -17,6 +17,8 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.config.StorageConfig;
+import org.pragmatica.aether.environment.DiscoveryProvider;
+import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.node.storage.StorageIdentityError;
 import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.aether.resource.ResourceProvider;
@@ -35,6 +37,11 @@ import org.pragmatica.testlogging.LogCapture;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #3923, through the REAL boot path (`AetherNode.aetherNode`): a node takes its data volume's [StorageIdentityLock] before it
@@ -105,6 +112,40 @@ class AetherNodeStorageIdentityBootTest {
 
         next.release();
         assertThat(next.storageId().value()).isEqualTo(minted);
+    }
+
+    /// The volume is taken by ANOTHER holder afterwards: the same node taking it again would succeed over a claim that was kept.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void stop_whoseComponentThrows_stillGivesTheVolumeUp() {
+        var volume = freshVolume();
+        var discovery = mock(DiscoveryProvider.class);
+
+        when(discovery.stopWatching()).thenThrow(new IllegalStateException("the discovery watch cannot be stopped"));
+        node = AetherNode.aetherNode(configOf(NODE, Option.some(discoveryOnly(discovery)), artifactsBeside(volume)), () -> {}).unwrap();
+
+        assertThat(failedSteps(stopNode())).containsExactly("Node components");
+        assertFree(volume);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void stop_whosePrologueThrows_stillCompletes_andGivesUpTheVolumeAndTheDiskTier() {
+        var volume = freshVolume();
+        var uncancellable = spy(PeriodicTasks.periodicTasks());
+
+        doThrow(new IllegalStateException("the periodic tasks cannot be cancelled")).when(uncancellable).cancel();
+
+        try (var periodicTasks = mockStatic(PeriodicTasks.class)) {
+            periodicTasks.when(PeriodicTasks::periodicTasks).thenReturn(uncancellable);
+            node = bootOver(volume).unwrap();
+        }
+
+        assertThat(failedSteps(stopNode())).containsExactly("Stop prologue");
+        assertFree(volume);
+        MountClaim.claim(volume.getParent(), OTHER_HOLDER)
+                  .onFailure(cause -> fail("the disk tier must be free after the stop: " + cause.message()))
+                  .onSuccess(MountClaim::release);
     }
 
     @Test
@@ -372,9 +413,26 @@ class AetherNodeStorageIdentityBootTest {
         stopNode();
     }
 
-    private void stopNode() {
-        node.stop().await(timeSpan(30).seconds()).unwrap();
+    private StopReport stopNode() {
+        var report = node.stop().await(timeSpan(30).seconds()).unwrap();
+
         node = null;
+
+        return report;
+    }
+
+    private static List<String> failedSteps(StopReport report) {
+        return report.failures().stream().map(StopReport.StepFailure::step).toList();
+    }
+
+    private static void assertFree(Path volume) {
+        StorageIdentityLock.acquire(volume, OTHER_HOLDER)
+                           .onFailure(cause -> fail("the volume must be free after the stop: " + cause.message()))
+                           .onSuccess(StorageIdentityLock::release);
+    }
+
+    private static EnvironmentIntegration discoveryOnly(DiscoveryProvider discovery) {
+        return EnvironmentIntegration.environmentIntegration(Option.none(), Option.none(), Option.none(), Option.some(discovery));
     }
 
     private static void plantUnclaimable(Path volume) throws Exception {
@@ -429,7 +487,11 @@ class AetherNodeStorageIdentityBootTest {
     }
 
     private static Result<AetherNode> bootOver(Path volume) {
-        return boot(NODE, Map.of("artifacts", HermeticStorage.storageConfigAt(volume.getParent(), false)));
+        return boot(NODE, artifactsBeside(volume));
+    }
+
+    private static Map<String, StorageConfig> artifactsBeside(Path volume) {
+        return Map.of("artifacts", HermeticStorage.storageConfigAt(volume.getParent(), false));
     }
 
     private static Result<AetherNode> boot(String id, Map<String, StorageConfig> storage) {
@@ -437,8 +499,12 @@ class AetherNodeStorageIdentityBootTest {
     }
 
     private static AetherNodeConfig configOf(String id, Map<String, StorageConfig> storage) {
+        return configOf(id, Option.none(), storage);
+    }
+
+    private static AetherNodeConfig configOf(String id, Option<EnvironmentIntegration> environment, Map<String, StorageConfig> storage) {
         return AetherNodeContentStorageWarnBootTest.minimalConfig(NodeId.nodeId(id).unwrap(),
-                                                                  Option.none(),
+                                                                  environment,
                                                                   Option.none(),
                                                                   ConfigurationProvider.builder().build(),
                                                                   storage);
