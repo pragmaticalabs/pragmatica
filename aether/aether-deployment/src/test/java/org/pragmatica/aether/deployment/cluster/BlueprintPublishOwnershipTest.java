@@ -2038,6 +2038,38 @@ class BlueprintPublishOwnershipTest {
                     .containsExactly("deployment-table-in-resources"));
         }
 
+        @Test
+        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenWrittenAsInlineTable() {
+            publish(OWNER_COORDS, jarWithBlueprint(inlineOptOutBlueprint(), Option.none()))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).isFalse();
+        }
+
+        @Test
+        void publishDsl_deploysWithSchemaRequiredFalse_whenWrittenAsInlineTable() {
+            BlueprintService.blueprintService(cluster, store, repository())
+                            .publish(inlineOptOutBlueprint())
+                            .await()
+                            .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).isFalse();
+        }
+
+        @Test
+        void publishFromArtifact_warns_whenResourcesTomlHoldsAnInlineDeploymentTable() {
+            publish(OWNER_COORDS, jarWith("", Option.some("deployment = { schema_required = false }\n")))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
+
+            assertThat(deployedSchemaRequired()).isTrue();
+        }
+
+        private static String inlineOptOutBlueprint() {
+            return "id = \"" + OWNER_COORDS + "\"\ndeployment = { schema_required = false }\n" + SLICE_STANZA;
+        }
+
         private static List<String> deploymentTableRules(PublishedBlueprint published) {
             return published.warnings()
                             .stream()
@@ -2047,12 +2079,14 @@ class BlueprintPublishOwnershipTest {
         }
 
         private byte[] jarWith(String blueprintExtra, Option<String> resourcesToml) {
+            return jarWithBlueprint("id = \"" + OWNER_COORDS + "\"\n" + SLICE_STANZA + blueprintExtra, resourcesToml);
+        }
+
+        private byte[] jarWithBlueprint(String blueprintToml, Option<String> resourcesToml) {
             var bytes = new ByteArrayOutputStream();
 
             try (var zip = new ZipOutputStream(bytes)) {
-                writeEntry(zip,
-                           "META-INF/blueprint.toml",
-                           "id = \"" + OWNER_COORDS + "\"\n" + SLICE_STANZA + blueprintExtra);
+                writeEntry(zip, "META-INF/blueprint.toml", blueprintToml);
 
                 if (resourcesToml.isPresent()) {
                     writeEntry(zip, "META-INF/resources.toml", resourcesToml.unwrap());
