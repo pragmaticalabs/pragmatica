@@ -226,52 +226,43 @@ Dependencies are validated eagerly - if a required slice isn't available, activa
 
 ## Rolling Updates
 
-Zero-downtime deployments with traffic control:
+A rollout runs the old and new versions side by side. It does not split traffic by percentage yet ([what a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)).
 
 ```mermaid
 stateDiagram-v2
-    [*] --> PENDING: Start update
+    [*] --> DEPLOYED: Start rollout (routing value 0 to 1)
 
-    PENDING --> DEPLOYING: Deploy new version instances
-    DEPLOYING --> DEPLOYED: All new instances ACTIVE
+    DEPLOYED --> ROUTING: Canary promote records a stage
+    ROUTING --> ROUTING: Canary promote records the next stage
+    DEPLOYED --> PROMOTING: Promote records 100 % new
+    ROUTING --> PROMOTING: Promote records 100 % new
 
-    DEPLOYED --> ROUTING: Begin traffic shift
-    ROUTING --> ROUTING: Adjust weights
+    DEPLOYED --> COMPLETED: Complete keeps the new version
+    ROUTING --> COMPLETED: Complete keeps the new version
+    PROMOTING --> COMPLETED: Complete keeps the new version
 
-    ROUTING --> COMPLETING: Shift complete
-    COMPLETING --> COMPLETED: Old version drained
-
-    ROUTING --> ROLLING_BACK: Health check failed
-    COMPLETING --> ROLLING_BACK: Error detected
-    ROLLING_BACK --> ROLLED_BACK: Traffic restored to old version
-
-    note right of ROUTING
-        Weighted routing:
-        1:3 = 25% new
-        1:1 = 50/50
-        3:1 = 75% new
-    end note
+    DEPLOYED --> ROLLED_BACK: Rollback by operator
+    ROUTING --> ROLLED_BACK: Rollback by operator
+    PROMOTING --> ROLLED_BACK: Rollback by operator
 ```
 
-### Two-Stage Model
+The diagram leaves out transient and failure states.
 
-1. **Deploy**: New version instances deployed with 0% traffic
-2. **Route**: Traffic gradually shifted via `VersionRoutingKey` weights
+### Routing Value
 
-### Health Guardrails
+Each rollout stores a `new:old` routing value under `VersionRoutingKey`. It starts at `0:1`, and a final `promote` records `1:0`. The new version does real work from the start, whatever the value says.
 
-- Configurable `maxErrorRate` (e.g., 0.01 = 1%)
-- Configurable `maxLatencyMs`
-- Manual approval option (`requireManualApproval`)
-- Cleanup policy: `GRACE_PERIOD` or immediate
+### Health Settings
+
+`maxErrorRate`, `maxLatencyMs`, `requireManualApproval` and the cleanup policy are accepted with a rollout. Nothing evaluates the thresholds or acts on the cleanup policy, and every `promote` is manual.
 
 ### CLI Commands
 
 ```bash
 aether deploy org.example:order-processor:2.0.0 --rolling -n 3
-aether deploy promote <id>           # shift to next traffic stage
-aether deploy complete <id>          # 100% to v2, drain v1
-aether deploy rollback <id>          # Revert to v1
+aether deploy promote <id>           # record v2 as 100 % (not a traffic switch)
+aether deploy complete <id>          # finalize, keeping v2
+aether deploy rollback <id>          # restore v1 as the target
 ```
 
 ## Disruption Budget
