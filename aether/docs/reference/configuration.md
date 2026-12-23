@@ -1046,8 +1046,8 @@ Canary stages are an array of tables, `[[deployment.canary.stages]]`, used with 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `traffic_percent` | integer | `5` | Share of traffic routed to the new version in this stage. Any number is accepted and truncated to an integer; no range is checked |
-| `observation_minutes` | integer | `5` | Minutes to observe the stage. Any number is accepted and truncated to an integer; no range is checked |
+| `traffic_percent` | integer | `5` | Stage percentage. Not read by the node, and rollouts do not split traffic by percentage. Any number is accepted and truncated to an integer; no range is checked |
+| `observation_minutes` | integer | `5` | Intended observation time for the stage. Not read by the node. Any number is accepted and truncated to an integer; no range is checked |
 
 A non-numeric value falls back to the default `5`. The stages are parsed and stored on `DeploymentConfig`; no production code reads them today.
 

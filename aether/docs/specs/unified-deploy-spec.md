@@ -1,6 +1,7 @@
 # Unified Blueprint-Level Deployment Specification
 
 **Status:** Implementation-ready  
+**Current behaviour:** this document describes the intended design. Rollouts do not split traffic by percentage yet, and health thresholds are not evaluated; see [what a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).  
 **Version:** 1.0  
 **Date:** 2026-04-01  
 **Target file:** `/Users/sergiyyevtushenko/IdeaProjects/pragmatica/aether/docs/specs/unified-deploy-spec.md`
