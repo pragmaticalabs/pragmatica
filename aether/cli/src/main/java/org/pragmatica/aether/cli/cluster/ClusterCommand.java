@@ -4,6 +4,7 @@
 package org.pragmatica.aether.cli.cluster;
 
 import org.pragmatica.aether.cli.AetherCli;
+import org.pragmatica.aether.cli.EndpointSource;
 import org.pragmatica.aether.cli.OutputOptions;
 import org.pragmatica.lang.Contract;
 
@@ -19,6 +20,10 @@ public class ClusterCommand implements Runnable {
 
     OutputOptions outputOptions() {
         return parent.outputOptions();
+    }
+
+    EndpointSource endpointSource() {
+        return parent.endpointSource();
     }
 
     @Contract

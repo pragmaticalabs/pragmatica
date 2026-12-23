@@ -14,11 +14,13 @@ import java.util.concurrent.Callable;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.environment.ClusterName;
+import org.pragmatica.aether.cli.EndpointSource;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.Verify;
 
 import picocli.CommandLine;
@@ -60,10 +62,18 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
 
     @Override
     public Integer call() {
-        return clusterTarget.applyOverrides()
-                            .flatMap(_ -> findKeyToRetire())
-                            .flatMap(this::rotateFrom)
-                            .fold(ClusterRotateKeyCommand::onFailure, this::onSuccess);
+        return requireNamedTarget().flatMap(_ -> clusterTarget.applyOverrides())
+                                 .flatMap(_ -> findKeyToRetire())
+                                 .flatMap(this::rotateFrom)
+                                 .fold(ClusterRotateKeyCommand::onFailure, this::onSuccess);
+    }
+
+    /// #3936 — the new key is filed under a registry cluster. An endpoint from `AETHER_ENDPOINT` names none, so
+    /// without `--cluster` it would be filed under the active context, which may be another cluster.
+    private Result<Unit> requireNamedTarget() {
+        return clusterTarget.clusterName() == null && parent.endpointSource() == EndpointSource.VARIABLE
+               ? RotateKeyError.UnnamedTarget.INSTANCE.result()
+               : Result.unitResult();
     }
 
     private Result<RotationOutcome> rotateFrom(String oldKeyId) {
@@ -312,6 +322,15 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
             @Override
             public String message() {
                 return "No active API key found in cluster. Bootstrap or create a key first.";
+            }
+        }
+
+        enum UnnamedTarget implements RotateKeyError {
+            INSTANCE;
+            @Override
+            public String message() {
+                return "The endpoint comes from AETHER_ENDPOINT, which names no registered cluster to file the new key under. "
+                     + "Nothing was sent. Pass --cluster <name>, or unset AETHER_ENDPOINT.";
             }
         }
 
