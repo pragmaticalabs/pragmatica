@@ -227,7 +227,7 @@ class HttpServerStopTest {
                 .onFailure(cause -> assertThat(cause.message()).contains(CloseRefusingHandler.REFUSAL));
         }
 
-        /// RED at base (#4356): the close completed at once, but nobody was listening. The listener was attached from a
+        /// RED at base (#4362): the close completed at once, but nobody was listening. The listener was attached from a
         /// virtual thread, and with no free carrier thread it never was, so the bound expired and a clean stop reported
         /// "Promise timed out after 2000ms".
         @Test
@@ -332,7 +332,7 @@ class HttpServerStopTest {
                 .onFailure(cause -> assertThat(cause.message()).contains(CloseRefusingHandler.REFUSAL));
         }
 
-        /// RED at base (#4356): the close completed at once, but nobody was listening. The listener was attached from a
+        /// RED at base (#4362): the close completed at once, but nobody was listening. The listener was attached from a
         /// virtual thread, and with no free carrier thread it never was, so the bound expired and a clean stop reported
         /// "Promise timed out after 2000ms".
         @Test
