@@ -113,6 +113,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                     int instances) {
         return requireActive().flatMap(_ -> checkNoActiveDeployment(blueprintId))
                             .flatMap(_ -> resolveBlueprint(blueprintId))
+                            .flatMap(this::checkNoSliceBeingDeployed)
                             .flatMap(blueprint -> resolveSlices(blueprint, newVersion))
                             .flatMap(context -> createDeployment(context,
                                                                  blueprintId,
@@ -235,6 +236,26 @@ final class DeploymentManagerImpl implements DeploymentManager {
         }
 
         return Result.unitResult();
+    }
+
+    /// A slice base has one committed version routing, and a new leader restores a rollout's own versions from it, so at most one active
+    /// deployment holds a base. The refusal names the blueprint that holds it. This reads the deployments this leader knows and the start
+    /// commits later: two starts running at the same time can both pass.
+    private Result<ExpandedBlueprint> checkNoSliceBeingDeployed(ExpandedBlueprint blueprint) {
+        return Option.from(activeDeployments.values()
+                                            .stream()
+                                            .filter(Deployment::isActive)
+                                            .filter(deployment -> sharesSlice(deployment, blueprint))
+                                            .findFirst()).fold(() -> Result.success(blueprint),
+                                                               holder -> deploymentAlreadyExists(holder.blueprintId()).result());
+    }
+
+    private boolean sharesSlice(Deployment deployment, ExpandedBlueprint blueprint) {
+        return blueprint.loadOrder()
+                        .stream()
+                        .map(ResolvedSlice::artifact)
+                        .map(Artifact::base)
+                        .anyMatch(base -> containsArtifact(deployment, base));
     }
 
     /// Each slice's new version is the one `blueprint` names for it and its old version the one its own committed target names.
