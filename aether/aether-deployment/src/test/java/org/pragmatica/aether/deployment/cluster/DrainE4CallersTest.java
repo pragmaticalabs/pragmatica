@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -88,14 +89,18 @@ class DrainE4CallersTest {
 
     @Test
     void r3d_failedReap_readBeforeTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
-        readRunsWhileTheHandlerIsHeld(world.watchedListingFailure().result());
+        try (var _ = world.watchReapFailure()) {
+            readRunsWhileTheHandlerIsHeld(Causes.cause("listing failed").result());
+        }
 
         assertThat(world.ctm().failedReaps()).as("the reap ended failed").containsKey(A);
     }
 
     @Test
     void r3f_failedReap_readAfterTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
-        handlerRunsWhileTheReadIsHeld(world.watchedListingFailure().result());
+        try (var _ = world.watchReapFailure()) {
+            handlerRunsWhileTheReadIsHeld(Causes.cause("listing failed").result());
+        }
 
         assertThat(world.ctm().failedReaps()).as("the reap ended failed").containsKey(A);
     }
@@ -120,7 +125,7 @@ class DrainE4CallersTest {
         var listed = world.holdFirstListing();
         var handler = world.holdTerminalHandler();
         world.applyingSubmits();
-        world.answerFound(InstanceStatus.TERMINATED, false);
+        world.answerFound(InstanceStatus.TERMINATED, true);
 
         world.nodeRemoved(A);
         assertThat(world.reads()).as("the listing is open: nothing was read yet").isEmpty();
@@ -139,7 +144,7 @@ class DrainE4CallersTest {
         var listed = world.holdFirstListing();
         var hook = world.holdReapHook();
         world.applyingSubmits();
-        world.answerFound(InstanceStatus.TERMINATED, false);
+        world.answerFound(InstanceStatus.TERMINATED, true);
 
         world.nodeRemoved(A);
         var answering = answerFromAnotherThread(listed, listingAnswer);

@@ -43,7 +43,6 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -51,6 +50,9 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testlogging.LogCapture;
+
+import org.apache.logging.log4j.Level;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -115,7 +117,7 @@ final class DrainE4World {
     private final AtomicReference<Option<HookGate>> hookGate = new AtomicReference<>(Option.none());
     /// #4414: set by [#holdTerminalHandler], taken by the next run of a reap's terminal handler.
     private final AtomicReference<Option<HookGate>> handlerGate = new AtomicReference<>(Option.none());
-    /// #4414: the runs of a reap's terminal handlers, as far as [#watchReapConfirmation] and [#watchedListingFailure] see them.
+    /// #4414: the runs of a reap's terminal handlers, as far as [#watchReapConfirmation] and [#watchReapFailure] see them.
     private final AtomicInteger terminalRuns = new AtomicInteger();
     private final ClusterTopologyManagerRecord ctm;
 
@@ -419,9 +421,10 @@ final class DrainE4World {
         ctm.setTerminationRetirements(_ -> retired(), TerminationRetirement.NONE);
     }
 
-    /// A listing failure that lets the test watch the handler of a failed reap (`attemptFailed`), which reads its message.
-    Cause watchedListingFailure() {
-        return this::listingFailure;
+    /// Watches the handler of a failed reap (`attemptFailed`) at its warning, which it logs before it schedules the retry. The test closes the
+    /// capture.
+    LogCapture watchReapFailure() {
+        return LogCapture.capture(ClusterTopologyManager.class.getName(), Level.WARN, false, _ -> onTerminalHandler("attemptFailed"));
     }
 
     int terminalRuns() {
@@ -432,12 +435,6 @@ final class DrainE4World {
         onTerminalHandler("reapAnswered");
 
         return Promise.unitPromise();
-    }
-
-    private String listingFailure() {
-        onTerminalHandler("attemptFailed");
-
-        return "listing failed";
     }
 
     private void onTerminalHandler(String handler) {
