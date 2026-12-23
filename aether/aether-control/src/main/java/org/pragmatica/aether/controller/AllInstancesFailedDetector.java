@@ -22,6 +22,7 @@ import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.invoke.SliceFailureEvent;
 import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailed;
 import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailureEnded;
@@ -31,12 +32,16 @@ import org.pragmatica.aether.metrics.ExecutionOutcomeKeys.ParsedKey;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.ObservedSlices;
 import org.pragmatica.cluster.metrics.MetricObservation;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -75,7 +80,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// of the same slice: [AllInstancesFailureEnded] with [Ending#SERVING_AGAIN]. A verdict that merely stops being
 /// decidable (no traffic, a stale node) releases the latch but ends nothing, so the same open (version, method)
 /// can be published again. A leader that loses leadership ends what it has open with [Ending#LEADERSHIP_LOST];
-/// the next leader knows nothing until it observes the failure itself.
+/// the next leader knows nothing until it observes the failure itself. Removing the slice's deployment target ends
+/// its episodes with [Ending#UNDEPLOYED], and no verdict is taken for that slice until a target is set again.
 public final class AllInstancesFailedDetector {
     private static final Logger log = LoggerFactory.getLogger(AllInstancesFailedDetector.class);
     /// Sliding window over which defects and successes are summed per hosting node.
@@ -105,6 +111,7 @@ public final class AllInstancesFailedDetector {
     private final Deque<Sample> samples = new ArrayDeque<>();
     private final Set<Artifact> latched = new HashSet<>();
     private final Set<OpenEpisode> open = new LinkedHashSet<>();
+    private final Set<ArtifactBase> undeployed = new HashSet<>();
 
     private AllInstancesFailedDetector(Supplier<Map<NodeId, MetricObservation>> observations,
                                        Supplier<Map<Artifact, Set<NodeId>>> activeInstances,
@@ -161,6 +168,25 @@ public final class AllInstancesFailedDetector {
         if (row.state() == SliceObservedState.ACTIVE && countedMember.test(key.nodeId())) {
             hosts.add(key.nodeId());
         }
+    }
+
+    /// The one proof of an undeploy: absent or stale instance rows read the same for a slice that is still wanted.
+    @Contract
+    public synchronized void onSliceTargetRemove(ValueRemove<SliceTargetKey, SliceTargetValue> valueRemove) {
+        var base = valueRemove.cause().key().artifactBase();
+
+        undeployed.add(base);
+        open.stream()
+            .filter(episode -> episode.artifact()
+                                      .base()
+                                      .equals(base))
+            .toList()
+            .forEach(episode -> end(episode, Ending.UNDEPLOYED));
+    }
+
+    @Contract
+    public synchronized void onSliceTargetPut(ValuePut<SliceTargetKey, SliceTargetValue> valuePut) {
+        undeployed.remove(valuePut.cause().key().artifactBase());
     }
 
     /// One detection pass. Runs on a fixed cadence on every node; does nothing but forget on a non-leader.
@@ -293,7 +319,7 @@ public final class AllInstancesFailedDetector {
 
     @Contract
     private void evaluate(Artifact artifact, Set<NodeId> hosts, long now) {
-        if (isFailing(artifact, hosts, now)) {
+        if (!undeployed.contains(artifact.base()) && isFailing(artifact, hosts, now)) {
             publishOnce(artifact, hosts);
         } else {
             latched.remove(artifact);

@@ -19,8 +19,13 @@ import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailed;
 import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailureEnded;
 import org.pragmatica.aether.invoke.SliceFailureEvent.Ending;
 import org.pragmatica.aether.metrics.ExecutionOutcomeKeys;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.cluster.metrics.MetricObservation;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -309,6 +314,49 @@ class AllInstancesFailedDetectorTest {
         servedByV1(2);
         tick();
         assertThat(ended).isEmpty();
+    }
+
+    @Test
+    void targetRemoved_endsTheEpisodeOnce_andInstancesStillUnloadingRaiseNoNewOne() {
+        failAll();
+        removeTarget();
+        failAll();
+        assertThat(ended).containsExactly(endedOf(V2, Ending.UNDEPLOYED));
+        assertThat(published).hasSize(1);
+    }
+
+    @Test
+    void targetSetAgain_theSliceIsDetectedAgain() {
+        failAll();
+        removeTarget();
+        putTarget();
+        failAll();
+        assertThat(published).hasSize(2);
+    }
+
+    /// Stale rows and rows not yet written read like an undeploy; only the target's removal is one.
+    @Test
+    void staleOrAbsentRowsWithALiveTarget_keepTheEpisodeOpen() {
+        putTarget();
+        failAll();
+        active.clear();
+        tick();
+        active.put(V2, Set.of());
+        advance(AllInstancesFailedDetector.WINDOW.millis());
+        tick();
+        assertThat(ended).isEmpty();
+    }
+
+    private void removeTarget() {
+        detector.onSliceTargetRemove(new KVStoreNotification.ValueRemove<>(new KVCommand.Remove<>(SliceTargetKey.sliceTargetKey(V2.base())),
+                                                                           Option.empty()));
+    }
+
+    private void putTarget() {
+        detector.onSliceTargetPut(new KVStoreNotification.ValuePut<>(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(V2.base()),
+                                                                                         SliceTargetValue.sliceTargetValue(V2.version(),
+                                                                                                                           2)),
+                                                                     Option.empty()));
     }
 
     private void capture(SliceFailureEvent event) {

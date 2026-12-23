@@ -83,6 +83,16 @@ class AllInstancesFailedRouteWiringBootTest {
              .untilAsserted(() -> assertThat(node.alertManager().getActiveSliceFailureAlerts()).isEmpty());
     }
 
+    /// A booted node shows a removal's effect only after the detector saw real failing metrics, so the two routes into
+    /// the detector are pinned in the assembly source.
+    @Test
+    void sliceTargetNotifications_areRoutedToTheDetector() {
+        var code = AssemblySource.stripped();
+
+        assertThat(code).containsOnlyOnce(".onPut(AetherKey.SliceTargetKey.class,allInstancesFailedDetector::onSliceTargetPut)");
+        assertThat(code).containsOnlyOnce(".onRemove(AetherKey.SliceTargetKey.class,allInstancesFailedDetector::onSliceTargetRemove)");
+    }
+
     /// The #858 single-node boot fixture: `self` in `coreNodes`, mutual self-signed QUIC TLS, management
     /// and app HTTP off.
     private static AetherNodeConfig minimalConfig(Path storageRoot) {

@@ -57,7 +57,8 @@ public sealed interface SliceFailureEvent extends Message.Local {
     }
 
     /// The end of an [AllInstancesFailed] episode, published by the producer that raised it (#4061): either the
-    /// method serves again, or the producer lost leadership and can no longer observe it.
+    /// method serves again, the producer lost leadership and can no longer observe it, or the slice's deployment
+    /// target was removed.
     record AllInstancesFailureEnded(Artifact artifact, MethodName method, Ending ending) implements SliceFailureEvent {
         public static AllInstancesFailureEnded allInstancesFailureEnded(Artifact artifact,
                                                                         MethodName method,
@@ -68,6 +69,7 @@ public sealed interface SliceFailureEvent extends Message.Local {
 
     enum Ending {
         SERVING_AGAIN,
-        LEADERSHIP_LOST
+        LEADERSHIP_LOST,
+        UNDEPLOYED
     }
 }
