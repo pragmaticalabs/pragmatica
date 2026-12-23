@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 /// - [When#BEFORE]: right before the read, the gap between the write that began the tenure (or the statement before the read) and the read.
 ///
 /// The hook runs on the reader's own thread, inside the reader's frames, so it interleaves exactly where the read is. It is disarmed before it
-/// runs: the `deactivate` and `activate` it calls read this cell too and cannot fire it again.
+/// runs: the `deactivate` and `activate` it calls read this cell too and cannot fire it again. A hook set with [#hold] stays armed and stops every reader.
 final class HookedCell implements ActivationTenure.TenureCell {
     enum When {
         BEFORE,
@@ -36,7 +36,7 @@ final class HookedCell implements ActivationTenure.TenureCell {
         ARMING_THREAD
     }
 
-    private record Trigger(Set<String> methods, When when, Runnable hook, Scope scope, Thread armedBy) {
+    private record Trigger(Set<String> methods, When when, Runnable hook, Scope scope, Thread armedBy, boolean standing) {
         boolean admits(Thread reader) {
             return scope == Scope.ANY_THREAD || armedBy == reader;
         }
@@ -63,7 +63,16 @@ final class HookedCell implements ActivationTenure.TenureCell {
     void arm(Scope scope, When when, Runnable hook, String... methods) {
         fired.set(false);
         firedBy.set(null);
-        armed.set(new Trigger(Set.of(methods), when, hook, scope, Thread.currentThread()));
+        armed.set(new Trigger(Set.of(methods), when, hook, scope, Thread.currentThread(), false));
+    }
+
+    /// Runs `hook` before EVERY read made inside any of `methods`, by any thread, until something else is armed. A hold needs this: a one-shot hook that re-arms
+    /// itself leaves a gap in which a second reader passes unheld (#4363). The hook must not read this cell inside one of `methods`.
+    @Contract
+    void hold(Runnable hook, String... methods) {
+        fired.set(false);
+        firedBy.set(null);
+        armed.set(new Trigger(Set.of(methods), When.BEFORE, hook, Scope.ANY_THREAD, Thread.currentThread(), true));
     }
 
     boolean fired() {
@@ -101,7 +110,7 @@ final class HookedCell implements ActivationTenure.TenureCell {
 
     @Contract
     private void fire(Trigger trigger) {
-        if (armed.compareAndSet(trigger, null)) {
+        if (trigger.standing() || armed.compareAndSet(trigger, null)) {
             firedBy.set(Thread.currentThread());
             fired.set(true);
             trigger.hook().run();

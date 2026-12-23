@@ -296,7 +296,7 @@ class ReplicaFilterTripwireTest {
         index.put(control, OPAQUE);
         var before = index.revision();
         var uid = StreamUid.streamUid(11L, 22L);
-        var group = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
+        var group = ConsumerGroupId.consumerGroupId("orders", "fold");
         var included = List.<AetherKey>of(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap()),
                                           AetherKey.Streams.StreamDefKey.streamDefKey(uid),
                                           AetherKey.Streams.PartitionMetaKey.partitionMetaKey(uid, 0).unwrap(),
