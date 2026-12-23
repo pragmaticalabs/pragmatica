@@ -4,25 +4,37 @@
 package org.pragmatica.jbct.slice.generator;
 
 import javax.annotation.processing.ProcessingEnvironment;
+import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
+import javax.lang.model.element.RecordComponentElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.ExecutableType;
+import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.WildcardType;
+import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.Diagnostic;
 import java.io.PrintWriter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
+import org.pragmatica.jbct.platform.PlatformTypes;
 import org.pragmatica.jbct.slice.generator.source.Code;
 import org.pragmatica.jbct.slice.generator.source.SourceWriter;
 import org.pragmatica.jbct.slice.generator.source.TypeRef;
+import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;
@@ -40,6 +52,9 @@ final class CodecOverrideGenerator {
     private final ProcessingEnvironment processingEnv;
     private final Elements elements;
     private final Types types;
+
+    /// Past this many steps from a signature a type is taken to expand without end (`Node<List<T>>`).
+    private static final int MAX_CLOSURE_DEPTH = 64;
 
     CodecOverrideGenerator(GeneratorContext context) {
         this.processingEnv = context.processingEnv();
@@ -302,8 +317,318 @@ final class CodecOverrideGenerator {
         collectDependencyProxyCodecEntries(model, proxyMethodsCache, seen, entries, requiredTypes);
         // Last: a type already reachable from a method signature keeps the entry that walk produced.
         collectResourceTypeArgumentCodecEntries(model, seen, entries, requiredTypes);
+        // #4004: after every named type, so that the entries above keep their order in the generated file.
+        collectClosure(model, proxyMethodsCache, Walk.walk(model, seen, entries, requiredTypes));
 
         return new CodecPlan(entries, requiredTypes);
+    }
+
+    /// State of one closure walk: the slice, the plan being filled (shared with the collectors of the named types) and
+    /// the parameterizations already followed, which is what ends the walk on a self-referencing type.
+    private record Walk(SliceModel model,
+                        Set<TypeRef> seen,
+                        List<CodecTypeEntry> entries,
+                        List<TypeRef> requiredTypes,
+                        Set<String> visited) {
+        static Walk walk(SliceModel model,
+                         Set<TypeRef> seen,
+                         List<CodecTypeEntry> entries,
+                         List<TypeRef> requiredTypes) {
+            return new Walk(model, seen, entries, requiredTypes, new HashSet<>());
+        }
+    }
+
+    /// Where the walk stands: the type reached, the way it was reached (for diagnostics), how many steps from a signature.
+    private record Reach(TypeMirror type, String path, int depth) {
+        static Reach root(TypeMirror type, String path) {
+            return new Reach(type, path, 0);
+        }
+
+        Reach step(TypeMirror next, String label) {
+            return new Reach(next, path + " -> " + label, depth + 1);
+        }
+
+        Reach narrowed(TypeMirror bound) {
+            return new Reach(bound, path, depth);
+        }
+
+        boolean isNamedBySignature() {
+            return depth == 0;
+        }
+    }
+
+    /// #4004: the closure of the slice's wire surface. From every type a signature names (method parameters and
+    /// responses, stream events, resource type arguments, proxy payloads), follow record components, sealed variants,
+    /// type arguments and array elements. A record or enum gets an entry; a type the runtime registers is only looked
+    /// through; a type no codec can exist for is a build error naming the path to it.
+    private void collectClosure(SliceModel model, Map<String, List<ProxyMethodInfo>> proxyMethodsCache, Walk walk) {
+        model.methods()
+             .forEach(method -> followMethod(method, walk));
+        model.streamSubscriptionMethods()
+             .forEach(method -> followStreamEvent(method, walk));
+
+        for (var dep : model.dependencies()) {
+            if (dep.isResource() && !dep.isConfigurationSection()) {
+                followResourceArguments(dep, walk);
+            } else if (proxyMethodsCache.containsKey(dep.interfaceQualifiedName())) {
+                followProxiedMethods(dep, proxyMethodsCache.get(dep.interfaceQualifiedName()), walk);
+            }
+        }
+    }
+
+    private void followMethod(MethodModel method, Walk walk) {
+        method.wireParameters()
+              .forEach(param -> follow(Reach.root(param.type(),
+                                                  "method '" + method.name() + "' parameter '" + param.name() + "'"),
+                                       walk));
+        follow(Reach.root(method.responseType(), "method '" + method.name() + "' return"), walk);
+    }
+
+    /// A batch subscription takes `List<T>`; the event the signature names is `T`.
+    private void followStreamEvent(MethodModel method, Walk walk) {
+        var path = "stream subscription '" + method.name() + "'";
+
+        for (var param : method.parameters()) {
+            var type = param.type();
+            var event = type instanceof DeclaredType dt && isList(dt)
+                        ? dt.getTypeArguments().getFirst()
+                        : type;
+
+            follow(Reach.root(event, path), walk);
+        }
+    }
+
+    private static boolean isList(DeclaredType type) {
+        return type.asElement()
+                   .toString()
+                   .equals("java.util.List") && !type.getTypeArguments().isEmpty();
+    }
+
+    private void followResourceArguments(DependencyModel dep, Walk walk) {
+        if (dep.interfaceType() instanceof DeclaredType dt) {
+            dt.getTypeArguments()
+              .forEach(argument -> follow(Reach.root(argument, "resource '" + dep.parameterName() + "' type argument"),
+                                          walk));
+        }
+    }
+
+    private void followProxiedMethods(DependencyModel dep, List<ProxyMethodInfo> proxied, Walk walk) {
+        if (! (dep.interfaceType() instanceof DeclaredType dt) || !(dt.asElement() instanceof TypeElement te)) {
+            return;
+        }
+
+        var names = proxied.stream()
+                           .map(ProxyMethodInfo::name)
+                           .collect(Collectors.toSet());
+
+        ElementFilter.methodsIn(te.getEnclosedElements())
+                     .stream()
+                     .filter(method -> names.contains(method.getSimpleName().toString()))
+                     .forEach(method -> followProxiedMethod(dep, (ExecutableType) types.asMemberOf(dt, method), method, walk));
+    }
+
+    private void followProxiedMethod(DependencyModel dep,
+                                     ExecutableType signature,
+                                     ExecutableElement method,
+                                     Walk walk) {
+        var path = "dependency '" + dep.parameterName() + "' method '" + method.getSimpleName() + "'";
+
+        signature.getParameterTypes()
+                 .stream()
+                 .filter(type -> !isSecurityType(type))
+                 .forEach(type -> follow(Reach.root(type, path + " parameter"), walk));
+
+        if (signature.getReturnType() instanceof DeclaredType promise && !promise.getTypeArguments().isEmpty()) {
+            follow(Reach.root(promise.getTypeArguments().getFirst(), path + " return"), walk);
+        }
+    }
+
+    private boolean isSecurityType(TypeMirror type) {
+        var name = types.erasure(type)
+                        .toString();
+
+        return name.equals(MethodModel.SECURITY_CONTEXT_TYPE) || name.equals(MethodModel.PRINCIPAL_TYPE);
+    }
+
+    /// A type variable has no class to register; what it stands for was followed as a type argument where the generic
+    /// type was used (a bare `T` component is refused in [#followComponent]).
+    private void follow(Reach reach, Walk walk) {
+        if (reach.depth() > MAX_CLOSURE_DEPTH) {
+            refuse(reach, walk, "the type expands without end");
+
+            return;
+        }
+
+        switch (reach.type()) {
+            case ArrayType array -> followArray(reach, array, walk);
+            case DeclaredType declared -> followDeclared(reach, declared, walk);
+            case WildcardType wildcard -> followBound(reach, wildcard, walk);
+            default -> {}
+        }
+    }
+
+    private void followBound(Reach reach, WildcardType wildcard, Walk walk) {
+        if (wildcard.getExtendsBound() != null) {
+            follow(reach.narrowed(wildcard.getExtendsBound()), walk);
+        }
+    }
+
+    private void followDeclared(Reach reach, DeclaredType type, Walk walk) {
+        if (! (type.asElement() instanceof TypeElement te) || !walk.visited().add(type.toString())) {
+            return;
+        }
+
+        var name = qualifiedTypeOf(type);
+
+        if (isProvidedByRuntime(name)) {
+            followArguments(reach, type, walk);
+        } else if (te.getKind() == ElementKind.RECORD) {
+            register(reach, te, name, walk);
+            te.getRecordComponents()
+              .forEach(component -> followComponent(reach, type, te, component, walk));
+        } else if (te.getKind() == ElementKind.ENUM) {
+            register(reach, te, name, walk);
+        } else {
+            followArguments(reach, type, walk);
+            followOtherType(reach, te, name, walk);
+        }
+    }
+
+    private void followArguments(Reach reach, DeclaredType type, Walk walk) {
+        var container = type.asElement()
+                            .getSimpleName()
+                            .toString();
+
+        type.getTypeArguments()
+            .forEach(argument -> follow(reach.step(argument, container + " element"), walk));
+    }
+
+    /// Neither record nor enum: a sealed type is its variants; an open interface or abstract class has no codec of its
+    /// own, which only the runtime's and the platform's polymorphic types may rely on; a concrete class needs a codec
+    /// the node supplies.
+    private void followOtherType(Reach reach, TypeElement te, TypeRef name, Walk walk) {
+        var fqn = te.getQualifiedName()
+                    .toString();
+
+        if (!te.getPermittedSubclasses().isEmpty() && !PlatformTypes.isPlatformClass(fqn)) {
+            te.getPermittedSubclasses()
+              .forEach(variant -> follow(reach.step(variant, "variant of " + te.getSimpleName()), walk));
+        } else if (isAbstract(te)) {
+            if (!reach.isNamedBySignature() && !isSuppliable(te)) {
+                refuse(reach,
+                       walk,
+                       "it is an open interface or abstract class, so its implementations are unknown; make it sealed");
+            }
+        } else if (!"java.lang.Object".equals(fqn)) {
+            requireFromNode(reach, te, name, walk);
+        }
+    }
+
+    private void requireFromNode(Reach reach, TypeElement te, TypeRef name, Walk walk) {
+        if (!isSuppliable(te)) {
+            refuse(reach, walk, "it is a class that is neither a record nor an enum; make it a record");
+        } else if (walk.seen().add(name)) {
+            walk.requiredTypes().add(name);
+        }
+    }
+
+    /// Whether the node can hold a codec for this type: a platform or runtime type, or a subtype of one the runtime
+    /// already registers. An application's own class never has one.
+    private boolean isSuppliable(TypeElement te) {
+        var fqn = te.getQualifiedName()
+                    .toString();
+
+        return PlatformTypes.isPlatformClass(fqn) || fqn.startsWith("org.pragmatica.") || extendsRegisteredType(te.asType());
+    }
+
+    private boolean extendsRegisteredType(TypeMirror type) {
+        return types.directSupertypes(type)
+                    .stream()
+                    .anyMatch(supertype -> RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(supertype)))
+                                           || extendsRegisteredType(supertype));
+    }
+
+    private void followArray(Reach reach, ArrayType array, Walk walk) {
+        var name = TypeRef.of(types.erasure(array));
+
+        if (isProvidedByRuntime(name)) {
+            return;
+        }
+
+        follow(reach.step(array.getComponentType(), "array element"), walk);
+
+        var element = array.getComponentType();
+
+        while (element instanceof ArrayType nested) {
+            element = nested.getComponentType();
+        }
+
+        if (element instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te && !isSuppliable(te)) {
+            refuse(reach, walk, "no codec exists for an array of an application type; use a List");
+        } else if (walk.seen().add(name)) {
+            walk.requiredTypes().add(name);
+        }
+    }
+
+    /// Generic records are supported when a type variable appears only as a type argument (`List<T>`, `Option<T>`): the
+    /// component types are then read as used. A component that is `T` or `T[]` itself has no codec and is refused.
+    private void followComponent(Reach reach,
+                                 DeclaredType owner,
+                                 TypeElement te,
+                                 RecordComponentElement component,
+                                 Walk walk) {
+        var label = te.getQualifiedName() + "." + component.getSimpleName();
+        var declared = component.asType();
+
+        while (declared instanceof ArrayType array) {
+            declared = array.getComponentType();
+        }
+
+        if (declared.getKind() == TypeKind.TYPEVAR) {
+            refuse(reach.step(component.asType(), label),
+                   walk,
+                   "a generic record component typed by the bare type variable is not supported");
+
+            return;
+        }
+
+        var used = ((ExecutableType) types.asMemberOf(owner, component.getAccessor())).getReturnType();
+
+        follow(reach.step(used, label), walk);
+    }
+
+    private void register(Reach reach, TypeElement te, TypeRef name, Walk walk) {
+        if (!isVisibleFrom(te, walk.model().packageName())) {
+            refuse(reach, walk, "it is not visible to the generated factory; make it public");
+        } else if (walk.seen().add(name)) {
+            walk.entries().add(buildCodecEntryFromElement(te, name));
+        }
+    }
+
+    private boolean isVisibleFrom(TypeElement te, String packageName) {
+        var samePackage = elements.getPackageOf(te)
+                                  .getQualifiedName()
+                                  .contentEquals(packageName);
+
+        for (Element element = te; element instanceof TypeElement; element = element.getEnclosingElement()) {
+            var modifiers = element.getModifiers();
+
+            if (modifiers.contains(Modifier.PRIVATE) || !samePackage && !modifiers.contains(Modifier.PUBLIC)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void refuse(Reach reach, Walk walk, String reason) {
+        processingEnv.getMessager()
+                     .printMessage(Diagnostic.Kind.ERROR,
+                                   "Slice %s: no codec can be generated for %s, reached via %s: %s.".formatted(walk.model()
+                                                                                                                  .simpleName(),
+                                                                                                               reach.type(),
+                                                                                                               reach.path(),
+                                                                                                               reason));
     }
 
     /// Collect codec entries for the type arguments of resource-qualified factory parameters.
