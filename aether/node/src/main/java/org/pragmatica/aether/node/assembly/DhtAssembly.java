@@ -280,6 +280,7 @@ public sealed interface DhtAssembly {
                            DHTAntiEntropy dhtAntiEntropy,
                            DHTTopologyListener dhtTopologyListener,
                            ForwardingClusterNode<KVCommand<AetherKey>> forwardingClusterNode,
+                           KVStore<AetherKey, AetherValue> kvStore,
                            List<MessageRouter.Entry<?>> aetherEntries) {}
 
     /// The DHT message routes, the membership decision routes into the topology listener and the forward-apply routes.
@@ -364,7 +365,8 @@ public sealed interface DhtAssembly {
         @SuppressWarnings({"unchecked", "rawtypes"})
         MessageRouter.Entry forwardRequestRoute = MessageRouter.Entry.route(ForwardApplyRequest.class,
                                                                             (ForwardApplyRequest request) -> handleForwardApplyRequest(request,
-                                                                                                                                       clusterNode));
+                                                                                                                                       clusterNode,
+                                                                                                                                       in.kvStore()));
 
         aetherEntries.add(forwardRequestRoute);
         @SuppressWarnings({"unchecked", "rawtypes"})
@@ -450,7 +452,9 @@ public sealed interface DhtAssembly {
     /// The core submits under the caller's submission id and never mints one here (#4333): a worker's retry that reaches
     /// this core after another one must be the same submission.
     @SuppressWarnings({"unchecked", "rawtypes", "JBCT-RET-01"})
-    static void handleForwardApplyRequest(ForwardApplyRequest request, RabiaNode<KVCommand<AetherKey>> clusterNode) {
+    static void handleForwardApplyRequest(ForwardApplyRequest request,
+                                          RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                          KVStore<AetherKey, AetherValue> kvStore) {
         clusterNode.apply(request.submissionId(),
                           (List) request.commands())
                    .onSuccess(results -> sendSuccessResponse(clusterNode,

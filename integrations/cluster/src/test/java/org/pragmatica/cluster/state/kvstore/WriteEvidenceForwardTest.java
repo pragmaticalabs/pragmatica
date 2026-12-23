@@ -58,7 +58,7 @@ class WriteEvidenceForwardTest {
         when(underlying.stop()).thenReturn(Promise.unitPromise());
         when(underlying.submissionIds()).thenReturn(SubmissionIds.submissionIds());
 
-        return ForwardingClusterNode.forwardingClusterNode(underlying, recording(), Set.of(CORE));
+        return ForwardingClusterNode.forwardingClusterNode(underlying, recording(), Set.of(CORE), () -> IncarnationTag.NONE);
     }
 
     private static FencedWrite<StructuredKey, Object> write() {

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.pragmatica.cluster.node.forward.ForwardApplyRequest;
 import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
@@ -110,7 +111,7 @@ class ClusterNodeSubmissionIdTest {
     }
 
     private ForwardingClusterNode<Cmd> forwardingNode() {
-        return ForwardingClusterNode.forwardingClusterNode(new PlainNode(), network, Set.of(FIRST_CORE, SECOND_CORE));
+        return ForwardingClusterNode.forwardingClusterNode(new PlainNode(), network, Set.of(FIRST_CORE, SECOND_CORE), () -> IncarnationTag.NONE);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

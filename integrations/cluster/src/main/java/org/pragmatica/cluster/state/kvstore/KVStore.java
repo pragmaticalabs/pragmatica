@@ -389,6 +389,12 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                        ring.anchor()));
     }
 
+    /// The incarnation tag of the content this store holds now (#4334), [IncarnationTag#NONE] when it holds none. Read from the content, not from
+    /// a replica's feed position: discarding the position keeps the content, and what is decided from it is still decided under its tag.
+    public synchronized IncarnationTag incarnationTag() {
+        return readTag();
+    }
+
     /// The tag as storage holds it now: the store's own key lookup, so it is read under the store monitor by the writer, before the ring lock.
     @SuppressWarnings({"unchecked", "rawtypes"})
     private IncarnationTag readTag() {

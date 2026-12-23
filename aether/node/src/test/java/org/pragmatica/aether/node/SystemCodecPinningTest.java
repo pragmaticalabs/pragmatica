@@ -86,11 +86,12 @@ class SystemCodecPinningTest {
     /// `TransactionResult`). Exactly this full name; never a prefix.
     private static final Set<String> KV_FENCED_WRITE = Set.of("org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
 
-    /// The outcome of a decided submission and the refusal inside it (#4334) are exempt like `BatchCommitted`: no one-byte slot is free,
+    /// The outcome of a decided submission and the refusals inside it (#4334) are exempt like `BatchCommitted`: no one-byte slot is free,
     /// and they travel only in a `BatchCommitted` or in a `ForwardApplyResponse` that reports a committed or refused submission. The
     /// response to an applied forward carries an empty Option instead, so a write that succeeds pays nothing for them.
     private static final Set<String> SUBMISSION_OUTCOME = Set.of("org.pragmatica.consensus.rabia.SubmissionOutcome",
-                                                                 "org.pragmatica.cluster.state.kvstore.StaleSubmission");
+                                                                 "org.pragmatica.cluster.state.kvstore.StaleSubmission",
+                                                                 "org.pragmatica.cluster.state.kvstore.IncarnationMismatch");
 
     /// The `provenance` package (#1596: `ProvenanceEntry` and its `ProvenanceEpoch` kinds) is exempt like the
     /// refusals: history entries, carried only by a replica catch-up answer (a handful per catch-up, none on any other read, and an empty list encodes no element tag),
@@ -159,6 +160,7 @@ class SystemCodecPinningTest {
     /// the receiver's acknowledged generation (a membership or epoch change, not steady state), and costs one extra byte per type
     /// occurrence there; a `ReplicaEntry` and its tag and anchor pairs ride the feed, which has no consumer on a worker until the next
     /// wave, and costs one extra byte per entry (plus one per anchor pair on a subscribe) next to effects of tens to thousands of bytes.
+    /// The tag also rides every `ForwardApplyRequest` (#4334): one extra byte per forwarded write, next to its commands.
     private static final Set<String> W_OBS_REPLICA_FEED = Set.of("org.pragmatica.cluster.metrics.DirectoryVersion",
                                                                  "org.pragmatica.cluster.metrics.ClusterDirectory",
                                                                  "org.pragmatica.cluster.metrics.ClusterDirectory.DhtReplication",

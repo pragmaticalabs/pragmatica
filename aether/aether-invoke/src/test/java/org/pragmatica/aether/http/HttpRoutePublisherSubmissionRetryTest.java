@@ -10,6 +10,7 @@ import org.pragmatica.aether.http.TwoCoreCluster.Fate;
 import org.pragmatica.aether.slice.MethodHandle;
 import org.pragmatica.aether.slice.SliceInvokerFacade;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
+import org.pragmatica.cluster.state.kvstore.IncarnationMismatch;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.lang.Promise;
@@ -104,6 +105,22 @@ class HttpRoutePublisherSubmissionRetryTest {
                                    .onFailure(cause -> assertThat(cause).isInstanceOf(SubmissionRefusal.class));
         assertThat(cluster.attempts()).as("the refused submission is not sent again").hasSize(1);
         assertThat(cluster.stored(KEY)).as("nothing was applied").isNull();
+    }
+
+    /// #4334: a publication decided under another cluster incarnation is not sent again either; the next one is a new submission.
+    @Test
+    void publishRoutes_decidedUnderAnotherIncarnation_isNotSentAgain_andTheNextPublicationIsANewSubmission() {
+        var cluster = TwoCoreCluster.oneCore(SELF);
+        cluster.script(Fate.DECIDED_ELSEWHERE);
+        var publisher = publisher(cluster);
+
+        publish(publisher).await(timeSpan(10).seconds())
+                          .onSuccess(_ -> Assertions.fail("a refused publication must not succeed"))
+                          .onFailure(cause -> assertThat(cause).isInstanceOf(IncarnationMismatch.class));
+        assertThat(cluster.attempts()).as("the refused submission is not sent again").hasSize(1);
+
+        assertSucceeds(publish(publisher));
+        assertThat(cluster.attempts()).extracting(TwoCoreCluster.Attempt::submissionId).doesNotHaveDuplicates().hasSize(2);
     }
 
     /// #4334: a node that was told of a refusing stamp mints its next publication above it, whatever its own clock says.

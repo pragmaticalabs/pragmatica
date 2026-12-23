@@ -13,6 +13,7 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.cluster.node.forward.ForwardApplyRequest;
 import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
@@ -178,7 +179,7 @@ class ForwardingClusterNodeOutcomeTest {
     }
 
     private ForwardingClusterNode<Cmd> node(Set<NodeId> cores, TimeSpan wait) {
-        return ForwardingClusterNode.forwardingClusterNode(underlying(), network(), cores, wait);
+        return ForwardingClusterNode.forwardingClusterNode(underlying(), network(), cores, () -> IncarnationTag.NONE, wait);
     }
 
     private ClusterNetwork network() {

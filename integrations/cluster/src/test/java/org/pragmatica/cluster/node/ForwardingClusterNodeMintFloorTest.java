@@ -6,6 +6,7 @@ package org.pragmatica.cluster.node;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.cluster.node.forward.ForwardApplyRequest;
 import org.pragmatica.cluster.node.forward.ForwardApplyResponse;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.Command;
@@ -91,6 +92,6 @@ class ForwardingClusterNodeMintFloorTest {
             return Promise.success(new WriteOutcome.Sent(call.getArgument(0)));
         });
 
-        return ForwardingClusterNode.forwardingClusterNode(underlying, network, Set.of(CORE), wait);
+        return ForwardingClusterNode.forwardingClusterNode(underlying, network, Set.of(CORE), () -> IncarnationTag.NONE, wait);
     }
 }
