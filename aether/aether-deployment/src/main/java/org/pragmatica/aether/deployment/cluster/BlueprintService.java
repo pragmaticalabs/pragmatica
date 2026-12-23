@@ -1002,7 +1002,7 @@ class BlueprintServiceInstance implements BlueprintService {
                               .map(_ -> StreamValidationWarning.streamValidationWarning("resources.toml [deployment]",
                                                                                         "deployment-table-in-resources",
                                                                                         "has no effect here; write [deployment] in blueprint.toml"
-                                                                                        + " (jbct-maven-plugin: src/main/blueprint/additions.toml, also for [security.overrides])"))
+                                                                                       + " (jbct-maven-plugin: src/main/blueprint/additions.toml, also for [security.overrides])"))
                               .stream()
                               .toList();
     }

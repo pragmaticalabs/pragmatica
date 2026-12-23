@@ -17,7 +17,6 @@ import static org.pragmatica.lang.Result.success;
 /// here; values are checked when the blueprint is published.
 record BlueprintAdditions(String text, int securityOverrides) {
     static final BlueprintAdditions NONE = new BlueprintAdditions("", 0);
-
     /// The names the plugin writes itself.
     private static final List<String> GENERATED = List.of("id", "version", "slices");
 
@@ -40,7 +39,8 @@ record BlueprintAdditions(String text, int securityOverrides) {
         var offenders = offenders(doc);
 
         return offenders.isEmpty()
-               ? success(new BlueprintAdditions(block(content), doc.keys("security.overrides").size()))
+               ? success(new BlueprintAdditions(block(content),
+                                                doc.keys("security.overrides").size()))
                : Refused.refused(offenders).result();
     }
 
@@ -56,7 +56,10 @@ record BlueprintAdditions(String text, int securityOverrides) {
                              .stream()
                              .flatMap(name -> offender("[[" + name + "]]", name, BlueprintSections.TABLE_ARRAYS));
 
-        return Stream.of(keys, sections, tableArrays).flatMap(offenders -> offenders).sorted().toList();
+        return Stream.of(keys, sections, tableArrays)
+                     .flatMap(offenders -> offenders)
+                     .sorted()
+                     .toList();
     }
 
     private static Stream<String> offender(String written, String name, Set<String> known) {
