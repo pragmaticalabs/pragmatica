@@ -588,7 +588,7 @@ class AetherCliPostBootstrapKeyTest {
         var received = new CopyOnWriteArrayList<Integer>();
         var input = Files.write(home.resolve("repl.in"), List.of("status", "cluster status", "exit"));
 
-        try (var listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+        try (var listener = HeldPort.tcp(50, InetAddress.getLoopbackAddress())) {
             Thread.ofVirtual().start(() -> recordFirstBytes(listener, received));
             var address = "127.0.0.1:" + listener.getLocalPort();
 
