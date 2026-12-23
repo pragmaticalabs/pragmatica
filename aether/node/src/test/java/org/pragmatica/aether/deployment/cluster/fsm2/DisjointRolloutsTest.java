@@ -64,6 +64,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// reaches the engine as the committed notifications. Only consensus and the nodes are simulated.
 class DisjointRolloutsTest {
     private static final String RUNNING = "org.example:app:1.0.0";
+    private static final String BOTH_SLICES = "org.example:app:4.0.0";
     private static final Artifact BILLING_V3 = artifact("org.example:billing:3.0.0");
     private static final List<Artifact> ARTIFACTS = List.of(ORDERS, ORDERS_V2, BILLING, BILLING_V3);
     /// Enough passes of 20 s for the reconcile ticks, the two ticks of the orphan-target sweep and the awaited-target bound.
@@ -151,6 +152,19 @@ class DisjointRolloutsTest {
         start(rollout);
         settle();
         assertRunning(rollout);
+    }
+
+    /// One rollout that moves both slices: every slice needs its version routing ahead of its new target, not only the first one.
+    @Test
+    void startedAlone_keepsTheReplacedVersionOfEverySliceRunning() {
+        runVersionOne();
+        h.seed(new AppBlueprintKey(blueprintId(BOTH_SLICES)),
+               blueprint(BOTH_SLICES, true, ATTEMPT, slice(ORDERS_V2, 1, 1, Set.of()), slice(BILLING_V3, 1, 1, Set.of())));
+        var deploymentId = start(BOTH_SLICES, artifact(BOTH_SLICES).version());
+
+        Stream.of(Rollout.values()).forEach(rollout -> ids.put(rollout, deploymentId));
+        settle();
+        Stream.of(Rollout.values()).forEach(this::assertRunning);
     }
 
     /// The replaced version answers requests through the whole rollback, so no instance of it may be ordered to unload on the way. The
@@ -252,15 +266,19 @@ class DisjointRolloutsTest {
     }
 
     private void start(Rollout rollout) {
-        var started = manager.start(rollout.blueprint,
-                                    rollout.version(),
+        ids.put(rollout, start(rollout.blueprint, rollout.version()));
+    }
+
+    private String start(String blueprint, Version version) {
+        var started = manager.start(blueprint,
+                                    version,
                                     DeploymentStrategy.BLUE_GREEN,
                                     new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
                                     HealthThresholds.DEFAULT,
                                     CleanupPolicy.IMMEDIATE,
                                     1);
 
-        ids.put(rollout, succeeded(started).deploymentId());
+        return succeeded(started).deploymentId();
     }
 
     private void endLeavingTheOtherAsItWas(Rollout ended, End end) {
