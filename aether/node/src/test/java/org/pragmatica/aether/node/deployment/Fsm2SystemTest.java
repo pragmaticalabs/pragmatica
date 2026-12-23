@@ -78,6 +78,14 @@ class Fsm2SystemTest {
         harness.awaitThat(() -> activeNode(harness));
     }
 
+    private static void awaitRelease(CountDownLatch release) {
+        try {
+            release.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     @Nested
     class QuorumEdge {
         /// W-22: the self-ready signal is driven by the `SelfReady` effect of the Active entry, not before it.
@@ -1127,14 +1135,6 @@ class Fsm2SystemTest {
                 assertThat(logs.entries()).noneSatisfy(line -> assertThat(line.message()).contains("deployment-fsm-stop-timeout"));
             }
         }
-
-        private void awaitRelease(CountDownLatch release) {
-            try {
-                release.await(20, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
     }
 
     // -- N-5: the backlog sampler (design 3.1) --------------------------------------------------------------------------------
@@ -1143,14 +1143,6 @@ class Fsm2SystemTest {
         private void fillAboveTheRaiseThreshold(Fsm2System system) {
             for (var i = 0; i <= BacklogSampler.RAISE_ABOVE; i++) {
                 system.nodeInterpreter().deliver(new NodeFsmInput.TargetRemove(ORDERS.base()));
-            }
-        }
-
-        private void awaitRelease(CountDownLatch release) {
-            try {
-                release.await(30, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
             }
         }
 
