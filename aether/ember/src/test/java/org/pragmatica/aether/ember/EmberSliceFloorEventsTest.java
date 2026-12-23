@@ -88,7 +88,7 @@ class EmberSliceFloorEventsTest {
         slice.awaitActiveOnEveryWorker(this::leader, workers, BUDGET_MS, () -> "");
         awaitDrainable(target);
         awaitRefusedDrain(target);
-        awaitAdmittedForcedDrain(target);
+        forceDrain(target);
         awaitEvent(ADMITTED, target);
         Pause.pause(SETTLE);
 
@@ -159,8 +159,13 @@ class EmberSliceFloorEventsTest {
         return response.status() == 409 && response.body().contains("Cannot drain node " + worker.id());
     }
 
-    private void awaitAdmittedForcedDrain(NodeId worker) {
-        StreamTripwireSupport.awaitUntil(() -> drain(worker, "?force=true").acked(), BUDGET_MS, "the forced drain of " + worker.id() + " is admitted");
+    /// Sent once, not polled: a second forced drain of a node already draining is refused, and
+    /// [StreamTripwireSupport#awaitUntil] evaluates its condition again after it held.
+    private void forceDrain(NodeId worker) {
+        var response = drain(worker, "?force=true");
+
+        assertThat(response.acked()).as("the forced drain of %s is admitted: %s", worker.id(), response)
+                  .isTrue();
     }
 
     private StreamTripwireSupport.Response drain(NodeId worker, String query) {
