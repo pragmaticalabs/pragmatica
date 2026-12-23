@@ -473,8 +473,9 @@ public class AlertManager {
                               NodeId nodeId,
                               double value,
                               ActiveAlert alert) {
-        derivedActiveAlerts.remove(alertKey);
-        emitThresholdCleared(threshold, metric, nodeId, value, alert);
+        if (derivedActiveAlerts.remove(alertKey, alert)) {
+            emitThresholdCleared(threshold, metric, nodeId, value, alert);
+        }
     }
 
     /// Emit the raised threshold as an `AlertEvent.ThresholdAlert` on the outbound hop. Failure to
@@ -524,6 +525,7 @@ public class AlertManager {
             derivedActiveAlerts.put(alertKey, alert);
             emitThresholdBreached(alert);
             forwardThresholdAlert(alertKey, metric, nodeId, value, severity, threshold);
+            endIfThresholdRemoved(metric);
         }
     }
 
@@ -547,7 +549,33 @@ public class AlertManager {
         var thresholdKey = valueRemove.cause().key();
 
         thresholds.remove(thresholdKey.metricName());
+        endThresholdAlerts(thresholdKey.metricName());
         log.debug("Threshold removed from cluster: {}", thresholdKey.metricName());
+    }
+
+    /// A removed threshold ends its metric's alerts (#4061): [#checkThreshold] skips a metric that has none, so no
+    /// later evaluation could clear them.
+    private void endThresholdAlerts(String metric) {
+        derivedActiveAlerts.entrySet()
+                           .stream()
+                           .filter(entry -> entry.getValue().metric
+                                                 .equals(metric))
+                           .forEach(this::endAlertOfRemovedThreshold);
+    }
+
+    /// The conditional removal claims the alert, so one of two concurrent enders publishes the clear.
+    private void endAlertOfRemovedThreshold(Map.Entry<String, ActiveAlert> entry) {
+        if (derivedActiveAlerts.remove(entry.getKey(), entry.getValue())) {
+            emitThresholdRemoved(entry.getValue());
+        }
+    }
+
+    /// An evaluation holds the threshold it read; a removal committed since then has already swept and could not
+    /// see the alert recorded after it, so the recorder ends it.
+    private void endIfThresholdRemoved(String metric) {
+        if (!thresholds.containsKey(metric)) {
+            endThresholdAlerts(metric);
+        }
     }
 
     /// Publish a threshold breach to the cluster event log (#957).
@@ -610,6 +638,27 @@ public class AlertManager {
                                                                            alert.severity,
                                                                            "clearPoint",
                                                                            String.valueOf(clearPoint))));
+    }
+
+    /// The clear edge of a removed threshold (#4061). No value fell below anything, so `details` has `reason` and no
+    /// `clearPoint`.
+    private void emitThresholdRemoved(ActiveAlert alert) {
+        emitClusterEvent(clock -> new ClusterEvent.ThresholdCleared(clock.now(),
+                                                                    Severity.INFO,
+                                                                    "Metric " + alert.metric
+                                                                   + " on node " + alert.nodeId.id()
+                                                                   + " cleared its " + alert.severity
+                                                                   + " threshold: the threshold was removed",
+                                                                    Map.of("metric",
+                                                                           alert.metric,
+                                                                           "nodeId",
+                                                                           alert.nodeId.id(),
+                                                                           "value",
+                                                                           String.valueOf(alert.value),
+                                                                           "clearedFrom",
+                                                                           alert.severity,
+                                                                           "reason",
+                                                                           "threshold_removed")));
     }
 
     /// Emit through the bound sink, if one is bound. Unbound (the `readOnly` factory, unit tests with

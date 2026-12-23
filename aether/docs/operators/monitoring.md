@@ -187,6 +187,7 @@ re-raise as WARNING. A WARNING alert needs no clamp because there is no lower ru
 
 `margin` defaults to 5% and is configurable as `hysteresis_margin` in the `[alerts]` section. A
 `THRESHOLD_CLEARED` event is written to the cluster event log and the alert leaves `GET /alerts/active`.
+Removing a metric's threshold ends its active alerts the same way.
 
 Operator-injected alerts (`POST /alerts/inject`) currently have **no supported dismissal path**. That
 was also true before #957 — clearing them appeared to work but did not, since they were re-read from
