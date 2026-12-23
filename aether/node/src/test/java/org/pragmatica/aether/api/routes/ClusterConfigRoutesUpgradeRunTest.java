@@ -206,6 +206,21 @@ class ClusterConfigRoutesUpgradeRunTest {
         return JsonMapper.defaultJsonMapper().writeAsString(response).unwrap();
     }
 
+    /// The refusal reaches the client as itself, first issue and re-issue alike, so it answers 503 and not a server fault.
+    @Test
+    void aStartRefusedForUnknownMembership_answersServiceUnavailable_onTheFirstIssueAndTheReissue() {
+        for (var target : List.of("1.1.0", "1.0.0")) {
+            var runs = new Runs();
+
+            runs.startAnswer = new UpgradeRunService.Refusal.MembershipUnknown().result();
+
+            var result = upgrade(storeWith(committedConfig(1)), runs, new UpgradeRequest(target, 1));
+
+            assertThat(result.isFailure()).as(target).isTrue();
+            result.onFailure(cause -> assertThat(ManagementStatus.statusOf(cause)).as(target).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        }
+    }
+
     private static Result<UpgradeResponse> upgrade(TestKVStore store, UpgradeRunService runs, UpgradeRequest request) {
         return ClusterConfigRoutes.clusterConfigRoutes(() -> nodeWith(store, runs))
                                   .handleUpgrade(request)
