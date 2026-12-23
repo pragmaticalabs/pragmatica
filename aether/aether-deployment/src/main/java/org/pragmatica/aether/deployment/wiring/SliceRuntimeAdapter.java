@@ -360,8 +360,9 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
         var cluster = c.cluster().get();
         // FER: a refused release is logged and the cleanup goes on; see releaseLegs.
         return cluster.<Object> apply(commands)
-                      .onFailure(cause -> log.warn("Could not release the legs of {} on forced cleanup: {}",
+                      .onFailure(cause -> log.warn("Could not release the legs of {} on forced cleanup, keys {}: {}",
                                                    artifact,
+                                                   commands.stream().map(KVCommand::key).toList(),
                                                    cause.message()))
                       .mapToUnit()
                       .recover(_ -> Unit.unit());

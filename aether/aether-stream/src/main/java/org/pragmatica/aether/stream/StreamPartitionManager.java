@@ -2319,9 +2319,9 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// applies ([#commitOwnLife]); a transient failure is logged and the next publish re-proposes.
     private Promise<List<Object>> applyPutCommandAsync(ClusterNode<KVCommand<AetherKey>> node, StreamConfig config) {
         return node.<Object> apply(putCommand(config))
-                   .onFailure(cause -> log.debug("Async stream config publish for {} not yet committed: {}",
-                                                 config.name(),
-                                                 cause.message()));
+                   .onFailure(cause -> log.warn("Async stream config publish for {} not yet committed: {}",
+                                                config.name(),
+                                                cause.message()));
     }
 
     private static List<KVCommand<AetherKey>> putCommand(StreamConfig config) {

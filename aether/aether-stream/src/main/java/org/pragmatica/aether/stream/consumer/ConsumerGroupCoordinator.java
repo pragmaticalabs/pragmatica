@@ -296,16 +296,23 @@ public sealed interface ConsumerGroupCoordinator {
                     return;
                 }
 
-                clusterNode.apply(removals).onFailure(cause -> onReclaimFailed(streamName, cause, resubmissionsLeft));
+                clusterNode.apply(removals)
+                           .onFailure(cause -> onReclaimFailed(streamName, removals, cause, resubmissionsLeft));
             }
 
             /// A refused reclaim is decided again for the whole stream (#4334): what the store holds now says what is left to remove.
-            private void onReclaimFailed(String streamName, Cause cause, int resubmissionsLeft) {
+            private void onReclaimFailed(String streamName,
+                                         List<KVCommand<AetherKey>> removals,
+                                         Cause cause,
+                                         int resubmissionsLeft) {
                 if (mayDecideAgain(cause, resubmissionsLeft)) {
                     log.info("Reclaim proposal for stream {} is decided again: {}", streamName, cause.message());
                     reclaim(streamName, resubmissionsLeft - 1);
                 } else {
-                    log.error("Reclaim proposal failed for stream {}: {}", streamName, cause.message());
+                    log.error("Reclaim proposal failed for stream {}, keys {}: {}",
+                              streamName,
+                              removals.stream().map(KVCommand::key).toList(),
+                              cause.message());
                 }
             }
 

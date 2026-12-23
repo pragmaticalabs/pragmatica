@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.apache.logging.log4j.Level;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
@@ -183,6 +185,23 @@ class SubmitterTest {
             var settlement = (Settlement.Refused) settlementOf(submitter.submitTransactions(List.of(submit(tx, 1))), 0);
 
             assertThat(settlement.values().get(target)).isEqualTo(Option.some(desired(SliceGoal.LOADED)));
+        }
+
+        /// #4334: a step the cluster refuses is released and left to a later reconcile; the log is the only trace of it.
+        @Test
+        void aRefusedStep_isLoggedAtWarn_withEveryMutationKeyAndTheCause() {
+            commitLeader(store, LEADER);
+            var first = put(store, "c1-4", LEADER, ORDERS, SliceGoal.ACTIVE);
+            var second = put(store, "c1-5", LEADER, BILLING, SliceGoal.ACTIVE);
+            cluster.script = _ -> Causes.cause("older than the floor").promise();
+
+            try (var logs = LogCapture.capture(Submitter.class, Level.ALL, false)) {
+                settlementOf(submitter.submitTransactions(List.of(submit(first, 1), submit(second, 1))), 0);
+
+                assertThat(logs.messages(Level.WARN)).anySatisfy(line -> assertThat(line).contains(desiredKey(ORDERS).toString())
+                                                                                         .contains(desiredKey(BILLING).toString())
+                                                                                         .contains("older than the floor"));
+            }
         }
 
         @Test
