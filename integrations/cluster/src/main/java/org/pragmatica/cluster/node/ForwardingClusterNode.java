@@ -12,6 +12,7 @@ import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -117,12 +118,19 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
             return;
         }
 
+        response.outcome().onPresent(submissionIds()::raiseTo);
         pending.complete(response);
     }
 
     @Override
     public NodeId self() {
         return underlying.self();
+    }
+
+    /// The wrapped node's: a forwarded submission and one it submits itself come from one source.
+    @Override
+    public SubmissionIds submissionIds() {
+        return underlying.submissionIds();
     }
 
     @Override
@@ -148,7 +156,7 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
 
     @Override
     public <R> Promise<List<R>> apply(List<C> commands) {
-        return apply(CorrelationId.randomCorrelationId(), commands);
+        return apply(submissionIds().next(), commands);
     }
 
     /// The id travels with the commands (#4333): a retry normally reaches another core, which recognises the submission by it.

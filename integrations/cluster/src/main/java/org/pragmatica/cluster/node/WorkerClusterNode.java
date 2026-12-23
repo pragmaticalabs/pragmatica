@@ -25,6 +25,7 @@ import org.pragmatica.consensus.net.quic.QuicTlsProvider;
 import org.pragmatica.consensus.rabia.ClusterConfig;
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.ReconfigurationError;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
@@ -276,6 +277,11 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
     }
 
     @Override
+    public SubmissionIds submissionIds() {
+        return forwarding.submissionIds();
+    }
+
+    @Override
     public <R> Promise<List<R>> apply(List<C> commands) {
         return forwarding.apply(commands);
     }
@@ -395,10 +401,12 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
     }
 
     /// What the forwarder sits on: the transport's lifecycle. Its `apply` is never reached, because the forwarder sends every command to a core.
-    private record TransportNode<C extends Command>(TopologyManager topologyManager, ClusterNetwork network) implements ClusterNode<C> {
+    private record TransportNode<C extends Command>(TopologyManager topologyManager,
+                                                    ClusterNetwork network,
+                                                    SubmissionIds submissionIds) implements ClusterNode<C> {
         static <C extends Command> TransportNode<C> transportNode(TopologyManager topologyManager,
                                                                   ClusterNetwork network) {
-            return new TransportNode<>(topologyManager, network);
+            return new TransportNode<>(topologyManager, network, SubmissionIds.submissionIds());
         }
 
         @Override

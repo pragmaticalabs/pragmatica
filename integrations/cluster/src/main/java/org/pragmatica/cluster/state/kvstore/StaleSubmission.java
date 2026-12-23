@@ -5,6 +5,7 @@ package org.pragmatica.cluster.state.kvstore;
 
 import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.lang.Functions.Fn3;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.Codec;
 import org.pragmatica.utility.ULID;
@@ -22,6 +23,11 @@ public record StaleSubmission(String key, String refusingStamp, long revision, S
 
     public static StaleSubmission staleSubmission(StructuredKey key, ULID refusingStamp, long revision) {
         return FACTORY.apply(key.asString(), refusingStamp.encoded(), revision);
+    }
+
+    @Override
+    public Option<ULID> stampToPass() {
+        return ULID.parse(refusingStamp).option();
     }
 
     /// One refusal for two refused keys: the first key, the higher stamp, the higher revision.

@@ -13,6 +13,7 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.rabia.RabiaCodecs;
 import org.pragmatica.consensus.rabia.RabiaEngine;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Contract;
@@ -145,10 +146,15 @@ public class TestCluster {
     }
 
     public void addNewNode(NodeId id) {
+        addNewNode(id, SubmissionIds.submissionIds());
+    }
+
+    /// A node that mints its submission ids from `submissionIds`, for a node whose clock differs from the others'.
+    public void addNewNode(NodeId id, SubmissionIds submissionIds) {
         var router = MessageRouter.mutable();
         var store = new KVStore<StringKey, String>(router, codec, codec);
         var topologyManager = new TestTopologyManager(size, NodeInfo.nodeInfo(id, nodeAddress("localhost", 8090).unwrap()));
-        var engine = new RabiaEngine<>(topologyManager, network, store, ProtocolConfig.testConfig());
+        var engine = new RabiaEngine<>(topologyManager, network, store, ProtocolConfig.testConfig(), submissionIds);
 
         router.addRoute(KVStoreLocalIO.Request.Find.class, store::find);
         router.addRoute(ClusterStateNotification.class, engine::clusterState);

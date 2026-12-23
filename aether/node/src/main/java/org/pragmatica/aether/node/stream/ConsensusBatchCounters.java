@@ -17,6 +17,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Promise;
@@ -127,6 +128,11 @@ public final class ConsensusBatchCounters {
         @Override
         public NodeId self() {
             return delegate.self();
+        }
+
+        @Override
+        public SubmissionIds submissionIds() {
+            return delegate.submissionIds();
         }
 
         @Override

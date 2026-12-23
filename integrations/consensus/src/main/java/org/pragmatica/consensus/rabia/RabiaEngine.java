@@ -1209,6 +1209,7 @@ public class RabiaEngine<C extends Command> {
                                                                     new LinkedBlockingQueue<>(),
                                                                     new ThreadPoolExecutor.DiscardPolicy());
 
+    private final SubmissionIds submissionIds;
     private final ConcurrentNavigableMap<Id, Batch<C>> pendingBatches = new ConcurrentSkipListMap<>();
     /// #1117: LOCAL `System.nanoTime()` at which each batch in `pendingBatches` first arrived here, whether submitted
     /// by this node or learned from a peer. `Batch.timestamp` is the ORIGINATOR's `nanoTime`, whose origin differs per
@@ -1459,6 +1460,24 @@ public class RabiaEngine<C extends Command> {
     /// Default no-op consumer used by legacy constructors that do not wire a
     /// `consensusEventListener`. Marked `@Contract` because the void return is intentional
     /// (sink semantics).
+    /// An engine that takes its submission ids from `submissionIds`; everything else as in the constructor without it.
+    public RabiaEngine(TopologyManager topologyManager,
+                       ClusterNetwork network,
+                       StateMachine<C> stateMachine,
+                       ProtocolConfig config,
+                       SubmissionIds submissionIds) {
+        this(topologyManager,
+             network,
+             stateMachine,
+             config,
+             ConsensusMetrics.noop(),
+             false,
+             RabiaPersistence.inMemory(),
+             DEFAULT_PHASE_STALL_CHECK,
+             RabiaEngine::ignoreConsensusEvent,
+             submissionIds);
+    }
+
     @Contract
     private static void ignoreConsensusEvent(ConsensusEvent event) {}
 
@@ -1485,6 +1504,30 @@ public class RabiaEngine<C extends Command> {
                        RabiaPersistence<C> persistence,
                        TimeSpan phaseStallCheck,
                        Consumer<ConsensusEvent> consensusEventListener) {
+        this(topologyManager,
+             network,
+             stateMachine,
+             config,
+             metrics,
+             activationGated,
+             persistence,
+             phaseStallCheck,
+             consensusEventListener,
+             SubmissionIds.submissionIds());
+    }
+
+    /// `submissionIds` is the node's one source of submission ids; everything on the node that submits takes it from [#submissionIds()].
+    public RabiaEngine(TopologyManager topologyManager,
+                       ClusterNetwork network,
+                       StateMachine<C> stateMachine,
+                       ProtocolConfig config,
+                       ConsensusMetrics metrics,
+                       boolean activationGated,
+                       RabiaPersistence<C> persistence,
+                       TimeSpan phaseStallCheck,
+                       Consumer<ConsensusEvent> consensusEventListener,
+                       SubmissionIds submissionIds) {
+        this.submissionIds = submissionIds;
         this.self = topologyManager.self().id();
         this.topologyManager = topologyManager;
         this.network = network;
@@ -2310,7 +2353,11 @@ public class RabiaEngine<C extends Command> {
     /// Submits `commands` once, under a submission id of its own. A caller that may retry mints the id itself and uses
     /// [#apply(CorrelationId, List)].
     public <R> Promise<List<R>> apply(List<C> commands) {
-        return apply(CorrelationId.randomCorrelationId(), commands);
+        return apply(submissionIds.next(), commands);
+    }
+
+    public SubmissionIds submissionIds() {
+        return submissionIds;
     }
 
     /// Submits `commands` under the caller's `submissionId` (#4333). A retry (same id, same commands) joins the attempt that
@@ -2393,7 +2440,7 @@ public class RabiaEngine<C extends Command> {
     @Contract
     @MessageReceiver
     public void handleSubmit(SubmitCommands<C> submitCommands) {
-        submitCommands(CorrelationId.randomCorrelationId(),
+        submitCommands(submissionIds.next(),
                        submitCommands.commands(),
                        _ -> {},
                        _ -> {});
@@ -2469,6 +2516,7 @@ public class RabiaEngine<C extends Command> {
     /// "applied" as success then reads its own write in every subscriber's view. When the state machine fails that wait (its
     /// delivery has stopped) the caller gets that cause instead: the write may never become visible here.
     private void answerCommitted(Id batchId, SubmissionOutcome outcome, Consumer<Cause> onRejected) {
+        submissionIds.raiseTo(outcome);
         failAfterDelivery(outcome.cause(self, batchId.id()),
                           onRejected);
     }
@@ -3382,6 +3430,7 @@ public class RabiaEngine<C extends Command> {
         }
 
         syncResponses.put(response.sender(), response);
+        response.state().pendingBatches().forEach(batch -> submissionIds.raiseTo(batch.correlationIds()));
         if (!adoptIfThresholdMet()) {
             log.trace("Node {} received {} responses {}, not enough to proceed (live responders = {})",
                       self,
@@ -4753,13 +4802,15 @@ public class RabiaEngine<C extends Command> {
         log.trace("Node {} applies decision {}", self, decision);
         Result<List<Object>> outcome = stateMachine.applyCommitted(decision.value(),
                                                                    decision.phase().successor().value());
+        var kept = outcome.fold(SubmissionOutcome::notApplied, _ -> SubmissionOutcome.applied());
         var decided = decision.value().correlationIds();
 
         stripSatisfied(decision.value().id(),
                        decided);
         committedLedger.record(decision.value().id(),
                                decided,
-                               outcome.fold(SubmissionOutcome::notApplied, _ -> SubmissionOutcome.applied()));
+                               kept);
+        submissionIds.raiseTo(kept);
         for (var correlationId : decided) {
             Option.option(correlationMap.remove(PendingAnswer.pendingAnswer(decision.value().id(),
                                                                             correlationId))).onPresent(promise -> answerDecided(promise,

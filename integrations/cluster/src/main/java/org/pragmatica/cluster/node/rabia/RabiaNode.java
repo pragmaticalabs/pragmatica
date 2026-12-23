@@ -61,6 +61,7 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.VoteRound1;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.VoteRound2;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.TopologyObserver;
@@ -868,6 +869,11 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
             @Override
             public Promise<Unit> reconfigure(ClusterConfig configuration) {
                 return consensus().reconfigure(configuration);
+            }
+
+            @Override
+            public SubmissionIds submissionIds() {
+                return consensus().submissionIds();
             }
 
             @Override

@@ -11,6 +11,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
@@ -42,6 +43,11 @@ record LifetimeGatedCluster(NodeId self, ClusterNode<KVCommand<AetherKey>> deleg
                                                      ClusterNode<KVCommand<AetherKey>> delegate,
                                                      OwnerLifetime lifetime) {
         return new LifetimeGatedCluster(self, delegate, lifetime);
+    }
+
+    @Override
+    public SubmissionIds submissionIds() {
+        return delegate.submissionIds();
     }
 
     @Override

@@ -4,6 +4,8 @@
 package org.pragmatica.consensus;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
+import org.pragmatica.utility.ULID;
 
 
 /// Why a [StateMachine] refused a whole committed submission: nothing of it was applied (#4334). The slot is consumed, and every replica
@@ -15,4 +17,7 @@ public interface SubmissionRefusal extends Cause.Terminal {
     /// A revision of the state machine at or past every write that can have refused the submission: the one after the refused submission's own
     /// slot. A store that holds exactly the state at this revision, or at a later one, has seen what refused it.
     long revision();
+    /// The stamp a new submission of the same writes must be above to pass where this one was refused. The submitting node mints above it
+    /// from the moment the refusal reaches it ([org.pragmatica.consensus.rabia.SubmissionIds]). None when no stamp decided.
+    Option<ULID> stampToPass();
 }
