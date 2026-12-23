@@ -461,6 +461,22 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertWarnedAndMarked(2);
     }
 
+    /// The same for a reap that was under way when the clear was asked, so both carry one attempt: the mark of the new warning is not the clear's to drop.
+    @Test
+    void clearInFlight_reapUnderWayFailsForGood_theNewWarningStays() {
+        openWarning();
+        var givenUp = startFailingReap("i-2");
+        var clear = clearWithItsDeleteInFlight();
+
+        awaitReapGivenUp(givenUp);
+        assertWarnedAndMarked(2);
+        clear.answer().succeed(Unit.unit());
+        assertThat(clear.outcome().await().isSuccess()).as("the clear succeeded").isTrue();
+
+        awaitReapGivenUp(startFailingReap("i-3"));
+        assertWarnedAndMarked(2);
+    }
+
     /// A clear that stops before its delete leaves the warning as it was.
     @Test
     void clearRefusedByTheProvider_staysMarkedNoSecondWarning() {
