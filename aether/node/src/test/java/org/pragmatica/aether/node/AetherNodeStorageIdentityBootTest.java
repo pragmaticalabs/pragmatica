@@ -17,8 +17,11 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.config.StorageConfig;
+import org.pragmatica.aether.environment.ComputeProvider;
 import org.pragmatica.aether.environment.DiscoveryProvider;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
+import org.pragmatica.aether.environment.LoadBalancerProvider;
+import org.pragmatica.aether.environment.SecretsProvider;
 import org.pragmatica.aether.node.storage.StorageIdentityError;
 import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.aether.resource.ResourceProvider;
@@ -37,6 +40,7 @@ import org.pragmatica.testlogging.LogCapture;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -143,9 +147,64 @@ class AetherNodeStorageIdentityBootTest {
 
         assertThat(failedSteps(stopNode())).containsExactly("Stop prologue");
         assertFree(volume);
-        MountClaim.claim(volume.getParent(), OTHER_HOLDER)
-                  .onFailure(cause -> fail("the disk tier must be free after the stop: " + cause.message()))
-                  .onSuccess(MountClaim::release);
+        assertDiskTierFree(volume);
+    }
+
+    /// A construction that ends without a node, one test per way out. ANOTHER holder takes the volume afterwards, as after a stop.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void construction_refusedByAHeldDiskPath_givesTheVolumeUp() {
+        var volume = freshVolume();
+        var diskPath = MountClaim.claim(volume.getParent(), OTHER_HOLDER).unwrap();
+
+        refusalOf(bootOver(volume));
+        diskPath.release();
+
+        assertThat(volume.resolve(StorageIdentityLock.ID_FILE)).as("control: the boot had taken the volume").isRegularFile();
+        assertFree(volume);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void construction_refusedByAStreamDirectoryThatIsAFile_givesTheVolumeUp() throws Exception {
+        var volume = freshVolume();
+
+        // The volume has an id already, so the file is not taken for stream data without one.
+        StorageIdentityLock.acquire(volume, NODE).unwrap().release();
+        Files.writeString(volume.resolve(NODE), "not a directory");
+
+        refusalOf(bootRequired(volume));
+
+        assertFree(volume);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void construction_thatThrowsBeforeThePartitionManager_isRefused_andGivesUpTheVolumeAndTheDiskTier() {
+        var volume = freshVolume();
+
+        var refusal = refusalOf(AetherNode.aetherNode(configOf(NODE, Option.some(unreadableDiscovery()), artifactsBeside(volume)), () -> {}));
+
+        assertThat(refusal.message()).contains("the discovery cannot be read");
+        assertFree(volume);
+        assertDiskTierFree(volume);
+    }
+
+    /// The last thing the assembly evaluates before the node exists, so everything it opens is open.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void construction_thatThrowsAfterThePartitionManager_isRefused_andGivesUpTheVolumeAndTheDiskTier() {
+        var volume = freshVolume();
+
+        try (var startAfterStop = mockStatic(AetherNode.StartAfterStop.class)) {
+            startAfterStop.when(() -> AetherNode.StartAfterStop.startAfterStop(any()))
+                          .thenThrow(new IllegalStateException("the node cannot be assembled"));
+
+            assertThat(refusalOf(bootOver(volume)).message()).contains("the node cannot be assembled");
+        }
+
+        assertFree(volume);
+        assertDiskTierFree(volume);
     }
 
     @Test
@@ -427,8 +486,38 @@ class AetherNodeStorageIdentityBootTest {
 
     private static void assertFree(Path volume) {
         StorageIdentityLock.acquire(volume, OTHER_HOLDER)
-                           .onFailure(cause -> fail("the volume must be free after the stop: " + cause.message()))
+                           .onFailure(cause -> fail("the volume must be free: " + cause.message()))
                            .onSuccess(StorageIdentityLock::release);
+    }
+
+    private static EnvironmentIntegration unreadableDiscovery() {
+        return new EnvironmentIntegration() {
+            @Override
+            public Option<ComputeProvider> compute() {
+                return Option.none();
+            }
+
+            @Override
+            public Option<SecretsProvider> secrets() {
+                return Option.none();
+            }
+
+            @Override
+            public Option<LoadBalancerProvider> loadBalancer() {
+                return Option.none();
+            }
+
+            @Override
+            public Option<DiscoveryProvider> discovery() {
+                throw new IllegalStateException("the discovery cannot be read");
+            }
+        };
+    }
+
+    private static void assertDiskTierFree(Path volume) {
+        MountClaim.claim(volume.getParent(), OTHER_HOLDER)
+                  .onFailure(cause -> fail("the disk tier must be free: " + cause.message()))
+                  .onSuccess(MountClaim::release);
     }
 
     private static EnvironmentIntegration discoveryOnly(DiscoveryProvider discovery) {
