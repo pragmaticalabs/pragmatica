@@ -25,6 +25,8 @@ import org.pragmatica.lang.Result;
 /// - Whoever seals ([AhsePartitionStorage#seal], not a member here) seals at or below the committed offset only, and passes
 ///   the committed offset it holds itself (the owner: the one it committed; a follower: the one it learned from the owner),
 ///   never its log end: a durable record is not yet a committed one, and a sealed record is not cut any more.
+///   Exception: [MemoryPartitionStorage] also seals a full chunk on append, without a committed offset, so a later cut
+///   below that seal is refused with [PartitionStorageError.TruncateBelowSealed].
 /// - [#close] does not wait. The caller awaits the Promises of the seals, reclaims and cuts it started before it opens the
 ///   partition again.
 ///
