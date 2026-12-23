@@ -8,3 +8,8 @@
 - **Recovery:** the commands may have been applied. Read the state back before submitting them again.
 - An `apply` on a stopped node is refused and nothing is sent.
   `[mechanism: apply re-checks the stopped flag after registering the forward, before the send]`
+- **HTTP:** on a worker, a write whose forward gets no answer within 30 s answers 500; before it answered 503.
+  `[mechanism: ErrorMapper answers 503 only for a transient cause]`
+- **One caller repeats after an unknown outcome:** the boot-time encryption-marker check. It reads the committed marker again,
+  decides by it if present, and writes again only if it is absent; a committed marker of the other mode still refuses the boot.
+  `[mechanism: the marker key is write-once at the applier, so a repeated write of the same mode changes nothing]`
