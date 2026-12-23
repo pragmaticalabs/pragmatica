@@ -90,6 +90,7 @@ class AllInstancesFailedAlertTest {
     @Test
     void methodServingAgain_clearsTheAlert() {
         alertManager.onAllInstancesFailed(failure());
+        assertThat(activeAlerts()).hasSize(1);
         alertManager.onAllInstancesFailureEnded(ended(Ending.SERVING_AGAIN));
         assertThat(activeAlerts()).isEmpty();
     }
@@ -97,6 +98,7 @@ class AllInstancesFailedAlertTest {
     @Test
     void leadershipLoss_dropsTheAlert() {
         alertManager.onAllInstancesFailed(failure());
+        assertThat(activeAlerts()).hasSize(1);
         alertManager.onAllInstancesFailureEnded(ended(Ending.LEADERSHIP_LOST));
         assertThat(activeAlerts()).isEmpty();
     }
