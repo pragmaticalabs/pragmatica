@@ -167,6 +167,65 @@ class AppHttpServerForwardBudgetTest {
         assertThat(problem.type()).as("no cause behind it: about:blank").isEqualTo("about:blank");
     }
 
+    /// #4063: a refused first send lost the only reply, and the ingress answered 503 for a request this node had served.
+    @Test
+    void onHttpForwardRequest_firstReplySendRefused_theCallerStillReceivesTheAnswerOnce() throws InterruptedException {
+        network.refusalsLeft = 1;
+
+        server.onHttpForwardRequest(forwardRequest("corr-refused-once", 30_000));
+        awaitDelivery();
+
+        assertThat(network.delivered()).as("the refused answer is re-sent, and arrives once").hasSize(1);
+        var response = (HttpForwardResponse) network.delivered().getFirst();
+        assertThat(response.correlationId()).isEqualTo("corr-refused-once");
+        assertThat(response.success()).isTrue();
+        assertThat(router.handleCount()).as("the reply is re-sent, the slice is not re-run").isEqualTo(1);
+    }
+
+    /// #4063: the failure answer and the not-applied answer leave through the same path as the success answer.
+    @Test
+    void onHttpForwardRequest_firstSendOfAFailureAnswerRefused_isResentOnce() throws InterruptedException {
+        network.refusalsLeft = 1;
+        router.response = org.pragmatica.lang.utils.Causes.cause("slice blew up").promise();
+
+        server.onHttpForwardRequest(forwardRequest("corr-failed-refused", 30_000));
+        awaitDelivery();
+
+        assertThat(network.delivered()).hasSize(1);
+        assertThat(((HttpForwardResponse) network.delivered().getFirst()).success()).isFalse();
+    }
+
+    @Test
+    void onHttpForwardRequest_firstSendOfANotAppliedAnswerRefused_isResentOnce() throws InterruptedException {
+        network.refusalsLeft = 1;
+
+        server(new StubDeserializer(context("/elsewhere/thing"))).onHttpForwardRequest(forwardRequest("corr-unrouted-refused", 30_000));
+        awaitDelivery();
+
+        assertThat(network.delivered()).hasSize(1);
+        assertThat(((HttpForwardNotApplied) network.delivered().getFirst()).reason()).isEqualTo(NotAppliedReason.ROUTE_NOT_FOUND);
+    }
+
+    /// Control for the refused sends above: a reply written on its first send is never sent again.
+    @Test
+    void onHttpForwardRequest_firstReplySendWritten_isSentExactlyOnce() throws InterruptedException {
+        server.onHttpForwardRequest(forwardRequest("corr-written", 30_000));
+        awaitDelivery();
+
+        assertThat(network.sentMessages()).hasSize(1);
+        assertThat(network.delivered()).hasSize(1);
+    }
+
+    /// Waits for the first delivery (5 s at most), then past the longest second hold (600 ms), so a duplicate would show.
+    private void awaitDelivery() throws InterruptedException {
+        var deadline = System.nanoTime() + 5_000_000_000L;
+
+        while (network.delivered().isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(25);
+        }
+        Thread.sleep(800);
+    }
+
     @Test
     void onHttpForwardRequest_noBudgetSentinel_dispatchesAsBefore() {
         server.onHttpForwardRequest(forwardRequest("corr-legacy", Deadline.NO_BUDGET));
@@ -370,7 +429,9 @@ class AppHttpServerForwardBudgetTest {
 
     private static final class RecordingClusterNetwork implements ClusterNetwork {
         private final List<ProtocolMessage> sentMessages = new ArrayList<>();
+        private final List<ProtocolMessage> delivered = new ArrayList<>();
         private volatile int rejectPayloadsOver = Integer.MAX_VALUE;
+        private volatile int refusalsLeft;
 
         /// The transport's frame check, scaled down: a forward response whose payload exceeds the bound is refused.
         @Override
@@ -384,6 +445,11 @@ class AppHttpServerForwardBudgetTest {
             return List.copyOf(sentMessages);
         }
 
+        /// What the peer received: every send but the refused ones.
+        synchronized List<ProtocolMessage> delivered() {
+            return List.copyOf(delivered);
+        }
+
         @Override public <M extends ProtocolMessage> Unit broadcast(M message) {return unit();}
 
         @Override public void connect(NetworkServiceMessage.ConnectNode connectNode) {}
@@ -394,6 +460,12 @@ class AppHttpServerForwardBudgetTest {
 
         @Override public synchronized <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
             sentMessages.add(message);
+
+            if (refusalsLeft > 0) {
+                refusalsLeft--;
+                return Promise.success(new WriteOutcome.BackpressureRefused(nodeId));
+            }
+            delivered.add(message);
             return Promise.success(new WriteOutcome.Sent(nodeId));
         }
 
