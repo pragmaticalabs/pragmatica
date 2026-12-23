@@ -292,8 +292,7 @@ public sealed interface SliceRuntimeAssembly {
                               OperatorWarningSink operatorWarningSink) {}
 
     /// What `sliceInvoker` hands back for the rest of the assembly.
-    record SliceInvokerOutputs(SliceInvoker sliceInvoker,
-                               ScheduledTaskManager scheduledTaskManager) {}
+    record SliceInvokerOutputs(SliceInvoker sliceInvoker, ScheduledTaskManager scheduledTaskManager) {}
 
     /// The slice invoker bound into the deferred facade, the scheduled task manager and the runtime SPI extensions.
     static SliceInvokerOutputs sliceInvoker(SliceInvokerInputs in) {
