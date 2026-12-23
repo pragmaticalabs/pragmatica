@@ -1194,9 +1194,9 @@ public interface AetherNode extends ManageableNode {
     /// the first release-only step, running beside the quorum leave and the sealer flush.
     TimeSpan BACKUP_STOP_FLUSH_BOUND = TimeSpan.timeSpan(10).seconds();
     /// #4232 (C-4232-STOP, M-2): how long the backup stop waits for the reap behind the flush, [#BACKUP_STOP_FLUSH_BOUND] excluded. After the flush the
-    /// service closes the repository to git and kills the git trees still in flight (`GitProcesses.kill`), which is within the repository's own 60 s
-    /// command bound; this bound cuts that wait at the call site, so the whole backup stop ends at flush plus reap. The cut is logged and the stop
-    /// goes on, the kill past it running to its own end. Paid for by [#CLUSTER_NODE_STOP_BOUND]. [guess: 1 s, nothing measured it]
+    /// service closes the repository to git and kills the git trees still in flight (`GitProcesses.kill`), and that kill waits no
+    /// longer than this bound (#4259); a tree not dead by then is reported and the stop goes on. The call site cuts the whole backup stop at flush plus
+    /// reap as well, for a stop that is late for another reason. Paid for by [#CLUSTER_NODE_STOP_BOUND]. [guess: 1 s, nothing measured it]
     TimeSpan BACKUP_STOP_REAP_BOUND = TimeSpan.timeSpan(1).seconds();
     /// #4232 (C-4232-STOP, M-1): how long a stop waits for the deployment wiring's close (the FSM2 interpreters: the cluster interpreter's, then the node
     /// interpreter's). The close is synchronous, so it runs off the stop's thread and is cut here; it gets what is left of this bound for both
@@ -1246,8 +1246,9 @@ public interface AetherNode extends ManageableNode {
     /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
     /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. Only the synchronous
     /// prologue is outside every bound (in-memory but for the drain, which runs in it and is counted; the margin of each consumer covers the rest): the FSM2 close is NOT in-memory, it waits for
-    /// a stalled consumer, for what is left of [#DEPLOYMENT_WIRING_STOP_BOUND] (#4259). A wait cut by its bound may keep running
-    /// past the end of `stop()` (the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
+    /// a stalled consumer, for what is left of [#DEPLOYMENT_WIRING_STOP_BOUND] (#4259). What a cut wait was waiting for may
+    /// outlive `stop()`, which does not wait for it: a backup git that cannot be killed (reported, #4259), and with it the daemon thread of an
+    /// interrupted backup flush, for up to the 60 s git command bound. `Main`'s stop bound and Ember's
     /// per-node bound derive from this plus a margin, and `StopBudgetTest` pins both and that this fits `Main`'s 30 s envelope.
     TimeSpan STOP_BUDGET = StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(StopBudget.oneAfterAnother(List.of(BACKUP_STOP_FLUSH_BOUND,
                                                                                                                                     BACKUP_STOP_REAP_BOUND)),
@@ -2438,12 +2439,14 @@ public interface AetherNode extends ManageableNode {
             }
 
             /// #4232 (C-4232-STOP, M-2): the backup's stop, the flush and the reap behind it (`KvBackupService.stopFlushed`), cut at the flush bound plus
-            /// [#BACKUP_STOP_REAP_BOUND]. FER (the stop goes ahead): a flush that hangs is already cut at [#BACKUP_STOP_FLUSH_BOUND] inside the service; a
-            /// reap that outlives its bound is logged here and the stop goes on. Guarantee earned: this wait ends within flush plus reap; the git kill
-            /// behind a cut keeps running to its own bound (60 s) and a backup push may still land after the stop. Mechanism: the cut is recovered to
+            /// [#BACKUP_STOP_REAP_BOUND]. FER (the stop goes ahead): a flush that hangs is already cut at [#BACKUP_STOP_FLUSH_BOUND] inside the service, and
+            /// so is a reap at [#BACKUP_STOP_REAP_BOUND], where the service reports the git still running (#4259). When both run to their bounds, this cut
+            /// may come first; it is logged here and the service's report follows it. Guarantee earned: this wait ends within flush plus reap; a git
+            /// that cannot be killed may outlive the stop, and its push may still land. Mechanism: the cut is recovered to
             /// success before the sealer's wait is chained (`stopNodeComponents` joins the two), so a cut backup does not skip it.
             private Promise<Unit> backupStopped(KvBackupService service) {
                 return service.stopFlushed(BACKUP_STOP_FLUSH_BOUND,
+                                           BACKUP_STOP_REAP_BOUND,
                                            backupReplica())
                               .timeout(BACKUP_STOP_FLUSH_BOUND.plus(BACKUP_STOP_REAP_BOUND))
                               .onFailure(cause -> log.warn("KV backup stop did not finish within {} (flush {} and reap {}); stopping anyway: {}",

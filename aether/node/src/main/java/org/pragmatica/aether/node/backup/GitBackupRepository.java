@@ -669,6 +669,9 @@ public record GitBackupRepository(Path dir,
     /// not dead within the command bound stays in flight ([GitProcesses#killOrKeep]), as a timed-out one does, so the stop's close hands it over again
     /// instead of the registry forgetting it. On a local remote the server side is among the children, so nothing in flight lands afterwards. Over a
     /// network a push the server has already received can still land; that is harmless, a fast-forward of the node's own decided state.
+    ///
+    /// #4259: this wait is no part of the node's stop. The stop releases the worker without joining it and reaps the same tree itself, within its own
+    /// bound; a tree that does not die holds only this daemon thread, up to the command bound, which can be past the end of the stop.
     @Contract
     private void abandon(Process process) {
         processes.killOrKeep(process, timeout.millis());

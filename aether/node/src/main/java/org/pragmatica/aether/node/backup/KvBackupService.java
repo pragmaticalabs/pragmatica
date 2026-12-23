@@ -371,9 +371,9 @@ public final class KvBackupService {
         PARTIAL
     }
 
-    /// A graceful stop of a full-state node ([#stopFlushed(TimeSpan, Replica)]).
+    /// A graceful stop of a full-state node ([#stopFlushed(TimeSpan, TimeSpan, Replica)]) whose reap has the repository's own command bound, as [#stop] has.
     public Promise<Unit> stopFlushed(TimeSpan deadline) {
-        return stopFlushed(deadline, Replica.FULL);
+        return stopFlushed(deadline, repository.timeout(), Replica.FULL);
     }
 
     /// A graceful stop: flush what the debounce is still holding, then [#stop]. Every node with the full state runs one
@@ -383,24 +383,27 @@ public final class KvBackupService {
     /// not hold a node's shutdown.
     ///
     /// FER: the stop is not undone by a lost flush — the node is going down either way. Guarantee earned: stop
-    /// always completes within `deadline` plus the stop itself; the backup then trails by the unflushed window,
+    /// always completes within `deadline` plus `reapBound`, the wait for the git trees still in flight ([#stopWithin]); the backup then trails by the unflushed window,
     /// which the warning says. Mechanism: a single bounded attempt on the worker, no retry beyond the re-decide after a
     /// rejected push (the node is stopping).
-    public Promise<Unit> stopFlushed(TimeSpan deadline, Replica replica) {
+    public Promise<Unit> stopFlushed(TimeSpan deadline, TimeSpan reapBound, Replica replica) {
         return stopped.get()
                ? Promise.unitPromise()
-               : flushBounded(deadline, replica).flatMap(this::stopAfterFlush);
+               : flushBounded(deadline, replica).flatMap(_ -> stopAfterFlush(reapBound));
     }
 
     /// The stop runs INSIDE the transformation, so the promise [#stopFlushed] returns is resolved only once the service is stopped: a
     /// reader of that promise (`await`, `isResolved`) never sees it resolved with the stop still pending (an `onResultRun` action runs after
     /// the result is visible). The flush cannot fail here ([#boundedFlush] absorbs its failure), so the stop runs on every path.
     ///
-    /// #4276: the stop runs on a thread of its own, never on the caller's. It reaps the git trees in flight synchronously, up to the repository's own
-    /// command bound (60 s), and a transformation chained on a promise that is already resolved runs at once on the chaining thread: a flush that beat
+    /// #4276: the stop runs on a thread of its own, never on the caller's. It reaps the git trees in flight synchronously, up to
+    /// `reapBound`, and a transformation chained on a promise that is already resolved runs at once on the chaining thread: a flush that beat
     /// the caller, or a partial replica's (resolved at once), ran the whole reap inside [#stopFlushed], before the caller could bound its wait.
-    private Promise<Unit> stopAfterFlush(Unit flushed) {
-        return Promise.async(this::stop);
+    ///
+    /// #4259: the reap ends at `reapBound`, not at the command bound the caller has long stopped waiting for, so a git that cannot be killed is
+    /// reported ([#reportLiveGit]) while the node is still there to report it.
+    private Promise<Unit> stopAfterFlush(TimeSpan reapBound) {
+        return Promise.async(() -> stopWithin(reapBound.millis()));
     }
 
     private Promise<Unit> flushBounded(TimeSpan deadline, Replica replica) {

@@ -1331,7 +1331,7 @@ class KvBackupServiceTest {
 
             node.apply(ConfigKey.forKey("a"), ConfigValue.configValue("a", "1"));
 
-            var stopped = settle(node.service().stopFlushed(DEADLINE, KvBackupService.Replica.PARTIAL));
+            var stopped = settle(node.service().stopFlushed(DEADLINE, DEADLINE, KvBackupService.Replica.PARTIAL));
 
             assertThat(stopped.isSuccess()).isTrue();
             assertThat(remoteBranchExists(remote)).as("a partial replica never writes the backup").isFalse();
@@ -1415,7 +1415,7 @@ class KvBackupServiceTest {
             node.apply(ConfigKey.forKey("a"), ConfigValue.configValue("a", "1"));
 
             try (var capture = LogCapture.capture(KvBackupService.class, Level.INFO, true)) {
-                settle(node.service().stopFlushed(DEADLINE, KvBackupService.Replica.PARTIAL));
+                settle(node.service().stopFlushed(DEADLINE, DEADLINE, KvBackupService.Replica.PARTIAL));
 
                 assertThat(capture.entries()).filteredOn(entry -> entry.level() == Level.INFO)
                                              .singleElement()

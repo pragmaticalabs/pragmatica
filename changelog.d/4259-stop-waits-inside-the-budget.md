@@ -6,5 +6,10 @@
 - **The drain that suspends the node's slices has a declared bound.** It could hold the caller of `stop()` for 10 s that no budget
   counted. It now has `DEPLOYMENT_DRAIN_STOP_BOUND` (3 s), a term of `STOP_BUDGET`; the budget stays 28 s. Past the bound the
   stop goes on with the `deployment-fsm-stop-timeout` warning, as before. `[verified: AetherNodeStopWedgeBootTest, StopBudgetTest]`
+- **The backup stop ends its wait for git itself, and reports a git it could not kill.** The kill behind the final backup flush was
+  given 60 s while the stop waited 1 s for it, so the node was gone before `BACKUP_STOP_FLUSH_FAILED` could say that a push may still
+  land. The kill now gets `BACKUP_STOP_REAP_BOUND` (1 s) and the report is made before the stop completes, unless the flush has
+  used up its own 10 s as well. A git that cannot be killed still outlives the stop. `[verified: AetherNodeStopBackupWedgeBootTest, KvBackupStopOrderTest]`
+- **Exit code 3 no longer advises a restart**, for the reason given for 70 and 75 below. `[verified: MainShutdownTest]`
 - **Exit codes 70 and 75 no longer advise a restart.** The peers refuse a restarted node's new boot token and it exits 78, so the
   FATAL lines and the operations reference now say to replace the node under a fresh NodeId. `[verified: MainShutdownTest]`
