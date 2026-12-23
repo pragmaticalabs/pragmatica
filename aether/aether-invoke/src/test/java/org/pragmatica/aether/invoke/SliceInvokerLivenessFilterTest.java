@@ -22,12 +22,12 @@ import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.type.TypeToken;
+import org.pragmatica.consensus.net.WriteOutcome;
+import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.pragmatica.consensus.net.WriteOutcome;
-import org.pragmatica.lang.io.TimeSpan;
 
 import static org.pragmatica.lang.Unit.unit;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -128,13 +128,23 @@ class SliceInvokerLivenessFilterTest {
     @Test
     void invoke_notSentReroute_neverReroutesOntoAnInaccessibleNode() {
         network.refuse(LIVE);
-
         var result = invoker.invoke(ARTIFACT, METHOD, "request", new TypeToken<String>() {}).await();
 
         result.onSuccess(_ -> fail("a refused call with no other accessible instance must fail"))
               .onFailure(cause -> assertThat(cause).isInstanceOf(SliceInvokerError.NoInstanceAccepted.class));
         assertThat(network.targets()).as("#275: the re-route must never send to an inaccessible node")
                   .containsExactly(LIVE);
+    }
+
+    /// The filter leaves nothing. A fallback onto the unfiltered set would be a defect: the call fails without a send.
+    @Test
+    void invoke_everyHostInaccessible_failsWithoutSending() {
+        invoker.setAccessibilityFilter(_ -> List.of());
+        var result = invoker.invoke(ARTIFACT, METHOD, "request", new TypeToken<String>() {}).await();
+
+        assertThat(result.isFailure()).as("#275: no reachable endpoint must fail rather than fall back to an excluded node")
+                  .isTrue();
+        assertThat(network.targets()).as("#275: nothing may be sent when every candidate is filtered out").isEmpty();
     }
 
     private static AccessibilityFilter rejecting(NodeId rejected) {
