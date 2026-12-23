@@ -242,23 +242,26 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private Result<SliceContext> resolveSlices(ExpandedBlueprint blueprint, Version newVersion) {
         var named = blueprint.loadOrder().stream().map(ResolvedSlice::artifact).toList();
 
+        return firstRunningVersion(named).filter(sameVersionDeployment(newVersion.toString()),
+                                                 _ -> changesAnySlice(named))
+                                  .map(currentVersion -> sliceContext(named, currentVersion));
+    }
+
+    private Result<Version> firstRunningVersion(List<Artifact> named) {
         return Option.from(named.stream().findFirst())
                      .toResult(blueprintNotFound("empty blueprint"))
                      .map(Artifact::base)
-                     .flatMap(first -> runningVersion(first).toResult(noCurrentVersion(first.asString())))
-                     .filter(sameVersionDeployment(newVersion.toString()),
-                             _ -> changesAnySlice(named))
-                     .map(currentVersion -> sliceContext(named, currentVersion));
+                     .flatMap(first -> runningVersion(first).toResult(noCurrentVersion(first.asString())));
     }
 
     private SliceContext sliceContext(List<Artifact> named, Version currentVersion) {
-        return new SliceContext(named.stream().map(Artifact::base).toList(),
-                                named.stream()
-                                     .collect(Collectors.toMap(Artifact::base,
-                                                               this::sliceVersions,
-                                                               (first, _) -> first,
-                                                               LinkedHashMap::new)),
-                                currentVersion);
+        return SliceContext.sliceContext(named.stream().map(Artifact::base).toList(),
+                                         named.stream()
+                                              .collect(Collectors.toMap(Artifact::base,
+                                                                        this::sliceVersions,
+                                                                        (first, _) -> first,
+                                                                        LinkedHashMap::new)),
+                                         currentVersion);
     }
 
     /// A slice with no committed target has run no other version, so its old version is the one the blueprint names too.
@@ -286,7 +289,13 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// `currentVersion` is the first slice's, kept as the rollout's reported old version; the slices' own are in `sliceVersions`.
     private record SliceContext(List<ArtifactBase> artifacts,
                                 Map<ArtifactBase, SliceVersions> sliceVersions,
-                                Version currentVersion) {}
+                                Version currentVersion) {
+        static SliceContext sliceContext(List<ArtifactBase> artifacts,
+                                         Map<ArtifactBase, SliceVersions> sliceVersions,
+                                         Version currentVersion) {
+            return new SliceContext(artifacts, sliceVersions, currentVersion);
+        }
+    }
 
     @SuppressWarnings("JBCT-SEQ-01")
     private Result<Deployment> createDeployment(SliceContext context,
