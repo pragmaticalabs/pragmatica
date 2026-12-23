@@ -52,14 +52,16 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.TailGap
 ///   never reaches a block about to be deleted.
 /// - No silent skip ([#read]): an answer is one run of offsets from `fromOffset`. An offset below `lowOffset` fails with
 ///   [PartitionStorageError.CursorExpired] (N-11). A read that a seal, compaction or reclaim overtook starts again from the live
-///   extent; a record missing from an extent that did not move on is damage, a typed failure. A read is empty only at the
-///   log's end.
+///   extent, if the compaction (a seal's included) ended before the scan of the log tail; one that overlaps the scan is
+///   `CutRaced` (below). A record missing from an extent that did not move on is damage, a typed failure. A read is empty only
+///   at the log's end.
 ///
 /// Seals and reclaims share ONE anchor, so they run one at a time ([#exclusive]). An anchor version whose write failed may be
 /// visible on some tier ("treat the version of a failed put as possibly visible"), so it is burned: the next write goes to a
 /// higher version and never rewrites the burned one with another value.
 ///
-/// Reads of the log tail surface a concurrent suffix cut as the log's `CutRaced` failure; the caller retries.
+/// Reads of the log tail surface a concurrent suffix cut, or a compaction that overlaps the scan, as the log's `CutRaced`
+/// failure; the caller retries.
 /// A failed [#appendBatch] leaves the records it had already written in the log (written, never synced or acknowledged):
 /// the log's failures are fail-stops or refusals of the owner's own order, which end the owner's term.
 public final class AhsePartitionStorage implements PartitionStorage {
