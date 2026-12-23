@@ -190,8 +190,8 @@ public sealed interface SchemaRouteError extends Cause, HttpStatusAware {
     /// flight at a time. That fence is an in-process `ConcurrentHashMap`, not a KV-transactional
     /// lock (#543 condition 2) — it serializes calls made through it on ONE node, and does nothing
     /// for a second node reading and writing the same schema row concurrently. Leader-binding
-    /// closes that gap the same way AB-test mutations already rely on exactly one node ever running
-    /// the operation at a time, without needing a distributed lock of its own. A non-leader node
+    /// closes that gap by relying on exactly one node ever running the operation at a time, without
+    /// needing a distributed lock of its own. A non-leader node
     /// refuses outright (409, not attempted-then-rolled-back) and names the current leader, when
     /// known, so the operator's retry has somewhere to go.
     record SchemaNotLeader(String datasource, String operation, Option<NodeId> currentLeader) implements SchemaRouteError {

@@ -258,17 +258,4 @@ class BootstrapStateJsonBackCompatTest {
 
         assertEquals(2, state.createdResources().size());
     }
-
-    /// The second consumer of the resource parser: the apply-state ledger shares `parseSingleResourceNode`
-    /// and must refuse for the same reason.
-    @Test
-    void applyStateFromJson_unknownResourceType_fails() {
-        var json = ApplyStateFixtures.json("ledger-guard-cluster", "{\"type\": \"FutureThing\", \"resourceId\": \"x-9\"}");
-
-        ApplyState.fromJson(json)
-                  .onSuccess(state -> fail("An unknown apply-ledger entry must not be dropped silently: "
-                                           + state.createdResources()))
-                  .onFailure(cause -> assertTrue(cause.message().contains("FutureThing"),
-                                                 () -> "the refusal must name the type, was: " + cause.message()));
-    }
 }

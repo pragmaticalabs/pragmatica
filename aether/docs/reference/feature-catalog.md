@@ -49,7 +49,6 @@ Migration execution/history now lives in the shared [`db-migrations`](../../db-m
 | 129 | Endpoint Config | Complete | `[endpoints.*]` sections in aether.toml for infrastructure endpoints |
 | 130 | Deployment State Machine (RFC-0014) | Complete | Documented CDM/NDM handoff protocol, 11-state lifecycle, schema migration gate, dependency-gated activation, failure classification (fatal/transient), quorum loss/restoration, reconciliation algorithm, blueprint atomicity, drain eviction protocol |
 | 131 | Consensus Operation Retry | Complete | All NDM consensus operations (state transitions, topic subscriptions, scheduled tasks, endpoints) use unified `applyWithRetry` with 30s timeout × 2 retries. Prevents activation failures under consensus pipeline saturation |
-| 135 | A/B Testing | Complete | Deterministic traffic split by request context (header, cookie, percentage), ScopedValue variant propagation |
 
 ## Scaling & Control
 
@@ -211,7 +210,7 @@ Migration execution/history now lives in the shared [`db-migrations`](../../db-m
 | 218 | Stream namespaces & addressing | Complete | Streams addressed by fully-qualified `(namespace, stream, version)` (`StreamAddress`, `MAJOR.MINOR.PATCH` `StreamVersion`). Consensus-replicated `StreamRegistryKey` (namespaced, refcount) + locally-hydrated `StreamConfigKey` (flat config/retention/partitions) registries — non-governor nodes serve metadata from replicated state (#215). Namespaced `/api/v1/streams/*` + `/api/v1/streams/namespaces/*` route surface; `aether stream` CLI group (list/show/tail/delete/group create+delete). `system:*` HTTP writes rejected with 405 regardless of role. Active replica-set controller maintains RF for all streams via HRW placement on membership change; catch-up backfill; app-stream replication + write-forwarding |
 | 205 | Replicated cluster-event stream | Complete | `system:cluster-events:1.0.0` moved from a node-local KV/ring-buffer materialized view to a **replicated partition stream** with cross-node visibility. Sealed `ClusterEvent` record (`@Codec`), owner-gated emit (HRW owner of partition 0 only), off-heap partition transport, RF=`max(3, N-2)`. Production retention by count + bytes + age (`CLUSTER_EVENTS_MAX_COUNT/BYTES/AGE_MS`, `CLUSTER_EVENTS_MAX_EVENT_SIZE_BYTES`; out-of-range values refuse the boot, #1549; a count above the 10,000-event read window refuses it too, #1571). Stream lifecycle events (STREAM_REGISTERED/DELETED) deferred to RC2. Off-heap retention default lowered 64→16 MB so it no longer starves the app-stream budget (#96). |
 | 216 | Pub/sub topic namespaces & addressing | Complete | Pub/sub topics addressed by fully-qualified `(namespace, topic, version)` (`TopicAddress`, `MAJOR.MINOR.PATCH` `TopicVersion`) — the topic-flavored view of the shared `ResourceAddress` abstraction that also backs streams (#204), so both surfaces share one grammar, version model and `system`-namespace reservation. Namespace derived from the publishing slice's blueprint Maven coordinates (`groupId.artifactId`) with back-compat for bare/legacy names (lifted to `default:<topic>:1.0.0` pre-deploy); explicit `namespace:topic:version` declarations accepted verbatim in slice config. `TopicSubscriptionKey` is namespaced and round-trips; `PubSubValidator` rejects the reserved `system:*` namespace for app topics (mirrors `StreamResourceValidator`). Topology/observability (`/api/v1/slices/topology`) keys topic node identity and cross-slice pub/sub matching on the resolved canonical address. No dedicated topic HTTP route or CLI surface today (pub/sub is in-process, declaration-driven) — operator visibility is via the topology graph |
-| 147 | Declarative cluster management | Complete | TOML-based cluster config, 6-phase bootstrap orchestrator with state persistence/resume/cleanup, pre-flight validation with `--full-check`, dual KV-Store entries (TEMPLATE/CURRENT), parallel health checks, VM tagging, forge health gate, floating IP attachment, apply orchestrator with rolling restart, replace-before-retire, `--resume` (`--rollback` is not implemented, #686), terraform-style plan confirmation |
+| 147 | Declarative cluster management | Complete | TOML-based cluster config, 6-phase bootstrap orchestrator with state persistence/resume/cleanup, pre-flight validation with `--full-check`, dual KV-Store entries (TEMPLATE/CURRENT), parallel health checks, VM tagging, forge health gate, floating IP attachment, scale-only `cluster apply` (no client-side rollout, #3925/#686), terraform-style plan confirmation |
 | 58 | Web dashboard | Complete | **Removed (2026-10-22).** The node-served dashboard and Forge's web UI were deleted (owner rulings 2026-10-21); a new dashboard will be written from scratch, spec-first, and is not a 1.0 gate. Until then the CLI and the Management API are the supported operator surfaces; `/ws/status` and `/ws/events` remain for live feeds |
 
 ## Developer Tooling
@@ -380,17 +379,17 @@ the rows disagree.
 known to have overclaimed at row level: row 39 (`Alert management`) read `Complete` while `AlertForwarder`
 was never constructed in production (#926). It now reads `Partial`, and the wiring was fixed
 in #957 -- which is what correcting ONE row looks like, not evidence that the rest have
-been checked. Read the total as "230 rows asserting a capability", not as 230 working
+been checked. Read the total as "229 rows asserting a capability", not as 229 working
 capabilities.
 
 | Status | Count |
 |--------|-------|
-| Complete | 171 |
+| Complete | 170 |
 | Cluster-tested | 0 |
 | Battle-tested | 23 |
 | Partial | 26 |
 | Planned | 10 |
-| Total | 230 |
+| Total | 229 |
 <!-- END GENERATED STATISTICS -->
 
 **Highest-priority gap** (a priority, not a status — the row's completion level is in the

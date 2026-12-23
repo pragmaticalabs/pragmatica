@@ -33,6 +33,7 @@ import org.pragmatica.jbct.lint.cst.RunOutcome.RootResult;
 import org.pragmatica.jbct.lint.cst.RunOutcome.RunResult;
 import org.pragmatica.jbct.lint.cst.RunOutcome.SkippedByMode;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Tally;
+import org.pragmatica.jbct.lint.cst.RunOutcome.Threads;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Totals;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Unchanged;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Level;
@@ -62,7 +63,10 @@ import static org.pragmatica.lang.Result.success;
 /// **Finish discipline:** [#perform] is single-shot. A second call fails with [LintRunError.General#RUN_FINISHED]:
 /// the result was already handed out.
 ///
-/// **Thread Safety:** a run is performed once, from one thread; the linters it uses are thread-safe.
+/// **Thread Safety:** a run is performed once, from one thread. It acts on its files on the threads the invocation gives
+/// ([RunOutcome.Threads]), each file on one of them, and joins the results in list order ([FileWorkers]). The files share
+/// the parser, the linters and the formatters, which hold no state of a file, and the lock-guarded line index cache of
+/// [Cursor].
 public final class LintRun {
     static final String FORMAT_ONLY_NOTE = "format only, no rule run";
     static final String DISABLED_NOTE = "skipped, no format, no rule run";
@@ -156,7 +160,7 @@ public final class LintRun {
 
     private RunResult performed(Invocation invocation) {
         var activities = invocation.activities();
-        var files = fileResults(activities);
+        var files = fileResults(activities, invocation.threads());
         var runs = groups.stream().map(group -> group.rootRun(activities, files)).toList();
         var roots = runs.stream().map(RootRun::root).toList();
         var score = RunScore.scoreOf(invocation, files);
@@ -238,8 +242,9 @@ public final class LintRun {
     }
 
     /// One [FileResult] per distinct path of the plan: a path two roots both hold is acted on once, in the first root
-    /// (in path order) that holds it.
-    private List<FileResult> fileResults(Activities activities) {
+    /// (in path order) that holds it. A run that writes files stays on one thread: when it dies on a file, no later file
+    /// has been written.
+    private List<FileResult> fileResults(Activities activities, Threads threads) {
         var actions = groups.stream()
                             .map(group -> FileAction.fileAction(group.detail().root(),
                                                                 activities,
@@ -255,12 +260,14 @@ public final class LintRun {
                                                       Map.Entry::getValue,
                                                       (first, _) -> first,
                                                       LinkedHashMap::new));
+        var pending = List.copyOf(owners.entrySet());
+        var progress = RunProgress.runProgress(pending.size());
 
-        return owners.entrySet()
-                     .stream()
-                     .map(owner -> owner.getValue()
-                                        .perform(owner.getKey()))
-                     .toList();
+        return FileWorkers.inOrder(pending,
+                                   activities.format() == FormatAction.WRITE
+                                   ? 1
+                                   : threads.count(),
+                                   owner -> progress.finished(owner.getValue().perform(owner.getKey())));
     }
 
     /// The release's `score` printed no finding: the diagnostics feed the score, not the output. The run knows the command, so

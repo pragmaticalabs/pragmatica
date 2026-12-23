@@ -672,6 +672,25 @@ public final class AppendLog implements AutoCloseable {
                               .flatMap(_ -> checkCutGeneration(before, scanned));
     }
 
+    /// The compare of the stream partition model's `FinishRead`: a page scanned across a cut is refused, never served. The stream read path that
+    /// calls it is PENDING-CODE Wave 2.
+    ///
+    /// ```tla StreamPartition:FinishRead
+    /// FinishRead(n) ==
+    ///   /\ up[n]
+    ///   /\ readSnap[n] # NoRead
+    ///   /\ LET s == readSnap[n]
+    ///          proceed == (Mut = "no_cut_check" \/ cutGen[n] = s.cut)
+    ///          cutChanged == (cutGen[n] # s.cut)
+    ///      IN /\ readSnap' = [readSnap EXCEPT ![n] = NoRead]
+    ///         /\ servedReads' = IF proceed
+    ///                           THEN servedReads \cup { [uid |-> s.uid, off |-> s.off, v |-> s.v] }
+    ///                           ELSE servedReads
+    ///         /\ servedAfterCut' = (servedAfterCut \/ (proceed /\ cutChanged))
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
+    ///                  durable, hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt,
+    ///                  leaseAnc, floor, nodeFloor, pend, msgs, acked, crashes>>
+    /// ```
     private Result<RangePage> checkCutGeneration(long before, Result<RangePage> scanned) {
         var after = cutGeneration.get();
 

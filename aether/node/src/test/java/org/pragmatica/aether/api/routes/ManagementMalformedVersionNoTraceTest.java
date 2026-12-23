@@ -83,20 +83,6 @@ class ManagementMalformedVersionNoTraceTest {
     }
 
     @Test
-    void abTestCreate_malformedVariantVersion_isABadRequestWithNoTrace() {
-        var body = new AbTestRoutes.AbTestCreateRequest("org.example:app", Map.of("a", "1.x.0"), null, null);
-
-        assertCleanBadRequest(AbTestRoutes.abTestRoutes(() -> node(true)).routes(), ManagementRoute.AB_TEST_CREATE, List.of(), body);
-    }
-
-    @Test
-    void abTestCreate_malformedArtifactBase_isABadRequestWithNoTrace() {
-        var body = new AbTestRoutes.AbTestCreateRequest("1.x.0:::", Map.of("a", "1.0.0"), null, null);
-
-        assertCleanBadRequest(AbTestRoutes.abTestRoutes(() -> node(true)).routes(), ManagementRoute.AB_TEST_CREATE, List.of(), body);
-    }
-
-    @Test
     void streamsMetadata_malformedVersion_isABadRequestWithNoTrace() {
         var routes = StreamApiRoutes.streamApiRoutes(() -> node(false), null, ConsumerGroupCoordinator.noOp(), null);
 

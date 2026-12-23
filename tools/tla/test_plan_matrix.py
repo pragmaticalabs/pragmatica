@@ -376,10 +376,12 @@ class SmallJobTest(unittest.TestCase):
         p = subprocess.run([sys.executable, SCRIPT, '--event', 'push'], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         sharded = {(s['module'], s['shard']) for s in json.loads(p.stdout)['include'] if s['shard']}
-        # CommittedMembership and DhtDataPlane are sharded (rows split by label in small-times.tsv, plan-matrix.py:115,171,266); RabiaEpoch, the former sharded model, was retired (#4114);
+        # CommittedMembership, DhtDataPlane and DirectiveReceipt are sharded (rows split by label in small-times.tsv, plan-matrix.py:115,171,266); RabiaEpoch, the former sharded model, was retired (#4114);
         # the sharding mechanism itself is also pinned by the Epoch fixtures above.
         self.assertEqual(sharded, {('CommittedMembership', 'a'), ('CommittedMembership', 'b'),
-                                   ('DhtDataPlane', 'dht1'), ('DhtDataPlane', 'dht2'), ('DhtDataPlane', 'dht3')})
+                                   ('DhtDataPlane', 'dht1'), ('DhtDataPlane', 'dht2'), ('DhtDataPlane', 'dht3'),
+                                   ('DirectiveReceipt', 'a'), ('DirectiveReceipt', 'b'),
+                                   ('StreamPartition', 'sp1'), ('StreamPartition', 'sp2'), ('StreamPartition', 'sp3')})
 
 
 def plan_skips(t, h):

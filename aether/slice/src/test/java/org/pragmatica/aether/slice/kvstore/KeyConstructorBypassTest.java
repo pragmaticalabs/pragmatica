@@ -15,7 +15,6 @@ import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.GlobalRing;
-import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
 
@@ -28,9 +27,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// instead of rendering key text its own parser refuses. Each test is red when that key's compact constructor stops checking.
 class KeyConstructorBypassTest {
     private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
-
-    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
-
+    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold");
     private static final NodeId NODE = NodeId.nodeId("core-7").unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:orders:1.0.0").unwrap();
     private static final ArtifactBase BASE = ArtifactBase.artifactBase("org.example:orders-slice").unwrap();

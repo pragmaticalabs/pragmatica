@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// planted violation (see [PlantedViolations]) that turns it red, so a green is evidence, not silence.
 ///
 /// What is NOT in the model, so a green here does not say it: a member dying while a leader lives (the membership FSM's eviction backstop
-/// runs in real time, so a leader kill replaces the stack instead), the CTM's own real-time timers (so K10, an unjoined apply-created node seen by the orphan sweep, is not built), the apply path (`WaveNodeProvisioning`, G1-f) and a real Hetzner.
+/// runs in real time, so a leader kill replaces the stack instead), the CTM's own real-time timers (so K10, an unjoined apply-created node seen by the orphan sweep, is not built) and a real Hetzner.
 class ProvisioningModelTest {
     private static final long FORTY_MINUTES = 2_400_000L;
 
