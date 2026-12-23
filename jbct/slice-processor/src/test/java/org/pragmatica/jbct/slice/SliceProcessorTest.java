@@ -1347,13 +1347,13 @@ class SliceProcessorTest {
 
     @Test
     void codecClosure_leavesPlatformArrayComponentOffTheRequiredList() throws Exception {
-        var compilation = compileClosureSlice("record Holder(String[] tags) {}");
+        var compilation = compileClosureSlice("record Holder(String[] tags, String[][] grid, int[] counts, byte[] raw) {}");
 
         assertCompilation(compilation).succeeded();
         assertThat(compilation.generatedSourceFile("test.ClosureServiceFactory")
                               .orElseThrow()
                               .getCharContent(false)
-                              .toString()).doesNotContain("String[].class");
+                              .toString()).doesNotContain("[].class");
     }
 
     /// Compile a slice whose one method takes `Holder`, declared together with whatever it reaches, and expect the refusal.
