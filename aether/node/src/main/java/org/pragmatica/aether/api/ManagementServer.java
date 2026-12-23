@@ -65,7 +65,6 @@ import org.pragmatica.aether.api.routes.UpgradeRunRoutes;
 import org.pragmatica.aether.api.routes.CommunityPlacementRoutes;
 import org.pragmatica.aether.api.routes.UnconfirmedMarkRoutes;
 import org.pragmatica.aether.api.routes.ObservabilityRoutes;
-import org.pragmatica.aether.api.routes.AbTestRoutes;
 import org.pragmatica.aether.api.routes.RouteHandler;
 import org.pragmatica.aether.api.routes.ScheduledTaskRoutes;
 import org.pragmatica.aether.api.routes.SchemaRoutes;
@@ -452,7 +451,6 @@ class ManagementServerImpl implements ManagementServer {
         routeSources.add(SliceRoutes.sliceRoutes(nodeSupplier));
         routeSources.add(MetricsRoutes.metricsRoutes(nodeSupplier, observability));
         routeSources.add(DeployRoutes.deployRoutes(nodeSupplier));
-        routeSources.add(AbTestRoutes.abTestRoutes(nodeSupplier));
         this.nodeLifecycleRoutes = NodeLifecycleRoutes.withDrainPort(nodeSupplier, drainPort, sliceFloor);
         routeSources.add(nodeLifecycleRoutes);
         routeSources.add(NodeReplacementRoutes.nodeReplacementRoutes(nodeSupplier));

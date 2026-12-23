@@ -175,7 +175,6 @@ import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.repository.CompositeRepository;
 import org.pragmatica.aether.slice.repository.Repository;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.worker.governor.GovernorAnnouncer;
 import org.pragmatica.aether.worker.isolation.CoreAbsenceDetector;
@@ -335,7 +334,6 @@ public interface AetherNode extends ManageableNode {
     InvocationMetricsCollector invocationMetrics();
     ClusterController controller();
     DeploymentManager deploymentManager();
-    AbTestManager abTestManager();
     EndpointRegistry endpointRegistry();
     AlertManager alertManager();
     InvocationTraceStore traceStore();
@@ -1866,7 +1864,6 @@ public interface AetherNode extends ManageableNode {
                           InvocationMetricsCollector invocationMetrics,
                           DecisionTreeController controller,
                           DeploymentManager deploymentManager,
-                          AbTestManager abTestManager,
                           AlertManager alertManager,
                           InvocationTraceStore traceStore,
                           LogLevelRegistry logLevelRegistry,
@@ -3409,7 +3406,6 @@ public interface AetherNode extends ManageableNode {
                                                                                                             scheduledTaskDrainHookRef,
                                                                                                             deploymentManager,
                                                                                                             operatorWarningSink));
-        var abTestManager = sliceInvokerOut.abTestManager();
         var sliceInvoker = sliceInvokerOut.sliceInvoker();
         var scheduledTaskManager = sliceInvokerOut.scheduledTaskManager();
         // D1-react (KVStore dispatcher design §3.5.1 rows 25/28): registry-driven timer arms run on the scheduler's react executor.
@@ -3537,7 +3533,6 @@ public interface AetherNode extends ManageableNode {
                                                 dynamicConfigManager,
                                                 rabiaMetricsCollector,
                                                 deploymentManager,
-                                                abTestManager,
                                                 rollbackManager,
                                                 artifactMetricsCollector,
                                                 deploymentMap,
@@ -3899,7 +3894,6 @@ public interface AetherNode extends ManageableNode {
                                                                                                                               rabiaTermSupplier,
                                                                                                                               clusterTopologyManager,
                                                                                                                               deploymentManager,
-                                                                                                                              abTestManager,
                                                                                                                               allEntries,
                                                                                                                               leaderReconciler,
                                                                                                                               bootstrapModule,
@@ -4156,7 +4150,6 @@ public interface AetherNode extends ManageableNode {
                                   invocationMetrics,
                                   controller,
                                   deploymentManager,
-                                  abTestManager,
                                   alertManager,
                                   traceStore,
                                   logLevelRegistry,
@@ -5116,17 +5109,6 @@ public interface AetherNode extends ManageableNode {
         }
     }
 
-    /// AbTestManager — TaskGroup STRATEGIES.
-    @SuppressWarnings("JBCT-RET-01")
-    private static void toggleAbTestOnLeaderChange(LeaderNotification.LeaderChange change,
-                                                   AbTestManager abTestManager) {
-        if (change.localNodeIsLeader()) {
-            abTestManager.activate();
-        } else {
-            abTestManager.deactivate();
-        }
-    }
-
     /// DeploymentManager (update/DeploymentManager) — leader-pinned control-plane singleton.
     @SuppressWarnings("JBCT-RET-01")
     private static void toggleDeploymentManagerOnLeaderChange(LeaderNotification.LeaderChange change,
@@ -5388,7 +5370,6 @@ public interface AetherNode extends ManageableNode {
                                                                     Option<DynamicConfigManager> dynamicConfigManager,
                                                                     RabiaMetricsCollector rabiaMetricsCollector,
                                                                     DeploymentManager deploymentManager,
-                                                                    AbTestManager abTestManager,
                                                                     RollbackManager rollbackManager,
                                                                     ArtifactMetricsCollector artifactMetricsCollector,
                                                                     DeploymentMap deploymentMap,
@@ -5636,15 +5617,13 @@ public interface AetherNode extends ManageableNode {
         entries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
                                               change -> toggleDeploymentMetricsOnLeaderChange(change,
                                                                                               deploymentMetricsScheduler)));
-        // #231 Step 2 — SCALING (ControlLoop, RollbackManager), STRATEGIES (AbTestManager),
+        // #231 Step 2 — SCALING (ControlLoop, RollbackManager)
         // and DeploymentManager leader-pinned. ControlLoop did NOT previously receive LeaderChange
         // (only ClusterStateNotification + MembershipDecision), so this toggle is additive — no duplicate.
         entries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
                                               change -> toggleControlLoopOnLeaderChange(change, controlLoop)));
         entries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
                                               change -> toggleRollbackOnLeaderChange(change, rollbackManager)));
-        entries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
-                                              change -> toggleAbTestOnLeaderChange(change, abTestManager)));
         entries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
                                               change -> toggleDeploymentManagerOnLeaderChange(change, deploymentManager)));
         // #2688: after the toggles, on their route: stop() waits for the deactivation this records to be delivered.
@@ -5806,7 +5785,6 @@ public interface AetherNode extends ManageableNode {
         entries.add(MessageRouter.Entry.route(ObserverResumedNotification.class, eventAggregator::onObserverResumed));
         entries.add(MessageRouter.Entry.route(ObserverResumedNotification.class,
                                               _ -> routeObserverResumedToReport(quorumLossDetectorRef)));
-        entries.add(MessageRouter.Entry.route(DeploymentEvent.DeploymentFailed.class, abTestManager::onDeploymentFailed));
         entries.add(MessageRouter.Entry.route(SliceFailureEvent.AllInstancesFailed.class,
                                               eventAggregator::onSliceFailure));
         entries.add(MessageRouter.Entry.route(RollbackEvent.AutoRollbackExecuted.class, eventAggregator::onAutoRollback));

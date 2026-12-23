@@ -43,7 +43,7 @@ Components are delegated as **groups** (not individually) to avoid splitting tig
 |----|-------|-----------|-----------|---------|-------------|
 | `METRICS` | Metrics | MetricsScheduler, DeploymentMetricsScheduler | aether-metrics | 2 | Light |
 | `SCALING` | Scaling | ControlLoop, TTMManager, RollbackManager | aether-control, aether-ttm | 3 | Medium-Heavy (ONNX model) |
-| `STRATEGIES` | Deployment Strategies | RollingUpdateManager, CanaryDeploymentManager, BlueGreenDeploymentManager, AbTestManager | aether-invoke | 4-8 | Medium |
+| `STRATEGIES` | Deployment Strategies | RollingUpdateManager, CanaryDeploymentManager, BlueGreenDeploymentManager | aether-invoke | 4-8 | Medium |
 | `DEPLOYMENT` | Deployment | CDM, SchemaOrchestratorService, ClusterTopologyManager, NodeLifecycleManager, BlueprintService, LoadBalancerManager | aether-deployment | 10+ | Heavy |
 | `STORAGE` | Storage | DemotionManager, StorageGarbageCollector | integrations/storage | 1-2 | Medium |
 | `STREAMING` | Streaming Coordination | GovernorFailoverHandler, RetentionEnforcer | aether-stream | 1-2 | Medium |
@@ -56,7 +56,7 @@ Components are delegated as **groups** (not individually) to avoid splitting tig
 
 **SCALING:** TTMManager feeds ControlLoop. RollbackManager watches ControlLoop scaling decisions. Breaking this group would require KV-Store indirection between tightly-coupled feedback loops.
 
-**STRATEGIES:** All four strategy managers share `DeploymentStrategyCoordinator` for mutual exclusion. Local locks work only when co-located. Splitting across nodes would require distributed locking via KV-Store --- unnecessary complexity.
+**STRATEGIES:** All three strategy managers share `DeploymentStrategyCoordinator` for mutual exclusion. Local locks work only when co-located. Splitting across nodes would require distributed locking via KV-Store --- unnecessary complexity.
 
 **DEPLOYMENT:** CDM directly calls SchemaOrchestratorService, ClusterTopologyManager, and BlueprintService. These share allocation state and reconciliation loops. LoadBalancerManager is included because it reconciles in response to CDM-driven route changes.
 
@@ -417,9 +417,9 @@ Same pattern as MetricsScheduler. Stateless timer + topology-derived node list.
 
 ### 6.3 STRATEGIES Group
 
-#### RollingUpdateManager, CanaryDeploymentManager, BlueGreenDeploymentManager, AbTestManager
+#### RollingUpdateManager, CanaryDeploymentManager, BlueGreenDeploymentManager
 
-All four follow identical patterns:
+All three follow identical patterns:
 
 | Aspect | Current | With Delegation |
 |--------|---------|----------------|
@@ -434,7 +434,7 @@ All four follow identical patterns:
 3. Factor cleanup into `deactivate()`
 4. Keep `onLeaderChange` as fallback path (delegates to activate/deactivate when delegation is disabled)
 
-**DeploymentStrategyCoordinator:** No changes. Mutual exclusion via local `ConcurrentHashMap` continues to work because all four managers are co-located in the STRATEGIES group.
+**DeploymentStrategyCoordinator:** No changes. Mutual exclusion via local `ConcurrentHashMap` continues to work because all three managers are co-located in the STRATEGIES group.
 
 ### 6.4 DEPLOYMENT Group
 
@@ -553,7 +553,6 @@ activator.register(rollbackManager);            // SCALING
 activator.register(rollingUpdateManager);       // STRATEGIES
 activator.register(canaryManager);              // STRATEGIES
 activator.register(blueGreenManager);           // STRATEGIES
-activator.register(abTestManager);              // STRATEGIES
 activator.register(storageDelegation);          // STORAGE (adapter)
 activator.register(streamingCoordinator);       // STREAMING
 
@@ -815,7 +814,6 @@ Every existing integration test suite (12 suites, 183+ tests) MUST pass with del
 - `aether/aether-invoke/src/.../update/RollingUpdateManager.java`
 - `aether/aether-invoke/src/.../update/CanaryDeploymentManager.java`
 - `aether/aether-invoke/src/.../update/BlueGreenDeploymentManager.java`
-- `aether/aether-invoke/src/.../update/AbTestManager.java`
 
 **Gate:** Unit tests. Mutual exclusion via DeploymentStrategyCoordinator still works.
 

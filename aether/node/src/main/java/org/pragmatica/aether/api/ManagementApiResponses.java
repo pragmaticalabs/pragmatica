@@ -546,24 +546,6 @@ public sealed interface ManagementApiResponses {
                          long createdAt,
                          long updatedAt) {}
 
-    record AbTestListResponse(List<AbTestInfo> tests) {}
-
-    record AbTestInfo(String testId,
-                      String artifactBase,
-                      String baselineVersion,
-                      String state,
-                      int variantCount,
-                      long createdAt,
-                      long updatedAt) {}
-
-    record AbTestMetricsResponse(String testId, Map<String, AbTestVariantMetrics> variants, long collectedAt) {}
-
-    record AbTestVariantMetrics(String variant,
-                                String version,
-                                long requestCount,
-                                double errorRate,
-                                long avgLatencyMs) {}
-
     record ConfigSetResponse(String status, String key, String value) {}
 
     record ConfigRemovedResponse(String status, String key) {}
