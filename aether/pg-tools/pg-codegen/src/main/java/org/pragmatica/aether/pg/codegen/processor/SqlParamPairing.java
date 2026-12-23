@@ -138,19 +138,19 @@ public final class SqlParamPairing {
                      .or(List.of());
     }
 
-    /// The operands of `IS [NOT] DISTINCT FROM` (both) and of `IS [NOT] NULL` (the tested one). In a chain of `IS`
-    /// forms the later ones test a boolean, so none of its operands counts.
+    /// The tested operand of an `IS [NOT] NULL` that opens a chain of `IS` forms, whatever follows it, and both
+    /// operands of an `IS [NOT] DISTINCT FROM` that stands alone. A later form of a chain tests a boolean.
     private static List<CstNavigator> testedOperands(CstNavigator is) {
-        if (!hasSingleTest(is)) {
-            return List.of();
+        // every IsClause precedes IsDistinctFrom in the grammar, so the first IsClause opens the chain
+        if (is.child("IsClause").filter(SqlParamPairing::testsForNull).isPresent()) {
+            return is.allChildren("CompareExpr");
         }
 
         return is.child("IsDistinctFrom")
-                 .orElse(() -> is.child("IsClause")
-                                 .filter(SqlParamPairing::testsForNull))
-                 .map(test -> Stream.concat(is.allChildren("CompareExpr").stream(),
-                                            test.allChildren("CompareExpr").stream())
-                                    .toList())
+                 .filter(_ -> hasSingleTest(is))
+                 .map(distinct -> Stream.concat(is.allChildren("CompareExpr").stream(),
+                                                distinct.allChildren("CompareExpr").stream())
+                                        .toList())
                  .or(List.of());
     }
 

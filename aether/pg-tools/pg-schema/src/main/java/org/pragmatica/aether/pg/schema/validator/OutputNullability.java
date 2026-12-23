@@ -929,13 +929,22 @@ public final class OutputNullability {
 
             bareColumnOperand(left).onPresent(refs::add);
             bareColumnOperand(right.unwrap()).onPresent(refs::add);
-        } else if (tail.has("InExpr") || tail.has("BetweenExpr") || tail.has("LikeExpr")) {
+        } else if (tail.has("InExpr") || tail.has("BetweenExpr") || isUnquantifiedLike(tail)) {
             bareColumnOperand(left).onPresent(refs::add);
         }
     }
 
     private static boolean isQuantified(CstNavigator operand) {
         return chainTo(operand, "AnyAllExpr").isPresent();
+    }
+
+    /// `LIKE ALL (..)` and `ILIKE ALL (..)` over an empty set are true for a NULL row, so a quantified pattern proves
+    /// nothing, as a quantified comparison does.
+    private static boolean isUnquantifiedLike(CstNavigator tail) {
+        return tail.child("LikeExpr")
+                   .flatMap(like -> like.child("OtherExpr"))
+                   .filter(pattern -> !isQuantified(pattern))
+                   .isPresent();
     }
 
     /// `( .. AND .. )` is its own conjunction; any other comparison-free operand proves nothing.
