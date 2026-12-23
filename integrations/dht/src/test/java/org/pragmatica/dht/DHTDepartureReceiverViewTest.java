@@ -26,6 +26,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -70,7 +71,7 @@ class DHTDepartureReceiverViewTest {
             trials++;
 
             var slow = topology.drainers().iterator().next();
-            var outcome = losses(topology.names(), topology.drainers(), topology.drainers(), topology.drainers(), slow, null);
+            var outcome = losses(topology.names(), topology.drainers(), topology.drainers(), topology.drainers(), slow, Set.of());
 
             assertThat(outcome.reports().get(slow)).as("report of the drainer whose enumeration completes only after the attempts deadline")
                                                    .isEqualTo(DeparturePushReport.NOT_ENUMERATED);
@@ -78,8 +79,9 @@ class DHTDepartureReceiverViewTest {
         }
     }
 
-    /// #4426: a push that listed its keys and whose window ends before all of them are confirmed. One survivor never answers (its pages
-    /// are accepted and never arrive), so every key owed only to it is still owed at the deadline, on any host and without a delay.
+    /// #4426: a push that listed its keys and whose window ends before all of them are confirmed. Only one survivor answers (pages to
+    /// the others are accepted and never arrive), so a key owed only to the others is still owed at the deadline, on any host and
+    /// without a delay.
     /// Such a key may die with the drainers; what the push owes the operator is its name.
     @Test
     void windowEndsBeforeAllKeysAreConfirmed_everyLostKeyIsReported() {
@@ -97,7 +99,7 @@ class DHTDepartureReceiverViewTest {
             trials++;
 
             var drainers = topology.drainers();
-            var silent = topology.names().stream().map(NodeId::new).filter(id -> !drainers.contains(id)).findFirst().orElseThrow();
+            var silent = topology.names().stream().map(NodeId::new).filter(id -> !drainers.contains(id)).skip(1).collect(Collectors.toSet());
             var outcome = losses(topology.names(), drainers, drainers, drainers, null, silent);
 
             lost += outcome.lost().size();
@@ -232,20 +234,20 @@ class DHTDepartureReceiverViewTest {
     /// set it saw, while every receiver knows only `receiversKnow`. Pushes landing on a drainer die with it.
     /// Returns the keys no surviving node holds.
     private static Outcome losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, Set<NodeId> receiversKnow) {
-        return losses(names, drainers, coDeparting, receiversKnow, null, null);
+        return losses(names, drainers, coDeparting, receiversKnow, null, Set.of());
     }
 
     /// `slowEnumerator`'s storage answers `stamps()` only after the caller's attempts deadline has fired (the test-side seam of #4027,
     /// ordered by the promise's own resolution since #4088, never by a wall-clock delay racing the deadline timer). Nothing sent to
-    /// `silentSurvivor` arrives (#4426).
+    /// `silentSurvivors` arrives (#4426).
     private static Outcome losses(List<String> names,
                                   Set<NodeId> drainers,
                                   Set<NodeId> coDeparting,
                                   Set<NodeId> receiversKnow,
                                   NodeId slowEnumerator,
-                                  NodeId silentSurvivor) {
+                                  Set<NodeId> silentSurvivors) {
         try (var owedLines = LogCapture.capture(DeparturePushRun.class, Level.WARN, false)) {
-            return drain(new Cluster(names, slowEnumerator, silentSurvivor), names, drainers, coDeparting, receiversKnow, owedLines);
+            return drain(new Cluster(names, slowEnumerator, silentSurvivors), names, drainers, coDeparting, receiversKnow, owedLines);
         }
     }
 
@@ -305,14 +307,14 @@ class DHTDepartureReceiverViewTest {
         volatile boolean queueing = false;
 
         private final NodeId slowEnumerator;
-        private final NodeId silentSurvivor;
+        private final Set<NodeId> silentSurvivors;
         /// The keys of each departure page that arrived, by its request id, and the nacks that answered them.
         private final Map<String, List<String>> pageKeys = new ConcurrentHashMap<>();
         private final List<DHTMessage.MigrationDataAck> nacks = new CopyOnWriteArrayList<>();
 
-        Cluster(List<String> names, NodeId slowEnumerator, NodeId silentSurvivor) {
+        Cluster(List<String> names, NodeId slowEnumerator, Set<NodeId> silentSurvivors) {
             this.slowEnumerator = slowEnumerator;
-            this.silentSurvivor = silentSurvivor;
+            this.silentSurvivors = silentSurvivors;
 
             var ids = names.stream().map(NodeId::new).toList();
 
@@ -399,7 +401,7 @@ class DHTDepartureReceiverViewTest {
         }
 
         private void deliver(NodeId target, ProtocolMessage message) {
-            if (target.equals(silentSurvivor)) {
+            if (silentSurvivors.contains(target)) {
                 return;
             }
 
