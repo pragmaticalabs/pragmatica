@@ -8,17 +8,18 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.pragmatica.json.JsonMapper;
+import org.pragmatica.portbind.HeldPort;
+
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.pragmatica.json.JsonMapper;
-import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #1543 F2, #3454: a request to upgrade to the version the cluster config already stores is the server's to answer. It attaches to a live
 /// run or starts the one that is still owed (a refused start leaves the version stored with no run), and only its refusal means "already at
@@ -37,10 +38,11 @@ class ClusterUpgradeRunOwedTest {
     void start() throws Exception {
         server = HeldPort.httpServer();
         server.createContext("/api/v1/upgrade/status", exchange -> reply(exchange, 200, statusBody));
-        server.createContext("/api/v1/cluster/upgrade", exchange -> {
-            posts.incrementAndGet();
-            reply(exchange, upgradeStatus, upgradeBody);
-        });
+        server.createContext("/api/v1/cluster/upgrade",
+                             exchange -> {
+                                 posts.incrementAndGet();
+                                 reply(exchange, upgradeStatus, upgradeBody);
+                             });
         server.start();
         ClusterHttpClient.setEndpointOverride("http://127.0.0.1:" + server.getAddress().getPort());
     }
@@ -102,7 +104,6 @@ class ClusterUpgradeRunOwedTest {
     void sameVersion_refusedByTheServerAsAlreadyThere_isAlreadyAtVersion() {
         upgradeStatus = 409;
         upgradeBody = "{\"status\":409,\"detail\":\"Cluster is already at version 2.0.0\"}";
-
         var result = command().initiateUpgrade(config());
 
         assertThat(result.isFailure()).isTrue();
@@ -115,7 +116,6 @@ class ClusterUpgradeRunOwedTest {
     void sameVersion_refusedByTheServerForAnotherReason_staysThatError() {
         upgradeStatus = 409;
         upgradeBody = "{\"status\":409,\"detail\":\"this node is not the leader\"}";
-
         var result = command().initiateUpgrade(config());
 
         assertThat(result.isFailure()).isTrue();

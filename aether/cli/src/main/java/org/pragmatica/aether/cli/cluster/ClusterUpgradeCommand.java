@@ -72,30 +72,27 @@ class ClusterUpgradeCommand implements Callable<Integer> {
         return ClusterHttpClient.fetch(CLUSTER_CONFIG_GET).flatMap(MAPPER::readTree);
     }
 
+    /// A target equal to the stored version does not mean there is nothing to do: a refused start leaves the version stored with no run,
+    /// and a node may have been left behind. Only the server knows what is owed, so the request always goes to it (#3454).
     Result<String> initiateUpgrade(JsonNode config) {
-        var currentVersion = config.path("version").asText("unknown");
+        var posted = ClusterHttpClient.post(CLUSTER_UPGRADE,
+                                            buildUpgradeJson(targetVersion,
+                                                             config.path("configVersion").asLong(0)));
 
-        if (targetVersion.equals(currentVersion) && !runIsOwed()) {
-            return new UpgradeError.AlreadyAtVersion(targetVersion).result();
-        }
-
-        return ClusterHttpClient.post(CLUSTER_UPGRADE,
-                                      buildUpgradeJson(targetVersion,
-                                                       config.path("configVersion").asLong(0)));
+        return targetVersion.equals(config.path("version").asText("unknown"))
+               ? posted.mapError(this::asAlreadyAtVersion)
+               : posted;
     }
 
-    /// The stored version already is the target, but the run towards it may not have finished (it is live, or a node was left behind):
-    /// then the request goes to the server, which attaches to a live run or starts the one that is owed.
-    private boolean runIsOwed() {
-        return ClusterHttpClient.fetch(UPGRADE_STATUS)
-                                .flatMap(UpgradeRunWait.MAPPER::readTree)
-                                .map(status -> status.path("present")
-                                                     .asBoolean(false) && (status.path("state")
-                                                                                 .asText("")
-                                                                                 .equals("RUNNING") || status.path("state")
-                                                                                                             .asText("")
-                                                                                                             .equals("PAUSED")))
-                                .or(false);
+    /// The server's "already at version" refusal is the no-op answer. The CLI cannot depend on `aether/node`, so the wording is spelled
+    /// twice; `ClusterConfigRoutesUpgradeFenceTest` pins the server's.
+    private Cause asAlreadyAtVersion(Cause refusal) {
+        var wording = "already at version " + targetVersion;
+
+        return refusal instanceof ClusterHttpClient.HttpError.ApiError error && error.statusCode() == 409 && error.body()
+                                                                                                                  .contains(wording)
+               ? new UpgradeError.AlreadyAtVersion(targetVersion)
+               : refusal;
     }
 
     /// Field names here MUST match `ManagementApiResponses.UpgradeRequest`; the CLI cannot depend on
