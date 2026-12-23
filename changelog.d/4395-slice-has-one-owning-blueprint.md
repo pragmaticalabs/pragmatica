@@ -9,3 +9,7 @@
   [verified: CrossBlueprintDependencyTest, SliceRoutesScaleOrderingTest]
 - Two publishes at the same moment can both pass the check and both be stored; the cluster then deploys only the first and raises
   `blueprint-rejected` for the other. [verified: CrossBlueprintDependencyTest]
+- A new leader applies the same rule to what it reads from the store: the committed target names the owner, and where there is none, the blueprint
+  whose deployment opened first is the owner. It closes the deployment of a refused blueprint as failed with cause `blueprint-rejected`; the refused
+  blueprint deploys nothing and declares no route, and removing it changes nothing of the owner's. Before, two blueprints that declared the same slice
+  both claimed it after a leader change. [verified: CrossBlueprintDependencyTest]
