@@ -86,8 +86,8 @@ class StoragePartitionFailureTest {
         }
 
         @Override
-        public Result<Long> truncateFrom(long fromOffset) {
-            return REFUSED.result();
+        public Promise<Long> truncateFrom(long fromOffset) {
+            return REFUSED.promise();
         }
 
         @Override
