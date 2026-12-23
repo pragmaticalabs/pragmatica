@@ -223,24 +223,24 @@ class StopSequencePinTest {
     }
 
     /// The joins at the end of the components' stop: the backup's flush, then the sealer's (rc5's order), and beside them, nothing after
-    /// them, the settlement of each component stopped there (C-LC-R1). Mutant: drop one of the six and this goes red.
+    /// them, the settlement of each component stopped there (C-LC-R1). Mutant: drop one of the seven and this goes red.
     @Test
     void theFlushes_areJoinedBackupFirstThenStreams_asTheLastStepOfTheComponents() {
         var source = read(NODE_SOURCE);
         var tail = code(source.substring(source.indexOf(COMPONENTS_END)));
 
         assertThat(count(Pattern.compile(Pattern.quote(COMPONENTS_END)), source)).isEqualTo(1L);
-        assertThat(tail).startsWith(COMPONENTS_END + " aggregatorStopped, collectorStopped, invokerCleared, renewalStopped, watchingStopped, formationWithdrawn)); }");
+        assertThat(tail).startsWith(COMPONENTS_END + " aggregatorStopped, collectorStopped, invokerCleared, renewalStopped, swimStopped, watchingStopped, formationWithdrawn)); }");
     }
 
-    /// C-LC-R1: every stop of a component with a [ComponentLifecycle] is waited for within a bound, by name: five in the components' stop
+    /// C-LC-R1: every stop of a component with a [ComponentLifecycle] is waited for within a bound, by name: six in the components' stop
     /// ([AetherNode#COMPONENT_TEARDOWN_STOP_BOUND]), the listeners, the wiring's close and the cluster node at their own steps' bounds.
     @Test
     void everyComponentStop_isWaitedForWithinItsStepsBound() {
         var source = code(read(NODE_SOURCE));
 
-        assertThat(count(Pattern.compile("components\\.\\w+\\(\\) ?\\.stopped(Now)?\\("), source)).as("the stops of the nine components").isEqualTo(9L);
-        assertThat(count(Pattern.compile("componentStopped\\(\"[^\"]+\", components\\."), source)).as("waited for in the components' stop").isEqualTo(5L);
+        assertThat(count(Pattern.compile("components\\.\\w+\\(\\) ?\\.stopped(Now)?\\("), source)).as("the stops of the ten components").isEqualTo(10L);
+        assertThat(count(Pattern.compile("componentStopped\\(\"[^\"]+\", components\\."), source)).as("waited for in the components' stop").isEqualTo(6L);
         assertThat(count(Pattern.compile("listenerStopped\\(components\\."), source)).as("the listeners, at their step's bound").isEqualTo(2L);
         assertThat(source).contains("return NodeStopSequence.settledWithin(component, COMPONENT_TEARDOWN_STOP_BOUND, stop);")
                           .contains("return NodeStopSequence.settledWithin(listener, HTTP_LISTENER_STOP_BOUND, stop);")

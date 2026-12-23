@@ -439,10 +439,16 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
         return findSelfPort() + SWIM_PORT_OFFSET;
     }
 
-    @Contract
-    public void stop() {
+    /// The outcome of closing the running protocol and its transport; a success when nothing runs. It says nothing about a start still in
+    /// flight, which closes what it opened on its own: whoever may stop a starting detector waits for that start first, as the node's
+    /// `ComponentLifecycle` does (#4329). The transport's close may block its caller, for as long as its own bounds allow.
+    public Promise<Unit> stop() {
+        var stopped = Promise.<Unit> promise();
+
         cancelOverdueTimer();
-        context.dispatch(new SwimHealthEvents.StopRequested());
+        context.dispatch(SwimHealthEvents.StopRequested.stopRequested(stopped));
+
+        return stopped;
     }
 
     /// A stopped node must not raise an overdue warning for a hold nobody will release.
@@ -831,7 +837,15 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
                                                              context.transportConnected()))
                         .flatMap(SwimProtocol::start)
                         .map(protocol -> seedAndWrap(protocol, transport, encryptor))
-                        .onFailure(_ -> transport.stop());
+                        .onFailure(_ -> releaseTransport(transport));
+    }
+
+    /// The start failed and says so; a transport that does not close keeps the SWIM port bound, so that is logged beside it (#4329).
+    @Contract
+    private static void releaseTransport(SwimTransport transport) {
+        transport.stop()
+                 .onFailure(cause -> log.warn("SWIM transport of a failed start did not close: {}",
+                                              cause.message()));
     }
 
     private SwimHealthEvents.ProtocolReady seedAndWrap(SwimProtocol protocol,

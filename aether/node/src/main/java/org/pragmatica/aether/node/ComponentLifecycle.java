@@ -23,9 +23,8 @@ import org.pragmatica.lang.Unit;
 /// it, and the stop step waits for it no longer than its own bound ([NodeStopSequence#settledWithin]). So the stop waits for a teardown,
 /// for a bounded time, and never for the start itself without a bound; no lock spans the start and the stop.
 ///
-/// The exception (#4329): the SWIM failure detector has no lifecycle here and may still be STARTING while `stop()` runs. Its `Stopped`
-/// state closes the late protocol's transport ([org.pragmatica.aether.node.health.fsm.SwimHealthState.Stopped]), but the stop neither
-/// waits for that nor names the detector late, and nothing logs it.
+/// The SWIM failure detector is one of them (#4329): it is starting from the transport-ready trigger until its port is bound and its
+/// protocol runs, or that start failed.
 ///
 /// States: NEW -> STARTING -> STARTED, a sticky STOP_REQUESTED, and a terminal STOPPED. The stopper moves NEW or STARTED to STOPPED and
 /// runs the component's stop; it moves STARTING to STOP_REQUESTED and leaves the teardown to the starter. The starter claims
@@ -49,8 +48,8 @@ final class ComponentLifecycle {
         STOPPED
     }
 
-    /// The node's startable components, one lifecycle each (#4273's enumeration). [PeriodicTasks] (#644) and the SWIM detector (terminal
-    /// once stopped) keep their own guards. `formationEffects` is every effect of cluster formation resolving (the event-loop
+    /// The node's startable components, one lifecycle each (#4273's enumeration). [PeriodicTasks] (#644) keeps its own
+    /// guard. `formationEffects` is every effect of cluster formation resolving (the event-loop
     /// metrics registration, the election kick, the discovery registration, the instance tag, the startup banner), so a stop racing
     /// formation refuses all of them or deregisters after them.
     record NodeComponents(ComponentLifecycle snapshotCollector,
@@ -61,10 +60,12 @@ final class ComponentLifecycle {
                           ComponentLifecycle appHttpServer,
                           ComponentLifecycle clusterNode,
                           ComponentLifecycle deploymentWiring,
+                          ComponentLifecycle swimHealthDetector,
                           ComponentLifecycle formationEffects) {
         /// Every component not started yet; a start a preceding stop refused fails with `refusal`.
         static NodeComponents nodeComponents(Cause refusal) {
             return new NodeComponents(componentLifecycle(refusal),
+                                      componentLifecycle(refusal),
                                       componentLifecycle(refusal),
                                       componentLifecycle(refusal),
                                       componentLifecycle(refusal),

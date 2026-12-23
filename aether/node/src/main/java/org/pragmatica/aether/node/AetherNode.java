@@ -2311,8 +2311,9 @@ public interface AetherNode extends ManageableNode {
                 var renewalStopped = componentStopped("certificate renewal scheduler",
                                                       components.certRenewalScheduler()
                                                                 .stoppedNow(this::stopCertRenewal));
+                var swimStopped = componentStopped("SWIM failure detector",
+                                                   components.swimHealthDetector().stopped(this::swimDetectorStopped));
 
-                swimHealthDetector.stop();
                 presenceSampler.stop();
                 // #3557: the membership FSM's per-member timers (join grace, eviction backstop, DEPARTING timeout, rejoin
                 // re-offer) are on the same JVM-global scheduler; closing cancels them and turns a task already running into a no-op.
@@ -2355,6 +2356,7 @@ public interface AetherNode extends ManageableNode {
                                                            collectorStopped,
                                                            invokerCleared,
                                                            renewalStopped,
+                                                           swimStopped,
                                                            watchingStopped,
                                                            formationWithdrawn));
             }
@@ -2543,11 +2545,35 @@ public interface AetherNode extends ManageableNode {
             private Promise<Unit> startClusterUnlessSwimFails() {
                 var outcome = Promise.<Unit> promise();
 
-                clusterNode.network().whenReady(() -> startSwimTrigger.accept(outcome));
+                clusterNode.network().whenReady(() -> startSwimDetector(outcome));
 
                 return formationUnlessSwimFails(components.clusterNode()
                                                           .startedOnCall(this::startClusterAsync, clusterNode::stop),
                                                 outcome);
+            }
+
+            /// #4329: the SWIM detector is starting for as long as the trigger runs (the bind and the protocol are synchronous in it), so a
+            /// stop that comes meanwhile leaves the teardown to this start and waits for it. A start a stop refused or tore down fails
+            /// `outcome` with that refusal, and never runs `failNode`, which only the trigger's own failures do.
+            @Contract
+            private void startSwimDetector(Promise<Unit> outcome) {
+                components.swimHealthDetector()
+                          .startedOnCall(() -> swimStartTriggered(outcome),
+                                         this::swimDetectorStopped)
+                          .withFailure(outcome::fail);
+            }
+
+            private Promise<Unit> swimStartTriggered(Promise<Unit> outcome) {
+                startSwimTrigger.accept(outcome);
+
+                return Promise.unitPromise();
+            }
+
+            /// #4329: the detector's stop closes its transport on the calling thread, up to twice 5 s for a wedged event loop, so it runs off the
+            /// stop's thread and [#COMPONENT_TEARDOWN_STOP_BOUND] cuts the wait for it.
+            private Promise<Unit> swimDetectorStopped() {
+                return Promise.promise(stopped -> swimHealthDetector.stop()
+                                                                    .onResult(stopped::resolve));
             }
 
             private Promise<Unit> startClusterAsync() {

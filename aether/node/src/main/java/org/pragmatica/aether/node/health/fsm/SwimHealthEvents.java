@@ -8,6 +8,8 @@ import org.pragmatica.aether.slice.generation.HealthHint;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.swim.GossipEncryptor;
 import org.pragmatica.swim.SwimMember;
 import org.pragmatica.swim.SwimProtocol;
@@ -21,7 +23,16 @@ public sealed interface SwimHealthEvents {
 
     record StartFailed() implements SwimHealthEvents {}
 
-    record StopRequested() implements SwimHealthEvents {}
+    /// `stopped` is resolved by the state that takes the event, with the outcome of what it stopped (#4329).
+    record StopRequested(Promise<Unit> stopped) implements SwimHealthEvents {
+        public static StopRequested stopRequested(Promise<Unit> stopped) {
+            return new StopRequested(stopped);
+        }
+
+        void nothingToStop() {
+            stopped.succeed(Unit.unit());
+        }
+    }
 
     record PeerConnected(NodeId peer, Option<NodeInfo> info) implements SwimHealthEvents {}
 
