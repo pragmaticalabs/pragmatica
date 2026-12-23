@@ -77,7 +77,7 @@ Roles are hierarchical: ADMIN has all OPERATOR permissions, and OPERATOR has all
 | Drain attestation | OPERATOR | `POST /api/v1/nodes/drain-attest/{id}` |
 | Scaling | OPERATOR | `POST /api/v1/scale` |
 | Schema operations | OPERATOR | `POST /api/v1/schema/*` |
-| Deployment strategies | OPERATOR | `POST /api/v1/deploy`, `POST /api/v1/deploy/promote/*`, `POST /api/v1/deploy/rollback/*`, `POST /api/v1/deploy/complete/*`, `POST /api/v1/ab-tests/*` |
+| Deployment strategies | OPERATOR | `POST /api/v1/deploy`, `POST /api/v1/deploy/promote/*`, `POST /api/v1/deploy/rollback/*`, `POST /api/v1/deploy/complete/*` |
 | Config overrides | OPERATOR | `PUT /api/v1/config/*` |
 | Alert management | OPERATOR | `POST /api/v1/alerts/inject` |
 | Scheduled tasks | OPERATOR | `POST /api/v1/scheduled-tasks/*` |
@@ -4489,120 +4489,6 @@ subcommand was removed in #525.
 
 ---
 
-## A/B Testing
-
-All A/B test mutation endpoints require the requesting node to be the cluster leader.
-A mutation reaching a node that is not the leader answers `409 Conflict` (`This operation requires the leader node.`, with the current leader named when known), not `500` (#833). Create answers `400` when `artifactBase` or `variants` is missing or empty, or when an artifact base or a variant version cannot be parsed.
-
-### GET /api/v1/ab-tests
-
-List all active A/B tests.
-
-**Response:**
-```json
-{
-  "tests": [
-    {
-      "testId": "ab-001",
-      "artifactBase": "org.example:my-service",
-      "variants": {
-        "control": {"version": "1.0.0", "weight": 50},
-        "experiment": {"version": "2.0.0", "weight": 50}
-      },
-      "state": "RUNNING",
-      "createdAt": 1704067200000
-    }
-  ]
-}
-```
-
-### GET /api/v1/ab-tests/{id}
-
-Get A/B test status.
-
-**Response:**
-```json
-{
-  "testId": "ab-001",
-  "artifactBase": "org.example:my-service",
-  "variants": {
-    "control": {"version": "1.0.0", "weight": 50},
-    "experiment": {"version": "2.0.0", "weight": 50}
-  },
-  "splitStrategy": "HEADER_HASH",
-  "state": "RUNNING",
-  "createdAt": 1704067200000,
-  "updatedAt": 1704067230000
-}
-```
-
-### GET /api/v1/ab-tests/metrics/{id}
-
-Get per-variant metrics for an A/B test.
-
-**Response:**
-```json
-{
-  "testId": "ab-001",
-  "variants": {
-    "control": {
-      "version": "1.0.0",
-      "requestCount": 5000,
-      "errorRate": 0.001,
-      "avgLatencyMs": 45.0
-    },
-    "experiment": {
-      "version": "2.0.0",
-      "requestCount": 5100,
-      "errorRate": 0.002,
-      "avgLatencyMs": 42.0
-    }
-  },
-  "collectedAt": 1704067230000
-}
-```
-
-### POST /api/v1/ab-tests/create
-
-Create a new A/B test. Requires leader node.
-
-**Request:**
-```json
-{
-  "artifactBase": "org.example:my-service",
-  "variants": {
-    "control": {"version": "1.0.0", "weight": 50},
-    "experiment": {"version": "2.0.0", "weight": 50}
-  },
-  "splitStrategy": "HEADER_HASH",
-  "instances": 3
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `artifactBase` | string | Yes | Base artifact coordinates (group:artifact) |
-| `variants` | object | Yes | Map of variant name to version + weight |
-| `splitStrategy` | string | No | `HEADER_HASH`, `COOKIE_HASH`, `HEADER_MATCH`, `PERCENTAGE` (default: `PERCENTAGE`) |
-| `instances` | integer | No | Instances per variant (default: 1) |
-
-**Response:** Same as `GET /api/v1/ab-tests/{id}`.
-
-### POST /api/v1/ab-tests/conclude/{id}
-
-Conclude the A/B test and promote the winning variant. Requires leader node.
-
-**Request:**
-```json
-{
-  "winner": "experiment"
-}
-```
-
-**Response:** Same as `GET /api/v1/ab-tests/{id}`.
-
----
-
 ## Endpoint Summary
 
 Every route below is served under the `/api/v1/v1` prefix (landed 2026-08-28, #300), composed at one
@@ -4703,11 +4589,6 @@ separate, still in-flight consolidation effort (spec §3.2–§3.3) owns that su
 | POST | `/api/v1/deploy/promote/{id}` | Deployments |
 | POST | `/api/v1/deploy/rollback/{id}` | Deployments |
 | POST | `/api/v1/deploy/complete/{id}` | Deployments |
-| GET | `/api/v1/ab-tests` | A/B Testing |
-| GET | `/api/v1/ab-tests/{id}` | A/B Testing |
-| GET | `/api/v1/ab-tests/metrics/{id}` | A/B Testing |
-| POST | `/api/v1/ab-tests/create` | A/B Testing |
-| POST | `/api/v1/ab-tests/conclude/{id}` | A/B Testing |
 <!-- Rolling update endpoints replaced by unified /api/v1/deploy above -->
 | GET | `/api/v1/slices/topology` | Topology |
 | GET | `/repository/info/{group}/{artifact}/{version}` | Artifact Repository |
@@ -5325,9 +5206,9 @@ A management `POST` whose body omits a required field, or carries one that canno
 and names the field in `detail`; `500` is reserved for genuine server faults (#954). This holds for
 `/api/v1/deploy`, `/api/v1/scale`, `/api/v1/config`, `/api/v1/logging/levels`, `/api/v1/cluster/keys` and
 `/api/v1/cluster/keys/revoke/{id}` (an unknown key is `404`; a key declared in node configuration is `409`),
-`/api/v1/ab-tests/create`, `/api/v1/blueprints/deploy` and `/api/v1/blueprints/publish`.
+`/api/v1/blueprints/deploy` and `/api/v1/blueprints/publish`.
 
-The same applies to the read and operate routes' own refusals: an unknown A/B test, blueprint or unloaded slice
+The same applies to the read and operate routes' own refusals: an unknown blueprint or unloaded slice
 is `404`; scaling a slice that belongs to no active blueprint, and applying a cluster config while the committed core leader
 is another node, are `409` (with no leader committed yet, an election in progress, the config route answers `503`); a missing stream name on a consumer-group join or leave, an unknown `layer` on
 `/api/v1/cluster/journal`, and a missing or malformed `epoch` or `timeout` on `/api/v1/cluster/await-quiesced`

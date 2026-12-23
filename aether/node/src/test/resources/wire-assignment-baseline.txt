@@ -209,7 +209,6 @@ SHAPE org.pragmatica.aether.slice.generation.CommunitySummary (communityId:java.
 SHAPE org.pragmatica.aether.slice.generation.CoreMember (nodeId:org.pragmatica.consensus.NodeId,host:java.lang.String,port:int,healthHint:org.pragmatica.aether.slice.generation.HealthHint,joinedEpoch:org.pragmatica.aether.slice.generation.Epoch,lastSeenEpoch:org.pragmatica.aether.slice.generation.Epoch,provisioningSource:org.pragmatica.aether.slice.kvstore.AetherValue$ProvisioningSource)
 SHAPE org.pragmatica.aether.slice.generation.Epoch (incarnation:long,rabiaTerm:long,localCounter:long)
 SHAPE org.pragmatica.aether.slice.generation.PartitionOwner (partitionId:java.lang.String,ownerNodeId:org.pragmatica.consensus.NodeId,ownerCommunityId:java.lang.String,ownerEpoch:org.pragmatica.aether.slice.generation.Epoch,ownershipTerm:long)
-SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$AbTestKey (testId:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ActivationDirectiveKey (nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$AdmissionEpochKey ()
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$AlertThresholdKey (metricName:java.lang.String)
@@ -305,7 +304,6 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$UpgradeRunKey ()
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$VersionRoutingKey (artifactBase:org.pragmatica.aether.artifact.ArtifactBase)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowClaimKey (conflictKey:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowRunKey (id:java.lang.String)
-SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$AbTestValue (testId:java.lang.String,artifactBase:org.pragmatica.aether.artifact.ArtifactBase,baselineVersion:org.pragmatica.aether.artifact.Version,variantVersionsJson:java.lang.String,state:java.lang.String,splitRuleJson:java.lang.String,newWeight:int,oldWeight:int,blueprintId:java.lang.String,createdAt:long,updatedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ActivationDirectiveValue (role:java.lang.String,communityId:java.lang.String,governorHint:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$AdmissionEpochValue (highWater:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$AlertThresholdValue (metricName:java.lang.String,warningThreshold:double,criticalThreshold:double,updatedAt:long)
@@ -411,7 +409,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$EntityCheckpointVa
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$FenceTarget (node:org.pragmatica.aether.slice.kvstore.StorageId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$GroupAssignment (consumer:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionEpochStart (epoch:org.pragmatica.aether.slice.stream.OwnerEpoch,startOffset:long)
-SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionMetaValue (owner:org.pragmatica.aether.slice.kvstore.StorageId,activeOwner:org.pragmatica.aether.slice.kvstore.StorageId,epoch:org.pragmatica.aether.slice.stream.OwnerEpoch,isr:java.util.Set<org.pragmatica.aether.slice.kvstore.StorageId>,replicas:java.util.Set<org.pragmatica.aether.slice.kvstore.StorageId>,epochStarts:java.util.List<org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionEpochStart>,pendingFence:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.AetherValue$Streams$FenceTarget>,cf:int)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionMetaValue (owner:org.pragmatica.aether.slice.kvstore.StorageId,activeOwner:org.pragmatica.aether.slice.kvstore.StorageId,epoch:org.pragmatica.aether.slice.stream.OwnerEpoch,isr:java.util.Set<org.pragmatica.aether.slice.kvstore.StorageId>,replicas:java.util.Set<org.pragmatica.aether.slice.kvstore.StorageId>,epochStarts:java.util.List<org.pragmatica.aether.slice.kvstore.AetherValue$Streams$PartitionEpochStart>,pendingFence:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.AetherValue$Streams$FenceTarget>,cf:int,revision:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$RetentionPolicy (maxAgeMs:org.pragmatica.lang.Option<java.lang.Long>,maxBytes:org.pragmatica.lang.Option<java.lang.Long>,maxCount:org.pragmatica.lang.Option<java.lang.Long>,untilConsumed:boolean,combinator:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$RetentionCombinator)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamDefValue (address:org.pragmatica.aether.slice.resource.ResourceAddress,partitions:int,rf:int,cf:int,storageInstance:java.lang.String,retention:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$RetentionPolicy,state:org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamLifecycleState,createdAtMs:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$Streams$StreamHolderValue (acquiredAtMs:long,holderVersion:long,boundHolder:org.pragmatica.lang.Option<java.lang.String>)
@@ -773,7 +771,6 @@ TAG  org.pragmatica.aether.slice.generation.CoreMember 837
 TAG  org.pragmatica.aether.slice.generation.Epoch 838
 TAG  org.pragmatica.aether.slice.generation.HealthHint 840
 TAG  org.pragmatica.aether.slice.generation.PartitionOwner 841
-TAG  org.pragmatica.aether.slice.kvstore.AetherKey$AbTestKey 1088
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ActivationDirectiveKey 1090
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$AdmissionEpochKey 3340
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$AlertThresholdKey 1091
@@ -869,7 +866,6 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherKey$UpgradeRunKey 2136
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$VersionRoutingKey 1136
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowClaimKey 2223
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$WorkflowRunKey 2220
-TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AbTestValue 1601
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ActivationDirectiveValue 1602
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AdmissionEpochValue 3341
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$AlertThresholdValue 1603

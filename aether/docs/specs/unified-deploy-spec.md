@@ -40,7 +40,6 @@ Additionally, the three separate managers share 80%+ of their code: leader check
 
 ### 1.3 Non-Goals
 
-- A/B testing (`AbTestManager`) is excluded from this unification -- it serves a different purpose (experimentation vs. upgrades)
 - Auto-scaling during deployments
 - Cross-cluster deployments
 

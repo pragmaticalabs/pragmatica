@@ -1464,7 +1464,7 @@ public interface SagaRegistry<I, S, O, D extends SagaData> {
 #### Version binding at creation (R4a)
 
 `run` creates the instance on the version the **existing** rollout/split policy selects for that request
-(rolling, A/B split, canary stage — whatever `activeRouting` would pick for a new start) among the versions
+(rolling, canary stage — whatever `activeRouting` would pick for a new start) among the versions
 of the addressed definition — which all share one contract (D10, (3) below) — and persists, in the create
 record, a `VersionBinding`:
 

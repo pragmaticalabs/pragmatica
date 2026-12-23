@@ -812,47 +812,6 @@ aether deploy complete abc123
 aether deploy rollback abc123
 ```
 
-#### ab-test
-
-A/B testing management:
-
-```bash
-# Create an A/B test with variant definitions
-aether ab-tests create -a <artifact> --variants <v1=ver1,v2=ver2>
-
-# List active A/B tests
-aether ab-tests list
-
-# Show test status
-aether ab-tests status <testId>
-
-# Show per-variant metrics
-aether ab-tests metrics <testId>
-
-# Conclude test and promote winner
-aether ab-tests conclude <testId> --winner <variant>
-```
-
-| Subcommand | Description |
-|------------|-------------|
-| `create -a <artifact> --variants <v1=ver1,v2=ver2>` | Create A/B test |
-| `list` | List active tests |
-| `status <testId>` | Show test status |
-| `metrics <testId>` | Show per-variant metrics |
-| `conclude <testId> --winner <variant>` | Conclude test |
-
-Example workflow:
-```bash
-# Create A/B test: 50/50 split between v1.0.0 and v2.0.0
-aether ab-tests create -a org.example:my-service --variants control=1.0.0,experiment=2.0.0
-
-# Monitor per-variant metrics
-aether ab-tests metrics ab-001
-
-# Conclude test and promote winner
-aether ab-tests conclude ab-001 --winner experiment
-```
-
 #### invocation-metrics
 
 View per-method invocation metrics:
