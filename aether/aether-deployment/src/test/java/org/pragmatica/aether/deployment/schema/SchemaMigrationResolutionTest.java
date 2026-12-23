@@ -207,6 +207,47 @@ class SchemaMigrationResolutionTest {
         }
     }
 
+    /// A jar published before the publish-time refusals existed must keep migrating: re-reading it applies what
+    /// publishing it applied, and only logs what it cannot apply.
+    @Nested
+    class StoredArtifactWithUnappliableValues {
+        private static final String STORED_TOML = BLUEPRINT_TOML + """
+
+                [deployment]
+                strategy = "canary"
+
+                [[deployment.canary.stages]]
+                traffic_percent = "10"
+
+                [security.overrides]
+                "GET /a" = "authentificated"
+                """;
+
+        @Test
+        void migrateIfNeeded_stillAppliesScripts() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+
+            orchestrator(artifactStoreServing(storedJar())).migrateIfNeeded(DATASOURCE)
+                                                           .await()
+                                                           .onFailure(SchemaMigrationResolutionTest::failOnUnexpectedFailure);
+
+            assertThat(schemaManager.invocations).containsExactly(DATASOURCE);
+        }
+
+        @Test
+        void baseline_stillResolvesScripts() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+
+            orchestrator(artifactStoreServing(storedJar())).baseline(DATASOURCE, DECLARED_VERSION, true)
+                                                           .await()
+                                                           .onFailure(SchemaMigrationResolutionTest::failOnUnexpectedFailure);
+        }
+
+        private byte[] storedJar() {
+            return blueprintJar(STORED_TOML, Option.some("schema/orders/V003__add_index.sql"));
+        }
+    }
+
     private static void assertUnresolvedCoords(Cause cause) {
         assertThat(cause).isInstanceOf(SchemaError.MigrationArtifactUnresolved.class);
         assertThat(cause.message()).contains(DATASOURCE)
@@ -256,10 +297,14 @@ class SchemaMigrationResolutionTest {
 
     /// A blueprint jar carrying `META-INF/blueprint.toml` and, when requested, one migration script.
     private static byte[] blueprintJar(Option<String> migrationEntryPath) {
+        return blueprintJar(BLUEPRINT_TOML, migrationEntryPath);
+    }
+
+    private static byte[] blueprintJar(String blueprintToml, Option<String> migrationEntryPath) {
         var bytes = new ByteArrayOutputStream();
 
         try (var zip = new ZipOutputStream(bytes)) {
-            writeEntry(zip, "META-INF/blueprint.toml", BLUEPRINT_TOML);
+            writeEntry(zip, "META-INF/blueprint.toml", blueprintToml);
             migrationEntryPath.onPresent(path -> writeMigration(zip, path));
         } catch (IOException e) {
             throw new IllegalStateException("Failed to build test blueprint jar", e);

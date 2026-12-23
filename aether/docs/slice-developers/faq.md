@@ -59,6 +59,6 @@ Configure per-blueprint via CLI: `aether scale <artifact> --min 2 --max 10 --tar
 
 ## What serialization format is used?
 
-- **Inter-node (slice-to-slice)**: a custom binary codec (`SliceCodec`, `@CodecFor`-generated) -- not a third-party library; hand-written compact encoding per type with explicit schema evolution support
+- **Inter-node (slice-to-slice)**: a custom binary codec (`SliceCodec`), generated per type by the annotation processor -- not a third-party library. Record fields are written one after another with no field markers, so adding, removing or reordering a field changes the wire format: there is no field-level schema evolution, and both ends need the same type definition. The one tolerance is in framework enums, where an ordinal the reader does not know decodes to `UNKNOWN`
 - **HTTP (external clients)**: JSON via Jackson
 - **No serialization code required** -- the annotation processor generates everything from your request/response records
