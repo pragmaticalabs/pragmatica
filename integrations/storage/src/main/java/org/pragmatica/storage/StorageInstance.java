@@ -1620,8 +1620,54 @@ final class DefaultStorageInstance implements StorageInstance {
     /// removed it (#801) -- so the id must not be handed out and the put goes round again, where its
     /// claim now succeeds and [#afterCollection] orders its write behind GC's tier deletes.
     private Promise<BlockId> deduplicateBlock(BlockId id, byte[] content) {
-        return creditOwnedBlock(id).fold(() -> handlePut(id, content),
-                                         lc -> Promise.success(deduplicated(lc.blockId())));
+        return creditOwnedBlock(id).fold(() -> handlePut(id, content), _ -> reuseCredited(id, content, requiredTiers));
+    }
+
+    /// #4427: the credited record is reused as it is, unless its bytes are in doubt: then this node's tiers are asked first,
+    /// and a block they do not hold is written to `required`. The credit is already taken, so the collector cannot remove what
+    /// the tiers were found to hold; a write that fails gives it back and leaves the doubt for the next put.
+    private Promise<BlockId> reuseCredited(BlockId id, byte[] content, List<StorageTier> required) {
+        return metadataStore.bytesInDoubt(id)
+                            .fold(() -> Promise.success(id),
+                                  doubt -> heldOrWritten(id, content, required).withSuccess(_ -> metadataStore.confirmBytes(id,
+                                                                                                                            doubt)))
+                            .map(DefaultStorageInstance::deduplicated);
+    }
+
+    private Promise<BlockId> heldOrWritten(BlockId id, byte[] content, List<StorageTier> required) {
+        return heldByEach(id, tiersProvingBytes(), 0).flatMap(held -> writeUnlessHeld(held, id, content, required));
+    }
+
+    private Promise<BlockId> writeUnlessHeld(boolean held, BlockId id, byte[] content, List<StorageTier> required) {
+        return held
+               ? Promise.success(id)
+               : rewriteRequiredTiers(id, content, required, AhseDiskGuard.NORMAL);
+    }
+
+    /// The bytes must be on this node, so the shared tier is asked (a network round trip) only when no other tier is required.
+    private List<StorageTier> tiersProvingBytes() {
+        return privateRequiredTiers.isEmpty()
+               ? requiredTiers
+               : privateRequiredTiers;
+    }
+
+    /// A tier that cannot answer counts as not holding the block. FER toward writing: the write settles it, and fails the put
+    /// if the tier is really down, as it does for a new block.
+    private static Promise<Boolean> heldByEach(BlockId id, List<StorageTier> asked, int index) {
+        if (index >= asked.size()) {
+            return Promise.success(true);
+        }
+
+        return asked.get(index)
+                    .exists(id)
+                    .recover(_ -> false)
+                    .flatMap(held -> heldByRest(held, id, asked, index + 1));
+    }
+
+    private static Promise<Boolean> heldByRest(boolean held, BlockId id, List<StorageTier> asked, int next) {
+        return held
+               ? heldByEach(id, asked, next)
+               : Promise.success(false);
     }
 
     /// Credits a reference to the block's record, but only to a record this node owns. A cache-only marker
@@ -1660,7 +1706,9 @@ final class DefaultStorageInstance implements StorageInstance {
                               BlockLifecycle.blockLifecycle(id, level),
                               (claimed, bytes) -> writeScoped(claimed, bytes, privateRequiredTiers, AhseDiskGuard.NORMAL),
                               (held, bytes) -> creditOwnedBlock(held).fold(() -> handlePrivatePut(held, bytes),
-                                                                           lc -> Promise.success(deduplicated(lc.blockId()))),
+                                                                           _ -> reuseCredited(held,
+                                                                                              bytes,
+                                                                                              privateRequiredTiers)),
                               this::handlePrivatePut);
     }
 
@@ -2044,18 +2092,21 @@ final class DefaultStorageInstance implements StorageInstance {
     /// does.
     private Promise<BlockId> rewriteDeduplicated(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
         return creditOwnedBlock(id).fold(() -> handleDurablePut(id, content, writeClass),
-                                         _ -> rewriteRequiredTiers(id, content, writeClass));
+                                         _ -> rewriteRequiredTiers(id, content, requiredTiers, writeClass));
     }
 
-    private Promise<BlockId> rewriteRequiredTiers(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
+    private Promise<BlockId> rewriteRequiredTiers(BlockId id,
+                                                  byte[] content,
+                                                  List<StorageTier> required,
+                                                  AhseDiskGuard.WriteClass writeClass) {
         return writeRequiredTiers(id,
                                   content,
-                                  requiredTiers,
+                                  required,
                                   0,
                                   List.of(),
                                   writeClass).mapError(DefaultStorageInstance::originOf)
                                  .withFailure(_ -> giveBackCredit(id))
-                                 .map(_ -> recordRequiredPresence(id, requiredTiers))
+                                 .map(_ -> recordRequiredPresence(id, required))
                                  .map(_ -> id);
     }
 

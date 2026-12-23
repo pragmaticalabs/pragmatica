@@ -176,6 +176,24 @@ class RestoredRecordWithoutBytesTest {
         assertStoreWritesTheBytes(node, TierScope.ALL, 1);
     }
 
+    /// The collector keeps the cluster's shared copy. That copy does not count: the bytes must be on this node.
+    @Test
+    void storeAfterCollectionAndCrash_sharedCopyKept_writesTheBytesOnThisNode() {
+        var shared = SharedTestTier.sharedDurableTestTier();
+        var node = Node.start(dir, List.of(shared));
+
+        node.storage().putRef("first", CONTENT).await().unwrap();
+        node.snapshots().snapshotNow().unwrap();
+        node.storage().deleteRef("first").await().unwrap();
+        assertThat(node.storage().deleteFromPrivateTiers(node.store().getLifecycle(ID).unwrap()).await().unwrap()).isTrue();
+
+        var restarted = Node.start(dir, List.of(shared));
+
+        assertThat(restarted.holds(ID)).as("the local copy is gone").isFalse();
+        assertThat(shared.exists(ID).await().unwrap()).as("the shared copy is kept").isTrue();
+        assertStoreWritesTheBytes(restarted, TierScope.ALL, 2);
+    }
+
     private static void assertStoreWritesTheBytes(Node node, TierScope scope, int expectedCount) {
         assertThat(node.storage().putRef("second", CONTENT, scope).await().unwrap()).isEqualTo(ID);
         assertThat(node.holds(ID)).as("the bytes behind a confirmed store").isTrue();
