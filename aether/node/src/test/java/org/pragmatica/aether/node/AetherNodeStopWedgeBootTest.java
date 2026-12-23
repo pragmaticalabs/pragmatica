@@ -115,6 +115,25 @@ class AetherNodeStopWedgeBootTest {
         }
     }
 
+    /// C-4259-DRAIN: the `SUSPEND` drain runs on the stop's caller, so the call itself lasts as long as the drain does. It gets what the backup branch
+    /// leaves of its time (the flush and the reap, less the wiring's close and the components), never the interpreter's own 10 s.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_withAStalledNodeFsmConsumer_drainsNoLongerThanTheBackupBranchLeavesIt() {
+        bootAndStart();
+        stallConsumer(system -> system.nodeInterpreter().drain());
+        var left = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis()
+                   - AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
+                   - Math.max(AetherNode.SEALER_STOP_FLUSH_BOUND.millis(), AetherNode.COMPONENT_TEARDOWN_STOP_BOUND.millis());
+        var startedAt = System.nanoTime();
+        var stopping = node.stop();
+        var heldCaller = Duration.ofNanos(System.nanoTime() - startedAt);
+
+        assertThat(heldCaller).as("the drain held the stop's caller").isLessThan(Duration.ofMillis(left + 2_000L));
+        assertThat(stopping.await(timeSpan(AetherNode.STOP_BUDGET.millis() + 10_000L).millis()).isSuccess()).isTrue();
+        assertThat(Duration.ofNanos(System.nanoTime() - startedAt)).as("the whole stop").isLessThanOrEqualTo(Duration.ofNanos(AetherNode.STOP_BUDGET.nanos()));
+    }
+
     /// Stalls the consumer that resolves `marker`: a transformation of the marker's promise runs on the thread that resolves it. A marker the consumer
     /// reached before the transformation was attached runs it here instead and is passed over, so another one is queued.
     private void stallConsumer(Function<Fsm2System, Promise<Unit>> marker) {
