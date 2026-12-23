@@ -1574,34 +1574,6 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
-    record AbTestKey(String testId) implements ClusterStateKey {
-        private static final String PREFIX = "ab-test/";
-
-        @Override
-        public String asString() {
-            return PREFIX + testId;
-        }
-
-        @Override
-        public String toString() {
-            return asString();
-        }
-
-        public static Result<AbTestKey> abTestKey(String key) {
-            if (!key.startsWith(PREFIX)) {
-                return AB_TEST_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            var id = key.substring(PREFIX.length());
-
-            if (id.isEmpty()) {
-                return AB_TEST_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            return success(new AbTestKey(id));
-        }
-    }
-
     record NodeArtifactKey(NodeId nodeId, Artifact artifact) implements RuntimeKey {
         private static final String PREFIX = "node-artifact/";
 
@@ -2072,8 +2044,6 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> SCHEMA_VERSION_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid schema-version key format: %s");
 
     Fn1<Cause, String> SCHEMA_MIGRATION_LOCK_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid schema-lock key format: %s");
-
-    Fn1<Cause, String> AB_TEST_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid ab-test key format: %s");
 
     Fn1<Cause, String> CLUSTER_CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid cluster-config key format: %s");
 

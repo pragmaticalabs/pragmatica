@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
-import org.pragmatica.aether.metrics.invocation.InvocationMetricsCollector;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
@@ -38,7 +37,6 @@ import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.MessageRouter.Entry;
@@ -47,22 +45,18 @@ import org.pragmatica.serialization.Serializer;
 
 import java.util.List;
 import java.util.stream.Stream;
-import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #424 regression: the deployment-update writer (`DeploymentManagerImpl.addSliceTargetCommand`) and
-/// the A/B lifecycle writer (`AbTestManager.targetPreservingOverrides`, exercised via promote) must
-/// re-read the current `SliceTargetValue` and carry the operator's per-slice autoscaler overrides
-/// onto the rewritten version instead of resetting them to `none()`.
+/// #424 regression: the deployment-update writer (`DeploymentManagerImpl.addSliceTargetCommand`) must re-read the current
+/// `SliceTargetValue` and carry the operator's per-slice autoscaler overrides onto the rewritten version instead of resetting them to
+/// `none()`.
 ///
-/// #698 extends the same requirement to `owningBlueprint`, which `targetPreservingOverrides` was
-/// dropping while carefully preserving every override beside it — despite its name and its javadoc
-/// both promising preservation. The seeded fixture is therefore blueprint-owned, and every path
-/// below asserts the owner survives alongside the overrides. The consequence of losing it is not
-/// visible here: `ClusterDeploymentState` resolves a slice's `schemaRequired` through its owner, so
-/// an erased owner silently flips a `schema_required = false` slice to `true` on the next restore.
+/// #698 extends the same requirement to `owningBlueprint`. The seeded fixture is therefore blueprint-owned, and the path below asserts
+/// the owner survives alongside the overrides. The consequence of losing it is not visible here: `ClusterDeploymentState` resolves a
+/// slice's `schemaRequired` through its owner, so an erased owner silently flips a `schema_required = false` slice to `true` on the next
+/// restore.
 class SliceTargetOverridePreservationTest {
     static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
     static final ArtifactBase BASE = Artifact.artifact("org.test:my-slice:2.0.0").unwrap().base();
@@ -171,114 +165,7 @@ class SliceTargetOverridePreservationTest {
         }
     }
 
-    @Nested
-    class AbTestPromotePreservesOverrides {
-        private CapturingRabiaNode rabiaNode;
-        private AbTestManager manager;
-
-        @BeforeEach
-        void setUp() {
-            rabiaNode = new CapturingRabiaNode(SELF);
-
-            var kvStore = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(),
-                                                              stubSerializer(),
-                                                              stubDeserializer());
-
-            seedLeaderAndOwner(kvStore);
-            seed(kvStore, SliceTargetKey.sliceTargetKey(BASE), targetWithOverrides(V1));
-
-            manager = AbTestManager.abTestManager(rabiaNode,
-                                                  kvStore,
-                                                  InvocationMetricsCollector.invocationMetricsCollector());
-            manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
-        }
-
-        @Test
-        void concludeTest_preserves_autoscaler_overrides_on_promoted_version() {
-            var testId = manager.createTest(BASE,
-                                            Map.of("canary", V2),
-                                            SplitRule.HeaderHashSplit.headerHashSplit("X-Request-Id", 2))
-                                .await()
-                                .onFailure(cause -> Assertions.fail(cause.message()))
-                                .unwrap()
-                                .testId();
-
-            rabiaNode.appliedCommands.clear();
-
-            manager.concludeTest(testId, "canary")
-                   .await()
-                   .onFailure(cause -> Assertions.fail(cause.message()));
-
-            var promoted = capturedSliceTargets(rabiaNode.appliedCommands).stream()
-                                                                          .filter(target -> target.currentVersion()
-                                                                                                  .equals(V2))
-                                                                          .toList();
-
-            assertThat(promoted).isNotEmpty();
-            assertThat(promoted).allSatisfy(target -> {
-                assertThat(target.maxInstances()).isEqualTo(Option.some(5));
-                assertThat(target.scaleUpThreshold()).isEqualTo(Option.some(0.8));
-                assertThat(target.scaleDownThreshold()).isEqualTo(Option.some(0.2));
-                assertThat(target.owningBlueprint()).as("#698: AbTestManager.targetPreservingOverrides must not erase the slice's owner")
-                                                    .isEqualTo(Option.some(OWNER));
-            });
-        }
-
-        /// #937: placement is not an autoscaler override in #424's sense — it decides **where** the
-        /// slice runs. `ClusterDeploymentState` feeds `effectivePlacement()` into the allocation
-        /// engine, so a reset here relocates an operator's workload onto the core on the first A/B
-        /// write. `targetPreservingOverrides` enumerated the fields it carried and placement was not
-        /// among them, which is why its own javadoc could read as exhaustive while it was not.
-        @Test
-        void concludeTest_preservesOperatorPlacement_onPromotedVersion() {
-            var testId = manager.createTest(BASE,
-                                            Map.of("canary", V2),
-                                            SplitRule.HeaderHashSplit.headerHashSplit("X-Request-Id", 2))
-                                .await()
-                                .onFailure(cause -> Assertions.fail(cause.message()))
-                                .unwrap()
-                                .testId();
-
-            rabiaNode.appliedCommands.clear();
-
-            manager.concludeTest(testId, "canary")
-                   .await()
-                   .onFailure(cause -> Assertions.fail(cause.message()));
-
-            var promoted = capturedSliceTargets(rabiaNode.appliedCommands).stream()
-                                                                          .filter(target -> target.currentVersion()
-                                                                                                  .equals(V2))
-                                                                          .toList();
-
-            assertThat(promoted).isNotEmpty();
-            assertThat(promoted).allSatisfy(target -> assertThat(target.effectivePlacement())
-                    .as("#937: the A/B writer must not reset the operator's placement")
-                    .isEqualTo(PLACEMENT));
-        }
-
-        /// The canary deploy is the earlier of the two A/B writes and carries the same defect, so
-        /// pinning only the promotion would leave the first write that touches a live slice unpinned.
-        @Test
-        void createTest_preservesOperatorPlacement_onTheVariantVersion() {
-            manager.createTest(BASE,
-                               Map.of("canary", V2),
-                               SplitRule.HeaderHashSplit.headerHashSplit("X-Request-Id", 2))
-                   .await()
-                   .onFailure(cause -> Assertions.fail(cause.message()));
-
-            var variants = capturedSliceTargets(rabiaNode.appliedCommands).stream()
-                                                                          .filter(target -> target.currentVersion()
-                                                                                                  .equals(V2))
-                                                                          .toList();
-
-            assertThat(variants).isNotEmpty();
-            assertThat(variants).allSatisfy(target -> assertThat(target.effectivePlacement())
-                    .as("#937: the A/B canary write must not reset the operator's placement")
-                    .isEqualTo(PLACEMENT));
-        }
-    }
-
-    /// Owner-bearing since #698: a blueprint-owned slice is what both writers actually receive in
+    /// Owner-bearing since #698: a blueprint-owned slice is what the writers actually receive in
     /// production, and an unowned fixture cannot observe an owner being dropped. Operator-placed
     /// since #937, for the same reason — the creation factory below cannot express a placement, so
     /// it is applied through `withPlacement` exactly as `SliceRoutes.applyScaleToExisting` does.
@@ -336,17 +223,6 @@ class SliceTargetOverridePreservationTest {
         return commands.stream().map(SliceTargetOverridePreservationTest::acceptedResult).toList();
     }
 
-    /// The results of an apply in which every transaction was refused by the fence.
-    static List<Object> refusedResults(List<KVCommand<AetherKey>> commands) {
-        return commands.stream().map(SliceTargetOverridePreservationTest::refusedResult).toList();
-    }
-
-    private static Object refusedResult(KVCommand<AetherKey> command) {
-        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
-               ? new KVCommand.TransactionResult(transaction.transactionId(), false)
-               : Unit.unit();
-    }
-
     private static Object acceptedResult(KVCommand<AetherKey> command) {
         return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
                ? new KVCommand.TransactionResult(transaction.transactionId(), true)
@@ -372,20 +248,6 @@ class SliceTargetOverridePreservationTest {
     static final class CapturingRabiaNode implements RabiaNode<KVCommand<AetherKey>> {
         private final NodeId self;
         final List<KVCommand<AetherKey>> appliedCommands = new CopyOnWriteArrayList<>();
-        /// When set, every leader transaction is answered as refused by the fence (a concurrent change), as the applier does.
-        volatile boolean refuseTransactions;
-        /// When set, every apply holding a leader transaction fails as consensus failing to commit it (the write may or may not have landed).
-        volatile boolean failTransactions;
-        /// When set, every apply holding a removal fails as consensus failing to commit it; a failed apply is not recorded in `appliedCommands`.
-        volatile boolean failRemovals;
-        /// When set, the next apply holding a leader transaction is NOT answered until `releaseHeld` runs (a fenced write in flight).
-        volatile boolean holdNextTransaction;
-        /// Releases the held transaction, answering it as accepted; non-null once a transaction is held.
-        volatile Runnable releaseHeld;
-        /// When set, every apply holding a leader transaction never completes (consensus hung).
-        volatile boolean hangTransactions;
-        /// When set, every apply holding a removal never completes (consensus hung).
-        volatile boolean hangRemovals;
 
         CapturingRabiaNode(NodeId self) {
             this.self = self;
@@ -414,30 +276,9 @@ class SliceTargetOverridePreservationTest {
         @Override
         @SuppressWarnings("unchecked")
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
-            if (failTransactions && commands.stream().anyMatch(KVCommand.LeaderTransaction.class::isInstance)
-                || failRemovals && commands.stream().anyMatch(KVCommand.Remove.class::isInstance)) {
-                return Causes.cause("consensus did not commit").promise();
-            }
-
-            if (hangTransactions && commands.stream().anyMatch(KVCommand.LeaderTransaction.class::isInstance)
-                || hangRemovals && commands.stream().anyMatch(KVCommand.Remove.class::isInstance)) {
-                return Promise.promise();
-            }
-
             appliedCommands.addAll(commands);
 
-            if (holdNextTransaction && commands.stream().anyMatch(KVCommand.LeaderTransaction.class::isInstance)) {
-                holdNextTransaction = false;
-
-                var held = Promise.<List<R>> promise();
-
-                releaseHeld = () -> held.succeed((List<R>) acceptedResults(commands));
-                return held;
-            }
-
-            return Promise.success((List<R>) (refuseTransactions
-                                              ? refusedResults(commands)
-                                              : acceptedResults(commands)));
+            return Promise.success((List<R>) acceptedResults(commands));
         }
 
         @Override
