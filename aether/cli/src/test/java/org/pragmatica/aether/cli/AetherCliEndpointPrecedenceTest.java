@@ -492,6 +492,76 @@ class AetherCliEndpointPrecedenceTest {
     }
 
     @Test
+    void destroy_configFile_isRefusedBeforeAnythingIsSent() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var config = writeConfig(explicit);
+        var state = stateWithSavedKeys();
+        var output = runCli("--config", config.toString(), "cluster", "destroy", "--yes", "--keep-resources");
+
+        assertRefused(output,
+                      state,
+                      "--config (localhost:" + portOf(explicit) + ")",
+                      "active context 'fresh'",
+                      "--cluster <name>");
+    }
+
+    @Test
+    void destroy_clusterFlagWithAConfigForAnotherCluster_isRefusedAsTwoTargets() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var config = writeConfig(variable);
+        var state = stateWithSavedKeys();
+        var output = runCli("--config",
+                            config.toString(),
+                            "cluster",
+                            "destroy",
+                            "--yes",
+                            "--keep-resources",
+                            "--cluster",
+                            "other");
+
+        assertRefused(output, state, "--config localhost:" + portOf(variable), "--cluster other", "two targets");
+    }
+
+    /// Destroy makes up an entry for a name the registry does not hold, so no later step would report it.
+    @Test
+    void destroy_clusterFlagWithAConfigForAnUnregisteredName_isRefusedAsTwoTargets() throws Exception {
+        writeRegistry("fresh");
+        var config = writeConfig(explicit);
+        var state = stateWithSavedKeys();
+        var output = runCli("--config",
+                            config.toString(),
+                            "cluster",
+                            "destroy",
+                            "--yes",
+                            "--keep-resources",
+                            "--cluster",
+                            "ghost");
+
+        assertRefused(output, state, "--config localhost:" + portOf(explicit), "--cluster ghost", "two targets");
+    }
+
+    @Test
+    void destroy_clusterFlagWithAConfigForTheSameCluster_destroysIt() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var output = runCli("--config",
+                            writeConfig(explicit).toString(),
+                            "cluster",
+                            "destroy",
+                            "--yes",
+                            "--keep-resources",
+                            "--cluster",
+                            "other");
+
+        assertThat(output).doesNotContain("two targets", "Failed to load");
+        assertThat(explicitRequests).isNotEmpty();
+        assertThat(contextRequests).isEmpty();
+        assertThat(aetherState().get("clusters.toml")).doesNotContain("[clusters.other]");
+    }
+
+    @Test
     void scale_clusterFlagWithConnect_isRefusedAsTwoTargets() throws Exception {
         writeRegistry("fresh");
         addCluster("other", explicit);

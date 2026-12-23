@@ -82,11 +82,10 @@ changes: two targets were given, no request is sent, and the message names both;
 and `cluster rotate-key` work on a registered cluster also when no name is given: without `--cluster` they use the
 active context, and are refused when `AETHER_ENDPOINT` is set or `-c`/`--connect` is given: nothing is changed, no
 request is sent, and the message names what was set and the context. An empty `AETHER_ENDPOINT` counts as not set.
-`cluster rotate-key` treats `--config` like `--connect` without a name: it is refused. With `--cluster <name>` the
-file's `localhost:<management port>` must be the endpoint registered under that name (`127.0.0.1` and `localhost` count
-as one), else it is refused; if it is, the command runs against that cluster. Other commands that take `--cluster` do
-not compare `--config`: the name wins. `cluster destroy` does not read `--config` for its target: without `--cluster`
-it destroys the active context, whatever the file says.
+`cluster rotate-key` and `cluster destroy` treat `--config` like `--connect` without a name: it is refused. With
+`--cluster <name>` the file's `localhost:<management port>` must be the endpoint registered under that name (`127.0.0.1`
+and `localhost` count as one), else it is refused, a name the registry does not hold included; if it is, the command runs
+against that cluster. Other commands that take `--cluster` do not compare `--config`: the name wins.
 
 ### Authentication
 
@@ -2558,12 +2557,12 @@ port>`) and **makes it the active context**, printing `Active cluster context: <
 that follows without an explicit `--connect`/`--config`/`AETHER_ENDPOINT` (`cluster scale`, `deploy`, `status`, …)
 targets the cluster just bootstrapped — see *Endpoint precedence* under Options; switch back with
 `aether cluster use <name>` or pass `--connect` for a local node. `cluster destroy` and `cluster rotate-key` without
-`--cluster` work on the active context and are refused while `AETHER_ENDPOINT` is set or `--connect` is given
-(`rotate-key` also with `--config`).
+`--cluster` work on the active context and are refused while `AETHER_ENDPOINT` is set or `--connect` or `--config` is
+given.
 
 ### `aether cluster destroy`
 
-Destroy the active cluster: drain and shut down all nodes, terminate its cloud resources (VMs, SSH keys), and remove the local registry entry. Symmetric counterpart to `aether cluster bootstrap`. Without `--cluster`, the command is refused while `AETHER_ENDPOINT` is set or `-c`/`--connect` is given; see *One target* under Options.
+Destroy the active cluster: drain and shut down all nodes, terminate its cloud resources (VMs, SSH keys), and remove the local registry entry. Symmetric counterpart to `aether cluster bootstrap`. Without `--cluster`, the command is refused while `AETHER_ENDPOINT` is set or `-c`/`--connect` or `--config` is given. With `--cluster`, a `--config` whose address is not that cluster's registered one is refused; see *One target* under Options.
 
 ```bash
 aether cluster destroy --cluster=my-cluster --yes

@@ -17,8 +17,9 @@ import static org.pragmatica.lang.Option.option;
 
 /// C-4420-TARGET — two given targets never run with one of them silently losing: `-c`/`--connect` beside `--cluster` is
 /// refused by every command that takes a cluster name, and `cluster destroy` and `cluster rotate-key`, which work on a
-/// registered cluster, also refuse an address given instead of a name. An address names no registry entry, so they would
-/// act on the active context while the operator meant the address.
+/// registered cluster, also refuse an address given instead of a name, a `--config` file included. An address names no
+/// registry entry, so they would act on the active context while the operator meant the address. Beside `--cluster`
+/// those two also refuse a `--config` whose address is not the one registered for that name.
 sealed interface TargetConflict extends Cause {
     record UnnamedTarget(String named, String context) implements TargetConflict {
         static UnnamedTarget unnamedTarget(String named, String context) {
@@ -72,11 +73,12 @@ sealed interface TargetConflict extends Cause {
         return UnnamedTarget.unnamedTarget("--config (" + address + ")", activeContext()).result();
     }
 
-    /// A name the registry does not hold, or holds without an endpoint, passes: resolving the name reports it.
+    /// A name the registry does not hold, or holds without an endpoint, has no registered address, so no file agrees with
+    /// it. `destroy` needs this: it goes on without a registry entry.
     private static Result<Unit> refuseOtherCluster(String address, String cluster) {
-        return registeredEndpoint(cluster).filter(endpoint -> !comparable(endpoint).equals(comparable(address)))
-                                 .map(_ -> TwoTargets.twoTargets("--config", address, cluster).<Unit> result())
-                                 .or(Result::unitResult);
+        return registeredEndpoint(cluster).filter(endpoint -> comparable(endpoint).equals(comparable(address)))
+                                 .map(_ -> Result.unitResult())
+                                 .or(() -> TwoTargets.twoTargets("--config", address, cluster).result());
     }
 
     private static Option<String> registeredEndpoint(String cluster) {

@@ -143,14 +143,24 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     private Result<Integer> executeDestroy(ClusterRegistry registry) {
-        return requireOneTarget().flatMap(_ -> resolveTarget(registry))
+        return requireOneTarget().flatMap(_ -> requireConfigAgrees())
+                               .flatMap(_ -> resolveTarget(registry))
                                .flatMap(entry -> destroyCluster(registry, entry));
     }
 
     /// A command built without a parent is not part of a CLI session and has no session endpoint to conflict with.
     private Result<Unit> requireOneTarget() {
-        return option(parent).map(cluster -> cluster.requireOneTarget(option(clusterNameOverride).filter(Verify.Is::present)))
+        return option(parent).map(cluster -> cluster.requireOneTarget(namedCluster()))
                      .or(Result::unitResult);
+    }
+
+    private Result<Unit> requireConfigAgrees() {
+        return option(parent).map(cluster -> cluster.requireConfigAgrees(namedCluster()))
+                     .or(Result::unitResult);
+    }
+
+    private org.pragmatica.lang.Option<String> namedCluster() {
+        return option(clusterNameOverride).filter(Verify.Is::present);
     }
 
     private Result<ClusterRegistry.ClusterEntry> resolveTarget(ClusterRegistry registry) {

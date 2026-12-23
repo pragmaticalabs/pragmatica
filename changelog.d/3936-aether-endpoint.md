@@ -9,8 +9,9 @@
 - `cluster destroy` and `cluster rotate-key` without `--cluster` are refused when `AETHER_ENDPOINT` is set or
   `-c`/`--connect` is given: they work on the active context, which the address may not name. Before, `destroy` ignored
   both and destroyed the context's cluster, and `rotate-key --connect` filed the other cluster's key under the context.
-  `rotate-key --config` is refused the same way, and beside `--cluster` when the file's address is not that cluster's
-  registered endpoint. `-c`/`--connect` beside `--cluster` is now refused by every command that takes a cluster name
+  `--config` on these two commands is refused the same way, and beside `--cluster` when the file's address is not that
+  cluster's registered endpoint (before, `destroy` did not compare it). `-c`/`--connect` beside `--cluster` is now refused
+  by every command that takes a cluster name
   (before, the name silently won); `AETHER_ENDPOINT` beside `--cluster` is ignored. To clear the refusal, remove the
   address and pass `--cluster <name>`.
   [verified: aether/cli/src/test/java/org/pragmatica/aether/cli/AetherCliEndpointPrecedenceTest.java]
