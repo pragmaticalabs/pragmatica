@@ -49,8 +49,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -252,24 +250,30 @@ class StreamConfigCommitOutcomeTest {
 
     /// One setting fixed for a stream's life, declared differently: with the committed row applied the declared create is
     /// refused before it proposes, with the row not applied the KV applier's answer refuses it. Both name the setting.
-    @ParameterizedTest
-    @EnumSource(FixedSetting.class)
-    void declaredCreate_overTheAppliedRow_withAnotherFixedSetting_isRefusedByName(FixedSetting setting) {
-        manager.createDeclaredStream(config(COMMITTED));
-        var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+    @Test
+    void declaredCreate_overTheAppliedRow_withAnotherFixedSetting_isRefusedByName() {
+        for (var setting : FixedSetting.values()) {
+            manager.createDeclaredStream(config(COMMITTED));
+            var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
 
-        second.onStreamConfigPut(putOf(committed()));
+            second.onStreamConfigPut(putOf(committed()));
 
-        assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))), setting);
+            assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))), setting);
+            manager.destroyStream(STREAM);
+            assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
+        }
     }
 
-    @ParameterizedTest
-    @EnumSource(FixedSetting.class)
-    void declaredCreate_racingTheRow_withAnotherFixedSetting_isRefusedByName(FixedSetting setting) {
-        manager.createDeclaredStream(config(COMMITTED));
-        var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+    @Test
+    void declaredCreate_racingTheRow_withAnotherFixedSetting_isRefusedByName() {
+        for (var setting : FixedSetting.values()) {
+            manager.createDeclaredStream(config(COMMITTED));
+            var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
 
-        assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))), setting);
+            assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))), setting);
+            manager.destroyStream(STREAM);
+            assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
+        }
     }
 
     @Test
@@ -285,7 +289,7 @@ class StreamConfigCommitOutcomeTest {
 
     private void assertRefusedNaming(Result<Unit> outcome, FixedSetting setting) {
         assertThat(causeOf(outcome)).isInstanceOfSatisfying(StreamError.ImmutableKeyChanged.class,
-                                                            refusal -> assertThat(refusal.key()).isEqualTo(setting.key));
+                                                            refusal -> assertThat(refusal.key()).as(setting.name()).isEqualTo(setting.key));
     }
 
     @Test
