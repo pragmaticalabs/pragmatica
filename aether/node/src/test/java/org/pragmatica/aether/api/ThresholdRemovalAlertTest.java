@@ -26,7 +26,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// #4061: removing a threshold ends that metric's alerts, which no later evaluation could clear.
+/// #4061: removing a threshold or losing a node ends the alerts no later evaluation could clear.
 class ThresholdRemovalAlertTest {
     private static final String METRIC = "cpu.usage";
     private static final String OTHER = "memory.usage";
@@ -74,6 +74,29 @@ class ThresholdRemovalAlertTest {
     void tickThatReadTheThresholdBeforeItsRemoval_leavesNothingListed() {
         putThreshold(METRIC);
         removeThreshold(METRIC);
+        manager.evaluateThreshold(new AlertManager.Threshold(0.7, 0.9), METRIC, NODE_A, 0.95);
+        assertThat(listedMetrics()).isEmpty();
+        assertThat(clears()).hasSize(1);
+    }
+
+    @Test
+    void departedNode_endsItsAlertsOnly_withTheReason() {
+        putThreshold(METRIC);
+        manager.checkThreshold(METRIC, NODE_A, 0.95);
+        manager.checkThreshold(METRIC, NODE_B, 0.95);
+        manager.onNodeDeparted(NODE_A);
+        assertThat(manager.activeAlertCount()).isEqualTo(1);
+        assertThat(clears()).hasSize(1)
+                  .allSatisfy(event -> assertThat(event.details()).containsEntry("nodeId",
+                                                                                 NODE_A.id())
+                                                 .containsEntry("reason", "node_departed"));
+    }
+
+    /// Order of the race: the tick passes the departed check, the departure sweeps, the tick records its alert.
+    @Test
+    void tickThatPassedTheDepartedCheckBeforeTheDeparture_leavesNothingListed() {
+        putThreshold(METRIC);
+        manager.onNodeDeparted(NODE_A);
         manager.evaluateThreshold(new AlertManager.Threshold(0.7, 0.9), METRIC, NODE_A, 0.95);
         assertThat(listedMetrics()).isEmpty();
         assertThat(clears()).hasSize(1);

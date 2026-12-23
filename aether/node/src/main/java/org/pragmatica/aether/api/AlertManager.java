@@ -7,6 +7,7 @@ package org.pragmatica.aether.api;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.atomic.AtomicLong;
@@ -86,6 +87,9 @@ public class AlertManager {
     /// evaluated only while holding the gate would start empty and re-fire every active alert on each
     /// ownership change.
     private final Map<String, ActiveAlert> derivedActiveAlerts = new ConcurrentHashMap<>();
+    /// Nodes this node's membership FSM holds DEAD (#4061). The collector keeps their metrics until a quorum-gated
+    /// decision drops them, so without this an evaluation would raise an ended alert again.
+    private final Set<NodeId> departedNodes = ConcurrentHashMap.newKeySet();
     private final Map<String, InjectedAlert> injectedAlerts = new ConcurrentHashMap<>();
     private final AtomicLong injectionSequence = new AtomicLong();
 
@@ -401,10 +405,12 @@ public class AlertManager {
     }
 
     public void checkThreshold(String metric, NodeId nodeId, double value) {
-        Option.option(thresholds.get(metric)).onPresent(threshold -> evaluateThreshold(threshold, metric, nodeId, value));
+        Option.option(thresholds.get(metric))
+              .filter(_ -> !departedNodes.contains(nodeId))
+              .onPresent(threshold -> evaluateThreshold(threshold, metric, nodeId, value));
     }
 
-    /// Package-visible for the removal race: a tick holds the threshold it read while a removal commits.
+    /// Package-visible for the removal and departure races: a tick holds what it read while the other commits.
     void evaluateThreshold(Threshold threshold, String metric, NodeId nodeId, double value) {
         var alertKey = metric + ":" + nodeId.id();
         var existing = Option.option(derivedActiveAlerts.get(alertKey));
@@ -526,6 +532,7 @@ public class AlertManager {
             emitThresholdBreached(alert);
             forwardThresholdAlert(alertKey, metric, nodeId, value, severity, threshold);
             endIfThresholdRemoved(metric);
+            endIfNodeDeparted(nodeId);
         }
     }
 
@@ -556,17 +563,37 @@ public class AlertManager {
     /// A removed threshold ends its metric's alerts (#4061): [#checkThreshold] skips a metric that has none, so no
     /// later evaluation could clear them.
     private void endThresholdAlerts(String metric) {
+        withdrawThresholdAlerts(alert -> alert.metric.equals(metric), Withdrawal.THRESHOLD_REMOVED);
+    }
+
+    /// A departed node ends its threshold alerts (#4061): its metrics go away, and with them every evaluation that
+    /// could clear an alert. Stale or missing metrics alone end nothing.
+    @Contract
+    public void onNodeDeparted(NodeId departed) {
+        departedNodes.add(departed);
+        endNodeThresholdAlerts(departed);
+    }
+
+    @Contract
+    public void onNodeReadmitted(NodeId readmitted) {
+        departedNodes.remove(readmitted);
+    }
+
+    private void endNodeThresholdAlerts(NodeId departed) {
+        withdrawThresholdAlerts(alert -> alert.nodeId.equals(departed), Withdrawal.NODE_DEPARTED);
+    }
+
+    private void withdrawThresholdAlerts(Predicate<ActiveAlert> gone, Withdrawal withdrawal) {
         derivedActiveAlerts.entrySet()
                            .stream()
-                           .filter(entry -> entry.getValue().metric
-                                                 .equals(metric))
-                           .forEach(this::endAlertOfRemovedThreshold);
+                           .filter(entry -> gone.test(entry.getValue()))
+                           .forEach(entry -> withdrawAlert(entry, withdrawal));
     }
 
     /// The conditional removal claims the alert, so one of two concurrent enders publishes the clear.
-    private void endAlertOfRemovedThreshold(Map.Entry<String, ActiveAlert> entry) {
+    private void withdrawAlert(Map.Entry<String, ActiveAlert> entry, Withdrawal withdrawal) {
         if (derivedActiveAlerts.remove(entry.getKey(), entry.getValue())) {
-            emitThresholdRemoved(entry.getValue());
+            emitThresholdWithdrawn(entry.getValue(), withdrawal);
         }
     }
 
@@ -575,6 +602,13 @@ public class AlertManager {
     private void endIfThresholdRemoved(String metric) {
         if (!thresholds.containsKey(metric)) {
             endThresholdAlerts(metric);
+        }
+    }
+
+    /// The same order for a departure: the tick passed the departed check, the departure swept, the tick recorded.
+    private void endIfNodeDeparted(NodeId nodeId) {
+        if (departedNodes.contains(nodeId)) {
+            endNodeThresholdAlerts(nodeId);
         }
     }
 
@@ -640,15 +674,15 @@ public class AlertManager {
                                                                            String.valueOf(clearPoint))));
     }
 
-    /// The clear edge of a removed threshold (#4061). No value fell below anything, so `details` has `reason` and no
-    /// `clearPoint`.
-    private void emitThresholdRemoved(ActiveAlert alert) {
+    /// The clear edge of an alert that lost its threshold or its node (#4061). No value fell below anything, so
+    /// `details` has `reason` and no `clearPoint`.
+    private void emitThresholdWithdrawn(ActiveAlert alert, Withdrawal withdrawal) {
         emitClusterEvent(clock -> new ClusterEvent.ThresholdCleared(clock.now(),
                                                                     Severity.INFO,
                                                                     "Metric " + alert.metric
                                                                    + " on node " + alert.nodeId.id()
                                                                    + " cleared its " + alert.severity
-                                                                   + " threshold: the threshold was removed",
+                                                                   + " threshold: " + withdrawal.explanation,
                                                                     Map.of("metric",
                                                                            alert.metric,
                                                                            "nodeId",
@@ -658,7 +692,18 @@ public class AlertManager {
                                                                            "clearedFrom",
                                                                            alert.severity,
                                                                            "reason",
-                                                                           "threshold_removed")));
+                                                                           withdrawal.reason)));
+    }
+
+    private enum Withdrawal {
+        THRESHOLD_REMOVED("threshold_removed", "the threshold was removed"),
+        NODE_DEPARTED("node_departed", "the node departed");
+        private final String reason;
+        private final String explanation;
+        Withdrawal(String reason, String explanation) {
+            this.reason = reason;
+            this.explanation = explanation;
+        }
     }
 
     /// Emit through the bound sink, if one is bound. Unbound (the `readOnly` factory, unit tests with
