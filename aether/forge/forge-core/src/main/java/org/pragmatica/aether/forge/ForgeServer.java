@@ -41,6 +41,7 @@ import org.pragmatica.http.server.HttpServerConfig;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.JdkHttpOperations;
+import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -68,6 +69,7 @@ public final class ForgeServer {
     private static final long EVENT_POLL_WARN_INTERVAL_MS = 60_000;
     private static final Pattern JSON_STRING = Pattern.compile("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"");
     private static final Pattern EVENT_TIME = Pattern.compile("\"at\":\\{\"packed\":(\\d+)");
+    private static final JsonMapper JSON_MAPPER = JsonMapper.defaultJsonMapper();
 
     private final java.util.concurrent.atomic.AtomicLong lastEventPollWarnMs = new java.util.concurrent.atomic.AtomicLong();
 
@@ -682,22 +684,16 @@ public final class ForgeServer {
         return objects;
     }
 
+    /// The value is matched as a whole JSON string literal and decoded by the codec, so an escaped quote does not end it
+    /// and the timeline shows the text the node holds.
     private static Option<String> extractJsonString(String json, String key) {
-        var search = "\"" + key + "\":\"";
-        var idx = json.indexOf(search);
+        var field = Pattern.compile("\"" + key + "\":(" + JSON_STRING.pattern() + ")").matcher(json);
 
-        if (idx < 0) {
-            return Option.empty();
-        }
-
-        var valStart = idx + search.length();
-        var valEnd = json.indexOf("\"", valStart);
-
-        if (valEnd < 0) {
-            return Option.empty();
-        }
-
-        return Option.some(json.substring(valStart, valEnd));
+        return Option.option(field)
+                     .filter(Matcher::find)
+                     .flatMap(found -> JSON_MAPPER.readString(found.group(1),
+                                                              String.class)
+                                                  .option());
     }
 
     private void deployAndStartLoad() {
