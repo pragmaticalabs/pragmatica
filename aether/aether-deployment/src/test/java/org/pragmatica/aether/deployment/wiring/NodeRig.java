@@ -33,6 +33,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 
@@ -97,7 +98,7 @@ final class NodeRig implements AutoCloseable {
     private NodeRig(NodeFsmTimings timings, boolean started, LocalOps ops, ReplayRule replayRule) {
         this.timings = timings;
         var config = NodeFsmConfig.nodeFsmConfig(SELF, PROCESS).withTimings(timings);
-        var fsm = NodeFsm.nodeFsm(config, () -> wall);
+        var fsm = NodeFsm.nodeFsm(config, () -> wall, SubmissionIds.submissionIds()::next);
         var submitter = Submitter.submitter(() -> cluster, Submitter.CommittedReader.committedReader(store));
 
         interpreter = NodeFsmInterpreter.nodeFsmInterpreter(new NodeFsmInterpreter.Parts(fsm,

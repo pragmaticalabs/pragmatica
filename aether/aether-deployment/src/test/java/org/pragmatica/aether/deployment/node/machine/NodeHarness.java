@@ -31,6 +31,7 @@ import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.utility.ULID;
@@ -114,7 +115,7 @@ final class NodeHarness {
         process = new ProcessIncarnation(BOOT_INCARNATION, tokens.self());
         config = NodeFsmConfig.nodeFsmConfig(SELF, process).withTimings(custom);
         timings = config.timings();
-        fsm = NodeFsm.nodeFsm(config, () -> wall);
+        fsm = NodeFsm.nodeFsm(config, () -> wall, SubmissionIds.submissionIds()::next);
     }
 
     record Submitted(NodeFsmEffect.Submit submit, WriteMode mode, boolean applied) {}

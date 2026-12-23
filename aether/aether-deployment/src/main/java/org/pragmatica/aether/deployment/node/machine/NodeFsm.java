@@ -26,8 +26,9 @@ public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock, Supplier<Cor
     private static final String INPUTS_TOTAL = "aether_deployment_fsm_inputs_total";
     private static final String SUBMISSIONS_TOTAL = "aether_deployment_fsm_submissions_total";
 
-    public static NodeFsm nodeFsm(NodeFsmConfig config, LongSupplier wallClock) {
-        return new NodeFsm(config, wallClock, CorrelationId::randomCorrelationId);
+    /// `submissionIds` is the source of the cluster node the submissions go to (#4334): its ids are above every stamp that refused that node.
+    public static NodeFsm nodeFsm(NodeFsmConfig config, LongSupplier wallClock, Supplier<CorrelationId> submissionIds) {
+        return new NodeFsm(config, wallClock, submissionIds);
     }
 
     public long now() {

@@ -567,7 +567,9 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
     /// One submission, attempted up to `1 + CONSENSUS_MAX_RETRIES` times (#4333): every attempt carries the same submission
     /// id and the same commands, so an attempt that timed out and commits late cannot overwrite a later write.
     private Promise<Unit> applyWithRetry(List<KVCommand<AetherKey>> commands) {
-        return attemptApply(CorrelationId.randomCorrelationId(), commands, 0);
+        return attemptApply(cluster.submissionIds().next(),
+                            commands,
+                            0);
     }
 
     private Promise<Unit> attemptApply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands, int attempt) {
