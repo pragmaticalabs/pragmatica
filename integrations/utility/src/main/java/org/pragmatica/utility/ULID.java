@@ -77,6 +77,9 @@ public final class ULID implements Comparable<ULID> {
     /// Maximum possible ULID (all 0xFF bytes)
     public static final ULID MAX = new ULID(maxBytes());
     /// Monotonic generator state, guarded by MONOTONIC_LOCK.
+    private static final int MAX_COUNTER = 0xFFFF;
+    private static final int FRESH_COUNTER_BOUND = 0x8000;
+
     private static final Object MONOTONIC_LOCK = new Object();
     private static long lastTimestamp = -1L;
     private static final byte[] lastRandom = new byte[PAYLOAD_LENGTH];
@@ -117,6 +120,24 @@ public final class ULID implements Comparable<ULID> {
 
             return new ULID(compose(lastTimestamp, lastRandom));
         }
+    }
+
+    /// The next ULID above `floor`, which may come from another node.
+    ///
+    /// A clock past the floor gives its own millisecond and a fresh payload. Otherwise the floor's millisecond is kept, the counter in the
+    /// top 16 payload bits is the floor's plus one, and the other 64 bits are drawn anew: two nodes that were given the same floor
+    /// still mint different values, which the floor plus one would not guarantee. A full counter moves to the next millisecond.
+    /// A fresh payload leaves the top counter bit clear, so a millisecond has room for at least 32768 further values.
+    public static ULID ulidAbove(ULID floor, long nowMillis) {
+        if (nowMillis > floor.timestamp()) {
+            return freshAt(nowMillis);
+        }
+
+        var counter = floor.counter() + 1;
+
+        return counter > MAX_COUNTER
+               ? freshAt(floor.timestamp() + 1)
+               : counted(floor.timestamp(), counter);
     }
 
     /// Parse a ULID from its 26-character Crockford base32 string representation.
@@ -205,6 +226,24 @@ public final class ULID implements Comparable<ULID> {
         System.arraycopy(payload, 0, data, TIMESTAMP_LENGTH, PAYLOAD_LENGTH);
 
         return data;
+    }
+
+    private int counter() {
+        return ((data[TIMESTAMP_LENGTH] & 0xFF) << 8) | (data[TIMESTAMP_LENGTH + 1] & 0xFF);
+    }
+
+    private static ULID freshAt(long timestamp) {
+        return counted(timestamp, RANDOM.nextInt(FRESH_COUNTER_BOUND));
+    }
+
+    private static ULID counted(long timestamp, int counter) {
+        var payload = new byte[PAYLOAD_LENGTH];
+
+        RANDOM.nextBytes(payload);
+        payload[0] = (byte)(counter >>> 8);
+        payload[1] = (byte) counter;
+
+        return new ULID(compose(timestamp, payload));
     }
 
     /// Increment the payload as an 80-bit big-endian integer.
