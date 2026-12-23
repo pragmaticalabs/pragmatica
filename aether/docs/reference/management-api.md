@@ -3064,8 +3064,6 @@ Get a single deployment by ID. Use `current` as the ID to resolve to the first a
 
 **Response:** one element of the list above. `routingNewWeight` and `routingOldWeight` are the rollout's recorded routing value; no traffic is split according to them.
 
-**Errors:** `404` for an unknown ID. `500` when the committed record of the deployment cannot be read; the message names the field (see [Deployment Record Cannot Be Read](../guides/deploy-guide.md#deployment-record-cannot-be-read)). The list above omits such a deployment.
-
 ### POST /api/v1/deploy
 
 Start a new deployment. Requires leader node.
@@ -3094,28 +3092,26 @@ Start a new deployment. Requires leader node.
 | `instances` | integer | No | Number of new version instances (default: 3). Values below 3 are refused with `400` — the rollout writes this count onto every slice of the blueprint, so it carries the same floor as the blueprint's own `instances` (#1495) |
 | `thresholds` | object | No | `maxErrorRate` (default: 0.01), `maxLatencyMs` (default: 500). Stored, not evaluated |
 | `cleanupPolicy` | string | No | `IMMEDIATE`, `GRACE_PERIOD` (default), `MANUAL`. Stored, not acted on |
-| `canary` | object | For `CANARY` | `stages`, a non-empty list of `trafficPercent` (1 to 100, each higher than the one before it) and `observationMinutes` (0 or more); other values are refused with `400`. No percentage of traffic is split off, and no observation period is enforced |
+| `canary` | object | For `CANARY` | `stages`, a non-empty list of `trafficPercent` and `observationMinutes`. No percentage of traffic is split off, and no observation period is enforced |
 | `blueGreen` | object | No | `drainTimeoutMs` (default: 30000). Nothing acts on it |
 | `rolling` | object | No | `requireManualApproval` (default: false). No effect: every promote is manual |
 
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
-**Errors:** `500` when a slice of the blueprint belongs to an active rollout whose record cannot be read; the message names that rollout. Roll it back first.
-
 ### POST /api/v1/deploy/promote/{id}
 
 Advance a deployment to its next stage. It changes the rollout's recorded routing value (`routingNewWeight`/`routingOldWeight`), and no request body field is read. **It does not split or switch traffic by percentage** (see [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)). The value depends on the strategy:
 - **ROLLING**: records 100 % new
-- **CANARY**: records the next stage's percentage; the first call records the first stage's, and after the last stage, 100 % new
+- **CANARY**: records the next stage's percentage; the first call records the second stage's, and after the last stage, 100 % new
 - **BLUE_GREEN**: records 100 % new
 
 Requires leader node.
 
-**Response:** Same as `GET /api/v1/deploy/{id}`, errors included.
+**Response:** Same as `GET /api/v1/deploy/{id}`.
 
 ### POST /api/v1/deploy/rollback/{id}
 
-Rollback to old version. Requires leader node. It also works on a deployment whose record cannot be read, as long as the versions, state, strategy and slices in it are readable; otherwise it answers `500` and changes nothing.
+Rollback to old version. Requires leader node.
 
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
@@ -3123,7 +3119,7 @@ Rollback to old version. Requires leader node. It also works on a deployment who
 
 Complete the deployment (finalize new version, decommission old). Requires leader node.
 
-**Response:** Same as `GET /api/v1/deploy/{id}`, errors included.
+**Response:** Same as `GET /api/v1/deploy/{id}`.
 
 ---
 
