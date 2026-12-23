@@ -6,6 +6,7 @@ package org.pragmatica.aether.update;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
@@ -66,6 +67,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final ConcurrentHashMap<String, TrackedDeployment> tracked = new ConcurrentHashMap<>();
+    /// Starts reported failed whose record was not committed at that moment; each may still commit. Kept over a deactivation: the start can
+    /// commit after the next activation has already restored the records.
+    private final Set<String> unconfirmedStarts = ConcurrentHashMap.newKeySet();
     private volatile boolean active;
 
     /// A deployment and the committed record it stands for. The record is kept as read or written, never derived again from the deployment:
@@ -172,26 +176,27 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
     @Override
     public List<Deployment> list() {
-        return tracked.values()
-                      .stream()
-                      .map(TrackedDeployment::deployment)
-                      .filter(Deployment::isActive)
-                      .toList();
+        return activeDeployments().toList();
     }
 
     @Override
     public Option<ActiveRouting> activeRouting(ArtifactBase artifactBase) {
+        return activeDeployments().filter(d -> containsArtifact(d, artifactBase))
+                                .findFirst()
+                                .map(d -> new ActiveRouting(d.routing(),
+                                                            d.oldVersion(),
+                                                            d.newVersion()))
+                                .map(Option::some)
+                                .orElse(none());
+    }
+
+    private Stream<Deployment> activeDeployments() {
+        adoptLateStarts();
+
         return tracked.values()
                       .stream()
                       .map(TrackedDeployment::deployment)
-                      .filter(Deployment::isActive)
-                      .filter(d -> containsArtifact(d, artifactBase))
-                      .findFirst()
-                      .map(d -> new ActiveRouting(d.routing(),
-                                                  d.oldVersion(),
-                                                  d.newVersion()))
-                      .map(Option::some)
-                      .orElse(none());
+                      .filter(Deployment::isActive);
     }
 
     private Result<Unit> requireActive() {
@@ -652,7 +657,34 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return applyFenced(write + " " + updated.deploymentId(),
                            () -> ownLeaderTransaction(build, precondition)).map(_ -> updated)
                           .onSuccess(this::trackCommitted)
-                          .onFailure(_ -> syncWithCommitted(updated.deploymentId()));
+                          .onFailure(cause -> syncAfterFailure(updated.deploymentId(),
+                                                               cause));
+    }
+
+    /// A refused transaction writes nothing, ever. One whose apply failed may commit later, so a start that left no record is remembered.
+    private Unit syncAfterFailure(String deploymentId, Cause cause) {
+        syncWithCommitted(deploymentId);
+        if (cause instanceof DeploymentError.ConsensusFailure && !tracked.containsKey(deploymentId)) {
+            unconfirmedStarts.add(deploymentId);
+        }
+
+        return Unit.unit();
+    }
+
+    /// Tracks every remembered start that has committed since. Called by every reader of the map but [#status], which falls back to the
+    /// committed record by itself: a late start is operable, listed and routed from its commit on, not from the next restore. A passive
+    /// manager tracks nothing.
+    private Unit adoptLateStarts() {
+        if (active) {
+            unconfirmedStarts.removeIf(this::adoptedIfCommitted);
+        }
+
+        return Unit.unit();
+    }
+
+    private boolean adoptedIfCommitted(String deploymentId) {
+        return committedRecord(deploymentId).onPresent(_ -> syncWithCommitted(deploymentId))
+                              .isPresent();
     }
 
     /// The transaction `build` makes, stamped with this node's leadership and decided on `precondition`. The precondition is checked AFTER
@@ -734,8 +766,11 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// An ended deployment is not restored into the map, so its committed record answers for it: a command then fails on the state it found
-    /// instead of claiming the deployment does not exist. An active record missing from the map was not restored here and is not operable yet.
+    /// instead of claiming the deployment does not exist. An active record missing from the map was neither started nor restored here and is
+    /// not operable yet.
     private Result<TrackedDeployment> findTracked(String deploymentId) {
+        adoptLateStarts();
+
         return option(tracked.get(deploymentId)).orElse(() -> endedDeployment(deploymentId))
                      .toResult(deploymentNotFound(deploymentId));
     }

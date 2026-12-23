@@ -35,6 +35,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.messaging.MessageRouter;
 
 import org.junit.jupiter.api.Assertions;
@@ -70,6 +71,7 @@ class DeploymentRecordFenceTest {
     private final List<List<KVCommand<AetherKey>>> commandSets = new ArrayList<>();
 
     private Runnable beforeNextCommit = () -> {};
+    private int answersToLose;
 
     private KVStore<AetherKey, AetherValue> kvStore;
     private DeploymentManager manager;
@@ -335,6 +337,118 @@ class DeploymentRecordFenceTest {
         }
     }
 
+    /// A start whose apply is reported failed may still commit afterwards. From then on it is the blueprint's active deployment, so the
+    /// manager that started it must operate it like any other.
+    @Nested
+    class StartCommittedAfterItsFailure {
+        @Test
+        void promote_isBuiltFromTheCommittedRecord() {
+            var id = startCommittingLate();
+
+            assertThat(succeeded(manager.promote(id)).state()).isEqualTo(DeploymentState.PROMOTING);
+            assertThat(committedRecord(id).state()).isEqualTo(DeploymentState.PROMOTING.name());
+        }
+
+        @Test
+        void rollback_endsIt() {
+            var id = startCommittingLate();
+
+            succeeded(manager.rollback(id));
+            assertEnded(id, DeploymentState.ROLLED_BACK, OLD);
+        }
+
+        @Test
+        void complete_endsIt() {
+            var id = startCommittingLate();
+
+            succeeded(manager.complete(id));
+            assertEnded(id, DeploymentState.COMPLETED, NEW);
+        }
+
+        @Test
+        void list_showsIt() {
+            var id = startCommittingLate();
+
+            assertThat(manager.list()).extracting(Deployment::deploymentId).containsExactly(id);
+        }
+
+        @Test
+        void activeRouting_followsIt() {
+            startCommittingLate();
+
+            assertThat(manager.activeRouting(BASE).map(DeploymentManager.ActiveRouting::newVersion).or(OLD)).isEqualTo(NEW);
+        }
+
+        @Test
+        void start_ofTheSameBlueprint_isRefusedNamingIt_andTheNamedDeploymentCanBeRolledBack() {
+            var id = startCommittingLate();
+
+            assertThat(messageOf(start())).contains(id);
+            succeeded(manager.rollback(id));
+            succeeded(start());
+        }
+
+        @Test
+        void neverCommitted_isUnknown_andTheBlueprintCanBeStarted() {
+            var id = startReportedFailed();
+
+            assertThat(causeOf(manager.promote(id))).isInstanceOf(DeploymentError.DeploymentNotFound.class);
+            assertThat(manager.list()).isEmpty();
+            succeeded(start());
+        }
+
+        @Test
+        void committedWhilePassive_isNotListedUntilActivation() {
+            var id = startReportedFailed();
+
+            manager.deactivate().await();
+            commit(kvStore, commandSets.getLast());
+            assertThat(manager.list()).isEmpty();
+            manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
+            assertThat(manager.list()).extracting(Deployment::deploymentId).containsExactly(id);
+        }
+
+        @Test
+        void committedAfterTheNextActivation_isOperable() {
+            var id = startReportedFailed();
+
+            manager.deactivate().await();
+            manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
+            commit(kvStore, commandSets.getLast());
+            succeeded(manager.rollback(id));
+            assertEnded(id, DeploymentState.ROLLED_BACK, OLD);
+        }
+
+        private String startCommittingLate() {
+            var id = startReportedFailed();
+
+            commit(kvStore, commandSets.getLast());
+            assertThat(committedRecord(id).state()).as("the start committed after its failure").isEqualTo(DeploymentState.DEPLOYED.name());
+
+            return id;
+        }
+
+        private String startReportedFailed() {
+            answersToLose = 1;
+            assertThat(causeOf(start())).isInstanceOf(DeploymentError.ConsensusFailure.class);
+            assertThat(activeRecords()).as("nothing is committed yet").isEmpty();
+
+            return submittedDeploymentId();
+        }
+
+        private String submittedDeploymentId() {
+            return commandSets.getLast()
+                              .stream()
+                              .filter(KVCommand.LeaderTransaction.class::isInstance)
+                              .map(command -> (KVCommand.LeaderTransaction<?, ?>) command)
+                              .flatMap(transaction -> transaction.mutations().stream().map(mutation -> (Object) mutation.key()))
+                              .filter(DeploymentKey.class::isInstance)
+                              .map(key -> ((DeploymentKey) key).deploymentId())
+                              .findFirst()
+                              .orElseThrow();
+        }
+    }
+
     private void assertEnded(String id, DeploymentState state, Version target) {
         assertThat(committedRecord(id).state()).isEqualTo(state.name());
         assertThat(kvStore.get(VersionRoutingKey.versionRoutingKey(BASE)).isEmpty()).as("no routing entry").isTrue();
@@ -442,6 +556,11 @@ class DeploymentRecordFenceTest {
         if ("apply".equals(method.getName())) {
             beforeNextCommit.run();
             commandSets.add(List.copyOf((List<KVCommand<AetherKey>>) args[0]));
+            if (answersToLose > 0) {
+                answersToLose--;
+
+                return new CoreError.Timeout("the command set is still in flight").promise();
+            }
         }
 
         try {
