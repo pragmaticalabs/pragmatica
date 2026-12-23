@@ -28,6 +28,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
 
@@ -410,7 +411,8 @@ public sealed interface Outcomes {
         return true;
     }
 
-    /// The slices the rolled-back attempt added (their base is not declared by the restored blueprint): their targets go.
+    /// The slices the rolled-back attempt added (their base is not declared by the restored blueprint): their targets go, where they name the
+    /// rolled-back blueprint. A target that names another one was never this attempt's to remove.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> removedTargets(ClusterModel m,
                                                                                    AppBlueprintValue rolledBack,
                                                                                    AppBlueprintValue restored) {
@@ -425,6 +427,9 @@ public sealed interface Outcomes {
                          .filter(base -> !kept.contains(base))
                          .distinct()
                          .flatMap(base -> m.targets.get(base)
+                                                   .filter(target -> SliceOwnership.mayRemove(target,
+                                                                                              rolledBack.blueprint()
+                                                                                                        .id()))
                                                    .stream()
                                                    .map(target -> removal(base, target)))
                          .toList();
