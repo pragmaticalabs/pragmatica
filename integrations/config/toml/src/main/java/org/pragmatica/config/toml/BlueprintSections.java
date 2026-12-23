@@ -6,7 +6,7 @@ package org.pragmatica.config.toml;
 import java.util.Set;
 
 
-/// The section names of a blueprint, listed once: `BlueprintParser` warns about any other name, and
+/// The section names of a blueprint, listed once: `BlueprintParser` refuses any other name, and
 /// `jbct:generate-blueprint` refuses any other name in an additions file. `""` is the root of the document.
 ///
 /// Here rather than in either user: the plugin is built before the module of the parser, and both depend on this one.
