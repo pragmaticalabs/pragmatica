@@ -83,6 +83,9 @@ public sealed interface PartitionState {
     /// bound minus one: a bound passed as it is names a record that is not durable, and it would be published.
     ///
     /// `fencedAt` is the highest epoch a probe fenced this replica at, none when no probe came.
+    ///
+    /// `finishBases` holds, for each replica being added, the revision its last proposed finish was built on; none while no finish was proposed.
+    /// That finish can commit only while this revision is the applied one.
     record Owner(StreamUid uid,
                  int partition,
                  PartitionMetaValue meta,
@@ -92,9 +95,11 @@ public sealed interface PartitionState {
                  long highWatermark,
                  long leaseExpiresAtMs,
                  Option<OwnerEpoch> fencedAt,
-                 AckTracker acks) implements PartitionState {
+                 AckTracker acks,
+                 Map<StorageId, Long> finishBases) implements PartitionState {
         public Owner {
             followers = Map.copyOf(followers);
+            finishBases = Map.copyOf(finishBases);
         }
 
         public static Owner owner(StreamUid uid,
@@ -106,7 +111,8 @@ public sealed interface PartitionState {
                                   long highWatermark,
                                   long leaseExpiresAtMs,
                                   Option<OwnerEpoch> fencedAt,
-                                  AckTracker acks) {
+                                  AckTracker acks,
+                                  Map<StorageId, Long> finishBases) {
             return new Owner(uid,
                              partition,
                              meta,
@@ -116,7 +122,8 @@ public sealed interface PartitionState {
                              highWatermark,
                              leaseExpiresAtMs,
                              fencedAt,
-                             acks);
+                             acks,
+                             finishBases);
         }
 
         public OwnerEpoch epoch() {
@@ -134,7 +141,8 @@ public sealed interface PartitionState {
                          highWatermark,
                          leaseExpiresAtMs,
                          fencedAt,
-                         nextAcks);
+                         nextAcks,
+                         finishBases);
         }
 
         Owner withMeta(PartitionMetaValue applied) {
@@ -147,7 +155,8 @@ public sealed interface PartitionState {
                          highWatermark,
                          leaseExpiresAtMs,
                          fencedAt,
-                         acks);
+                         acks,
+                         finishBases);
         }
 
         Owner withFollowers(Map<StorageId, ReplicaProgress> progress) {
@@ -160,7 +169,8 @@ public sealed interface PartitionState {
                          highWatermark,
                          leaseExpiresAtMs,
                          fencedAt,
-                         acks);
+                         acks,
+                         finishBases);
         }
 
         Owner withLease(long expiresAtMs) {
@@ -173,7 +183,8 @@ public sealed interface PartitionState {
                          highWatermark,
                          expiresAtMs,
                          fencedAt,
-                         acks);
+                         acks,
+                         finishBases);
         }
 
         Owner withDurableOffset(long offset) {
@@ -186,7 +197,8 @@ public sealed interface PartitionState {
                          highWatermark,
                          leaseExpiresAtMs,
                          fencedAt,
-                         acks);
+                         acks,
+                         finishBases);
         }
 
         Owner acknowledged(Map<StorageId, ReplicaProgress> progress, AckTracker nextAcks) {
@@ -199,7 +211,8 @@ public sealed interface PartitionState {
                          highWatermark,
                          leaseExpiresAtMs,
                          fencedAt,
-                         nextAcks);
+                         nextAcks,
+                         finishBases);
         }
 
         Owner resolved(long newHighWatermark, AckTracker nextAcks) {
@@ -212,7 +225,8 @@ public sealed interface PartitionState {
                          newHighWatermark,
                          leaseExpiresAtMs,
                          fencedAt,
-                         nextAcks);
+                         nextAcks,
+                         finishBases);
         }
 
         /// The replicas in the first phase of an ISR expand. Derived from the tracker, so the set and the offset each of them must reach

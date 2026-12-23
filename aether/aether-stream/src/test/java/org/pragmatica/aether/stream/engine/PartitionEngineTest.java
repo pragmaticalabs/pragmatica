@@ -103,7 +103,7 @@ class PartitionEngineTest {
     }
 
     private static Owner owner(PartitionMetaValue meta, long highOffset, Option<OwnerEpoch> fencedAt) {
-        return Owner.owner(UID, PARTITION, meta, Map.of(), highOffset, highOffset, highOffset, LEASE_END, fencedAt, AckTracker.ackTracker());
+        return Owner.owner(UID, PARTITION, meta, Map.of(), highOffset, highOffset, highOffset, LEASE_END, fencedAt, AckTracker.ackTracker(), Map.of());
     }
 
     private static PartitionEvent append(int records) {
@@ -209,12 +209,12 @@ class PartitionEngineTest {
         @Test
         void step_replicatesToAReplicaBeingAdded_andWaitsForIt() {
             var state = owner(meta(1, SELF));
-            var adding = Owner.owner(UID, PARTITION, state.meta(), Map.of(), -1, -1, -1, LEASE_END, none(), AckTracker.ackTracker().beginExpand(C, -1));
+            var adding = Owner.owner(UID, PARTITION, state.meta(), Map.of(), -1, -1, -1, LEASE_END, none(), AckTracker.ackTracker().beginExpand(C, -1), Map.of());
             var result = run(adding, append(1));
 
             assertThat(result.effects()).contains(emitReplicateBatch(EPOCH, Set.of(C), -1, none(), List.of(stored(0, 0)), -1));
             assertParked(run(result.state(), synced(0)), 0);
-            assertThat(run(result.state(), synced(0), acked(C, 0)).effects()).containsExactly(completed(published(0)));
+            assertThat(run(result.state(), synced(0), acked(C, 0)).effects()).contains(completed(published(0)));
         }
 
         @Test
@@ -579,6 +579,202 @@ class PartitionEngineTest {
             assertParked(raised, 1);
             assertThat(ownerIn(raised).followers().get(B).durableOffset()).isGreaterThanOrEqualTo(ownerIn(raised).highWatermark());
             assertThat(run(raised.state(), ticked(LAGGED + LAG_TIMEOUT)).effects()).isEmpty();
+        }
+    }
+
+    /// Adding a replica to the in-sync set: begin on its ack, finish as a proposal, or give it up.
+    @Nested
+    class Expand {
+        private static final PartitionEvent LONG_LEASE = leaseRenewed(Tick.LATE, NOW);
+
+        private static void assertAdding(StepResult result, StorageId... candidates) {
+            assertThat(ownerIn(result).pendingIsrAdditions()).containsExactlyInAnyOrder(candidates);
+        }
+
+        @Test
+        void step_beginsNoExpand_untilAnAckReachesTheHighWatermark() {
+            var state = owner(meta(1, SELF), 4, none());
+
+            assertAdding(run(state, acked(C, 3)));
+            assertAdding(run(state, acked(C, 4)), C);
+        }
+
+        /// The first two records were parked before the expand began, so they do not wait for the candidate: it must hold them before it joins.
+        @Test
+        void step_proposesTheFinish_onlyOnceTheCandidateHoldsEveryRecordThatDoesNotWaitForIt() {
+            var applied = meta(2, SELF, B);
+            var begun = run(owner(applied), append(2), acked(C, -1));
+
+            assertThat(begun.effects()).isEmpty();
+            assertAdding(begun, C);
+            assertThat(run(begun.state(), acked(C, 0)).effects()).isEmpty();
+
+            var proposed = run(begun.state(), acked(C, 1));
+
+            assertThat(proposed.effects()).containsExactly(proposeMeta(nextMeta(2, SELF, B, C)));
+            assertThat(Tick.proposedIn(proposed).admitsFrom(some(applied))).isTrue();
+            assertThat(ownerIn(proposed).meta()).isEqualTo(applied);
+        }
+
+        /// The owner is alone at `cf` 1, and still no later append publishes without the candidate: neither before nor after the finish is applied.
+        @Test
+        void step_waitsForTheCandidate_fromTheBeginOn_forCfOne() {
+            var begun = run(owner(meta(1, SELF), 4, none()), acked(C, 4));
+            var parked = run(begun.state(), append(1), synced(5));
+
+            assertThat(begun.effects()).containsExactly(proposeMeta(nextMeta(1, SELF, C)));
+            assertParked(parked, 5);
+            assertThat(run(parked.state(), acked(C, 5)).effects()).containsExactly(completed(published(5)));
+
+            var joined = run(parked.state(), committed(nextMeta(1, SELF, C)));
+
+            assertAdding(joined);
+            assertParked(joined, 5);
+            assertParked(run(joined.state(), append(1), synced(6)), 5, 6);
+            assertThat(run(joined.state(), acked(C, 5)).effects()).containsExactly(completed(published(5)));
+        }
+
+        /// A set that lost members admits no append until it has `cf` members again.
+        @Test
+        void step_addsAMember_whenTheInSyncSetIsBelowCf() {
+            assertThat(run(owner(meta(2, SELF), 4, none()), acked(C, 4)).effects()).containsExactly(proposeMeta(nextMeta(2, SELF, C)));
+        }
+
+        @Test
+        void step_beginsNoExpand_onAnAckThatIsNotOfThisLogAndTenure() {
+            var state = run(owner(meta(2, SELF, B), 4, none()), ticked(NOW)).state();
+
+            Publish.assertIgnored(state, replicaAck(OTHER_LIFE, EPOCH, C, 4, NOW));
+            Publish.assertIgnored(state, replicaAck(UID, epoch(2), C, 4, NOW));
+            Publish.assertIgnored(state, replicaAck(UID, epoch(4), C, 4, NOW));
+            Publish.assertIgnored(state, acked(STRANGER, 4));
+            Publish.assertIgnored(state, acked(C, 5));
+        }
+
+        /// The member had acknowledged records that were never published, was removed, and came back with an empty copy. What it held before
+        /// counts neither for the finish nor for its lag clock.
+        @Test
+        void step_countsOnlyWhatTheCandidateHoldsNow_whenAMemberComesBack() {
+            var removed = run(owner(meta(2, SELF, B, C)), LONG_LEASE, append(4), synced(3), acked(C, 3), committed(nextMeta(2, SELF, B)));
+            var begun = run(removed.state(), replicaAck(UID, EPOCH, C, -1, LAGGED));
+
+            assertThat(begun.effects()).isEmpty();
+            assertAdding(begun, C);
+            assertThat(ownerIn(begun).followers()).containsEntry(C, replicaProgress(-1, LAGGED));
+
+            var ticked = run(begun.state(), ticked(LAGGED + 1));
+
+            assertThat(ticked.effects()).isEmpty();
+            assertAdding(ticked, C);
+            assertThat(run(ticked.state(), replicaAck(UID, EPOCH, C, 3, LAGGED + 2)).effects())
+                .containsExactly(proposeMeta(meta(SELF, EPOCH, REVISION + 2, 2, SELF, B, C)));
+        }
+
+        /// No finish was proposed, so nothing can still add the candidate.
+        @Test
+        void step_givesUpASilentCandidate_andPublishesWithoutIt() {
+            var parked = run(owner(meta(1, SELF)), LONG_LEASE, append(2), acked(C, -1), synced(1), append(1), synced(2));
+
+            assertParked(parked, 2);
+
+            var early = run(parked.state(), ticked(LAGGED - 1));
+
+            assertThat(early.effects()).isEmpty();
+            assertAdding(early, C);
+
+            var abandoned = run(early.state(), ticked(LAGGED));
+
+            assertThat(abandoned.effects()).containsExactly(completed(published(2)));
+            assertAdding(abandoned);
+        }
+
+        @Test
+        void step_stillWaitsForTheInSyncMembers_whenACandidateIsGivenUp() {
+            var parked = run(owner(meta(2, SELF, B)), LONG_LEASE, append(1), acked(C, -1), append(1), synced(1), acked(B, 0));
+            var abandoned = run(parked.state(), ticked(LAGGED));
+
+            assertAdding(abandoned);
+            assertParked(abandoned, 1);
+            assertThat(run(abandoned.state(), acked(B, 1)).effects()).containsExactly(completed(published(1)));
+        }
+
+        /// The finish may commit at any time, so its candidate stays required however long it is silent; the same finish is proposed again. Once
+        /// it commits, the dead member leaves as any lagging member does.
+        @Test
+        void step_neverGivesUpACandidate_whileItsFinishCanStillCommit() {
+            var parked = run(owner(meta(1, SELF), 4, none()), LONG_LEASE, acked(C, 4), append(1), synced(5));
+            var finish = nextMeta(1, SELF, C);
+            var late = run(parked.state(), ticked(LAGGED), ticked(LAGGED + 1));
+
+            assertThat(late.effects()).containsExactly(proposeMeta(finish));
+            assertAdding(late, C);
+            assertParked(late, 5);
+
+            var joined = run(late.state(), metaCommitted(finish, LAGGED + 2));
+            var removal = meta(SELF, EPOCH, REVISION + 2, 1, SELF);
+
+            assertParked(joined, 5);
+            assertThat(run(joined.state(), ticked(LAGGED + 3)).effects()).containsExactly(proposeMeta(removal));
+            assertThat(run(joined.state(), metaCommitted(removal, LAGGED + 4)).effects()).containsExactly(completed(published(5)));
+        }
+
+        /// A raise of `cf` took the revision the finish was built for, so the finish can never commit. The append stays parked over the raise.
+        @Test
+        void step_givesUpASilentCandidate_onceAnotherStepOutdatedItsFinish() {
+            var proposed = run(owner(meta(1, SELF, B), 4, none()), LONG_LEASE, acked(C, 4));
+            var raise = nextMeta(2, SELF, B);
+            var raised = run(proposed.state(), append(1), synced(5), acked(B, 5), committed(raise));
+
+            assertThat(Tick.proposedIn(proposed).admitsFrom(some(raise))).isFalse();
+            assertParked(raised, 5);
+
+            var abandoned = run(raised.state(), ticked(LAGGED));
+
+            assertThat(abandoned.effects()).containsExactly(completed(published(5)));
+            assertAdding(abandoned);
+            assertThat(run(abandoned.state(), replicaAck(UID, EPOCH, C, 5, LAGGED + 1)).effects())
+                .containsExactly(proposeMeta(meta(SELF, EPOCH, REVISION + 2, 2, SELF, B, C)));
+        }
+
+        /// One proposal per revision on acks, however many arrive; a tick repeats it in case it was lost.
+        @Test
+        void step_repeatsTheFinish_onATickAndOnANewRevision_butNotOnEveryAck() {
+            var proposed = run(owner(meta(1, SELF, B), 4, none()), acked(B, 4), acked(C, 4));
+            var rebuilt = proposeMeta(meta(SELF, EPOCH, REVISION + 2, 2, SELF, B, C));
+
+            assertThat(proposed.effects()).containsExactly(proposeMeta(nextMeta(1, SELF, B, C)));
+            assertThat(run(proposed.state(), acked(C, 4)).effects()).isEmpty();
+            assertThat(run(proposed.state(), ticked(NOW)).effects()).isEqualTo(proposed.effects());
+
+            var raised = run(proposed.state(), committed(nextMeta(2, SELF, B)));
+
+            assertThat(run(raised.state(), acked(C, 4)).effects()).containsExactly(rebuilt);
+            assertThat(run(raised.state(), acked(C, 4), acked(C, 4)).effects()).isEmpty();
+            assertThat(run(raised.state(), ticked(NOW)).effects()).containsExactly(rebuilt);
+        }
+
+        /// Two steps built on one revision cannot both commit. The removal goes first: the appends wait for the lagging member.
+        @Test
+        void step_proposesOneStepAtATime_theRemovalBeforeTheFinish() {
+            var ready = run(owner(meta(1, SELF, B), 4, none()), acked(C, 4)).state();
+            var removal = nextMeta(1, SELF);
+
+            assertThat(run(ready, ticked(LAGGED)).effects()).containsExactly(proposeMeta(removal));
+            assertThat(run(ready, metaCommitted(removal, LAGGED), ticked(LAGGED)).effects())
+                .containsExactly(proposeMeta(meta(SELF, EPOCH, REVISION + 2, 1, SELF, C)));
+        }
+
+        @Test
+        void step_finishesOneCandidateAtATime() {
+            var ready = run(owner(meta(1, SELF), 4, none()), acked(C, 4), acked(B, 4)).state();
+            var first = nextMeta(1, SELF, B);
+
+            assertThat(run(ready, ticked(NOW)).effects()).containsExactly(proposeMeta(first));
+
+            var joined = run(ready, committed(first));
+
+            assertAdding(joined, C);
+            assertThat(run(joined.state(), ticked(NOW)).effects()).containsExactly(proposeMeta(meta(SELF, EPOCH, REVISION + 2, 1, SELF, B, C)));
         }
     }
 
