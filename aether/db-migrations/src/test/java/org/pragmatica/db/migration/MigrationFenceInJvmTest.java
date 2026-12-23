@@ -670,6 +670,7 @@ class MigrationFenceInJvmTest {
         var raced = new AtomicBoolean();
 
         assertThat(migrateRepeatable(sqlite(file), 5L).await().isSuccess()).isTrue();
+        execute(file, "DROP TABLE applied_marks");
         var probe = Probe.over(sqlite(file), DatabaseType.SQLITE, new CopyOnWriteArrayList<>())
                          .afterRepeatableRead(() -> rewriteRepeatableOnce(file, raced, 999L));
 
