@@ -2441,7 +2441,7 @@ aether cluster upgrade --version <version> [--wait] [--wait-timeout-minutes <N>]
 | Option | Description |
 |--------|-------------|
 | `--version` | Target version in X.Y.Z format |
-| `--wait` | Block until the run ends. Exit code `0` completed, `1` aborted or paused (the reason is printed), `2` timed out (the run continues on the cluster) |
+| `--wait` | Block until the run ends. Exit code `0` completed (with a warning on stderr when the run did not see every node upgraded), `1` aborted or paused (the reason is printed), `2` timed out (the run continues on the cluster) |
 | `--wait-timeout-minutes` | Timeout for `--wait`, in minutes (default 180) |
 | `-o json` | Output raw JSON (`-o=<format>`; `--json` never existed — corrected 2026-08-09) |
 
@@ -2470,7 +2470,7 @@ Show the rolling-upgrade run started by `aether cluster upgrade` (`GET /api/v1/u
 aether cluster upgrade-status
 ```
 
-Reports the target version, the run state (`RUNNING`, `PAUSED`, `COMPLETED`, `ABORTED`), the pending stop request (`NONE`, `PAUSE`, `ABORT`), the number of nodes done out of the total, the node being replaced now, the replacement order, and the reason a run is paused or ended. When there never was a run, `present` is false and the other fields are empty.
+Reports the target version, the run state (`RUNNING`, `PAUSED`, `COMPLETED`, `ABORTED`), the pending stop request (`NONE`, `PAUSE`, `ABORT`), the number of nodes done out of the total, the node being replaced now, the replacement order, and the reason a run is paused or ended. A `COMPLETED` run with a non-empty reason did not see every node upgraded: the reason names them, and the command prints a warning on stderr. When there never was a run, `present` is false and the other fields are empty.
 
 ### `aether cluster upgrade-pause`
 

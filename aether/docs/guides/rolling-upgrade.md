@@ -64,7 +64,7 @@ upgrade to a different version while a run is live is refused (HTTP 409).
 
 | Exit code | Meaning |
 |-----------|---------|
-| `0` | The run completed: every node reports the target version |
+| `0` | The run completed. When it names nodes it did not see upgraded, a warning on stderr lists them ([below](#nodes-the-run-did-not-see)); otherwise every node reports the target version |
 | `1` | The run was aborted or paused; the reason is printed |
 | `2` | `--wait` timed out. The run is **not** stopped: it continues on the cluster, and can be followed with `aether cluster upgrade-status` |
 
@@ -86,12 +86,28 @@ Operator events:
 | Event | Meaning |
 |-------|---------|
 | `upgrade-started` | The run began |
-| `upgrade-completed` | Every node reports the target version |
+| `upgrade-completed` | Every node reports the target version, or the event names the nodes the run did not see upgraded |
 | `upgrade-aborted` | The run was ended by an operator |
 | `upgrade-paused` | The run stopped; the reason is in the event and in `upgrade-status` |
 | `upgrade-resumed`, `upgrade-pause-ended` | Recoveries from a pause |
 
 Each node replacement also emits the existing `node-replacement-*` events.
+
+### Nodes the run did not see
+
+A `COMPLETED` run with an empty reason saw every node of its order: each was replaced, or was in the leader's view when the
+run passed it, or left with a committed departure. Otherwise the reason lists, after `not seen upgraded:`, every node that
+
+- was not in the leader's view when the run passed it, or
+- was being replaced, disappeared together with its replacement record, and has no committed departure.
+
+`aether cluster upgrade-status` and `upgrade --wait` print a warning on stderr with that list. Check the version each listed node
+runs if it comes back. The list is stored with the run, so it survives a leader change, a pause and a resume; an aborted
+run carries it too.
+
+A node missing from the leader's view does **not** hold the run: the run passes it and names it. A node that was
+decommissioned on purpose before the run reached it is listed as well. A leader that has no membership state at all does hold
+the run, and refuses to start one.
 
 ## Pause, Resume, Abort
 
