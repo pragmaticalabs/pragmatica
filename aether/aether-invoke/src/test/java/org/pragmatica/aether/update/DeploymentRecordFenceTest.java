@@ -25,12 +25,14 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
 
@@ -59,6 +61,8 @@ class DeploymentRecordFenceTest {
     private static final Version NEW = Version.version("2.0.0").unwrap();
     private static final Artifact SLICE = Artifact.artifact("org.test:first-slice:1.0.0").unwrap();
     private static final ArtifactBase BASE = SLICE.base();
+    private static final Version NEXT = Version.version("3.0.0").unwrap();
+    private static final Artifact SECOND_SLICE = Artifact.artifact("org.test:second-slice:1.0.0").unwrap();
     private static final String BLUEPRINT = "org.test:my-app:1.0.0";
     private static final NodeId SUCCESSOR = NodeId.nodeId("node-2").unwrap();
 
@@ -73,9 +77,7 @@ class DeploymentRecordFenceTest {
     void setUp() {
         kvStore = new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
         publish(SLICE);
-        commit(kvStore,
-               List.of(new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(BASE),
-                                                                 SliceTargetValue.sliceTargetValue(OLD, 3))));
+        commitTarget(BASE, OLD);
         seedLeaderAndOwner(kvStore);
         manager = DeploymentManager.deploymentManager(racingNode(), kvStore);
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
@@ -91,7 +93,7 @@ class DeploymentRecordFenceTest {
             var late = manager.promote(id);
 
             assertEnded(id, DeploymentState.ROLLED_BACK, OLD);
-            assertThat(late.isFailure()).as("the late promote is refused").isTrue();
+            assertRefusedNaming(late, id, DeploymentState.ROLLED_BACK);
         }
 
         @Test
@@ -102,7 +104,7 @@ class DeploymentRecordFenceTest {
             var late = manager.promote(id);
 
             assertEnded(id, DeploymentState.COMPLETED, NEW);
-            assertThat(late.isFailure()).as("the late promote is refused").isTrue();
+            assertRefusedNaming(late, id, DeploymentState.COMPLETED);
         }
 
         @Test
@@ -113,7 +115,74 @@ class DeploymentRecordFenceTest {
             var late = manager.rollback(id);
 
             assertEnded(id, DeploymentState.COMPLETED, NEW);
-            assertThat(late.isFailure()).as("the late rollback is refused").isTrue();
+            assertRefusedNaming(late, id, DeploymentState.COMPLETED);
+        }
+
+        @Test
+        void promote_otherPromoteCommitsFirst_refusedOnce_andTheNextOneIsBuiltFromTheCommittedRecord() {
+            var id = succeeded(start()).deploymentId();
+
+            beforeNextCommit(() -> succeeded(manager.promote(id)));
+            var late = manager.promote(id);
+
+            assertRefusedNaming(late, id, DeploymentState.PROMOTING);
+            assertThat(succeeded(manager.complete(id)).state()).isEqualTo(DeploymentState.COMPLETED);
+        }
+
+        /// The target moves under the first submission, which allows a rebuild; the record changes under the rebuild. Each rebuild still
+        /// expects the record the command was built from.
+        @Test
+        void rollback_targetMovesThenCompleteCommits_staysCompleted() {
+            var id = succeeded(start()).deploymentId();
+
+            beforeNextCommit(() -> {
+                resizeTarget(4);
+                beforeNextCommit(() -> succeeded(manager.complete(id)));
+            });
+            var late = manager.rollback(id);
+
+            assertEnded(id, DeploymentState.COMPLETED, NEW);
+            assertRefusedNaming(late, id, DeploymentState.COMPLETED);
+        }
+
+        @Test
+        void rollback_onlyTheTargetMoves_isRebuiltAndCommits() {
+            var id = succeeded(start()).deploymentId();
+
+            beforeNextCommit(() -> resizeTarget(4));
+            succeeded(manager.rollback(id));
+
+            assertEnded(id, DeploymentState.ROLLED_BACK, OLD);
+        }
+
+        /// The last allowed submission is refused by the record, so the answer is that refusal and not the invitation to send again.
+        @Test
+        void rollback_lastSubmissionLosesToComplete_namesTheStateFound() {
+            var id = succeeded(start()).deploymentId();
+
+            resizeUnderSubmissions(SliceTargetFence.MAX_REBUILDS, () -> succeeded(manager.complete(id)));
+            var late = manager.rollback(id);
+
+            assertEnded(id, DeploymentState.COMPLETED, NEW);
+            assertRefusedNaming(late, id, DeploymentState.COMPLETED);
+        }
+
+        private void resizeUnderSubmissions(int remaining, Runnable last) {
+            beforeNextCommit(() -> {
+                if (remaining == 0) {
+                    last.run();
+                } else {
+                    resizeTarget(10 + remaining);
+                    resizeUnderSubmissions(remaining - 1, last);
+                }
+            });
+        }
+
+        private void assertRefusedNaming(Result<Deployment> late, String id, DeploymentState state) {
+            assertThat(causeOf(late)).isInstanceOfSatisfying(DeploymentError.DeploymentChanged.class,
+                                                             cause -> assertThat(cause.state()).isEqualTo(state.name()));
+            assertThat(messageOf(late)).contains(id, state.name()).doesNotContain("retry the request");
+            assertThat(manager.status(id).unwrap().state()).as("the view equals the committed record").isEqualTo(state);
         }
     }
 
@@ -137,7 +206,7 @@ class DeploymentRecordFenceTest {
         @Test
         void start_successorCommittedAndApplied_refused() {
             commitLeader(SUCCESSOR);
-            assertThat(start().isFailure()).isTrue();
+            assertThat(causeOf(start())).isEqualTo(DeploymentError.General.NOT_ASSIGNED);
             assertThat(activeRecords()).isEmpty();
             assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
         }
@@ -150,7 +219,7 @@ class DeploymentRecordFenceTest {
             var before = committedRecord(id);
 
             beforeNextCommit(() -> commitLeader(SUCCESSOR));
-            assertThat(manager.promote(id).isFailure()).isTrue();
+            assertThat(causeOf(manager.promote(id))).isEqualTo(DeploymentError.General.NOT_ASSIGNED);
             assertThat(committedRecord(id)).isEqualTo(before);
         }
 
@@ -160,7 +229,7 @@ class DeploymentRecordFenceTest {
             var routing = kvStore.get(VersionRoutingKey.versionRoutingKey(BASE));
 
             commitLeader(SUCCESSOR);
-            assertThat(command.apply(id).isFailure()).isTrue();
+            assertThat(causeOf(command.apply(id))).isEqualTo(DeploymentError.General.NOT_ASSIGNED);
             assertThat(committedRecord(id)).isEqualTo(before);
             assertThat(kvStore.get(VersionRoutingKey.versionRoutingKey(BASE))).isEqualTo(routing);
             assertThat(committedTarget().currentVersion()).isEqualTo(NEW);
@@ -176,7 +245,44 @@ class DeploymentRecordFenceTest {
 
             assertThat(activeRecords()).hasSize(1);
             assertThat(loser.isFailure()).as("the losing start is refused").isTrue();
-            assertThat(messageOf(loser)).contains(activeRecords().getFirst().deploymentId());
+            assertThat(messageOf(loser)).contains(activeRecords().getFirst().deploymentId())
+                      .doesNotContain("retry the request");
+        }
+
+        /// The republish leaves the two starts without a common slice, so neither the routing nor a target makes them exclude each other.
+        @Test
+        void start_republishWithOtherSlicesAndItsStartCommitFirst_leavesOneActiveDeployment() {
+            commitTarget(SECOND_SLICE.base(), OLD);
+            beforeNextCommit(() -> {
+                publish(SECOND_SLICE);
+                succeeded(start());
+            });
+            var loser = start();
+
+            assertThat(activeRecords()).hasSize(1);
+            assertThat(causeOf(loser)).isInstanceOf(DeploymentError.DeploymentAlreadyExists.class);
+        }
+
+        @Test
+        void start_republishWithOtherSlicesCommitsFirst_refused() {
+            commitTarget(SECOND_SLICE.base(), OLD);
+            beforeNextCommit(() -> publish(SECOND_SLICE));
+            var late = start();
+
+            assertThat(causeOf(late)).isInstanceOf(DeploymentError.StartBasisChanged.class);
+            assertThat(messageOf(late)).doesNotContain("retry the request");
+            assertThat(activeRecords()).isEmpty();
+            assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
+        }
+
+        /// A start that survived this would record 1.0.0 as the version to roll back to, while 3.0.0 is what runs.
+        @Test
+        void start_otherDeploymentRunsToCompletionFirst_refused() {
+            beforeNextCommit(() -> succeeded(manager.complete(succeeded(start(NEXT)).deploymentId())));
+
+            assertThat(causeOf(start())).isInstanceOf(DeploymentError.StartBasisChanged.class);
+            assertThat(activeRecords()).isEmpty();
+            assertThat(committedTarget().currentVersion()).isEqualTo(NEXT);
         }
     }
 
@@ -187,8 +293,12 @@ class DeploymentRecordFenceTest {
     }
 
     private Result<Deployment> start() {
+        return start(NEW);
+    }
+
+    private Result<Deployment> start(Version version) {
         return manager.start(BLUEPRINT,
-                             NEW,
+                             version,
                              DeploymentStrategy.BLUE_GREEN,
                              new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
                              HealthThresholds.DEFAULT,
@@ -207,6 +317,18 @@ class DeploymentRecordFenceTest {
         commit(kvStore,
                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
                                                                  AppBlueprintValue.appBlueprintValue(blueprint))));
+    }
+
+    private void commitTarget(ArtifactBase base, Version version) {
+        putTarget(base, SliceTargetValue.sliceTargetValue(version, 3));
+    }
+
+    private void resizeTarget(int instances) {
+        putTarget(BASE, committedTarget().withInstances(instances));
+    }
+
+    private void putTarget(ArtifactBase base, SliceTargetValue target) {
+        commit(kvStore, List.of(new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(base), target)));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -239,8 +361,12 @@ class DeploymentRecordFenceTest {
     }
 
     private static String messageOf(Result<Deployment> result) {
-        return result.fold(cause -> cause.message(),
-                           deployment -> Assertions.<String> fail("Unexpected success: " + deployment));
+        return causeOf(result).message();
+    }
+
+    private static Cause causeOf(Result<Deployment> result) {
+        return result.fold(cause -> cause,
+                           deployment -> Assertions.<Cause> fail("Unexpected success: " + deployment));
     }
 
     /// Runs `other` once, between the next command set being built and being applied.

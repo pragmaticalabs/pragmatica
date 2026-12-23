@@ -7,6 +7,7 @@ package org.pragmatica.aether.update;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
@@ -29,6 +30,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
+import org.pragmatica.cluster.state.kvstore.KVCommand.ReadWitness;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn0;
@@ -44,21 +46,41 @@ import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.aether.update.DeploymentError.BlueprintNotFound.blueprintNotFound;
 import static org.pragmatica.aether.update.DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists;
+import static org.pragmatica.aether.update.DeploymentError.DeploymentChanged.deploymentChanged;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.aether.update.DeploymentError.DeploymentNotFound.deploymentNotFound;
 import static org.pragmatica.aether.update.DeploymentError.NoCurrentVersion.noCurrentVersion;
 import static org.pragmatica.aether.update.DeploymentError.SameVersionDeployment.sameVersionDeployment;
+import static org.pragmatica.aether.update.DeploymentError.StartBasisChanged.startBasisChanged;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 
 
+/// #4328: a deployment record changes only by a leader transaction ([#commitFenced]). The applier refuses it unless the committed leader is
+/// this node and the committed record equals, component for component, the one the command was built from (for a start: none). A command
+/// refused because the record changed is not repeated here: it fails with a 409 naming the state found, and nothing of it is written.
 final class DeploymentManagerImpl implements DeploymentManager {
     private static final Logger log = LoggerFactory.getLogger(DeploymentManager.class);
 
     private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
-    private final ConcurrentHashMap<String, Deployment> activeDeployments = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, TrackedDeployment> tracked = new ConcurrentHashMap<>();
     private volatile boolean active;
+
+    /// A deployment and the committed record it stands for. The record is kept as read or written, never derived again from the deployment:
+    /// a stored strategy config does not survive the round trip, so a derived record would not equal the committed one.
+    private record TrackedDeployment(Deployment deployment, DeploymentValue stored) {
+        static TrackedDeployment trackedDeployment(Deployment deployment, DeploymentValue stored) {
+            return new TrackedDeployment(deployment, stored);
+        }
+
+        /// This entry while it still stands for the record `committed` was made from, else `committed`.
+        TrackedDeployment unlessSuperseded(TrackedDeployment committed) {
+            return stored.equals(committed.stored())
+                   ? this
+                   : committed;
+        }
+    }
 
     DeploymentManagerImpl(ClusterNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
         this.clusterNode = clusterNode;
@@ -87,7 +109,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     public Promise<Unit> deactivate() {
         log.info("Deployment manager passive (STRATEGIES task group unassigned)");
         active = false;
-        activeDeployments.clear();
+        tracked.clear();
 
         return Promise.success(Unit.unit());
     }
@@ -105,7 +127,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                     HealthThresholds thresholds,
                                     CleanupPolicy cleanupPolicy,
                                     int instances) {
-        return requireActive().flatMap(_ -> checkNoActiveDeployment(blueprintId))
+        return requireActive().flatMap(_ -> requireNoActiveDeployment(blueprintId))
                             .flatMap(_ -> resolveBlueprint(blueprintId))
                             .flatMap(blueprint -> resolveSlicesAndCurrentVersion(blueprint, newVersion))
                             .flatMap(context -> createDeployment(context,
@@ -120,54 +142,55 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
     @Override
     public Result<Deployment> promote(String deploymentId) {
-        return requireActive().flatMap(_ -> findDeployment(deploymentId))
-                            .flatMap(this::applyPromoteRouting);
+        return requireActive().flatMap(_ -> findTracked(deploymentId))
+                            .flatMap(this::commitPromote);
     }
 
     @Override
     public Result<Deployment> rollback(String deploymentId) {
-        return requireActive().flatMap(_ -> findDeployment(deploymentId))
-                            .flatMap(Deployment::rollback)
-                            .flatMap(this::applyRollbackRouting);
+        return requireActive().flatMap(_ -> findTracked(deploymentId))
+                            .flatMap(this::commitRollback);
     }
 
     @Override
     public Result<Deployment> complete(String deploymentId) {
-        return requireActive().flatMap(_ -> findDeployment(deploymentId))
-                            .flatMap(Deployment::complete)
-                            .flatMap(this::applyCompleteRouting);
+        return requireActive().flatMap(_ -> findTracked(deploymentId))
+                            .flatMap(this::commitComplete);
     }
 
     /// A terminal deployment (`COMPLETED`, `ROLLED_BACK`, `FAILED`) stays in the KV as a committed
     /// `DeploymentKey` but is never held in the map after `activate()` (`restoreDeployment` skips it),
     /// so the map alone answers 404 for it after any STRATEGIES reassignment. The committed record is
     /// therefore the fallback: read-only reconstruction, nothing is cached. Every other reader of the
-    /// map (`list`, `activeRouting`, `checkNoActiveDeployment`) keeps filtering `isActive`.
+    /// map (`list`, `activeRouting`) keeps filtering `isActive`.
     @Override
     public Option<Deployment> status(String deploymentId) {
-        return option(activeDeployments.get(deploymentId)).orElse(() -> committedDeployment(deploymentId));
+        return option(tracked.get(deploymentId)).orElse(() -> committedDeployment(deploymentId))
+                     .map(TrackedDeployment::deployment);
     }
 
     @Override
     public List<Deployment> list() {
-        return activeDeployments.values()
-                                .stream()
-                                .filter(Deployment::isActive)
-                                .toList();
+        return tracked.values()
+                      .stream()
+                      .map(TrackedDeployment::deployment)
+                      .filter(Deployment::isActive)
+                      .toList();
     }
 
     @Override
     public Option<ActiveRouting> activeRouting(ArtifactBase artifactBase) {
-        return activeDeployments.values()
-                                .stream()
-                                .filter(Deployment::isActive)
-                                .filter(d -> containsArtifact(d, artifactBase))
-                                .findFirst()
-                                .map(d -> new ActiveRouting(d.routing(),
-                                                            d.oldVersion(),
-                                                            d.newVersion()))
-                                .map(Option::some)
-                                .orElse(none());
+        return tracked.values()
+                      .stream()
+                      .map(TrackedDeployment::deployment)
+                      .filter(Deployment::isActive)
+                      .filter(d -> containsArtifact(d, artifactBase))
+                      .findFirst()
+                      .map(d -> new ActiveRouting(d.routing(),
+                                                  d.oldVersion(),
+                                                  d.newVersion()))
+                      .map(Option::some)
+                      .orElse(none());
     }
 
     private Result<Unit> requireActive() {
@@ -190,10 +213,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
         var deadline = System.currentTimeMillis() + BLUEPRINT_LOOKUP_BUDGET_MS;
 
         while (true) {
-            var hit = kvStore.get(key)
-                             .filter(AppBlueprintValue.class::isInstance)
-                             .map(AppBlueprintValue.class::cast)
-                             .map(AppBlueprintValue::blueprint);
+            var hit = committedBlueprint(key);
 
             if (hit.isPresent() || System.currentTimeMillis() >= deadline) {
                 return hit.toResult(blueprintNotFound(id.asString()));
@@ -201,6 +221,13 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
             sleepQuietly(BLUEPRINT_LOOKUP_INTERVAL_MS);
         }
+    }
+
+    private Option<ExpandedBlueprint> committedBlueprint(AppBlueprintKey key) {
+        return kvStore.get(key)
+                      .filter(AppBlueprintValue.class::isInstance)
+                      .map(AppBlueprintValue.class::cast)
+                      .map(AppBlueprintValue::blueprint);
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -213,18 +240,23 @@ final class DeploymentManagerImpl implements DeploymentManager {
         }
     }
 
-    private Result<Unit> checkNoActiveDeployment(String blueprintId) {
-        var existing = activeDeployments.values()
-                                        .stream()
-                                        .filter(Deployment::isActive)
-                                        .anyMatch(d -> d.blueprintId()
-                                                        .equals(blueprintId));
+    /// Over the COMMITTED records, not the tracked ones: another start may have committed since.
+    private Result<Unit> requireNoActiveDeployment(String blueprintId) {
+        var running = new ArrayList<Deployment>();
 
-        if (existing) {
-            return deploymentAlreadyExists(blueprintId).result();
-        }
+        kvStore.forEach(DeploymentKey.class,
+                        DeploymentValue.class,
+                        (_, value) -> trackedFrom(value).map(TrackedDeployment::deployment)
+                                                 .filter(Deployment::isActive)
+                                                 .filter(deployment -> deployment.blueprintId()
+                                                                                 .equals(blueprintId))
+                                                 .onPresent(running::add));
 
-        return Result.unitResult();
+        return running.isEmpty()
+               ? Result.unitResult()
+               : deploymentAlreadyExists(blueprintId,
+                                         running.getFirst().deploymentId(),
+                                         running.getFirst().state()).result();
     }
 
     private Result<SliceContext> resolveSlicesAndCurrentVersion(ExpandedBlueprint blueprint, Version newVersion) {
@@ -258,10 +290,14 @@ final class DeploymentManagerImpl implements DeploymentManager {
             return sameVersionDeployment(newVersion.toString()).result();
         }
 
-        return Result.success(new SliceContext(artifacts, resolved));
+        return Result.success(SliceContext.sliceContext(artifacts, resolved));
     }
 
-    private record SliceContext(List<ArtifactBase> artifacts, Version currentVersion) {}
+    private record SliceContext(List<ArtifactBase> artifacts, Version currentVersion) {
+        static SliceContext sliceContext(List<ArtifactBase> artifacts, Version currentVersion) {
+            return new SliceContext(List.copyOf(artifacts), currentVersion);
+        }
+    }
 
     @SuppressWarnings("JBCT-SEQ-01")
     private Result<Deployment> createDeployment(SliceContext context,
@@ -286,11 +322,38 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
         return deployment.deploy()
                          .flatMap(Deployment::deployed)
-                         .flatMap(deployed -> persistAndCacheDeployment(deployed, context));
+                         .flatMap(deployed -> commitStart(deployed, context));
     }
 
-    private Result<Deployment> persistAndCacheDeployment(Deployment deployed, SliceContext context) {
-        return applyFenced("deployment-start " + deployed.deploymentId(), () -> startTransaction(deployed, context)).map(_ -> cacheDeployment(deployed));
+    private Result<Deployment> commitStart(Deployment deployed, SliceContext context) {
+        return commitFenced("deployment-start",
+                            deployed,
+                            () -> startTransaction(deployed, context),
+                            () -> requireStartable(deployed, context));
+    }
+
+    /// What a start is decided on, checked against the committed state on every submission: the blueprint has no active deployment, and its
+    /// slices and their current version are still those the deployment was created from. A start rebuilt over other slices would deploy what
+    /// the blueprint no longer declares, and one rebuilt over another current version would roll back to a version that is not running.
+    private Result<Unit> requireStartable(Deployment deployment, SliceContext context) {
+        return requireNoActiveDeployment(deployment.blueprintId()).flatMap(_ -> committedContext(deployment))
+                                        .flatMap(committed -> requireSameBasis(deployment, context, committed));
+    }
+
+    private Result<SliceContext> committedContext(Deployment deployment) {
+        return blueprintKey(deployment).flatMap(key -> committedBlueprint(key).toResult(blueprintNotFound(deployment.blueprintId())))
+                           .flatMap(blueprint -> resolveSlicesAndCurrentVersion(blueprint,
+                                                                                deployment.newVersion()));
+    }
+
+    private static Result<Unit> requireSameBasis(Deployment deployment, SliceContext context, SliceContext committed) {
+        return context.equals(committed)
+               ? Result.unitResult()
+               : startBasisChanged(deployment.blueprintId(), committed.currentVersion()).result();
+    }
+
+    private static Result<AppBlueprintKey> blueprintKey(Deployment deployment) {
+        return BlueprintId.blueprintId(deployment.blueprintId()).map(AppBlueprintKey::appBlueprintKey);
     }
 
     /// #2662: the start writes as ONE fenced transaction, rebuilt from a fresh read on every submission: each base's target moved to the
@@ -299,17 +362,37 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// [#resolveSlicesAndCurrentVersion]; a later slice may have none after a register-only publish), but only as a create that expects
     /// the target absent and witnesses the deployment's blueprint: when that blueprint is gone the start is refused rather than creating
     /// a target nothing declares.
+    ///
+    /// Every target write also witnesses the deployment's blueprint. Two starts of one blueprint normally exclude each other on the routing
+    /// and target of a slice both deploy; when the blueprint is republished with other slices between them they share none, and the
+    /// witness is what refuses the one built before the republish.
     private Result<LeaderTransaction<AetherKey, AetherValue>> startTransaction(Deployment deployment,
                                                                                SliceContext context) {
         var bases = context.artifacts().stream().distinct().toList();
         var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
+        var routing = VersionRoutingValue.versionRoutingValue(deployment.oldVersion(), deployment.newVersion());
 
-        bases.forEach(base -> others.add(routingPut(base, deployment.oldVersion(), deployment.newVersion())));
-        others.add(deploymentPut(deployment));
+        bases.forEach(base -> others.add(routingPut(base, routing)));
+        others.add(recordMutation(deployment, Option.none()));
 
-        return Result.firstFailureOf(bases.stream().map(base -> startTargetWrite(base, deployment)).toList()).flatMap(writes -> SliceTargetFence.transaction(kvStore,
-                                                                                                                                                             writes,
-                                                                                                                                                             others));
+        return Result.firstFailureOf(bases.stream().map(base -> startTargetWrite(base, deployment)).toList())
+                     .flatMap(writes -> blueprintKey(deployment).map(key -> witnessed(writes, key)))
+                     .flatMap(writes -> SliceTargetFence.transaction(kvStore, writes, others));
+    }
+
+    private List<TargetWrite> witnessed(List<TargetWrite> writes, AppBlueprintKey key) {
+        var witness = new ReadWitness<AetherKey>(key,
+                                                 kvStore.get(key).map(Object.class::cast));
+
+        return writes.stream()
+                     .map(write -> withWitness(write, witness))
+                     .toList();
+    }
+
+    private static TargetWrite withWitness(TargetWrite write, ReadWitness<AetherKey> witness) {
+        return new TargetWrite(write.mutation(),
+                               Stream.concat(write.guards().stream(),
+                                             Stream.of(witness)).toList());
     }
 
     private Result<TargetWrite> startTargetWrite(ArtifactBase base, Deployment deployment) {
@@ -335,10 +418,12 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                                                                                                                      deployment.newInstances())));
     }
 
-    private Result<Deployment> applyPromoteRouting(Deployment deployment) {
-        var newRouting = computePromoteRouting(deployment);
-
-        return transitionForPromote(deployment, newRouting).flatMap(this::applyRoutingAndPersist);
+    private Result<Deployment> commitPromote(TrackedDeployment before) {
+        return transitionForPromote(before.deployment(), computePromoteRouting(before.deployment())).flatMap(updated -> commitUpdate("deployment-promote",
+                                                                                                                                     before,
+                                                                                                                                     updated,
+                                                                                                                                     () -> promoteTransaction(before,
+                                                                                                                                                              updated)));
     }
 
     private Result<Deployment> transitionForPromote(Deployment deployment, VersionRouting newRouting) {
@@ -349,11 +434,21 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return deployment.route(newRouting);
     }
 
-    /// The routing of every slice and the deployment record are one command set, both taken from `updated`.
-    private Result<Deployment> applyRoutingAndPersist(Deployment updated) {
-        var commands = buildRoutingCommands(updated);
+    /// The routing of every slice and the deployment record are one transaction, both taken from `updated`.
+    private Result<LeaderTransaction<AetherKey, AetherValue>> promoteTransaction(TrackedDeployment before,
+                                                                                 Deployment updated) {
+        var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
+        var routing = updated.routing();
+        var value = VersionRoutingValue.versionRoutingValue(updated.oldVersion(),
+                                                            updated.newVersion())
+                                       .withRouting(routing.newWeight(),
+                                                    routing.oldWeight());
 
-        return applyConsensus(commands).map(_ -> cacheDeployment(updated));
+        updated.artifacts().stream().distinct().forEach(base -> others.add(routingPut(base, value)));
+        others.add(recordMutation(updated,
+                                  Option.some(before.stored())));
+
+        return SliceTargetFence.transaction(kvStore, List.of(), others);
     }
 
     private VersionRouting computePromoteRouting(Deployment deployment) {
@@ -419,18 +514,24 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// blueprint. A base whose committed target names an owner that is not committed, or whose target is absent while the deployment's
     /// blueprint is not committed, is not restored: writing it would keep alive (or re-create) the target of a deleted blueprint, and there
     /// is nothing left to roll back. The routing removal and the deployment record still commit, so the deployment ends.
-    private Result<Deployment> applyRollbackRouting(Deployment deployment) {
-        return deployment.rolledBack()
-                         .flatMap(finalized -> applyFenced("deployment-rollback " + finalized.deploymentId(),
-                                                           () -> rollbackTransaction(finalized)).map(_ -> cacheDeployment(finalized)));
+    private Result<Deployment> commitRollback(TrackedDeployment before) {
+        return before.deployment()
+                     .rollback()
+                     .flatMap(Deployment::rolledBack)
+                     .flatMap(finalized -> commitUpdate("deployment-rollback",
+                                                        before,
+                                                        finalized,
+                                                        () -> rollbackTransaction(before, finalized)));
     }
 
-    private Result<LeaderTransaction<AetherKey, AetherValue>> rollbackTransaction(Deployment finalized) {
+    private Result<LeaderTransaction<AetherKey, AetherValue>> rollbackTransaction(TrackedDeployment before,
+                                                                                  Deployment finalized) {
         var bases = finalized.artifacts().stream().distinct().toList();
         var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
 
         bases.forEach(base -> routingRemoval(base).onPresent(others::add));
-        others.add(deploymentPut(finalized));
+        others.add(recordMutation(finalized,
+                                  Option.some(before.stored())));
         var writes = bases.stream().flatMap(base -> rollbackTargetWrite(base, finalized).stream()).toList();
 
         return SliceTargetFence.transaction(kvStore, writes, others);
@@ -456,60 +557,39 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                                         Option.none()));
     }
 
-    private Mutation<AetherKey, AetherValue> routingPut(ArtifactBase base, Version oldVersion, Version newVersion) {
+    private Mutation<AetherKey, AetherValue> routingPut(ArtifactBase base, VersionRoutingValue routing) {
         var key = VersionRoutingKey.versionRoutingKey(base);
 
-        return new Mutation<>(key,
-                              kvStore.get(key),
-                              Option.some(VersionRoutingValue.versionRoutingValue(oldVersion, newVersion)));
+        return new Mutation<>(key, kvStore.get(key), Option.some(routing));
     }
 
-    private Mutation<AetherKey, AetherValue> deploymentPut(Deployment deployment) {
-        var key = DeploymentKey.deploymentKey(deployment.deploymentId());
-
-        return new Mutation<>(key, kvStore.get(key), Option.some(deploymentValue(deployment)));
+    /// The deployment record over exactly the record the command was built from (none for a start), on every rebuild as on the first
+    /// submission. The whole stored value is compared, so a component added to it later is covered.
+    private static Mutation<AetherKey, AetherValue> recordMutation(Deployment deployment,
+                                                                   Option<DeploymentValue> builtFrom) {
+        return new Mutation<>(DeploymentKey.deploymentKey(deployment.deploymentId()),
+                              builtFrom.map(AetherValue.class::cast),
+                              Option.some(deploymentValue(deployment)));
     }
 
-    private Result<Deployment> applyCompleteRouting(Deployment deployment) {
-        var commands = new ArrayList<KVCommand<AetherKey>>();
-
-        for (var base : deployment.artifacts()) {
-            commands.add(new KVCommand.Remove<>(VersionRoutingKey.versionRoutingKey(base)));
-        }
-
-        addDeploymentCommand(commands, deployment);
-
-        return applyConsensus(commands).map(_ -> cacheDeployment(deployment));
+    private Result<Deployment> commitComplete(TrackedDeployment before) {
+        return before.deployment()
+                     .complete()
+                     .flatMap(completed -> commitUpdate("deployment-complete",
+                                                        before,
+                                                        completed,
+                                                        () -> completeTransaction(before, completed)));
     }
 
-    private List<KVCommand<AetherKey>> buildRoutingCommands(Deployment deployment) {
-        var commands = new ArrayList<KVCommand<AetherKey>>();
+    private Result<LeaderTransaction<AetherKey, AetherValue>> completeTransaction(TrackedDeployment before,
+                                                                                  Deployment completed) {
+        var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
 
-        for (var base : deployment.artifacts()) {
-            addVersionRoutingWeighted(commands, base, deployment);
-        }
+        completed.artifacts().stream().distinct().forEach(base -> routingRemoval(base).onPresent(others::add));
+        others.add(recordMutation(completed,
+                                  Option.some(before.stored())));
 
-        addDeploymentCommand(commands, deployment);
-
-        return commands;
-    }
-
-    private void addVersionRoutingWeighted(List<KVCommand<AetherKey>> commands,
-                                           ArtifactBase base,
-                                           Deployment deployment) {
-        var key = VersionRoutingKey.versionRoutingKey(base);
-        var routing = deployment.routing();
-        var value = VersionRoutingValue.versionRoutingValue(deployment.oldVersion(),
-                                                            deployment.newVersion())
-                                       .withRouting(routing.newWeight(),
-                                                    routing.oldWeight());
-
-        commands.add(new KVCommand.Put<>(key, value));
-    }
-
-    private void addDeploymentCommand(List<KVCommand<AetherKey>> commands, Deployment deployment) {
-        commands.add(new KVCommand.Put<>(DeploymentKey.deploymentKey(deployment.deploymentId()),
-                                         deploymentValue(deployment)));
+        return SliceTargetFence.transaction(kvStore, List.of(), others);
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
@@ -541,71 +621,151 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                          .millis() + ":" + t.requireManualApproval();
     }
 
+    private Result<Deployment> commitUpdate(String write,
+                                            TrackedDeployment before,
+                                            Deployment updated,
+                                            Fn0<Result<LeaderTransaction<AetherKey, AetherValue>>> build) {
+        return commitFenced(write, updated, build, () -> requireUnchanged(before));
+    }
+
+    private Result<Unit> requireUnchanged(TrackedDeployment before) {
+        var deploymentId = before.deployment().deploymentId();
+
+        return committedRecord(deploymentId).toResult(deploymentNotFound(deploymentId))
+                              .flatMap(committed -> requireSameRecord(before, committed));
+    }
+
+    private static Result<Unit> requireSameRecord(TrackedDeployment before, DeploymentValue committed) {
+        return before.stored()
+                     .equals(committed)
+               ? Result.unitResult()
+               : deploymentChanged(committed.deploymentId(), committed.state(), committed.routing()).result();
+    }
+
+    /// The one write path of a deployment record. Whether it commits or not, the tracked entry ends equal to the committed record: a failed
+    /// apply may still have committed, and a refused one met a record this node did not hold.
+    private Result<Deployment> commitFenced(String write,
+                                            Deployment updated,
+                                            Fn0<Result<LeaderTransaction<AetherKey, AetherValue>>> build,
+                                            Fn0<Result<Unit>> precondition) {
+        return applyFenced(write + " " + updated.deploymentId(),
+                           () -> ownLeaderTransaction(build, precondition)).map(_ -> updated)
+                          .onSuccess(this::trackCommitted)
+                          .onFailure(_ -> syncWithCommitted(updated.deploymentId()));
+    }
+
+    /// The transaction `build` makes, stamped with this node's leadership and decided on `precondition`. The precondition is checked AFTER
+    /// `build` has read what its mutations expect: a change that commits before those reads is seen by the check, and one that commits
+    /// after them is refused by the applier. Checked before the reads, a change between the two would be neither.
+    private Result<LeaderTransaction<AetherKey, AetherValue>> ownLeaderTransaction(Fn0<Result<LeaderTransaction<AetherKey, AetherValue>>> build,
+                                                                                   Fn0<Result<Unit>> precondition) {
+        return build.apply()
+                    .flatMap(this::requireOwnLeadership)
+                    .ensureWith(_ -> precondition.apply());
+    }
+
+    /// [SliceTargetFence#transaction] stamps whichever leader is committed, so the applier alone would accept a deposed node that has
+    /// already applied its successor.
+    private Result<LeaderTransaction<AetherKey, AetherValue>> requireOwnLeadership(LeaderTransaction<AetherKey, AetherValue> transaction) {
+        return transaction.leader()
+                          .leader()
+                          .equals(clusterNode.self())
+               ? Result.success(transaction)
+               : DeploymentError.General.NOT_ASSIGNED.result();
+    }
+
     /// #2662: a fenced write, rebuilt by `build` from a fresh read while refused (bounded by [SliceTargetFence#MAX_REBUILDS]). A fence
     /// refusal is reported as itself; any other failure is the consensus apply's.
     @SuppressWarnings("JBCT-RET-01")
     private Result<Unit> applyFenced(String write, Fn0<Result<LeaderTransaction<AetherKey, AetherValue>>> build) {
         return SliceTargetFence.submit(write, clusterNode::apply, build)
                                .await()
-                               .mapError(DeploymentManagerImpl::fenceOrConsensusFailure);
+                               .mapError(cause -> refusalOrConsensusFailure(cause, build));
     }
 
-    private static Cause fenceOrConsensusFailure(Cause cause) {
-        return cause instanceof SliceTargetFenceError
-               ? cause
-               : DeploymentError.ConsensusFailure.consensusFailure(cause);
+    private static Cause refusalOrConsensusFailure(Cause cause,
+                                                   Fn0<Result<LeaderTransaction<AetherKey, AetherValue>>> build) {
+        return switch (cause) {
+            case SliceTargetFenceError.Contended contended -> lastRefusal(contended, build);
+            case SliceTargetFenceError refusal -> refusal;
+            case DeploymentError refusal -> refusal;
+            default -> DeploymentError.ConsensusFailure.consensusFailure(cause);
+        };
     }
 
-    @SuppressWarnings("JBCT-RET-01")
-    private Result<Unit> applyConsensus(List<KVCommand<AetherKey>> commands) {
-        if (commands.isEmpty()) {
-            return Result.unitResult();
-        }
-
-        return clusterNode.apply(commands)
-                          .await()
-                          .mapToUnit()
-                          .mapError(DeploymentError.ConsensusFailure::consensusFailure);
+    /// `Contended` invites the client to send the request again. When the last submission was refused because the command no longer
+    /// applies, one more build says so, and that is the answer instead.
+    private static Cause lastRefusal(SliceTargetFenceError.Contended contended,
+                                     Fn0<Result<LeaderTransaction<AetherKey, AetherValue>>> build) {
+        return build.apply()
+                    .fold(refusal -> refusal, _ -> contended);
     }
 
-    private Deployment cacheDeployment(Deployment deployment) {
-        activeDeployments.put(deployment.deploymentId(), deployment);
+    private Unit trackCommitted(Deployment deployment) {
+        var deploymentId = deployment.deploymentId();
+
+        tracked.put(deploymentId, TrackedDeployment.trackedDeployment(deployment, deploymentValue(deployment)));
+        syncWithCommitted(deploymentId);
         log.info("Deployment {} for blueprint {} in state {}",
-                 deployment.deploymentId(),
+                 deploymentId,
                  deployment.blueprintId(),
                  deployment.state());
 
-        return deployment;
+        return Unit.unit();
     }
 
-    private Result<Deployment> findDeployment(String deploymentId) {
-        return option(activeDeployments.get(deploymentId)).toResult(deploymentNotFound(deploymentId));
+    /// Brings the tracked entry to the committed record. An entry that already stands for that record is kept: the committed record alone
+    /// does not carry the strategy config the deployment was started with. The record is read outside the map's lock (the store has its own
+    /// monitor, and the restore hook may arrive holding it), so it is read again after the entry is written: whichever thread writes the
+    /// entry last also sees the last committed record.
+    private Unit syncWithCommitted(String deploymentId) {
+        var committed = committedRecord(deploymentId);
+
+        committed.flatMap(this::trackedFrom)
+                 .onEmpty(() -> tracked.remove(deploymentId))
+                 .onPresent(entry -> tracked.merge(deploymentId, entry, TrackedDeployment::unlessSuperseded));
+
+        return committedRecord(deploymentId).equals(committed)
+               ? Unit.unit()
+               : syncWithCommitted(deploymentId);
+    }
+
+    private Result<TrackedDeployment> findTracked(String deploymentId) {
+        return option(tracked.get(deploymentId)).toResult(deploymentNotFound(deploymentId));
     }
 
     @SuppressWarnings("JBCT-RET-01")
     private void restoreState() {
-        var beforeCount = activeDeployments.size();
+        var beforeCount = tracked.size();
 
         kvStore.forEach(DeploymentKey.class, DeploymentValue.class, (_, value) -> restoreDeployment(value));
-        var restoredCount = activeDeployments.size() - beforeCount;
+        var restoredCount = tracked.size() - beforeCount;
 
         if (restoredCount > 0) {
             log.info("Restored {} deployments from KV-Store", restoredCount);
         }
     }
 
-    private Option<Deployment> committedDeployment(String deploymentId) {
+    private Option<TrackedDeployment> committedDeployment(String deploymentId) {
+        return committedRecord(deploymentId).flatMap(this::trackedFrom);
+    }
+
+    private Option<DeploymentValue> committedRecord(String deploymentId) {
         return kvStore.get(DeploymentKey.deploymentKey(deploymentId))
                       .filter(DeploymentValue.class::isInstance)
-                      .map(DeploymentValue.class::cast)
-                      .flatMap(this::reconstructDeployment);
+                      .map(DeploymentValue.class::cast);
+    }
+
+    private Option<TrackedDeployment> trackedFrom(DeploymentValue committed) {
+        return reconstructDeployment(committed).map(deployment -> TrackedDeployment.trackedDeployment(deployment,
+                                                                                                      committed));
     }
 
     @SuppressWarnings("JBCT-RET-01")
     private void restoreDeployment(DeploymentValue dv) {
-        reconstructDeployment(dv).filter(Deployment::isActive)
-                             .onPresent(deployment -> activeDeployments.put(deployment.deploymentId(),
-                                                                            deployment));
+        trackedFrom(dv).filter(entry -> entry.deployment()
+                                             .isActive() || tracked.containsKey(dv.deploymentId()))
+                   .onPresent(_ -> syncWithCommitted(dv.deploymentId()));
     }
 
     private record StoredNames(DeploymentState state, DeploymentStrategy strategy, CleanupPolicy cleanupPolicy) {}
