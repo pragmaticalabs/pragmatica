@@ -112,9 +112,8 @@ public final class SqlParamPairing {
         return switch (node.rule()) {
             case INSERT -> insertedValues(node);
             case "UpdateSetItem" -> node.child("ExprOrDefaultList").map(values -> values.allChildren("ExprOrDefault")).or(() -> node.allChildren("ExprOrDefault"));
-            case "CompareExpr" -> isComparison(node) || node.has("BetweenExpr")
-                                  ? node.allChildren("IsExpr")
-                                  : List.of();
+            case "CompareExpr" -> node.child("CompareTail").filter(SqlParamPairing::takesWholeLeft).map(_ -> node.allChildren("OtherExpr")).or(List.of());
+            case "CompareTail" -> node.allChildren("OtherExpr");
             case "BetweenExpr" -> node.allChildren("OtherExpr");
             case "IsExpr" -> testedOperands(node);
             case "OtherExpr" -> containmentOperands(node);
@@ -122,10 +121,10 @@ public final class SqlParamPairing {
         };
     }
 
-    /// Only `IsExpr CompareOp IsExpr` puts a second `IsExpr` there; the operator itself is an unnamed leaf.
-    private static boolean isComparison(CstNavigator compare) {
-        return compare.allChildren("IsExpr")
-                      .size() > 1;
+    /// A comparison or `BETWEEN`. Only `CompareOp OtherExpr` puts an `OtherExpr` there; the operator itself is an
+    /// unnamed leaf.
+    private static boolean takesWholeLeft(CstNavigator tail) {
+        return tail.has("OtherExpr") || tail.has("BetweenExpr");
     }
 
     private static List<CstNavigator> insertedValues(CstNavigator insert) {
@@ -139,14 +138,25 @@ public final class SqlParamPairing {
                      .or(List.of());
     }
 
-    /// The operands of `IS [NOT] DISTINCT FROM` (both) and of `IS [NOT] NULL` (the tested one).
+    /// The tested operand of an `IS [NOT] NULL` that opens a chain of `IS` forms, whatever follows it, and both
+    /// operands of an `IS [NOT] DISTINCT FROM` that stands alone. A later form of a chain tests a boolean.
     private static List<CstNavigator> testedOperands(CstNavigator is) {
-        return is.child("IsClause")
-                 .filter(clause -> clause.has("DistinctKW") || testsForNull(clause))
-                 .map(clause -> Stream.concat(is.allChildren("OtherExpr").stream(),
-                                              clause.allChildren("OtherExpr").stream())
-                                      .toList())
+        // every IsClause precedes IsDistinctFrom in the grammar, so the first IsClause opens the chain
+        if (is.child("IsClause").filter(SqlParamPairing::testsForNull).isPresent()) {
+            return is.allChildren("CompareExpr");
+        }
+
+        return is.child("IsDistinctFrom")
+                 .filter(_ -> hasSingleTest(is))
+                 .map(distinct -> Stream.concat(is.allChildren("CompareExpr").stream(),
+                                                distinct.allChildren("CompareExpr").stream())
+                                        .toList())
                  .or(List.of());
+    }
+
+    private static boolean hasSingleTest(CstNavigator is) {
+        return is.children()
+                 .size() == 2;
     }
 
     /// `IS [NOT] NULL`, `ISNULL` or `NOTNULL`. The `NULL` after `IS` may arrive under either of two rule names.
@@ -578,37 +588,28 @@ public final class SqlParamPairing {
         /// `column <op> operand` (either side for a binary operator), `column IN (..)`, `column LIKE ..` and
         /// `column BETWEEN .. AND ..`.
         private void pairComparison(CstNavigator compare, Scope scope) {
-            var parts = compare.children();
+            var left = compare.child("OtherExpr");
+            var tail = compare.child("CompareTail");
 
-            if (parts.isEmpty() || !(parts.getFirst() instanceof CstNode.NonTerminal first)) {
+            if (left.isEmpty() || tail.isEmpty()) {
                 return;
             }
 
-            var column = columnOf(CstNavigator.cstNavigator(first), scope);
-
-            for (var part : parts.subList(1, parts.size())) {
-                if (part instanceof CstNode.NonTerminal nt) {
-                    var operands = operands(CstNavigator.cstNavigator(nt));
-
-                    column.onPresent(known -> operands.forEach(operand -> paramOf(operand).onPresent(hit -> addPair(known.table(),
-                                                                                                                    known.name(),
-                                                                                                                    hit))));
-                    if ("IsExpr".equals(nt.ruleName())) {
-                        columnOf(CstNavigator.cstNavigator(nt), scope).onPresent(known -> paramOf(CstNavigator.cstNavigator(first)).onPresent(hit -> addPair(known.table(),
-                                                                                                                                                             known.name(),
-                                                                                                                                                             hit)));
-                    }
-                }
-            }
+            nonTerminals(tail.unwrap()).stream()
+                        .flatMap(part -> operands(part).stream())
+                        .forEach(operand -> pairOperand(left.unwrap(),
+                                                        operand,
+                                                        scope));
+            tail.unwrap().child("OtherExpr").onPresent(right -> pairOperand(right, left.unwrap(), scope));
         }
 
-        /// `left IS [NOT] DISTINCT FROM right`, which the grammar parses as an `IsClause` of the left operand; either
-        /// operand pairs with the other when that one is a column.
+        /// `left IS [NOT] DISTINCT FROM right`; either operand pairs with the other when that one is a column. After
+        /// another `IS` form the left side is a boolean, not the operand, so nothing pairs.
         private void pairDistinct(CstNavigator is, Scope scope) {
-            var left = is.child("OtherExpr");
-            var right = is.child("IsClause").flatMap(clause -> clause.child("OtherExpr"));
+            var left = is.child("CompareExpr");
+            var right = is.child("IsDistinctFrom").flatMap(distinct -> distinct.child("CompareExpr"));
 
-            if (left.isEmpty() || right.isEmpty()) {
+            if (!hasSingleTest(is) || left.isEmpty() || right.isEmpty()) {
                 return;
             }
 
@@ -624,7 +625,7 @@ public final class SqlParamPairing {
 
         private static List<CstNavigator> operands(CstNavigator part) {
             return switch (part.rule()) {
-                case "IsExpr" -> List.of(part);
+                case "OtherExpr" -> List.of(part);
                 case "InExpr" -> part.child("ExprList").map(list -> list.allChildren("Expr")).or(List.of());
                 case "LikeExpr" -> part.firstChild().map(operand -> List.of(operand)).or(List.of());
                 case "BetweenExpr" -> nonTerminals(part);
