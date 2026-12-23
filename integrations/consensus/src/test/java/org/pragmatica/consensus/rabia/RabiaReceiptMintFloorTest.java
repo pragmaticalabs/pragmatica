@@ -14,6 +14,7 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.utility.ULID;
 
 import java.time.Duration;
@@ -90,6 +91,18 @@ class RabiaReceiptMintFloorTest {
                                               .satisfies(minted -> assertThat(minted).isGreaterThan(RECEIVED));
     }
 
+    @Test
+    void stop_clearsTheStore_andKeepsTheFloor() {
+        engine.handleNewBatch(new NewBatch<>(NODE_2, received()));
+        awaitFloorAboveReceived();
+        var beforeReset = mint();
+
+        engine.stop().await();
+
+        assertThat(store.resets.get()).as("the stop reset the store").isPositive();
+        assertThat(mint()).isGreaterThan(beforeReset);
+    }
+
     private void awaitFloorAboveReceived() {
         await().atMost(Duration.ofSeconds(5))
                .untilAsserted(() -> assertThat(mint()).isGreaterThan(RECEIVED));
@@ -114,6 +127,14 @@ class RabiaReceiptMintFloorTest {
     private final class MintingStateMachine extends RabiaEnginePauseResumeTest.TestStateMachine {
         private final List<ULID> mintedOverOldContent = new CopyOnWriteArrayList<>();
         private final AtomicInteger appliedBatches = new AtomicInteger();
+        private final AtomicInteger resets = new AtomicInteger();
+
+        @Override
+        public Unit reset() {
+            resets.incrementAndGet();
+
+            return super.reset();
+        }
 
         @Override
         public <R> List<R> process(Batch<TestCommand> batch) {

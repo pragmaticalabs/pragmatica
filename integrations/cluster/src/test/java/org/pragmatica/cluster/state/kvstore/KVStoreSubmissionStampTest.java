@@ -61,6 +61,7 @@ class KVStoreSubmissionStampTest {
 
     private static final Key KEY = new Key("key");
     private static final Key OTHER = new Key("other");
+    private static final Key NEVER_WRITTEN = new Key("never-written");
     private static final LeaderValue LEADER = new LeaderValue(new NodeId("core"), 5);
 
     private final KVStore<StructuredKey, Object> store = new KVStore<>(MessageRouter.mutable(), NO_BYTES, NO_VALUE);
@@ -112,6 +113,19 @@ class KVStoreSubmissionStampTest {
 
         assertRefusedHere(submit(2, put(KEY, "between")), KEY, 3);
         assertThat(store.get(KEY)).isEqualTo(Option.some("same"));
+    }
+
+    // --- B, C, B over a list of keys: the late C changes none of them ---
+
+    @Test
+    void lateListBetweenTwoEqualLists_isRefusedWhole() {
+        applied(1, put(KEY, "b"), put(OTHER, "b"));
+        applied(3, put(KEY, "b"), put(OTHER, "b"));
+
+        assertRefusedHere(submit(2, put(NEVER_WRITTEN, "c"), put(KEY, "c"), put(OTHER, "c")), KEY, 3);
+        assertThat(store.get(KEY)).isEqualTo(Option.some("b"));
+        assertThat(store.get(OTHER)).isEqualTo(Option.some("b"));
+        assertThat(store.get(NEVER_WRITTEN)).isEqualTo(Option.none());
     }
 
     // --- T5: the expected value is back, the submission is still old ---
