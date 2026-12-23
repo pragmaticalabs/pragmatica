@@ -15,10 +15,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
@@ -90,7 +92,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// versions by the rollout percentage, exactly as the percentage says: all old at 0, both at 50, all new at 100.
 ///
 /// Real: the app HTTP servers and their listeners, the route publishers, the route registries, the deployment manager
-/// over a `KVStore`, the production codec. Faked: the cluster network (delivers each forward message to the addressed
+/// over a `KVStore`, the production codec. Faked (besides the percentage injected by one test): the cluster network (delivers each forward message to the addressed
 /// server in-process) and consensus (commands are applied directly; route publications are fed to every registry).
 class AppHttpServerRolloutSplitTest {
     private static final Artifact OLD_ARTIFACT = Artifact.artifact("com.example:split:1.0.0").unwrap();
@@ -108,6 +110,9 @@ class AppHttpServerRolloutSplitTest {
     private final Map<NodeId, AppHttpServer> servers = new ConcurrentHashMap<>();
     private final Map<NodeId, HttpRouteRegistry> registries = new ConcurrentHashMap<>();
     private final SliceCodec codec = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
+
+    private final AtomicReference<Option<DeploymentManager.ActiveRouting>> injected = new AtomicReference<>(Option.none());
+
     private DeploymentManager deployments;
     private HttpClient httpClient;
 
@@ -150,13 +155,12 @@ class AppHttpServerRolloutSplitTest {
         assertThat(bodiesFrom(OLD_NODE)).containsOnly(SERVED_BY_OLD);
     }
 
+    /// The percentage is injected into the servers: see [#finalCanaryPromote_putsAllTrafficOnTheNewVersion].
     @Test
     void atHundredPercentNew_aRequestToTheOldVersionNode_isServedByTheNewVersion() {
-        var rollout = startRollout();
-
-        promote(rollout);
-        promote(rollout);
-        assertRouting(VersionRouting.ALL_NEW);
+        injected.set(Option.some(new DeploymentManager.ActiveRouting(VersionRouting.ALL_NEW,
+                                                                     OLD_ARTIFACT.version(),
+                                                                     NEW_VERSION)));
         assertThat(bodiesFrom(OLD_NODE)).as("versions that served %s requests sent to the old-version node at 100%% new",
                                             REQUESTS)
                   .containsOnly(SERVED_BY_NEW);
@@ -183,16 +187,42 @@ class AppHttpServerRolloutSplitTest {
                   .containsOnly(SERVED_BY_OLD);
     }
 
+    @Test
+    void finalCanaryPromote_putsAllTrafficOnTheNewVersion() {
+        var rollout = startRollout();
+
+        promote(rollout);
+        assertRouting(VersionRouting.versionRouting(50, 50).unwrap());
+        promote(rollout);
+        assertThat(routingInForce()).as("rollout percentage in force after the final canary promote")
+                  .isEqualTo(Option.some(VersionRouting.ALL_NEW));
+    }
+
+    @Test
+    void blueGreenPromote_putsAllTrafficOnTheNewVersion() {
+        var rollout = start(DeploymentStrategy.BLUE_GREEN,
+                            new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()));
+
+        assertRouting(VersionRouting.ALL_OLD);
+        promote(rollout);
+        assertThat(routingInForce()).as("rollout percentage in force after the blue-green promote")
+                  .isEqualTo(Option.some(VersionRouting.ALL_NEW));
+    }
+
     private Deployment startRollout() {
         var stages = Result.allOf(CanaryStage.canaryStage(1, 0),
                                   CanaryStage.canaryStage(50, 0),
                                   CanaryStage.canaryStage(100, 0))
                            .unwrap();
 
+        return start(DeploymentStrategy.CANARY, new StrategyConfig.CanaryConfig(stages, CanaryAnalysisConfig.DEFAULT));
+    }
+
+    private Deployment start(DeploymentStrategy strategy, StrategyConfig config) {
         return deployments.start(BLUEPRINT.asString(),
                                  NEW_VERSION,
-                                 DeploymentStrategy.CANARY,
-                                 new StrategyConfig.CanaryConfig(stages, CanaryAnalysisConfig.DEFAULT),
+                                 strategy,
+                                 config,
                                  HealthThresholds.DEFAULT,
                                  CleanupPolicy.GRACE_PERIOD,
                                  1)
@@ -206,9 +236,28 @@ class AppHttpServerRolloutSplitTest {
 
     /// Setup check: the percentage in force is the one the test names.
     private void assertRouting(VersionRouting expected) {
-        var actual = deployments.activeRouting(OLD_ARTIFACT.base()).map(DeploymentManager.ActiveRouting::routing);
+        assertThat(routingInForce()).as("setup: rollout percentage in force").isEqualTo(Option.some(expected));
+    }
 
-        assertThat(actual).as("setup: rollout percentage in force").isEqualTo(Option.some(expected));
+    private Option<VersionRouting> routingInForce() {
+        return deployments.activeRouting(OLD_ARTIFACT.base())
+                          .map(DeploymentManager.ActiveRouting::routing);
+    }
+
+    /// What the servers consult: the real manager, unless a test injects a percentage.
+    private DeploymentManager serversView() {
+        return (DeploymentManager) Proxy.newProxyInstance(DeploymentManager.class.getClassLoader(),
+                                                          new Class[]{DeploymentManager.class},
+                                                          (_, method, args) -> activeRoutingOnly(method.getName(), args));
+    }
+
+    private Object activeRoutingOnly(String methodName, Object[] args) {
+        if (!"activeRouting".equals(methodName)) {
+            throw new UnsupportedOperationException("Not touched by the app HTTP server: " + methodName);
+        }
+
+        return injected.get()
+                       .orElse(() -> deployments.activeRouting((ArtifactBase) args[0]));
     }
 
     private List<String> bodiesFrom(NodeId ingress) {
@@ -272,7 +321,7 @@ class AppHttpServerRolloutSplitTest {
                                                  Option.none(),
                                                  Option.none(),
                                                  Option.none(),
-                                                 Option.some(deployments));
+                                                 Option.some(serversView()));
 
         servers.put(node, server);
         TlsProbe.requireStarted(server.start().await(),
