@@ -45,7 +45,9 @@ import org.pragmatica.storage.DegradeReporter;
 import org.pragmatica.storage.EncryptionError;
 import org.pragmatica.storage.EncryptionKeyring;
 import org.pragmatica.testing.PollUntil;
+import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -381,6 +383,41 @@ class StorageFactoryKvMarkerGateTest {
         assertAdmitted(check);
         assertThat(polledAfterWrite.get()).as("the replica was not ready for at least one attempt after the write").isGreaterThan(2);
         assertThat(fencedWrites()).as("am3: re-read before any repeat").isEqualTo(1);
+    }
+
+    /// C-RHA2-L2 am3: the worker's first forward committed the marker and nothing ever answers it, so only the attempt bound
+    /// ends the attempt. That outcome is unknown too. Red when: the next attempt writes before it re-reads.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_firstForwardCommittedAndNeverAnswered_opensOnTheReReadAfterTheAttemptBound_withoutASecondWrite() {
+        var check = keylessCheck();
+
+        verify(workerNeverAnsweredFirst(), check).await(SETTLE_BOUND)
+                                                 .onFailure(cause -> fail("am3: a bounded-out attempt must not end the boot: "
+                                                                          + cause.message()));
+        assertAdmitted(check);
+        assertThat(fencedWrites()).as("am3: the re-read decides after the bound, so nothing is written again").isEqualTo(1);
+    }
+
+    /// A0b, C-RHA2-L2 am3: the attempt that completes after an unknown outcome still closes the unverified-marker warning the
+    /// failed attempt raised. Red when: only an attempt of the initial pass reports the recovery.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void worker_admittedAfterAnUnknownOutcome_clearsTheUnverifiedMarkerWarning() {
+        var check = keylessCheck();
+        var raised = new CopyOnWriteArrayList<OperatorWarning>();
+
+        check.degrade().bind(OperatorWarningSink.handingOffTo(raised::add));
+        verify(workerLosingFirstAnswer(this::commit, () -> true), check).await(SETTLE_BOUND)
+                                                                        .onFailure(cause -> fail("am3: an unknown outcome must not end the boot: "
+                                                                                                 + cause.message()));
+        PollUntil.pollUntil(() -> raised.size() >= 2, both -> both, Duration.ofSeconds(5))
+                 .assertMet("the unverified-marker warning and its recovery handed to the sink");
+        assertThat(raised).extracting(OperatorWarning::code)
+                          .containsExactly(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED,
+                                           OperatorWarningCode.STORAGE_DHT_MARKER_VERIFIED);
+        assertThat(check.degrade()
+                        .isDegraded(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED)).isFalse();
     }
 
     /// C-RHA2-L2 am3: the first forward was lost before any core applied it. The re-read finds nothing, so the second write
@@ -933,6 +970,25 @@ class StorageFactoryKvMarkerGateTest {
         submitted.addAll(commands);
 
         return new ForwardingError.OutcomeUnknown(CORE, new CoreError.Timeout("no answer from the core"), "outcome unknown").promise();
+    }
+
+    /// A worker whose first marker write commits and is never answered, so only the attempt bound ends that attempt. Every
+    /// later write is answered by [#apply].
+    private EncryptionMarkerKv workerNeverAnsweredFirst() {
+        var lost = new AtomicBoolean();
+
+        return EncryptionMarkerKv.workerMarkerKv(kvStore,
+                                                 commands -> lost.compareAndSet(false, true)
+                                                             ? silent(commit(commands))
+                                                             : apply(commands),
+                                                 () -> true,
+                                                 false);
+    }
+
+    private Promise<List<Object>> silent(List<KVCommand<AetherKey>> commands) {
+        submitted.addAll(commands);
+
+        return Promise.promise();
     }
 
     private List<KVCommand<AetherKey>> commit(List<KVCommand<AetherKey>> commands) {
