@@ -407,6 +407,234 @@ class CrossBlueprintDependencyTest {
         assertThat(h.store.get(key)).as("after a leader change").isEqualTo(Option.none());
     }
 
+    private void twoVersionsRun(String older, String newer) throws IOException {
+        emptyCluster();
+        publish(older, ORDERS);
+        nodesFollowTheirGoals();
+        publish(newer, ORDERS_V2);
+        nodesFollowTheirGoals();
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(older)))).as("control: older apply closed").isEqualTo(Option.none());
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(newer)))).as("control: newer apply closed").isEqualTo(Option.none());
+        assertThat(ownerOf(ORDERS)).as("control: the target names the newer version").isEqualTo(Option.some(blueprintId(newer)));
+        assertThat(running(ORDERS_V2)).as("control: the newer version runs").isNotEmpty();
+    }
+
+    private void deleteOlder(String older, String newer) {
+        h.seedRemove(new AppBlueprintKey(blueprintId(older)));
+        h.advanceBySeconds(30);
+        nodesFollowTheirGoals();
+        assertThat(ownerOf(ORDERS)).as("the newer version's target").isEqualTo(Option.some(blueprintId(newer)));
+        assertThat(running(ORDERS_V2)).as("the newer version's instances").isNotEmpty();
+    }
+
+    @Test
+    void probe1_control_sameLeader_deleteOldVersion() throws IOException {
+        twoVersionsRun("org.example:shop:1.9.0", "org.example:shop:1.10.0");
+        deleteOlder("org.example:shop:1.9.0", "org.example:shop:1.10.0");
+    }
+
+    @Test
+    void probe2_control_newLeader_deleteOldVersion_idsInVersionOrder() throws IOException {
+        twoVersionsRun("org.example:shop:1.0.0", "org.example:shop:2.0.0");
+        changeLeader(() -> {});
+        deleteOlder("org.example:shop:1.0.0", "org.example:shop:2.0.0");
+    }
+
+    @Test
+    void probe3_newLeader_deleteOldVersion_1_9_after_1_10() throws IOException {
+        twoVersionsRun("org.example:shop:1.9.0", "org.example:shop:1.10.0");
+        changeLeader(() -> {});
+        deleteOlder("org.example:shop:1.9.0", "org.example:shop:1.10.0");
+    }
+
+    @Test
+    void probe4_sameLeader_deleteOnlyRegisteredNextVersion() {
+        nodesFollowTheirGoals();
+        assertThat(running(ORDERS)).as("control: the shop runs").isNotEmpty();
+        LcSupport.publish(h, blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
+        assertThat(ownerOf(ORDERS)).as("control: before the delete").isEqualTo(Option.some(blueprintId(SHOP)));
+        h.seedRemove(new AppBlueprintKey(blueprintId(SHOP_V2)));
+        h.advanceBySeconds(30);
+        nodesFollowTheirGoals();
+        assertThat(ownerOf(ORDERS)).as("target of the running version").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(running(ORDERS)).as("instances of the running version").isNotEmpty();
+    }
+
+    private void legacyRecords(Option<BlueprintId> ordersOwner) throws IOException {
+        var stock = artifact("org.example:stock:1.0.0");
+
+        emptyCluster();
+        changeLeader(() -> {
+            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, ordersOwner));
+            h.seed(new SliceTargetKey(stock.base()), SliceTargetValue.sliceTargetValue(stock.version(), 3, Option.some(blueprintId(SHOP))));
+            h.seed(new AppBlueprintKey(blueprintId(SHOP)),
+                   blueprint(SHOP, false, "attempt-s", slice(stock, 3, 2, Set.of()), slice(ORDERS, 3, 2, Set.of())));
+            h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
+            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+            h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
+                   DeploymentOutcomeValue.failed(List.of(BILLING.asString()), "apply-deadline-exceeded", h.wallMs, 2L, "attempt-p"));
+        });
+    }
+
+    @Test
+    void probe5_control_legacyTargetWithOwner_ownerIsNotRefused() throws IOException {
+        legacyRecords(Option.some(blueprintId(SHOP)));
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
+    }
+
+    @Test
+    void probe6_legacyTargetWithoutOwner_ownerIsNotRefused() throws IOException {
+        legacyRecords(Option.none());
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
+    }
+
+    @Test
+    void probe7_legacyTargetWithoutOwner_removalOfTheFailedBlueprintKeepsTheSlice() throws IOException {
+        legacyRecords(Option.none());
+        h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS)));
+        h.advanceBySeconds(30);
+        assertThat(targetOf(ORDERS)).as("the shop's slice target").isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    // ver4437b: the outcome write of a refusal
+    private static AppBlueprintValue paymentsBefore() {
+        return blueprint(PAYMENTS_BEFORE, false, "attempt-b", slice(BILLING, 3, 2, Set.of()));
+    }
+
+    /// The shop deployed (no apply record), its target names it; payments declares the shop's slice with an open apply over an older version.
+    private void refusedOpenApply(boolean shopTarget, boolean paymentsApply) {
+        h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-s", Set.of()));
+        h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
+
+        if (shopTarget) {
+            h.seed(new SliceTargetKey(ORDERS.base()),
+                   SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Option.some(blueprintId(SHOP))));
+        }
+
+        if (paymentsApply) {
+            h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, "attempt-p"));
+            h.seed(new DeploymentApplyKey(blueprintId(PAYMENTS)),
+                   new DeploymentApplyValue("attempt-p", Option.some(paymentsBefore()), h.wallMs));
+        }
+
+        h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+    }
+
+    private void leaderWithout(Set<ClusterModel.SubmitKind> lost, Set<ClusterModel.SubmitKind> heldKinds, Runnable records, long seconds) {
+        h.deliver(new ClusterInput.Deactivate());
+        records.run();
+        h.loseKinds = lost;
+        h.holdKinds = heldKinds;
+        h.commitLeader(FsmHarness.SELF, 2L);
+        h.drain();
+        h.activate();
+        h.advanceBySeconds(seconds);
+    }
+
+    private String causeOfPayments() {
+        return outcomeOf(PAYMENTS).map(value -> value.status() + "/" + value.cause()).or("none");
+    }
+
+    private void assertClosedAsRejected() {
+        assertThat(causeOfPayments()).as("outcome of payments").isEqualTo("FAILED/blueprint-rejected");
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
+        assertNothingOfPaymentsRuns();
+    }
+
+    private void assertStillOpen() {
+        assertThat(causeOfPayments()).as("control: the outcome did not land").startsWith("IN_PROGRESS");
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(PAYMENTS))).isPresent()).as("control: apply open").isTrue();
+    }
+
+    @Test
+    void probeA1_lostOutcomeWrite_isRepeatedAndCounted() throws IOException {
+        emptyCluster();
+        h.clearLog();
+        leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 120);
+        assertStillOpen();
+        assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME).size()).as("outcome submissions while lost").isGreaterThan(1);
+        assertThat(h.metricTotal("aether_deployment_fsm_submissions_total", tags -> tags.containsValue("lost"))).as("lost metric")
+                                                                                                               .isPositive();
+        h.loseKinds = Set.of();
+        h.advanceBySeconds(120);
+        assertClosedAsRejected();
+    }
+
+    @Test
+    void probeA2_failedOutcomeWrite_isRepeated() throws IOException {
+        settledOnce(submit -> new Settlement.Failed("injected"));
+    }
+
+    @Test
+    void probeA3_refusedOutcomeWrite_isRepeated() throws IOException {
+        settledOnce(submit -> h.refused(submit));
+    }
+
+    private void settledOnce(java.util.function.Function<ClusterEffect.Submit, Settlement> settlement) throws IOException {
+        emptyCluster();
+        h.clearLog();
+        leaderWithout(Set.of(), Set.of(ClusterModel.SubmitKind.OUTCOME), () -> refusedOpenApply(true, true), 5);
+        assertStillOpen();
+        assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME)).as("control: one held outcome write").hasSize(1);
+        h.holdKinds = Set.of();
+        h.settleHeld(h.submits(ClusterModel.SubmitKind.OUTCOME).getFirst(), settlement.apply(h.submits(ClusterModel.SubmitKind.OUTCOME).getFirst()));
+        h.advanceBySeconds(33);
+        assertClosedAsRejected();
+    }
+
+    @Test
+    void probeB_lostOutcomeWrite_thenLeaderChange_isRefusedAgain() throws IOException {
+        emptyCluster();
+        leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 60);
+        assertStillOpen();
+        h.clearLog();
+        leaderWithout(Set.of(), Set.of(), () -> {}, 120);
+        assertClosedAsRejected();
+        assertThat(h.warns("blueprint-rejected")).as("warned by the new leader").isNotEmpty();
+    }
+
+    @Test
+    void probeC_noApplyNoOutcome_ownersTargetPresent_isRefused() throws IOException {
+        emptyCluster();
+        leaderWithout(Set.of(), Set.of(), () -> refusedOpenApply(true, false), 120);
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
+        assertNothingOfPaymentsRuns();
+    }
+
+    /// The owner's apply is open and its target is not committed yet; payments has neither an apply nor an outcome.
+    @Test
+    void probeD_noApplyNoOutcome_noTarget_ownerKeepsTheSlice() throws IOException {
+        emptyCluster();
+        leaderWithout(Set.of(),
+                      Set.of(),
+                      () -> {
+                          storeOpen(shop("attempt-s", Set.of()), h.wallMs);
+                          h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+                      },
+                      120);
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
+    }
+
+    @Test
+    void probeE0_control_outcomeLands_pastTheApplyDeadline_ownersTargetStays() throws IOException {
+        emptyCluster();
+        leaderWithout(Set.of(), Set.of(), () -> refusedOpenApply(true, true), 1_000);
+        assertThat(targetOf(ORDERS)).as("the shop's target").isEqualTo(Option.some(ORDERS.version()));
+        assertClosedAsRejected();
+    }
+
+    /// Every outcome write is lost until the apply deadline (15 min) passes.
+    @Test
+    void probeE1_outcomeLostUntilTheApplyDeadline_ownersTargetStays() throws IOException {
+        emptyCluster();
+        leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 1_000);
+        assertThat(targetOf(ORDERS)).as("the shop's target; payments closed as " + causeOfPayments())
+                                    .isEqualTo(Option.some(ORDERS.version()));
+    }
+
     private void changeLeader(Runnable whileThereIsNone) {
         h.deliver(new ClusterInput.Deactivate());
         whileThereIsNone.run();
