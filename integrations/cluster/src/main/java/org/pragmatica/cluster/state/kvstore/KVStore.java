@@ -734,7 +734,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// The committed-state fences a mutation must pass once its expected value matches: no write to the [LeaderKey]; a
     /// removal never of a [RestoreAuthorityKey] cell, an [OwnerFenced] value, or a fenced value [#staleRemove] refuses
     /// (a [LeaderAuthorized] value or a [LeaderAuthorizedKey] key excepted: a leader transaction may delete them), nor of a committed
-    /// [WriteOnceKey] value ([#removesWriteOnce]); a replacement as [#replacementAdmits] says.
+    /// [WriteOnceKey] value ([#removesWriteOnce]), nor of a [PresenceGuarded] key whose required key stays ([#keepsRequiredKey]); a replacement as
+    /// [#replacementAdmits] says.
     private boolean armAdmits(KVCommand.LeaderTransaction<K, V> transaction, KVCommand.Mutation<K, V> mutation) {
         return ! (mutation.key() instanceof LeaderKey)
                && mutation.replacement()
@@ -742,6 +743,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                       && !(storage.get(mutation.key()) instanceof OwnerFenced<?, ?>)
                                       && !removalBarred(mutation.key())
                                       && !removesWriteOnce(mutation.key())
+                                      && !keepsRequiredKey(transaction,
+                                                           mutation.key())
                                       && leaderMayRemove(mutation),
                                 value -> replacementAdmits(transaction, mutation, value));
     }
@@ -1010,6 +1013,18 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         return key instanceof PresenceGuarded guarded && Option.option(storage.get(guarded.requiredKey())).isEmpty();
     }
 
+    /// #2981: a bare removal of a [PresenceGuarded] key while a value is committed under the key it requires; see that type.
+    private boolean holdsRequiredKey(K key) {
+        return key instanceof PresenceGuarded guarded && Option.option(storage.get(guarded.requiredKey())).isPresent();
+    }
+
+    /// #2981: [#holdsRequiredKey] for a leader transaction, which may remove both keys at once.
+    private boolean keepsRequiredKey(KVCommand.LeaderTransaction<K, V> transaction, K key) {
+        return holdsRequiredKey(key)
+               && key instanceof PresenceGuarded guarded
+               && !removes(transaction, guarded.requiredKey());
+    }
+
     /// #1278: a write that would replace the committed non-zero life of an [IncarnationFenced] value; see that type.
     private boolean reincarnates(K key, Object incoming) {
         return incoming instanceof IncarnationFenced in
@@ -1207,7 +1222,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     }
 
     private Option<V> handleRemove(Remove<K> remove) {
-        if (staleRemove(remove) || removesWriteOnce(remove.key())) {
+        if (staleRemove(remove) || removesWriteOnce(remove.key()) || holdsRequiredKey(remove.key())) {
             return Option.option(storage.get(remove.key()));
         }
 

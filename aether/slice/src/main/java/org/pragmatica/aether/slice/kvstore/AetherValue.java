@@ -5951,8 +5951,9 @@ public sealed interface AetherValue {
         /// [ScopedMonotonic] in the order `(term, revision)`: a mark of an older term, or of the same term at a lower revision, is refused; a newer
         /// term may carry a lower revision, because a restore can bring back older metadata.
         ///
-        /// The order holds only while the key exists: a removal followed by a first write is not fenced. No production code removes a partition's
-        /// metadata yet. A future remover must remove this value in the same transaction, or a mark stays behind for a partition that is gone.
+        /// A removal followed by a first write cannot lower it either: the mark is removed only when the metadata of its partition is gone or goes in
+        /// the same transaction (`PresenceGuarded` on `LandingMarkKey`). No production code removes a partition's metadata yet. A future remover must
+        /// remove this value in the same transaction, or a mark stays behind for a partition that is gone.
         record LandingMarkValue(long term, long revision) implements AetherValue, LeaderAuthorized, ScopedMonotonic<Long> {
             public static LandingMarkValue landingMarkValue(long term, long revision) {
                 return new LandingMarkValue(term, revision);

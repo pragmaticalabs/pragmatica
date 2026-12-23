@@ -24,7 +24,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Cross-key presence fence (#2981): a put to a [PresenceGuarded] key is applied only while a value is committed under the key it requires, on
-/// every write path. The canonical consumer is a mark that describes one partition and means nothing without that partition's metadata.
+/// every write path, and a removal of one only once that value is gone or goes with it. The canonical consumer is a mark that describes one partition and means nothing without that partition's metadata.
 ///
 /// Same stub-codec posture as `KVStoreAssignmentGuardTest`: batches are applied directly.
 class KVStorePresenceGuardTest {
@@ -155,14 +155,81 @@ class KVStorePresenceGuardTest {
     /// The other stated limit: the removal of the required key is not judged, and the guarded value it leaves behind can no longer be replaced.
     @Test
     void removalOfTheRequiredKey_leavesTheGuardedValue_andRefusesItsNextPut() {
-        put(SUBJECT, "subject");
-        put(MARK, "mark");
-        store.process(store.createBatch(List.of(new Remove<StructuredKey>(SUBJECT))));
+        committedPair();
+        remove(SUBJECT);
 
         assertThat(store.get(SUBJECT)).as("precondition: the required key is gone").isEqualTo(Option.none());
 
         put(MARK, "later mark");
 
+        assertThat(store.get(MARK)).isEqualTo(Option.some("mark"));
+    }
+
+    private void committedPair() {
+        put(SUBJECT, "subject");
+        put(MARK, "mark");
+    }
+
+    private void remove(StructuredKey key) {
+        store.process(store.createBatch(List.of(new Remove<StructuredKey>(key))));
+    }
+
+    private static Mutation<StructuredKey, Object> removal(StructuredKey key, Object committed) {
+        return new Mutation<>(key, Option.some(committed), Option.none());
+    }
+
+    @Test
+    void bareRemove_ofTheGuardedKey_isDropped_whileTheRequiredKeyIsCommitted() {
+        committedPair();
+        remove(MARK);
+
+        assertThat(store.get(MARK)).isEqualTo(Option.some("mark"));
+    }
+
+    @Test
+    void bareRemove_ofTheGuardedKey_isApplied_onceTheRequiredKeyIsGone() {
+        committedPair();
+        remove(SUBJECT);
+        remove(MARK);
+
+        assertThat(store.get(MARK)).isEqualTo(Option.none());
+    }
+
+    @Test
+    void leaderTransaction_thatRemovesTheGuardedKey_isRefusedArm_whileTheRequiredKeyIsCommitted() {
+        committedPair();
+
+        assertThat(leaderTransaction(List.of(removal(MARK, "mark"))).refusal()).isEqualTo(armRefusal());
+        assertThat(store.get(MARK)).isEqualTo(Option.some("mark"));
+    }
+
+    @Test
+    void leaderTransaction_thatRemovesTheGuardedKey_isApplied_onceTheRequiredKeyIsGone() {
+        committedPair();
+        remove(SUBJECT);
+
+        assertThat(leaderTransaction(List.of(removal(MARK, "mark"))).accepted()).isTrue();
+        assertThat(store.get(MARK)).isEqualTo(Option.none());
+    }
+
+    /// One command that ends both leaves no moment at which the guarded key is gone and the required one is not.
+    @Test
+    void leaderTransaction_thatRemovesBothKeys_isApplied() {
+        committedPair();
+
+        assertThat(leaderTransaction(List.of(removal(MARK, "mark"), removal(SUBJECT, "subject"))).accepted()).isTrue();
+        assertThat(store.get(MARK)).isEqualTo(Option.none());
+        assertThat(store.get(SUBJECT)).isEqualTo(Option.none());
+    }
+
+    /// Naming the required key is not enough: a transaction that replaces it keeps it.
+    @Test
+    void leaderTransaction_thatRemovesTheGuardedKey_andReplacesTheRequiredOne_isRefusedArm() {
+        committedPair();
+
+        var replaced = new Mutation<StructuredKey, Object>(SUBJECT, Option.some("subject"), Option.some("subject, changed"));
+
+        assertThat(leaderTransaction(List.of(replaced, removal(MARK, "mark"))).refusal()).isEqualTo(armRefusal());
         assertThat(store.get(MARK)).isEqualTo(Option.some("mark"));
     }
 }

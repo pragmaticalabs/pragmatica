@@ -42,6 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// Invariant 2, "a landing mark never lowers in the order (term, revision)". Enforcer: `ScopedMonotonic` on `LandingMarkValue`.
 ///
+/// It also needs "no landing mark is removed while the metadata of its partition is committed". Enforcer: `PresenceGuarded` on `LandingMarkKey`.
+///
 /// Invariant 3, "a landing mark is written only beside the committed metadata of its own partition". Enforcer: `PresenceGuarded` on `LandingMarkKey`.
 class RemoteBackupFenceTest {
     private record PlainValue(String text) {}
@@ -77,8 +79,17 @@ class RemoteBackupFenceTest {
 
     /// The refusal of a leader transaction that replaces the committed value of `key`, none when it was applied.
     private Option<Refusal> replace(StructuredKey key, Option<Object> replacement) {
-        var mutation = new KVCommand.Mutation<StructuredKey, Object>(key, store.get(key), replacement);
-        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(key, "tx-" + sequence++, LEADER, List.of(), List.of(mutation));
+        return submit(List.of(new KVCommand.Mutation<>(key, store.get(key), replacement)));
+    }
+
+    /// The refusal of one leader transaction that removes both keys, in this order.
+    private Option<Refusal> removeTogether(StructuredKey first, StructuredKey second) {
+        return submit(List.of(new KVCommand.Mutation<>(first, store.get(first), Option.none()),
+                              new KVCommand.Mutation<>(second, store.get(second), Option.none())));
+    }
+
+    private Option<Refusal> submit(List<KVCommand.Mutation<StructuredKey, Object>> mutations) {
+        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(mutations.getFirst().key(), "tx-" + sequence++, LEADER, List.of(), mutations);
 
         return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(command))).getFirst()).refusal();
     }
@@ -214,5 +225,44 @@ class RemoteBackupFenceTest {
 
         committedPartition(UID, 2);
         committed(MARK_KEY, MARK);
+    }
+
+    /// A removal and then a first write would lower the mark in two steps, so the first of them is refused while the partition exists.
+    @Test
+    void mark_isNotRemoved_whileTheMetadataOfItsPartitionIsCommitted() {
+        committedPartition(UID, 2);
+        committed(MARK_KEY, MARK);
+
+        assertRefusedByTheArm(remove(MARK_KEY), MARK_KEY);
+        assertRefusedByTheArm(write(MARK_KEY, LandingMarkValue.landingMarkValue(3L, 39L)), MARK_KEY);
+        assertThat(store.get(MARK_KEY)).isEqualTo(Option.some(MARK));
+    }
+
+    @Test
+    void mark_isRemoved_onceTheMetadataOfItsPartitionIsGone() {
+        committedPartition(UID, 2);
+        committed(MARK_KEY, MARK);
+        assertThat(remove(PartitionMetaKey.partitionMetaKey(UID, 2).unwrap())).as("precondition: the metadata is removed").isEqualTo(Option.none());
+
+        assertThat(remove(MARK_KEY)).isEqualTo(Option.none());
+        assertThat(store.get(MARK_KEY)).isEqualTo(Option.none());
+    }
+
+    /// The delete of a partition: one leader transaction ends its metadata and its mark, in either order, and no later mark brings one back.
+    @Test
+    void deleteOfAPartitionWithAMark_leavesNeither_andAMarkWrittenAfterwardsIsRefused() {
+        var metaKey = PartitionMetaKey.partitionMetaKey(UID, 2).unwrap();
+
+        for (var order : List.of(List.<StructuredKey>of(metaKey, MARK_KEY), List.<StructuredKey>of(MARK_KEY, metaKey))) {
+            committedPartition(UID, 2);
+            committed(MARK_KEY, MARK);
+
+            assertThat(removeTogether(order.getFirst(), order.getLast())).as("delete in the order %s", order).isEqualTo(Option.none());
+            assertThat(store.get(metaKey)).isEqualTo(Option.none());
+            assertThat(store.get(MARK_KEY)).isEqualTo(Option.none());
+
+            assertRefusedByTheArm(write(MARK_KEY, MARK), MARK_KEY);
+            assertThat(store.get(MARK_KEY)).isEqualTo(Option.none());
+        }
     }
 }
