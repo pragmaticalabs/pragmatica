@@ -5,6 +5,8 @@ package org.pragmatica.aether.slice.blueprint;
 
 import java.util.List;
 
+import org.pragmatica.lang.Cause;
+
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,5 +63,18 @@ class StoredBlueprintReadTest {
             """;
 
         assertThat(BlueprintParser.parse(HEADER + sections).isSuccess()).isTrue();
+    }
+
+    @Test
+    void parse_refusesRootSpellings_thatAreNotRead() {
+        for (var written : List.of("deployment = 5", "security = { override_policy = \"full\" }")) {
+            var dsl = written + "\n" + HEADER;
+            var key = written.substring(0, written.indexOf(' '));
+
+            assertThat(BlueprintParser.parse(dsl).fold(Cause::message, _ -> "accepted")).describedAs("submit %s",
+                                                                                                     written)
+                      .contains("'" + key + "'");
+            assertThat(BlueprintParser.parseStored(dsl).isSuccess()).describedAs("stored %s", written).isTrue();
+        }
     }
 }
