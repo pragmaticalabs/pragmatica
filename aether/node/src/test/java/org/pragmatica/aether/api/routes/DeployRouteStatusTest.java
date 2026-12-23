@@ -388,13 +388,53 @@ class DeployRouteStatusTest {
         }
 
         private static void assertConflictNaming(ManagementRoute route, Cause refusal, String found) {
-            var cause = causeFrom(route,
-                                  new StubDeploymentManager(refusal),
-                                  new StubRequestContext(List.of(DEPLOYMENT_ID), Option.none(), STATUS_INSTANCE));
+            var cause = commandCauseFrom(route, refusal);
 
             assertThat(statusOf(cause, STATUS_INSTANCE)).as(route.name()).isEqualTo(HttpStatus.CONFLICT);
             assertThat(bodyOf(cause, STATUS_INSTANCE)).as(route.name())
                       .contains(DEPLOYMENT_ID, found)
+                      .doesNotContain("retry the request");
+        }
+    }
+
+    /// #4328: a refused start or command answers 503 only when this node is not the leader, which is decided before anything is written. An
+    /// apply that failed may still commit, so it keeps the 500 of an unknown outcome. A start refused by the committed state is a 409.
+    @Nested
+    class RefusedByLeadershipOrState {
+        @Test
+        void startAndCommandRoutes_respondServiceUnavailable_whenThisNodeIsNotTheLeader() {
+            assertEveryRouteResponds(DeploymentError.General.NOT_ASSIGNED, HttpStatus.SERVICE_UNAVAILABLE);
+        }
+
+        @Test
+        void startAndCommandRoutes_respondServerError_whenTheOutcomeIsUnknown() {
+            assertEveryRouteResponds(CONSENSUS_FAILURE, HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+
+        @Test
+        void startRoute_respondsConflictNamingTheDeployment_whenOneIsAlreadyActive() {
+            assertStartConflictNaming(DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(COORDS,
+                                                                                                      DEPLOYMENT_ID,
+                                                                                                      DeploymentState.DEPLOYED),
+                                      DEPLOYMENT_ID);
+        }
+
+        @Test
+        void startRoute_respondsConflictNamingTheVersion_whenTheBasisChanged() {
+            assertStartConflictNaming(DeploymentError.StartBasisChanged.startBasisChanged(COORDS, Version.version("3.0.0").unwrap()), "3.0.0");
+        }
+
+        private static void assertEveryRouteResponds(Cause refusal, HttpStatus expected) {
+            assertThat(statusOf(startCauseFrom(refusal, ROLLING_REQUEST), START_INSTANCE)).as("start").isEqualTo(expected);
+            CommandRefused.COMMANDS.forEach(route -> assertThat(statusOf(commandCauseFrom(route, refusal), STATUS_INSTANCE)).as(route.name())
+                                                               .isEqualTo(expected));
+        }
+
+        private static void assertStartConflictNaming(Cause refusal, String found) {
+            var cause = startCauseFrom(refusal, ROLLING_REQUEST);
+
+            assertThat(statusOf(cause, START_INSTANCE)).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(bodyOf(cause, START_INSTANCE)).contains(COORDS, found)
                       .doesNotContain("retry the request");
         }
     }
@@ -425,6 +465,12 @@ class DeployRouteStatusTest {
         return causeFrom(ManagementRoute.DEPLOY_START,
                          manager,
                          new StubRequestContext(List.of(), Option.some(request), START_INSTANCE));
+    }
+
+    private static Cause commandCauseFrom(ManagementRoute route, Cause managerFailure) {
+        return causeFrom(route,
+                         new StubDeploymentManager(managerFailure),
+                         new StubRequestContext(List.of(DEPLOYMENT_ID), Option.none(), STATUS_INSTANCE));
     }
 
     private static Cause statusCauseFrom(String deploymentId) {

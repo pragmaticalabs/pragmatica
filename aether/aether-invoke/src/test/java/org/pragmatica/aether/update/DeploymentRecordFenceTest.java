@@ -289,6 +289,41 @@ class DeploymentRecordFenceTest {
             assertThat(committedRecord(id)).isEqualTo(before);
         }
 
+        /// The answer is lost while the successor commits. The command may still have been written, so the answer is the unknown outcome and
+        /// not the "not assigned" that promises nothing was.
+        @Test
+        void promote_answerLostWhileTheSuccessorCommits_isAnUnknownOutcome() {
+            assertUnknownAfterDeposition(id -> manager.promote(id));
+        }
+
+        @Test
+        void complete_answerLostWhileTheSuccessorCommits_isAnUnknownOutcome() {
+            assertUnknownAfterDeposition(id -> manager.complete(id));
+        }
+
+        @Test
+        void rollback_answerLostWhileTheSuccessorCommits_isAnUnknownOutcome() {
+            assertUnknownAfterDeposition(id -> manager.rollback(id));
+        }
+
+        @Test
+        void start_answerLostWhileTheSuccessorCommits_isAnUnknownOutcome() {
+            loseTheNextAnswerToTheSuccessor();
+            assertThat(causeOf(start())).isInstanceOf(DeploymentError.ConsensusFailure.class);
+        }
+
+        private void assertUnknownAfterDeposition(java.util.function.Function<String, Result<Deployment>> command) {
+            var id = succeeded(start()).deploymentId();
+
+            loseTheNextAnswerToTheSuccessor();
+            assertThat(causeOf(command.apply(id))).isInstanceOf(DeploymentError.ConsensusFailure.class);
+        }
+
+        private void loseTheNextAnswerToTheSuccessor() {
+            beforeNextCommit(() -> commitLeader(SUCCESSOR));
+            answersToLose = 1;
+        }
+
         private void assertRefusedAfterDeposition(java.util.function.Function<String, Result<Deployment>> command) {
             var id = succeeded(start()).deploymentId();
             var before = committedRecord(id);
