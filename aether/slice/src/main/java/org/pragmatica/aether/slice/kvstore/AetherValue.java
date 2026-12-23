@@ -5443,6 +5443,23 @@ public sealed interface AetherValue {
         }
     }
 
+    /// #2981: whether a remote backup is configured for the cluster, as the leader committed it.
+    @Codec
+    enum BackupRemoteState {
+        NO_REMOTE,
+        REMOTE,
+        /// Wire sentinel required of every `@Codec` enum; not a state the leader records.
+        UNKNOWN
+    }
+
+    /// The committed fact "a remote backup is configured", under [AetherKey.BackupRemoteKey] (#2981). [LeaderAuthorized]: every write is a
+    /// `LeaderTransaction` mutation.
+    record BackupRemoteValue(BackupRemoteState state) implements AetherValue, LeaderAuthorized {
+        public static BackupRemoteValue backupRemoteValue(BackupRemoteState state) {
+            return new BackupRemoteValue(state);
+        }
+    }
+
     /// Where an admitted process stands (O3-1, q4 7.1): the identity facet of [NodeLifecycleValue]. `TERMINATED` is final (I-J8).
     @Codec
     enum IdentityState {
@@ -5898,6 +5915,14 @@ public sealed interface AetherValue {
             @Override
             public boolean admitsRemoval() {
                 return true;
+            }
+        }
+
+        /// How far the committed metadata of one partition has landed in the remote backup (#2981, `LandingMarkKey`): the term of the incarnation
+        /// whose backup carried it and the [PartitionMetaValue#revision] that backup held. [LeaderAuthorized]: only a leader transaction writes it.
+        record LandingMarkValue(long term, long revision) implements AetherValue, LeaderAuthorized {
+            public static LandingMarkValue landingMarkValue(long term, long revision) {
+                return new LandingMarkValue(term, revision);
             }
         }
 

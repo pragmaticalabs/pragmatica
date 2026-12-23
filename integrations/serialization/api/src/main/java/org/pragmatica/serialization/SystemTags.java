@@ -1026,6 +1026,12 @@ public interface SystemTags {
         pin(table, 3210, "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardReadReply");
         pin(table, 3211, "org.pragmatica.aether.stream.rpc.ForwardRefusal");
         pin(table, 3212, "org.pragmatica.aether.stream.rpc.ForwardRefusal.Kind");
+        // #2981: the committed "remote configured" fact and the landing mark of a partition, inside the streams-w1 reservation 3170..3239.
+        pin(table, 3213, "org.pragmatica.aether.slice.kvstore.AetherKey.BackupRemoteKey");
+        pin(table, 3214, "org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteValue");
+        pin(table, 3215, "org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteState");
+        pin(table, 3216, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.LandingMarkKey");
+        pin(table, 3217, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.LandingMarkValue");
         // Rabia Wave 1 RG (C-RAB-SEQ-1.am1): the redesign's wire records, inside the rabia-w1 reservation 3300..3339 of
         // wire-tag-ranges.txt only; 3305 is the outcome BatchCommitted carries (#4333); 3306..3339 are later Rabia types.
         pin(table, 3300, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat");

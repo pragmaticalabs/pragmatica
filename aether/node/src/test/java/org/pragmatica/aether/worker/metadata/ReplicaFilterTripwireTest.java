@@ -285,8 +285,8 @@ class ReplicaFilterTripwireTest {
         assertThat(keys).as("each is replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
     }
 
-    /// Streams Wave 1 lane K: `Streams.CursorKey` is EXCLUDED as the legacy cursor checkpoint is (declarative consumers are core-only); the other six
-    /// `Streams` keys are INCLUDED, and none enters a worker scope (no worker reads them yet).
+    /// Streams Wave 1 lane K: `Streams.CursorKey` is EXCLUDED as the legacy cursor checkpoint is (declarative consumers are core-only); the other seven
+    /// `Streams` keys are INCLUDED, and the cluster-wide `BackupRemoteKey` (#2981) is INCLUDED beside them; none enters a worker scope (no worker reads them yet).
     @Test
     void streamsKeys_areIncluded_exceptTheCursor_andEnterNoWorkerScope() {
         var index = WorkerMetadataIndex.workerMetadataIndex();
@@ -299,6 +299,8 @@ class ReplicaFilterTripwireTest {
         var included = List.<AetherKey>of(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap()),
                                           AetherKey.Streams.StreamDefKey.streamDefKey(uid),
                                           AetherKey.Streams.PartitionMetaKey.partitionMetaKey(uid, 0).unwrap(),
+                                          AetherKey.Streams.LandingMarkKey.landingMarkKey(uid, 0).unwrap(),
+                                          AetherKey.BackupRemoteKey.INSTANCE,
                                           AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(uid, group),
                                           AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(uid, 0).unwrap(),
                                           AetherKey.Streams.StreamHolderKey.streamHolderKey(uid, NodeId.nodeId("core-1").unwrap(), Artifact.artifact("org.example:orders:1.0.0").unwrap(), 0L).unwrap());
@@ -308,8 +310,8 @@ class ReplicaFilterTripwireTest {
         index.put(cursor, OPAQUE);
 
         assertThat(workerView(index)).as("control: a scoped key reaches the worker").contains(control);
-        assertThat(index.revision()).as("none of the seven moves a scope revision").isEqualTo(before);
-        assertThat(included).as("six are replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
+        assertThat(index.revision()).as("none of the nine moves a scope revision").isEqualTo(before);
+        assertThat(included).as("eight are replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
         assertThat(ReplicaFilter.replicaFilter().excludes(cursor)).as("the cursor is EXCLUDED").isTrue();
     }
 

@@ -21,10 +21,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Streams Wave 1 lane K, census of `AetherKey.Streams`.
 ///
 /// Invariant I-1 (key half): every stream key but the name index carries a `StreamUid` component, so a stream is addressed by its uid and never by
-/// a name. Backup scope: the six cluster-state keys are `ClusterStateKey` (backed up), the holder is a `RuntimeKey` (never backed up). Markers: which
+/// a name. Backup scope: the six cluster-state keys are `ClusterStateKey` (backed up), the holder and the landing mark are `RuntimeKey` (never backed up). Markers: which
 /// key is leader-authorized, assignment-guarded, fenced-write-only and holder-guarded is pinned per key, so a marker that drops off a key fails here
 /// by name. Enforcer: reflection over the nested records (`getPermittedSubclasses` does not see them through the plain interface). Failing input: a
-/// key added without a uid, an eighth record, a holder re-rooted under `ClusterStateKey`, or a marker dropped.
+/// key added without a uid, a ninth record, a holder re-rooted under `ClusterStateKey`, or a marker dropped.
 class StreamKeysCarryStreamUidTest {
     private static final List<Class<?>> RECORDS = Arrays.stream(AetherKey.Streams.class.getDeclaredClasses())
                                                         .filter(Class::isRecord)
@@ -40,10 +40,11 @@ class StreamKeysCarryStreamUidTest {
     }
 
     @Test
-    void census_countsExactlyTheSevenKeys() {
+    void census_countsExactlyTheEightKeys() {
         assertThat(names(RECORDS.stream())).containsExactly("ConsumerGroupKey",
                                                             "CursorKey",
                                                             "EntityCheckpointKey",
+                                                            "LandingMarkKey",
                                                             "PartitionMetaKey",
                                                             "StreamDefKey",
                                                             "StreamHolderKey",
@@ -56,13 +57,14 @@ class StreamKeysCarryStreamUidTest {
                                                                                          .containsExactly("ConsumerGroupKey",
                                                                                                           "CursorKey",
                                                                                                           "EntityCheckpointKey",
+                                                                                                          "LandingMarkKey",
                                                                                                           "PartitionMetaKey",
                                                                                                           "StreamDefKey",
                                                                                                           "StreamHolderKey");
     }
 
     @Test
-    void sixKeysAreClusterState_andTheHolderIsRuntime() {
+    void sixKeysAreClusterState_andTheHolderAndTheLandingMarkAreRuntime() {
         assertThat(names(RECORDS.stream().filter(ClusterStateKey.class::isAssignableFrom))).as("backed-up roots")
                                                                                             .containsExactly("ConsumerGroupKey",
                                                                                                              "CursorKey",
@@ -70,13 +72,14 @@ class StreamKeysCarryStreamUidTest {
                                                                                                              "PartitionMetaKey",
                                                                                                              "StreamDefKey",
                                                                                                              "StreamNameIndexKey");
-        assertThat(names(RECORDS.stream().filter(RuntimeKey.class::isAssignableFrom))).as("runtime roots").containsExactly("StreamHolderKey");
+        assertThat(names(RECORDS.stream().filter(RuntimeKey.class::isAssignableFrom))).as("runtime roots").containsExactly("LandingMarkKey", "StreamHolderKey");
     }
 
     @Test
     void markers_arePinnedPerKey() {
         assertThat(names(RECORDS.stream().filter(LeaderAuthorizedKey.class::isAssignableFrom))).as("LeaderAuthorizedKey")
                                                                                                  .containsExactly("ConsumerGroupKey",
+                                                                                                                  "LandingMarkKey",
                                                                                                                   "PartitionMetaKey",
                                                                                                                   "StreamDefKey",
                                                                                                                   "StreamNameIndexKey");

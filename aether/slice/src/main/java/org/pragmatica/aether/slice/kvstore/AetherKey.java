@@ -1211,6 +1211,31 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
+    /// #2981: the key of the ONE committed fact "a remote backup is configured" of the cluster, whose value is [AetherValue.BackupRemoteValue].
+    /// Runtime state: a cold start writes it again from the configuration, so it is not backed up and a write of it does not make a backup due.
+    /// Replicated to workers, because every node that holds a wait back for a backup reads this key and not its own configuration. A
+    /// [LeaderAuthorizedKey]: only a leader transaction writes it.
+    record BackupRemoteKey() implements RuntimeKey, LeaderAuthorizedKey {
+        public static final BackupRemoteKey INSTANCE = new BackupRemoteKey();
+        private static final String KEY = "backup-remote/current";
+
+        @Override
+        public String asString() {
+            return KEY;
+        }
+
+        @Override
+        public String toString() {
+            return KEY;
+        }
+
+        public static Result<BackupRemoteKey> backupRemoteKey(String key) {
+            return KEY.equals(key)
+                   ? success(INSTANCE)
+                   : BACKUP_REMOTE_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
     record ConfigKey(String key, Option<NodeId> nodeScope) implements ClusterStateKey {
         private static final String CLUSTER_PREFIX = "config/";
         /// A node-scoped override lives under its own top-level prefix, never under [#CLUSTER_PREFIX]:
@@ -2038,6 +2063,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> DRAIN_LEDGER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid drain-ledger key format: %s");
 
     Fn1<Cause, String> ADMISSION_EPOCH_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid admission-epoch key format: %s");
+
+    Fn1<Cause, String> BACKUP_REMOTE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid backup-remote key format: %s");
 
     Fn1<Cause, String> ACTIVATION_DIRECTIVE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid activation key format: %s");
 
@@ -3410,6 +3437,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         Fn1<Cause, String> PARTITION_META_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams partition-meta key format: %s");
 
+        Fn1<Cause, String> LANDING_MARK_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams landing-mark key format: %s");
+
         Fn1<Cause, String> CURSOR_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams cursor key format: %s");
 
         Fn1<Cause, String> CONSUMER_GROUP_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams group key format: %s");
@@ -3510,6 +3539,46 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return Result.all(Streams.uid(parts[0], error),
                                   Streams.number(parts[1], error))
                              .map(PartitionMetaKey::new);
+            }
+        }
+
+        /// #2981: how far the committed metadata of one partition has landed in the remote backup, whose value is
+        /// [AetherValue.Streams.LandingMarkValue]. Runtime state: it describes the backup, so it is not part of one and a write of it does not make
+        /// a backup due. Replicated to workers as [PartitionMetaKey] is. A [LeaderAuthorizedKey].
+        record LandingMarkKey(StreamUid uid, int partition) implements RuntimeKey, LeaderAuthorizedKey {
+            private static final String PREFIX = ROOT + "landing-mark/";
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + partition;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public LandingMarkKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
+            public static Result<LandingMarkKey> landingMarkKey(StreamUid uid, int partition) {
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.LandingMarkKey(uid, checked));
+            }
+
+            public static Result<LandingMarkKey> landingMarkKey(String key) {
+                var error = LANDING_MARK_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, LANDING_MARK_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 2, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<LandingMarkKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.number(parts[1], error))
+                             .map(LandingMarkKey::new);
             }
         }
 
