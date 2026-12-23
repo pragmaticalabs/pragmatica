@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -172,6 +173,33 @@ public final class EmberCluster {
     private volatile Functions.Fn2<Result<AetherNode>, AetherNodeConfig, IntConsumer> nodeFactory = AetherNode::aetherNode;
 
     private record InFlightStop(String nodeId, Promise<Unit> stop) {}
+
+    private static final String CLUSTER_START = "cluster start";
+
+    /// #3923: the constructions running right now, from before a node is constructed until it is registered and its start is submitted. The
+    /// key is the id of the node being added, or [#CLUSTER_START]. [#stop] awaits them, because such a node is in no registry yet.
+    private final Map<String, Promise<Unit>> additions = new ConcurrentHashMap<>();
+    /// #3923: whether nodes may be constructed. [#stop] closes it and only a later [#start] opens it again ([#whileAdmitted]).
+    private final AtomicReference<Admission> admission = new AtomicReference<>(Admission.admission());
+
+    /// `open` is false from the moment a stop begins; `stopsRunning` keeps a start from opening it while any stop has not ended.
+    private record Admission(boolean open, int stopsRunning) {
+        static Admission admission() {
+            return new Admission(true, 0);
+        }
+
+        Admission stopBegun() {
+            return new Admission(false, stopsRunning + 1);
+        }
+
+        Admission stopEnded() {
+            return new Admission(false, stopsRunning - 1);
+        }
+
+        Admission startRequested() {
+            return new Admission(stopsRunning == 0, stopsRunning);
+        }
+    }
 
     /// #3791: the failure of [#killNode] for a stop that did not complete: it outlasted `bound` (the node may still be running,
     /// its ports bound) or it failed. `origin` is the stop's own failure, the timeout's for an expiry.
@@ -1020,9 +1048,36 @@ public final class EmberCluster {
         if (initialClusterSize < EmberConfig.MINIMUM_NODES) {
             return EmberConfig.tooFewNodes(initialClusterSize).promise();
         }
+        // Opened here and not in the chain below: a stop that follows this call must close it again, whenever the chain runs (#3923).
+        return selectedEngine.onSuccess(_ -> admission.updateAndGet(Admission::startRequested))
+                             .async()
+                             .flatMap(_ -> whileAdmitted(CLUSTER_START,
+                                                         () -> startNodes(heldBackNodeIds, excludedFromGenesis)));
+    }
 
-        return selectedEngine.async()
-                             .flatMap(_ -> startNodes(heldBackNodeIds, excludedFromGenesis));
+    /// #3923: runs `addition`, which constructs and registers nodes, unless the cluster is stopped or stopping, or the same addition is
+    /// already running. It is recorded first and the admission is read second, while [#stop] closes the admission first and reads the
+    /// record second: so either this one is refused or the stop sees it and waits for it.
+    private <T> Promise<T> whileAdmitted(String key, Supplier<Promise<T>> addition) {
+        var ended = Promise.<Unit> promise();
+
+        return Option.option(additions.putIfAbsent(key, ended)).isPresent()
+               ? EnvironmentError.operationNotSupported("Already in progress: " + key).promise()
+               : additionEnded(key, ended, admitted(key, addition));
+    }
+
+    private <T> Promise<T> admitted(String key, Supplier<Promise<T>> addition) {
+        return admission.get()
+                        .open()
+               ? Result.lift(addition::get).fold(Cause::promise, added -> added)
+               : EnvironmentError.operationNotSupported("The cluster is stopped or stopping, refused: " + key).promise();
+    }
+
+    private <T> Promise<T> additionEnded(String key, Promise<Unit> ended, Promise<T> added) {
+        additions.remove(key, ended);
+        ended.succeed(Unit.unit());
+
+        return added;
     }
 
     private Promise<Unit> startNodes(Set<String> heldBackNodeIds, Set<String> excludedFromGenesis) {
@@ -1435,12 +1490,23 @@ public final class EmberCluster {
     /// A failed stop clears the registry, so a retry does not re-stop the leaked node. It does await that node's still-pending
     /// stop, though, and fails naming it again until that stop resolves: a retry is not cleanup, but it never reports success
     /// while the node holds its ports.
+    ///
+    /// #3923: from this call on no node is constructed until the next [#start], which is refused while a stop runs. A node already being
+    /// constructed is waited for, inside the same bound, and then stopped.
     public Promise<Unit> stop() {
         log.info("Stopping Ember cluster");
+        admission.updateAndGet(Admission::stopBegun);
         rollingRestartTask.cancel();
         rollingRestartActive.set(false);
-        var registered = registeredNow();
         var unstopped = new ConcurrentLinkedQueue<String>();
+        var constructing = additions.entrySet()
+                                    .stream()
+                                    .map(addition -> bounded(addition.getValue(),
+                                                             nodeTimeout).recover(cause -> noteUnstopped(unstopped,
+                                                                                                         addition.getKey(),
+                                                                                                         cause)))
+                                    .toList();
+        var registered = registeredNow();
         var pending = inFlightStops.values()
                                    .stream()
                                    .map(flight -> bounded(flight.stop(),
@@ -1453,12 +1519,14 @@ public final class EmberCluster {
                                                                                                   node.self().id(),
                                                                                                   cause)))
                                      .toList();
-
-        return clearThenSettle(settledWithLateArrivals(Stream.concat(pending.stream(), stopPromises.stream()).toList(),
+        // Ended as a dependent step: a caller that has seen the outcome can start the cluster again.
+        return clearThenSettle(settledWithLateArrivals(Stream.of(constructing, pending, stopPromises)
+                                                             .flatMap(List::stream)
+                                                             .toList(),
                                                        registered,
                                                        unstopped),
                                this::clearClusterState,
-                               () -> unstoppedOutcome(unstopped));
+                               () -> unstoppedOutcome(unstopped)).withResult(_ -> admission.updateAndGet(Admission::stopEnded));
     }
 
     /// #3173/#3174: a node whose stop did not resolve inside [#NODE_TIMEOUT] is still running, with its QUIC port bound. The
@@ -1502,10 +1570,11 @@ public final class EmberCluster {
                       .flatMap(_ -> stopLateArrivals(registered, unstopped));
     }
 
-    /// Repeats until the registry holds no node the teardown has not stopped: a node can also arrive while a late one is stopping (#3923).
+    /// Repeats until the cluster holds no node the teardown has not stopped, a held-back one included: a node can also arrive while a late
+    /// one is stopping (#3923).
     /// A late node that does not stop is recorded in `unstopped` like any other, so [#stop] fails naming it.
     private Promise<Unit> stopLateArrivals(Set<AetherNode> stopped, ConcurrentLinkedQueue<String> unstopped) {
-        var late = nodes.values().stream().filter(node -> !stopped.contains(node)).toList();
+        var late = registeredNow().stream().filter(node -> !stopped.contains(node)).toList();
 
         if (late.isEmpty()) {
             return Promise.unitPromise();
@@ -1767,6 +1836,13 @@ public final class EmberCluster {
                                                Map<String, String> labels,
                                                Option<TakenSlot> chosenSlot,
                                                Option<Set<String>> mintTimePeers) {
+        return whileAdmitted(nodeId.id(), () -> addAdmittedNode(nodeId, labels, chosenSlot, mintTimePeers));
+    }
+
+    private Promise<NodeId> addAdmittedNode(NodeId nodeId,
+                                            Map<String, String> labels,
+                                            Option<TakenSlot> chosenSlot,
+                                            Option<Set<String>> mintTimePeers) {
         if (nodes.containsKey(nodeId.id())) {
             return EnvironmentError.operationNotSupported("Node identity already exists: " + nodeId.id()).promise();
         }
