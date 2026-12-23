@@ -20,6 +20,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -39,6 +41,7 @@ import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /// #2016 / #2731: the cluster-port helper issues from a window outside the ephemeral range under cross-JVM locks, probes the protocols a node binds (UDP cluster, TCP cluster, UDP SWIM),
 /// and no node test goes back to reserving its cluster port over TCP alone.
@@ -53,6 +56,7 @@ class ClusterTestPortsTest {
     /// positives; telling them apart needs data flow (the port came from a closed socket), which this scan cannot see.
     private static final java.util.regex.Pattern RESERVES = java.util.regex.Pattern.compile("ServerSocket\\(\\s*0|ServerSocketChannel\\.open\\(\\s*(?:\\)|(?:java\\.net\\.)?StandardProtocolFamily\\.INET)|\\.bind\\(\\s*new (?:java\\.net\\.)?InetSocketAddress\\([^()]*(?:\\([^()]*\\))?[^()]*\\b0\\s*\\)\\s*\\)");
     private final List<int[]> reservations = new ArrayList<>();
+    private final List<Path> madeReadOnly = new ArrayList<>();
     /// TCP-only holders: the first holds a management port for an HTTP/1 server; the three TLS fail-closed tests (#3321) hold the
     /// app or management HTTP port so that a bind attempt by the subject would surface as a bind error, never as the TLS refusal.
     /// `AlertForwarderTransportRetryTest` (#3536) holds a plain TCP socket as the webhook receiver. No node binds UDP on any of those ports.
@@ -65,6 +69,7 @@ class ClusterTestPortsTest {
     @AfterEach
     void dropLeftoverReservations() {
         reservations.forEach(ClusterTestPorts::unreserve);
+        madeReadOnly.forEach(ClusterTestPortsTest::makeWritable);
     }
 
     @Test
@@ -537,6 +542,124 @@ class ClusterTestPortsTest {
             reservations.add(new int[] {candidate});
         } finally {
             child.kill();
+        }
+    }
+
+    /// flk-ports: lock files are never deleted, so a second user on the host meets the first user's files, which it cannot open for
+    /// writing. A file nobody holds is not a held port: before the fix every such port read as taken, and on a host where the
+    /// other user's files covered most of the window all 200 draws of a call could be refused. Read-only mode stands in for
+    /// "owned by another user": both make the write-open fail.
+    @Test
+    void unwritableLockFile_doesNotMakeItsPortUnissuable() {
+        var port = portWithUnwritableLockFiles();
+
+        assertThat(ClusterTestPorts.freeClusterPort(() -> port)).isEqualTo(port);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void unwritableLockFile_stillExcludesASecondAllocatorThatCannotWriteIt() throws Exception {
+        var port = portWithUnwritableLockFiles();
+        var child = PortHolder.start("port", Integer.toString(port));
+
+        try {
+            var skips = new ArrayList<ClusterTestPorts.Skip>();
+
+            assertThat(ClusterTestPorts.freeClusterPort(offering(port), skips)).isNotEqualTo(port);
+            assertSingleSkip(skips, port, ClusterTestPorts.SkipCause.LockRefused.class);
+            child.kill();
+            assertThat(ClusterTestPorts.freeClusterPort(() -> port)).as("after the child died").isEqualTo(port);
+        } finally {
+            child.kill();
+        }
+    }
+
+    /// The holder cannot write the files; the second JVM can, as their owner would.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void allocatorThatCannotWriteALockFile_excludesOneThatCan() {
+        var port = portWithUnwritableLockFiles();
+
+        assertThat(ClusterTestPorts.freeClusterPort(() -> port)).isEqualTo(port);
+        madeReadOnly.forEach(ClusterTestPortsTest::makeWritable);
+        assertThatThrownBy(() -> PortHolder.start("port", Integer.toString(port))).isInstanceOf(IllegalStateException.class);
+    }
+
+    /// The other direction: the holder can write the files, the second allocator cannot.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void allocatorThatCanWriteALockFile_excludesOneThatCannot() throws Exception {
+        var port = ownedUnlockedCandidate();
+        var child = PortHolder.start("port", Integer.toString(port));
+
+        try {
+            makeReadOnly(port);
+            assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> port)).isInstanceOf(IllegalStateException.class);
+        } finally {
+            child.kill();
+        }
+    }
+
+    /// A lock file is shared by every user of the host, so whoever creates it leaves it writable by all of them.
+    @Test
+    void createdLockFile_isWritableByEveryUser() throws IOException {
+        var port = IntStream.range(1, ClusterTestPorts.WINDOW.first())
+                            .filter(candidate -> !Files.exists(lockFile(candidate)))
+                            .findFirst()
+                            .orElseThrow();
+
+        assertThat(ClusterTestPorts.reserve(port)).isTrue();
+        reservations.add(new int[] {port});
+
+        assertThat(Files.getPosixFilePermissions(lockFile(port))).contains(PosixFilePermission.GROUP_WRITE,
+                                                                           PosixFilePermission.OTHERS_WRITE);
+    }
+
+    private int portWithUnwritableLockFiles() {
+        var port = ownedUnlockedCandidate();
+
+        makeReadOnly(port);
+        return port;
+    }
+
+    /// A free, unlocked candidate whose two lock files this user owns, so the test may change their mode.
+    private static int ownedUnlockedCandidate() {
+        return IntStream.generate(() -> unlockedFreeCandidate(0))
+                        .limit(2_000)
+                        .filter(port -> ownedHere(lockFile(port)) && ownedHere(lockFile(port + SWIM)))
+                        .findFirst()
+                        .orElseThrow();
+    }
+
+    private static boolean ownedHere(Path file) {
+        try {
+            return Files.getOwner(file).getName().equals(System.getProperty("user.name"));
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    private static Path lockFile(int port) {
+        return ClusterTestPorts.LOCK_DIR.resolve(port + ".lock");
+    }
+
+    private void makeReadOnly(int port) {
+        for (var file : List.of(lockFile(port), lockFile(port + SWIM))) {
+            madeReadOnly.add(file);
+            setMode(file, "r--r--r--");
+            assumeFalse(Files.isWritable(file), "this user writes read-only files (root)");
+        }
+    }
+
+    private static void makeWritable(Path file) {
+        setMode(file, "rw-rw-rw-");
+    }
+
+    private static void setMode(Path file, String mode) {
+        try {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(mode));
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
         }
     }
 
