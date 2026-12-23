@@ -22,6 +22,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.CommunityValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.consensus.NodeId;
@@ -73,6 +74,70 @@ class SlBlueprintTest {
             h.drain();
             h.advanceBySeconds(160);
             assertThat(h.submits(TARGETS)).as("no new target put after the foreign remove").hasSize(1);
+        }
+    }
+
+    /// A blueprint whose load order names two versions of one base: the last one is declared, as in the engine before fsm2.
+    @Nested
+    class OneBaseTwice {
+        private final AppBlueprintKey key = new AppBlueprintKey(blueprintId(APP));
+
+        private FsmHarness published() {
+            var h = threeCores();
+
+            h.activate();
+            publish(h,
+                    blueprint(APP, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of()), slice(ORDERS_V2, 2, 1, Set.of())),
+                    Option.none());
+
+            return h;
+        }
+
+        private static Option<SliceTargetValue> committedTarget(FsmHarness h) {
+            return h.model().targets.get(ORDERS.base());
+        }
+
+        /// Red when: the batch names the target key once per version (the applier refuses the whole batch, every time).
+        @Test
+        void lastVersionIsCommittedAndPlaced() {
+            var h = published();
+
+            assertThat(committedTarget(h).map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(ORDERS_V2.version()));
+            assertThat(committedTarget(h).map(SliceTargetValue::targetInstances)).isEqualTo(Option.some(2));
+            assertThat(hosts(h, ORDERS_V2)).hasSize(2);
+            assertThat(hosts(h, ORDERS)).as("the earlier version is not placed").isEmpty();
+        }
+
+        /// Red when: the earlier version reads as an uncommitted target (the batch is sent again for ever), or the apply waits for it.
+        @Test
+        void applySucceedsOnTheLastVersion_andTheBatchIsNotSentAgain() {
+            var h = published();
+
+            for (var host : hosts(h, ORDERS_V2)) {
+                node(h, host, 1L).follows(ORDERS_V2);
+                h.drain();
+                node(h, host, 1L).follows(ORDERS_V2);
+                h.drain();
+            }
+            h.advanceBySeconds(600);
+
+            assertThat(h.store.get(new DeploymentOutcomeKey(blueprintId(APP))).map(value -> ((DeploymentOutcomeValue) value).status()))
+                      .isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+            assertThat(h.submits(TARGETS)).as("one target batch").hasSize(1);
+        }
+
+        /// Red when: the removal batch names the target key once per version (refused: the target and the instances stay).
+        @Test
+        void removalTakesTheTarget() {
+            var h = published();
+
+            assertThat(committedTarget(h).isPresent()).as("control: a target is committed").isTrue();
+            h.seedRemove(key);
+            h.drain();
+            h.advanceBySeconds(10);
+
+            assertThat(h.store.get(new SliceTargetKey(ORDERS.base())).isPresent()).as("the target is gone").isFalse();
+            assertThat(hosts(h, ORDERS_V2)).as("no instance is kept").isEmpty();
         }
     }
 
