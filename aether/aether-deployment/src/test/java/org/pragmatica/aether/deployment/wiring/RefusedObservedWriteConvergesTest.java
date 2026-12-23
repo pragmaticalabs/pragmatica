@@ -35,6 +35,7 @@ import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.rabia.CommittedOutcome;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -85,6 +86,8 @@ class RefusedObservedWriteConvergesTest {
         private final Refusal refusal;
         private final Mirror mirror;
         private final KVStore<AetherKey, AetherValue> store = WiringFixtures.store();
+        /// The stamps of the writer that gets in first.
+        private final SubmissionIds rowStamps = SubmissionIds.submissionIds();
         private final Set<Submission> slots = new LinkedHashSet<>();
         private final List<Submission> submissions = new ArrayList<>();
         private final List<Cause> refusals = new ArrayList<>();
@@ -115,7 +118,7 @@ class RefusedObservedWriteConvergesTest {
             }
 
             if (refusal == Refusal.ALWAYS || refusal == Refusal.NEWER_STAMP && submissions.size() == 1) {
-                stampTheRowAnew();
+                stampTheRowAboveThatOf(submission);
             }
 
             return arrive(submission);
@@ -130,14 +133,16 @@ class RefusedObservedWriteConvergesTest {
                    : new ConsensusError.AlreadyCommitted(SELF, submission.id().id(), CommittedOutcome.APPLIED).promise();
         }
 
-        /// The same row again, under a stamp minted now. The row is version-fenced, so an equal version is admitted only after a removal, and
+        /// The same row again, under a stamp above the one of `submission`; one minted by an unrelated source in the same millisecond sorts below
+        /// it by chance, and the write is then admitted. The row is version-fenced, so an equal version is admitted only after a removal, and
         /// the removal needs its witness.
-        private void stampTheRowAnew() {
+        private void stampTheRowAboveThatOf(Submission submission) {
             var row = store.get(ROW).unwrap();
             var commands = List.<KVCommand<AetherKey>> of(new KVCommand.Remove<AetherKey>(ROW, Option.some(row)),
                                                           new KVCommand.Put<AetherKey, AetherValue>(ROW, row));
 
-            store.<Object> applyCommitted(store.createBatch(commands), store.committedRevision() + 1).unwrap();
+            rowStamps.raiseTo(submission.id().stamp().unwrap());
+            store.<Object> applyCommitted(store.createBatch(rowStamps.next(), commands), store.committedRevision() + 1).unwrap();
         }
 
         private void mirrored(List<KVCommand<AetherKey>> commands) {
