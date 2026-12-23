@@ -87,6 +87,7 @@ import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.resource.TopicConfig;
 import org.pragmatica.aether.resource.TopicDurability;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.config.ConfigError;
@@ -432,6 +433,10 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
             var timestamp = ctx.nowMs();
 
             unpark(sliceKey, "a newer state for the entry was committed");
+            if (isLeaderCommand(state)) {
+                ctx.startAttempt(sliceKey);
+            }
+
             var previousDeployment = Option.option(deployments.get(sliceKey));
             var previousState = previousDeployment.map(SliceDeployment::state);
             var deployment = SliceDeployment.sliceDeployment(sliceKey, state, timestamp);
@@ -2512,12 +2517,14 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
             return writeState(write).onFailure(writeCause -> handleFailedTransitionRetry(write, writeCause, attempt));
         }
 
-        /// A [SubmissionRefusal] ends the rounds (#4334): the same submission is refused every time, and a newer write of the row exists.
+        /// A refused submission is never repeated, because it is refused every time (#4334); the row decides what follows it
+        /// ([#settleRefusedFailed]). Any other failure repeats the same submission.
         void handleFailedTransitionRetry(StateWrite write, Cause writeCause, int attempt) {
-            if (writeCause instanceof SubmissionRefusal) {
-                log.warn("FAILED state for {} was refused and is not written again: {}",
+            if (writeCause instanceof SubmissionRefusal refusal) {
+                log.warn("FAILED state for {} was refused: {}",
                          write.sliceKey().artifact(),
                          writeCause.message());
+                lookAgainLater(write, refusal, attempt);
             } else if (attempt < MAX_TRANSITION_RETRIES) {
                 log.warn("Failed to write FAILED state for {} (attempt {}/{}), retrying in {}ms: {}",
                          write.sliceKey().artifact(),
@@ -2529,10 +2536,81 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                    .schedule(_ -> transitionToFailedWithRetry(write, attempt + 1),
                              ctx.transitionRetryDelay());
             } else {
-                log.error("CRITICAL: Failed to write FAILED state for {} after {} attempts. Slice stuck in transitional state.",
-                          write.sliceKey().artifact(),
-                          MAX_TRANSITION_RETRIES);
+                reportFailedNotWritten(write);
             }
+        }
+
+        /// Every look follows a full delay, the first one too: a clock behind the refusing stamp gets time to pass it, and a worker's mirror gets
+        /// time to receive the refusing write. Looks and new submissions share the bound of the rounds.
+        private void lookAgainLater(StateWrite write, SubmissionRefusal refusal, int attempt) {
+            if (attempt < MAX_TRANSITION_RETRIES) {
+                ctx.lifetime()
+                   .schedule(_ -> settleRefusedFailed(write, refusal, attempt + 1),
+                             ctx.transitionRetryDelay());
+            } else {
+                reportFailedNotWritten(write);
+            }
+        }
+
+        /// One look at the row after a refused FAILED (#4334). It counts only from a store that is exact at the refusal's revision or past it:
+        /// an earlier one may not show the LOAD or UNLOAD that refused the write, and FAILED would then lie over it. Revision, exactness and row
+        /// come from one read. The attempt number is read after the row: this node counts an attempt before it writes a state of it.
+        private void settleRefusedFailed(StateWrite write, SubmissionRefusal refusal, int attempt) {
+            var seen = ownRow(write.sliceKey());
+
+            if (!seen.exact() || seen.revision() < refusal.revision()) {
+                lookAgainLater(write, refusal, attempt);
+            } else if (rowState(seen).filter(Active::isOverwrittenByFailed).isPresent() && ctx.startedAttempt(write.sliceKey()) == write.sliceAttempt()) {
+                transitionToFailedWithRetry(write.submittedAnew(), attempt);
+            } else {
+                log.info("FAILED state for {} is not written again: the row is {} and a newer decision stands",
+                         write.sliceKey().artifact(),
+                         describeRow(seen));
+            }
+        }
+
+        private KVStore.RevisionedSnapshot<AetherKey, AetherValue> ownRow(SliceNodeKey sliceKey) {
+            return ctx.kvStore()
+                      .snapshotWithRevision(NodeArtifactKey.nodeArtifactKey(ctx.self(),
+                                                                            sliceKey.artifact())::equals);
+        }
+
+        private static Option<SliceState> rowState(KVStore.RevisionedSnapshot<AetherKey, AetherValue> seen) {
+            return Option.from(seen.entries()
+                                   .values()
+                                   .stream()
+                                   .filter(NodeArtifactValue.class::isInstance)
+                                   .map(NodeArtifactValue.class::cast)
+                                   .map(NodeArtifactValue::state)
+                                   .findFirst());
+        }
+
+        private static String describeRow(KVStore.RevisionedSnapshot<AetherKey, AetherValue> seen) {
+            return rowState(seen).map(SliceState::name)
+                           .or("absent");
+        }
+
+        /// The states this node writes itself while it carries out an attempt. A command of the leader stands, FAILED is already there, and an
+        /// UNKNOWN state may be a command this node cannot name.
+        private static boolean isOverwrittenByFailed(SliceState state) {
+            return switch (state) {
+                case LOADING, LOADED, ACTIVATING, ROUTING, ACTIVE, DEACTIVATING, UNLOADING -> true;
+                case LOAD, ACTIVATE, DEACTIVATE, UNLOAD, FAILED, UNKNOWN -> false;
+            };
+        }
+
+        private static boolean isLeaderCommand(SliceState state) {
+            return switch (state) {
+                case LOAD, ACTIVATE, DEACTIVATE, UNLOAD -> true;
+                case LOADING, LOADED, ACTIVATING, ROUTING, ACTIVE, DEACTIVATING, UNLOADING, FAILED, UNKNOWN -> false;
+            };
+        }
+
+        private void reportFailedNotWritten(StateWrite write) {
+            log.error("CRITICAL: Failed to write FAILED state for {} after {} attempts. Slice stuck in transitional state. Row state: {}",
+                      write.sliceKey().artifact(),
+                      MAX_TRANSITION_RETRIES,
+                      describeRow(ownRow(write.sliceKey())));
         }
 
         private void removeFromDeployments(SliceNodeKey sliceKey) {
@@ -2543,13 +2621,27 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
             return writeState(stateWrite(sliceKey, value, List.of()));
         }
 
-        /// One slice-state write and the submission every attempt of it repeats (#4333).
+        /// One slice-state write and the submission every attempt of it repeats (#4333). `sliceAttempt` is the attempt of the slice this node was
+        /// at when it decided the write ([NodeDeploymentContext#startedAttempt]).
         record StateWrite(SliceNodeKey sliceKey,
                           SliceState state,
+                          long sliceAttempt,
                           CorrelationId submissionId,
                           List<KVCommand<AetherKey>> commands) {
-            static StateWrite stateWrite(SliceNodeKey sliceKey, SliceState state, List<KVCommand<AetherKey>> commands) {
-                return new StateWrite(sliceKey, state, CorrelationId.randomCorrelationId(), List.copyOf(commands));
+            static StateWrite stateWrite(SliceNodeKey sliceKey,
+                                         SliceState state,
+                                         long sliceAttempt,
+                                         List<KVCommand<AetherKey>> commands) {
+                return new StateWrite(sliceKey,
+                                      state,
+                                      sliceAttempt,
+                                      CorrelationId.randomCorrelationId(),
+                                      List.copyOf(commands));
+            }
+
+            /// The same write as a new decision: a new id, and with it a new stamp (#4334).
+            StateWrite submittedAnew() {
+                return stateWrite(sliceKey, state, sliceAttempt, commands);
             }
         }
 
@@ -2564,7 +2656,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                              nodeArtifactValueFor(sliceKey.artifact(), value)));
             commands.addAll(extraCommands);
 
-            return StateWrite.stateWrite(sliceKey, value.state(), commands);
+            return StateWrite.stateWrite(sliceKey, value.state(), ctx.startedAttempt(sliceKey), commands);
         }
 
         private Promise<SliceNodeKey> writeState(StateWrite write) {
@@ -2733,6 +2825,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
             var deployment = suspendedSlice.deployment();
 
             deployments.put(sliceKey, deployment);
+            ctx.startAttempt(sliceKey);
             var loadedSlice = findLoadedSlice(sliceKey.artifact());
 
             if (loadedSlice.isEmpty()) {

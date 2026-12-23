@@ -72,6 +72,9 @@ public final class NodeDeploymentContext {
     /// the `Active` state, because `Active` is rebuilt on every quorum cycle and the bounded park is measured across them.
     private final java.util.concurrent.ConcurrentMap<SliceNodeKey, ParkedStart> parkedStarts = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /// #4334: how many attempts this node has started per slice. Held here for the same reason as `parkedStarts`: a failure of an attempt before
+    /// a quorum cycle must see the attempt started after it. Never reset, so two attempts never share a number.
+    private final ConcurrentHashMap<SliceNodeKey, Long> startedAttempts = new ConcurrentHashMap<>();
     private final LongSupplier clock;
     private final Supplier<Option<Epoch>> currentEpochSupplier;
     private final NodeDeploymentState dormant;
@@ -300,6 +303,16 @@ public final class NodeDeploymentContext {
     }
 
     public record ParkedStart(long since, SliceState state, boolean warned) {}
+
+    /// The number of the attempt this node started last for the slice; 0 before the first.
+    public long startedAttempt(SliceNodeKey sliceKey) {
+        return startedAttempts.getOrDefault(sliceKey, 0L);
+    }
+
+    /// Counts a new attempt: the node takes up a command of the leader, or reactivates the slice.
+    public long startAttempt(SliceNodeKey sliceKey) {
+        return startedAttempts.merge(sliceKey, 1L, Long::sum);
+    }
 
     /// Records the first refusal of a start. True when this call opened the park (the caller arms the bound); a repeated
     /// refusal of the same slice keeps the original `since`, so the bound runs from the first refusal.
