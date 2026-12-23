@@ -70,31 +70,35 @@ class DrainE4CallersTest {
     //
     // The read takes the ledger entry, the committed source, the provider's by-id answer and process liveness; the handlers and the identity
     // retirement remove none of them. Each order is forced by holding the other step, on a chain still pending when the hook is attached.
+    // The confirmed rows reap a node with no named source, where the confirmation is the terminal handler's own commit (#4363); r3g pins
+    // the named source, where the chain confirms before the hook and the handler adds nothing.
 
     @Test
     void r3b_confirmedReap_readBeforeTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
         world.watchReapConfirmation();
 
-        readRunsWhileTheHandlerIsHeld(Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
+        readRunsWhileTheHandlerIsHeld(world.holdSourcelessTermination(), Result.success(Unit.unit()));
 
         assertThat(world.handlersRun()).as("the confirmed handler, once").containsExactly("reapAnswered");
+        assertThat(world.retirements()).as("one confirmation commit").isEqualTo(1);
     }
 
     @Test
     void r3c_confirmedReap_readAfterTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
         world.watchReapConfirmation();
 
-        handlerRunsWhileTheReadIsHeld(Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
+        handlerRunsWhileTheReadIsHeld(world.holdSourcelessTermination(), Result.success(Unit.unit()));
 
         assertThat(world.ctm().marks().read(A).retryDue()).as("the reap ended confirmed: no retry is due").isFalse();
 
         assertThat(world.handlersRun()).as("the confirmed handler, once").containsExactly("reapAnswered");
+        assertThat(world.retirements()).as("one confirmation commit").isEqualTo(1);
     }
 
     @Test
     void r3d_failedReap_readBeforeTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
         try (var _ = world.watchReapFailure()) {
-            readRunsWhileTheHandlerIsHeld(Causes.cause("listing failed").result());
+            readRunsWhileTheHandlerIsHeld(world.holdFirstListing(), Causes.cause("listing failed").result());
         }
 
         assertThat(world.handlersRun()).as("the failed handler, once").containsExactly("attemptFailed");
@@ -103,7 +107,7 @@ class DrainE4CallersTest {
     @Test
     void r3f_failedReap_readAfterTheTerminalHandler_oneTerminalCommit() throws InterruptedException {
         try (var _ = world.watchReapFailure()) {
-            handlerRunsWhileTheReadIsHeld(Causes.cause("listing failed").result());
+            handlerRunsWhileTheReadIsHeld(world.holdFirstListing(), Causes.cause("listing failed").result());
         }
 
         assertThat(world.handlersRun()).as("the failed handler, once").containsExactly("attemptFailed");
@@ -112,11 +116,11 @@ class DrainE4CallersTest {
     @Test
     void r3e_aReadThatNeverAnswersDoesNotHoldUpTheReap() throws InterruptedException {
         world.watchReapConfirmation();
-        var listed = world.holdFirstListing();
+        var terminated = world.holdSourcelessTermination();
         world.answerHeld();
 
         world.nodeRemoved(A);
-        join(answerFromAnotherThread(listed, Result.success(List.of(info(InstanceStatus.TERMINATED, false)))));
+        join(answerFromAnotherThread(terminated, Result.success(Unit.unit())));
 
         await().atMost(SETTLE).until(() -> world.heldReads() == 1);
         assertThat(world.handlersRun()).as("the terminal handler ran with the read still unanswered").containsExactly("reapAnswered");
@@ -124,16 +128,29 @@ class DrainE4CallersTest {
         assertThat(world.ctm().marks().read(A).retryDue()).as("the reap ended confirmed, not failed: no retry is due").isFalse();
     }
 
-    /// The terminal handler is held at its first effect until the read has committed.
-    private void readRunsWhileTheHandlerIsHeld(Result<List<InstanceInfo>> listingAnswer) throws InterruptedException {
+    @Test
+    void r3g_confirmedReapAtANamedSource_isConfirmedOnceByTheChain() throws InterruptedException {
+        world.watchReapConfirmation();
         var listed = world.holdFirstListing();
+        world.answerHeld();
+
+        world.nodeRemoved(A);
+        join(answerFromAnotherThread(listed, Result.success(List.of(info(InstanceStatus.TERMINATED, false)))));
+
+        assertThat(world.retirements()).as("one confirmation commit, made in the chain").isEqualTo(1);
+        assertThat(world.handlersRun()).as("the terminal handler retired nothing").isEmpty();
+        assertThat(world.ctm().marks().read(A).retryDue()).as("the reap ended confirmed: no retry is due").isFalse();
+    }
+
+    /// The terminal handler is held at its first effect until the read has committed.
+    private <T> void readRunsWhileTheHandlerIsHeld(Promise<T> pending, Result<T> answer) throws InterruptedException {
         var handler = world.holdTerminalHandler();
         world.applyingSubmits();
         world.answerFound(InstanceStatus.TERMINATED, true);
 
         world.nodeRemoved(A);
-        assertThat(world.reads()).as("the listing is open: nothing was read yet").isEmpty();
-        var answering = answerFromAnotherThread(listed, listingAnswer);
+        assertThat(world.reads()).as("the reap is unanswered: nothing was read yet").isEmpty();
+        var answering = answerFromAnotherThread(pending, answer);
 
         awaitEntered(handler);
         await().atMost(SETTLE).until(() -> world.terminatedSubmits().size() == 1);
@@ -144,14 +161,13 @@ class DrainE4CallersTest {
     }
 
     /// The read is held before it issues anything until the terminal handler has finished (it runs on the answering thread).
-    private void handlerRunsWhileTheReadIsHeld(Result<List<InstanceInfo>> listingAnswer) throws InterruptedException {
-        var listed = world.holdFirstListing();
+    private <T> void handlerRunsWhileTheReadIsHeld(Promise<T> pending, Result<T> answer) throws InterruptedException {
         var hook = world.holdReapHook();
         world.applyingSubmits();
         world.answerFound(InstanceStatus.TERMINATED, true);
 
         world.nodeRemoved(A);
-        var answering = answerFromAnotherThread(listed, listingAnswer);
+        var answering = answerFromAnotherThread(pending, answer);
 
         awaitEntered(hook);
         join(answering);
