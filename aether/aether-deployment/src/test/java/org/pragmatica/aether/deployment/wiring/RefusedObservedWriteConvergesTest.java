@@ -22,6 +22,8 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
@@ -40,6 +42,9 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.testing.PollUntil;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.deployment.wiring.WiringFixtures.BOOT_INCARNATION;
+import static org.pragmatica.aether.deployment.wiring.WiringFixtures.G1;
+import static org.pragmatica.aether.deployment.wiring.WiringFixtures.LEADER;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.SELF;
 
@@ -209,7 +214,7 @@ class RefusedObservedWriteConvergesTest {
             quiesce(rig);
 
             if (goal != SliceGoal.ACTIVE) {
-                rig.goal(ORDERS, goal);
+                theGoalMoves(rig, goal);
                 quiesce(rig);
             }
 
@@ -251,6 +256,15 @@ class RefusedObservedWriteConvergesTest {
                                                                               : List.of()));
 
         return rig;
+    }
+
+    /// The next goal at a new generation, as the leader issues it: a FAILED row of a generation already executed is settled (spec R-3.4.2).
+    private static void theGoalMoves(NodeRig rig, SliceGoal goal) {
+        var key = WiringFixtures.desiredKey(ORDERS);
+        var next = new SliceDesiredValue(goal, new Generation(G1.viewSequence(), G1.counter() + 1), BOOT_INCARNATION);
+        var move = new KVCommand.Mutation<AetherKey, AetherValue>(key, rig.store.get(key), Option.some(next));
+
+        rig.applier.commit(List.of(new KVCommand.LeaderTransaction<AetherKey, AetherValue>(key, "goal-moved", LEADER, List.of(), List.of(move))));
     }
 
     private static LegCommand subscription() {
