@@ -22,6 +22,7 @@ import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
+import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
@@ -352,6 +353,32 @@ class ClusterDeploymentStateTransactionalTest {
                                                                       && c instanceof KVCommand.Put<AetherKey, ?>))
                     .findFirst();
             assertThat(atomicBatch).isPresent();
+        }
+
+        // #4397: the rollback restores the previous blueprint with the `schema_required` it was published with.
+        // Red when: the restored blueprint is rebuilt without the value.
+        @Test
+        void restorePreviousBlueprint_keepsSchemaRequiredFalse() {
+            var prior = ExpandedBlueprint.expandedBlueprint(blueprintId("app", V1),
+                                                             blueprint("app", V1, "slice-a").loadOrder(),
+                                                             Option.none(),
+                                                             SecurityOverrides.EMPTY,
+                                                             false);
+            var failing = blueprint("app", V2, "slice-a");
+            kvStore.put(AppBlueprintKey.appBlueprintKey(failing.id()), AppBlueprintValue.appBlueprintValue(failing));
+            var inflight = ClusterDeploymentState.Active.InFlightBlueprint.inFlightBlueprint(failing.id(),
+                                                                                             failing,
+                                                                                             Option.some(prior));
+
+            activeState().restorePreviousBlueprintForTest(inflight, prior, "boom: disk full");
+
+            var priorKey = AppBlueprintKey.appBlueprintKey(prior.id());
+            var restored = cluster.commands
+                    .stream()
+                    .filter(c -> c instanceof KVCommand.Put<AetherKey, ?> && c.key().equals(priorKey))
+                    .map(c -> (AppBlueprintValue) ((KVCommand.Put<?, ?>) c).value())
+                    .toList();
+            assertThat(restored).extracting(value -> value.blueprint().schemaRequired()).containsExactly(false);
         }
 
         // #809 review round: the ordering (Put(previous) before Remove(inflight)) is load-bearing,

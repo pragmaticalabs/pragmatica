@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.blueprint.DeploymentConfig.CanaryStageConfig;
@@ -74,17 +75,18 @@ public interface BlueprintParser {
                                         "strategy",
                                         "one of: rolling, canary, blue-green",
                                         BlueprintParser::parseStrategy);
-
-        if (strategyOpt.isEmpty()) {
+        var declaredSchemaRequired = doc.getBoolean("deployment", "schema_required");
+        // #4397: `schema_required` is in force on its own; a table with neither key is ignored.
+        if (strategyOpt.isEmpty() && declaredSchemaRequired.isEmpty()) {
             return none();
         }
 
-        var strategy = strategyOpt.unwrap();
+        var strategy = strategyOpt.or(Strategy.ROLLING);
         var maxErrorRate = doc.getDouble("deployment", "max_error_rate").or(0.01);
         var maxLatencyMs = doc.getLong("deployment", "max_latency_ms").or(500L);
         var drainTimeoutMs = doc.getLong("deployment", "drain_timeout_ms").or(300_000L);
         var stages = parseCanaryStages(doc);
-        var schemaRequired = doc.getBoolean("deployment", "schema_required").or(true);
+        var schemaRequired = declaredSchemaRequired.or(true);
 
         return some(DeploymentConfig.deploymentConfig(strategy,
                                                       stages,
@@ -200,6 +202,19 @@ public interface BlueprintParser {
                                         "deployment");
 
     Set<String> KNOWN_TABLE_ARRAYS = Set.of("slices", "deployment.canary.stages");
+
+    /// Whether `toml` holds a `[deployment]` table in any form. Text that does not parse holds none.
+    static boolean declaresDeploymentTable(String toml) {
+        return TomlParser.parse(toml)
+                         .map(BlueprintParser::hasDeploymentTable)
+                         .or(false);
+    }
+
+    private static boolean hasDeploymentTable(TomlDocument doc) {
+        return Stream.concat(doc.sectionNames().stream(),
+                             doc.tableArrayNames().stream())
+                     .anyMatch(name -> name.equals("deployment") || name.startsWith("deployment."));
+    }
 
     static List<String> detectUnrecognizedSections(String dsl) {
         var parseResult = option(dsl).filter(s -> !s.isBlank())

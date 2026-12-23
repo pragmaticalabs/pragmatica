@@ -26,6 +26,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.pragmatica.aether.deployment.validation.StreamValidationWarning;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactId;
 import org.pragmatica.aether.artifact.GroupId;
@@ -1942,16 +1943,22 @@ class BlueprintPublishOwnershipTest {
         }
     }
 
-    /// #3922 measurement: `schema_required = false` as a user writes it, sent through the real publish path and
-    /// read back by [SchemaHold], the reader the activation gate and the schema fold share in effect. Stubbed:
-    /// artifact lookup and consensus (applied to the in-process store). `strategy` is written too, because
-    /// without it the parser ignores the whole `[deployment]` section.
+    /// #4397: `schema_required = false` as a user writes it, sent through the real publish path and read back by
+    /// [SchemaHold], the reader the activation gate and the schema fold share in effect. Stubbed: artifact lookup and
+    /// consensus (applied to the in-process store). Only blueprint.toml decides; `[deployment]` in resources.toml is
+    /// warned about.
     @Nested
     class SchemaRequiredThroughPublish {
         private static final String OPT_OUT = """
 
                 [deployment]
                 strategy = "rolling"
+                schema_required = false
+                """;
+
+        private static final String OPT_OUT_WITHOUT_STRATEGY = """
+
+                [deployment]
                 schema_required = false
                 """;
 
@@ -1962,6 +1969,25 @@ class BlueprintPublishOwnershipTest {
 
             assertThat(deployedSchemaRequired()).as("blueprint.toml says schema_required = false")
                                                 .isFalse();
+        }
+
+        /// The from-artifact route with a resources.toml beside the blueprint rebuilds the expanded blueprint; the value
+        /// survives it.
+        @Test
+        void publishFromArtifact_keepsSchemaRequiredFalse_whenResourcesTomlIsAttached() {
+            publish(OWNER_COORDS, jarWith(OPT_OUT, Option.some("[app]\nname = \"orders\"\n")))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published)).isEmpty());
+
+            assertThat(deployedSchemaRequired()).isFalse();
+        }
+
+        @Test
+        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenNoStrategyIsWritten() {
+            publish(OWNER_COORDS, jarWith(OPT_OUT_WITHOUT_STRATEGY, Option.none()))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).isFalse();
         }
 
         @Test
@@ -1975,24 +2001,33 @@ class BlueprintPublishOwnershipTest {
                                                 .isFalse();
         }
 
+        /// Red when: resources.toml decides the value again, or its `[deployment]` table is dropped in silence.
         @Test
-        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenWrittenInResourcesTomlAlone() {
+        void publishFromArtifact_ignoresAndWarns_whenDeploymentIsWrittenInResourcesTomlAlone() {
             publish(OWNER_COORDS, jarWith("", Option.some(OPT_OUT)))
-                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
 
-            assertThat(deployedSchemaRequired()).as("resources.toml says schema_required = false")
-                                                .isFalse();
+            assertThat(deployedSchemaRequired()).isTrue();
         }
 
-        /// Control: the same path and reader return `false` once resources.toml is also a whole blueprint (root id
-        /// and at least one slice).
         @Test
-        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenResourcesTomlIsAlsoAWholeBlueprint() {
+        void publishFromArtifact_ignoresAndWarns_whenResourcesTomlIsAlsoAWholeBlueprint() {
             publish(OWNER_COORDS, jarWith("", Option.some("id = \"" + OWNER_COORDS + "\"\n" + SLICE_STANZA + OPT_OUT)))
-                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
 
-            assertThat(deployedSchemaRequired()).as("resources.toml, a whole blueprint, says schema_required = false")
-                                                .isFalse();
+            assertThat(deployedSchemaRequired()).isTrue();
+        }
+
+        private static List<String> deploymentTableRules(PublishedBlueprint published) {
+            return published.warnings()
+                            .stream()
+                            .map(StreamValidationWarning::rule)
+                            .filter("deployment-table-in-resources"::equals)
+                            .toList();
         }
 
         private byte[] jarWith(String blueprintExtra, Option<String> resourcesToml) {
