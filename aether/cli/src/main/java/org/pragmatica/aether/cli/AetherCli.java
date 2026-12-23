@@ -73,7 +73,7 @@ public class AetherCli implements Runnable {
     @CommandLine.Option(names = {"-V", "--version"}, versionHelp = true, description = "Print version information and exit.")
     private boolean versionRequested;
 
-    @CommandLine.Option(names = {"-c", "--connect", "--endpoint"}, description = "Node address to connect to (host:port)")
+    @CommandLine.Option(names = {"-c", "--connect", "--endpoint"}, converter = NonBlankTarget.class, description = "Node address to connect to (host:port)")
     private String nodeAddress;
 
     /// #584 — true only when [#setAddressFromContextOrDefault] took the endpoint from the active

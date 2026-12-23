@@ -807,10 +807,11 @@ class AetherCliPostBootstrapKeyTest {
     private static final String BLANK_REFUSAL = "a blank value names no cluster";
 
     private void assertRefusedBeforeAnyRequest(CliRun run, String what) {
-        assertThat(requests).as("requests the active cluster received for %s; output:\n%s", what, run.output())
+        assertThat(requests).as("requests the active cluster received for %s; output:\n%s",
+                                what,
+                                run.output())
                   .isEmpty();
-        assertThat(run.output()).as("the refusal for %s", what)
-                  .contains(BLANK_REFUSAL);
+        assertThat(run.output()).as("the refusal for %s", what).contains(BLANK_REFUSAL);
     }
 
     private Executable refusedProcess(String... args) {
@@ -819,7 +820,9 @@ class AetherCliPostBootstrapKeyTest {
             var run = runCli(args);
 
             assertRefusedBeforeAnyRequest(run, String.join("|", args));
-            assertThat(run.exit()).as("output:\n%s", run.output()).isNotZero();
+            assertThat(run.exit()).as("output:\n%s",
+                                      run.output())
+                      .isNotZero();
         };
     }
 
@@ -868,4 +871,3 @@ class AetherCliPostBootstrapKeyTest {
         }
     }
 }
-

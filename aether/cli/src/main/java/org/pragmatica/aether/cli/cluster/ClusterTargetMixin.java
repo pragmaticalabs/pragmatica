@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -32,7 +33,7 @@ public class ClusterTargetMixin {
     static Supplier<Result<ClusterRegistry>> registryLoader = ClusterRegistry::load;
     static Function<String, Path> apiKeyPathResolver = ClusterTargetMixin::defaultApiKeyPath;
 
-    @CommandLine.Option(names = "--cluster", description = "Override active cluster — target named cluster instead (CLI > active-context)")
+    @CommandLine.Option(names = "--cluster", converter = NonBlankTarget.class, description = "Override active cluster — target named cluster instead (CLI > active-context)")
     private String clusterName;
 
     @Contract

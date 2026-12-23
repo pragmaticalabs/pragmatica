@@ -12,6 +12,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
+import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.management.route.LeaderRefusal;
 import org.pragmatica.aether.environment.NodeAddress;
@@ -90,7 +91,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// Raw picocli-bound text, deliberately NOT a [ClusterName]: picocli assigns it before any Aether
     /// code runs, so the parse happens in [#isOverrideAcceptable] / [#destroyCluster] where a rejection
     /// can be reported as a usage error.
-    @Option(names = "--cluster", description = "Override active cluster — destroy named cluster instead (CLI > active-context)")
+    @Option(names = "--cluster", converter = NonBlankTarget.class, description = "Override active cluster — destroy named cluster instead (CLI > active-context)")
     private String clusterNameOverride;
 
     /// #998 — the opt-in for a destroy that CANNOT reach its own cluster. Enumeration failure used to be

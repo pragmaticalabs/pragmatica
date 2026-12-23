@@ -63,7 +63,8 @@ Interactive CLI for managing Aether clusters.
 and `cluster use`) is dialled with the credential its `api_key_env` names; only when no context is set
 does the built-in `localhost:8080` default apply. `cluster` subcommands that take `--cluster <name>`
 target that entry instead of the context. So with a context set, a local compose node needs
-`--connect localhost:8080` explicitly. **The credential follows the endpoint's source:** the
+`--connect localhost:8080` explicitly. A blank `--connect`/`--endpoint` or `--cluster` value (an empty
+shell variable, `-c=`) is not an absent option: it is refused before anything is sent. **The credential follows the endpoint's source:** the
 context's `api_key_env` is sent only when the context supplied the endpoint; `--connect` sends only
 `--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key, or the explicit key when X has none. An explicit
 `--api-key`/`AETHER_API_KEY` takes precedence over the context's key. A `--config` path that

@@ -8,3 +8,4 @@
 - **A REPL session's `--api-key` is sent by every line.** Top-level lines such as `status` and `nodes` used the context's saved key instead.
 - **`-k` no longer sends the request, API key included, over plain http.** A command or REPL line with `-k`/`--tls-skip-verify` used `http://` for the named address; it now uses TLS. A `-k` added against a plain-http node now fails to connect.
 - **`-k` skips certificate verification for every command and REPL line.** `cluster` commands still verified with `-k`, a REPL line's own `-k` did not skip it, and no command accepted a certificate issued for another name than the address dialled. A line's `-k` ends with the line.
+- **A blank `-c`/`--connect`/`--endpoint` or `--cluster` value is refused before anything is sent.** `-c "$NODE"` with `NODE` empty, `-c=` or `--cluster=` was read as no option at all: the command, `cluster destroy` included, acted on the active cluster context with its stored key.
