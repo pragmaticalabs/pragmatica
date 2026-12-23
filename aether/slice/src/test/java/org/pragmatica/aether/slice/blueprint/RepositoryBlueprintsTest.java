@@ -33,8 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// - a blueprint written inside a shell fence, or inside a shell script under a `docs` directory.
 ///
 /// A snippet gets a slice added when it has none, and an `id` when it has none. A Terra blueprint is read by Terra,
-/// which leaves `id` optional and free-form and has no instance floor, so those two are brought to what Aether requires
-/// before its names are checked. Nothing else is altered, apart from `${VERSION}` in shell text.
+/// which leaves `id` optional and free-form, does not require a dotted group id in an `artifact` and has no instance
+/// floor, so those three are brought to what Aether requires before its names are checked. Nothing else is altered, apart from `${VERSION}` in shell text.
 class RepositoryBlueprintsTest {
     private static final Set<String> SKIPPED_DIRECTORIES = Set.of("target", "node_modules");
 
@@ -47,6 +47,9 @@ class RepositoryBlueprintsTest {
     private static final Pattern SLICES = Pattern.compile("(?m)^\\s*\\[\\[slices]]");
     private static final Pattern ID = Pattern.compile("(?m)^\\s*id\\s*=.*$");
     private static final Pattern BELOW_FLOOR = Pattern.compile("(?m)^(?<key>\\s*instances\\s*=\\s*)[12]\\b");
+
+    private static final Pattern UNDOTTED_GROUP = Pattern.compile("(?m)^(?<key>\\s*artifact\\s*=\\s*\")(?=[^\".:]+:)");
+
     private static final Pattern TABLE = Pattern.compile("(?m)^\\s*\\[\\[?\\s*([^\\]]+?)\\s*]]?\\s*(#.*)?$");
 
     private static final Pattern FENCE = Pattern.compile("(?ms)^[ \\t]*```[ \\t]*([\\w-]*)[^\\n]*\\n(.*?)^[ \\t]*```");
@@ -218,8 +221,9 @@ class RepositoryBlueprintsTest {
 
     private static String asAetherRequires(String terra) {
         var aetherId = PLACEHOLDER_ID + ID.matcher(terra).replaceAll("");
+        var aetherArtifacts = UNDOTTED_GROUP.matcher(aetherId).replaceAll("${key}org.example.");
 
-        return BELOW_FLOOR.matcher(aetherId).replaceAll("${key}3");
+        return BELOW_FLOOR.matcher(aetherArtifacts).replaceAll("${key}3");
     }
 
     private static boolean within(String path, String directory) {
