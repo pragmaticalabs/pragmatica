@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.node.machine;
 import java.time.Instant;
 import java.util.List;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -181,8 +182,50 @@ class NodeFsmSubmissionRetryTest {
                 assertThat(probe.commands()).as("rebuilt from the newer mirror").isNotEqualTo(first.commands());
                 assertThat(probe.submissionId()).isNotEqualTo(first.submissionId());
             });
+            assertThat(probes(submits).stream().collect(Collectors.groupingBy(NodeFsmEffect.Submit::attempt)).values())
+                    .as("the probes of one attempt rebuilt one list")
+                    .hasSize(3)
+                    .allSatisfy(ofOneAttempt -> {
+                        assertThat(ofOneAttempt).hasSizeGreaterThan(1);
+                        assertOneSubmission(ofOneAttempt);
+                    });
             assertThat(attempts(submits)).hasSize(3);
             assertOneSubmission(attempts(submits));
+        }
+
+        /// The mirror moves between the probes. Only the last list is remembered, so a list that returns after another one is a new
+        /// decision from a newer mirror.
+        @Test
+        void aProbeRepeatingTheLastList_isTheSameSubmission_andAListThatReturnsAfterAnotherIsANewOne() {
+            var repeated = probesAsTheMirrorMoves(1, 1, 2);
+            var returned = probesAsTheMirrorMoves(1, 2, 1);
+
+            assertThat(repeated.get(0).commands()).isEqualTo(repeated.get(1).commands()).isNotEqualTo(repeated.get(2).commands());
+            assertThat(repeated.get(1).submissionId()).as("B, B").isEqualTo(repeated.get(0).submissionId());
+            assertThat(repeated.get(2).submissionId()).as("B, C").isNotEqualTo(repeated.get(1).submissionId());
+
+            assertThat(returned.get(0).commands()).isEqualTo(returned.get(2).commands()).isNotEqualTo(returned.get(1).commands());
+            assertThat(returned).as("B, C, B").extracting(NodeFsmEffect.Submit::submissionId).doesNotHaveDuplicates();
+        }
+
+        /// The probes of the first attempt; before each one the stored count is set to the next of `counts`.
+        private static List<NodeFsmEffect.Submit> probesAsTheMirrorMoves(int... counts) {
+            var h = losing(new NodeHarness(), submit -> writes(submit, SliceObservedState.ACTIVE));
+
+            h.scriptWith(LocalStep.DESCRIBE_ACTIVE, () -> LocalOutcome.described(List.of("handle"), List.of(acquire(refCount(h) + 1))));
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.ACTIVE, G1);
+
+            for (int fired = 0; fired < counts.length; fired++) {
+                h.applyBatch(List.of(acquire(counts[fired]).command()));
+                h.advance(h.timings.probeDelayAfter(fired).unwrap());
+            }
+
+            var submits = submits(h, submit -> writes(submit, SliceObservedState.ACTIVE));
+
+            assertThat(attempts(submits)).as("still the first attempt").hasSize(1);
+            assertThat(probes(submits)).hasSize(counts.length).extracting(NodeFsmEffect.Submit::submissionId).doesNotContain(submits.getFirst().submissionId());
+
+            return probes(submits);
         }
 
         /// A leg whose value is read from the mirror: the stored count plus one (as in NodeFsmWriteProbeTest).

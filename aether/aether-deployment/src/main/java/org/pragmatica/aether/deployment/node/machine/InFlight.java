@@ -43,46 +43,67 @@ public record InFlight(long correlation,
     /// - `resubmissions`: the correlations of this attempt's probe resubmissions. Their settlements are metric-only: they never
     ///   advance the attempt counter and never start a retry.
     /// - `rebuild`: the rebuild a probe has under way, if any.
+    /// - `last`: the last batch a probe of this attempt resubmitted, with its submission id (#4333). The next probe that rebuilds
+    ///   an equal batch repeats that submission. Every step within the attempt carries it; a new attempt forgets it.
     public record Probing(List<LocalStep> builders,
                           long submittedAtMs,
                           int fired,
                           List<Long> resubmissions,
-                          Option<Rebuild> rebuild) {
+                          Option<Rebuild> rebuild,
+                          Option<Resubmission> last) {
         public Probing {
             builders = List.copyOf(builders);
             resubmissions = List.copyOf(resubmissions);
         }
 
         public static Probing probing(List<LocalStep> builders) {
-            return new Probing(builders, 0L, 0, List.of(), none());
+            return new Probing(builders, 0L, 0, List.of(), none(), none());
         }
 
         public Probing submittedAt(long now) {
-            return new Probing(builders, now, fired, resubmissions, rebuild);
+            return new Probing(builders, now, fired, resubmissions, rebuild, last);
         }
 
         public Probing probed() {
-            return new Probing(builders, submittedAtMs, fired + 1, resubmissions, rebuild);
+            return new Probing(builders, submittedAtMs, fired + 1, resubmissions, rebuild, last);
         }
 
         public Probing rebuilding(Rebuild next) {
-            return new Probing(builders, submittedAtMs, fired, resubmissions, some(next));
+            return new Probing(builders, submittedAtMs, fired, resubmissions, some(next), last);
         }
 
         public Probing notRebuilding() {
-            return new Probing(builders, submittedAtMs, fired, resubmissions, none());
+            return new Probing(builders, submittedAtMs, fired, resubmissions, none(), last);
         }
 
-        public Probing resubmitted(long correlation) {
+        public Probing resubmitted(long correlation, Resubmission resubmission) {
             var all = new ArrayList<>(resubmissions);
 
             all.add(correlation);
 
-            return new Probing(builders, submittedAtMs, fired, all, none());
+            return new Probing(builders, submittedAtMs, fired, all, none(), some(resubmission));
         }
 
         public Probing restarted() {
-            return new Probing(builders, 0L, 0, List.of(), none());
+            return new Probing(builders, 0L, 0, List.of(), none(), none());
+        }
+
+        /// The id of the last resubmission, if `batch` is the list it carried.
+        public Option<CorrelationId> submissionIdOf(List<KVCommand<AetherKey>> batch) {
+            return last.filter(resubmission -> resubmission.commands()
+                                                           .equals(batch))
+                       .map(Resubmission::submissionId);
+        }
+    }
+
+    /// A batch a probe resubmitted, and the id it was submitted under.
+    public record Resubmission(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+        public Resubmission {
+            commands = List.copyOf(commands);
+        }
+
+        public static Resubmission resubmission(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+            return new Resubmission(submissionId, commands);
         }
     }
 
