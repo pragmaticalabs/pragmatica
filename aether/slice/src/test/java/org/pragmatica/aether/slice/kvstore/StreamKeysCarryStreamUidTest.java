@@ -15,6 +15,7 @@ import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
 import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
 import org.pragmatica.cluster.state.kvstore.HolderGuarded;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
+import org.pragmatica.cluster.state.kvstore.PresenceGuarded;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -86,5 +87,6 @@ class StreamKeysCarryStreamUidTest {
         assertThat(names(RECORDS.stream().filter(AssignmentGuarded.class::isAssignableFrom))).as("AssignmentGuarded").containsExactly("CursorKey");
         assertThat(names(RECORDS.stream().filter(FencedWriteOnly.class::isAssignableFrom))).as("FencedWriteOnly").containsExactly("StreamHolderKey");
         assertThat(names(RECORDS.stream().filter(HolderGuarded.class::isAssignableFrom))).as("HolderGuarded").containsExactly("StreamHolderKey");
+        assertThat(names(RECORDS.stream().filter(PresenceGuarded.class::isAssignableFrom))).as("PresenceGuarded").containsExactly("LandingMarkKey");
     }
 }

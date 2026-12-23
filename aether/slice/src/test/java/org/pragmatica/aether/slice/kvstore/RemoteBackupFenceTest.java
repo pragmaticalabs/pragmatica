@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.aether.slice.kvstore;
+
+import java.util.List;
+import java.util.Set;
+
+import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRemoteKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.LandingMarkKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.PartitionMetaKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.LandingMarkValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamUid;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVCommand.Refusal;
+import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;
+import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.StructuredKey;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.Deserializer;
+import org.pragmatica.serialization.Serializer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/// The applier fences of the two backup keys (#2981) through a real `KVStore` with the real keys and values. Every write is a leader transaction
+/// whose expected value is the committed one, so a refusal comes from the fence and not from a stale witness.
+///
+/// Invariant 1, "the committed fact that a remote backup is configured is never lost by a plain write or a removal". Enforcer: `TransitionFenced` on
+/// `BackupRemoteValue`. A lost fact ends every wait for a backup with nothing backed up.
+///
+/// Invariant 2, "a landing mark never lowers in the order (term, revision)". Enforcer: `ScopedMonotonic` on `LandingMarkValue`.
+///
+/// Invariant 3, "a landing mark is written only beside the committed metadata of its own partition". Enforcer: `PresenceGuarded` on `LandingMarkKey`.
+class RemoteBackupFenceTest {
+    private record PlainValue(String text) {}
+
+    private static final LeaderValue LEADER = new LeaderValue(NodeId.nodeId("core-7").unwrap(), 5L);
+    private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
+    private static final StreamUid OTHER_UID = StreamUid.streamUid(11L, 23L);
+    private static final BackupRemoteKey REMOTE_KEY = BackupRemoteKey.INSTANCE;
+    private static final BackupRemoteValue REMOTE = BackupRemoteValue.backupRemoteValue(BackupRemoteState.REMOTE);
+    private static final BackupRemoteValue NO_REMOTE = BackupRemoteValue.backupRemoteValue(BackupRemoteState.NO_REMOTE);
+    private static final BackupRemoteValue UNKNOWN = BackupRemoteValue.backupRemoteValue(BackupRemoteState.UNKNOWN);
+    private static final LandingMarkKey MARK_KEY = LandingMarkKey.landingMarkKey(UID, 2).unwrap();
+    private static final LandingMarkValue MARK = LandingMarkValue.landingMarkValue(3L, 40L);
+
+    private KVStore<StructuredKey, Object> store;
+    private int sequence;
+
+    @BeforeEach
+    void setUp() {
+        store = new KVStore<>(MessageRouter.mutable(),
+                              new Serializer() {
+                                  @Override
+                                  public <T> void write(ByteBuf buffer, T value) {}
+                              },
+                              new Deserializer() {
+                                  @Override
+                                  public <T> T read(ByteBuf buffer) {
+                                      return null;
+                                  }
+                              });
+        store.process(store.createBatch(List.of(new KVCommand.Put<StructuredKey, Object>(LeaderKey.INSTANCE, LEADER))));
+    }
+
+    /// The refusal of a leader transaction that replaces the committed value of `key`, none when it was applied.
+    private Option<Refusal> replace(StructuredKey key, Option<Object> replacement) {
+        var mutation = new KVCommand.Mutation<StructuredKey, Object>(key, store.get(key), replacement);
+        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(key, "tx-" + sequence++, LEADER, List.of(), List.of(mutation));
+
+        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(command))).getFirst()).refusal();
+    }
+
+    private Option<Refusal> write(StructuredKey key, Object value) {
+        return replace(key, Option.some(value));
+    }
+
+    private Option<Refusal> remove(StructuredKey key) {
+        return replace(key, Option.none());
+    }
+
+    private void committed(StructuredKey key, Object value) {
+        assertThat(write(key, value)).as("precondition: %s commits", value).isEqualTo(Option.none());
+        assertThat(store.get(key)).isEqualTo(Option.some(value));
+    }
+
+    private void committedPartition(StreamUid uid, int partition) {
+        var epoch = OwnerEpoch.ownerEpoch(1, 2).unwrap();
+        var node = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
+
+        committed(PartitionMetaKey.partitionMetaKey(uid, partition).unwrap(),
+                  PartitionMetaValue.partitionMetaValue(node,
+                                                        node,
+                                                        epoch,
+                                                        Set.of(node),
+                                                        Set.of(node),
+                                                        List.of(PartitionEpochStart.partitionEpochStart(epoch, 0L)),
+                                                        Option.none(),
+                                                        1,
+                                                        7L));
+    }
+
+    private void assertRefusedByTheArm(Option<Refusal> refusal, StructuredKey key) {
+        assertThat(refusal).isEqualTo(Option.some(Refusal.refusal(RefusalKind.ARM, Option.some(key))));
+    }
+
+    @Test
+    void remote_isWritten_overAnAbsentKey() {
+        committed(REMOTE_KEY, REMOTE);
+    }
+
+    @Test
+    void remote_isWritten_overNoRemote_andOverItself() {
+        committed(REMOTE_KEY, NO_REMOTE);
+        committed(REMOTE_KEY, NO_REMOTE);
+        committed(REMOTE_KEY, REMOTE);
+        committed(REMOTE_KEY, REMOTE);
+    }
+
+    @Test
+    void noRemote_overACommittedRemote_isRefused() {
+        committed(REMOTE_KEY, REMOTE);
+
+        assertRefusedByTheArm(write(REMOTE_KEY, NO_REMOTE), REMOTE_KEY);
+        assertThat(store.get(REMOTE_KEY)).as("the remote stays configured").isEqualTo(Option.some(REMOTE));
+    }
+
+    @Test
+    void removal_ofACommittedRemote_isRefused() {
+        committed(REMOTE_KEY, REMOTE);
+
+        assertThat(remove(REMOTE_KEY).isPresent()).as("a removal and a first write of no remote are the refused step in two").isTrue();
+        assertThat(store.get(REMOTE_KEY)).as("the remote stays configured").isEqualTo(Option.some(REMOTE));
+    }
+
+    @Test
+    void unknown_isNeverWritten() {
+        assertRefusedByTheArm(write(REMOTE_KEY, UNKNOWN), REMOTE_KEY);
+        assertThat(store.get(REMOTE_KEY)).isEqualTo(Option.none());
+
+        committed(REMOTE_KEY, REMOTE);
+        assertRefusedByTheArm(write(REMOTE_KEY, UNKNOWN), REMOTE_KEY);
+        assertThat(store.get(REMOTE_KEY)).isEqualTo(Option.some(REMOTE));
+    }
+
+    /// A value this build cannot read may stand for a remote, so only REMOTE replaces it. A foreign value stands in for one here, because no
+    /// write commits UNKNOWN.
+    @Test
+    void noRemote_overACommittedValueThatIsNotReadable_isRefused_andRemoteIsAdmitted() {
+        var unreadable = new PlainValue("written by another build");
+
+        committed(REMOTE_KEY, unreadable);
+
+        assertRefusedByTheArm(write(REMOTE_KEY, NO_REMOTE), REMOTE_KEY);
+        assertThat(store.get(REMOTE_KEY)).isEqualTo(Option.some(unreadable));
+        committed(REMOTE_KEY, REMOTE);
+    }
+
+    /// The restore path asks this instead of the step rule, so it must not let in the one state that hides the fact.
+    @Test
+    void restoreRefusal_namesOnlyTheUnknownState() {
+        assertThat(UNKNOWN.restoreRefusal().isPresent()).isTrue();
+        assertThat(REMOTE.restoreRefusal()).isEqualTo(Option.none());
+        assertThat(NO_REMOTE.restoreRefusal()).isEqualTo(Option.none());
+    }
+
+    @Test
+    void mark_advances_inTheOrderOfTermAndRevision() {
+        committedPartition(UID, 2);
+        committed(MARK_KEY, MARK);
+        committed(MARK_KEY, MARK);
+        committed(MARK_KEY, LandingMarkValue.landingMarkValue(3L, 41L));
+        committed(MARK_KEY, LandingMarkValue.landingMarkValue(4L, 5L));
+    }
+
+    @Test
+    void mark_ofTheSameTerm_atALowerRevision_isRefused() {
+        committedPartition(UID, 2);
+        committed(MARK_KEY, MARK);
+
+        assertRefusedByTheArm(write(MARK_KEY, LandingMarkValue.landingMarkValue(3L, 39L)), MARK_KEY);
+        assertThat(store.get(MARK_KEY)).isEqualTo(Option.some(MARK));
+    }
+
+    @Test
+    void mark_ofAnOlderTerm_isRefused_evenAtAHigherRevision() {
+        committedPartition(UID, 2);
+        committed(MARK_KEY, MARK);
+
+        assertRefusedByTheArm(write(MARK_KEY, LandingMarkValue.landingMarkValue(2L, 90L)), MARK_KEY);
+        assertThat(store.get(MARK_KEY)).isEqualTo(Option.some(MARK));
+    }
+
+    /// Partition 0 of the same stream and partition 2 of another one are committed, so a guard on any key but the mark's own partition admits it.
+    @Test
+    void mark_ofAPartitionWithoutCommittedMetadata_isRefused() {
+        committedPartition(UID, 0);
+        committedPartition(OTHER_UID, 2);
+
+        assertRefusedByTheArm(write(MARK_KEY, MARK), MARK_KEY);
+        assertThat(store.get(MARK_KEY)).isEqualTo(Option.none());
+
+        committedPartition(UID, 2);
+        committed(MARK_KEY, MARK);
+    }
+}

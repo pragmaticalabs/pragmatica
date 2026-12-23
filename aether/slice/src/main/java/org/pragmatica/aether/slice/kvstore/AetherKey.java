@@ -18,6 +18,7 @@ import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
 import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
 import org.pragmatica.cluster.state.kvstore.HolderGuarded;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
+import org.pragmatica.cluster.state.kvstore.PresenceGuarded;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
@@ -3544,9 +3545,15 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         /// #2981: how far the committed metadata of one partition has landed in the remote backup, whose value is
         /// [AetherValue.Streams.LandingMarkValue]. Runtime state: it describes the backup, so it is not part of one and a write of it does not make
-        /// a backup due. Replicated to workers as [PartitionMetaKey] is. A [LeaderAuthorizedKey].
-        record LandingMarkKey(StreamUid uid, int partition) implements RuntimeKey, LeaderAuthorizedKey {
+        /// a backup due. Replicated to workers as [PartitionMetaKey] is. A [LeaderAuthorizedKey], and [PresenceGuarded] on the
+        /// [PartitionMetaKey] of the same partition: a mark is written only for a partition whose metadata is committed.
+        record LandingMarkKey(StreamUid uid, int partition) implements RuntimeKey, LeaderAuthorizedKey, PresenceGuarded {
             private static final String PREFIX = ROOT + "landing-mark/";
+
+            @Override
+            public StructuredKey requiredKey() {
+                return new Streams.PartitionMetaKey(uid, partition);
+            }
 
             @Override
             public String asString() {
