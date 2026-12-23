@@ -543,9 +543,15 @@ public final class LocalDiskTier implements StorageTier {
     /// An ordinary write for the disk guard: the guard's refusal comes before any file of the version exists.
     @Override
     public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+        return putAnchor(name, version, value, AhseDiskGuard.NORMAL);
+    }
+
+    /// [#putAnchor] as a write of class `writeClass` (#4212): package-private, as for a block, so only this package can pass
+    /// [AhseDiskGuard.ReclaimProgress] (through [TierWrites]).
+    Promise<Unit> putAnchor(AnchorName name, long version, byte[] value, AhseDiskGuard.WriteClass writeClass) {
         return version < 0
                ? AnchorError.NegativeVersion.negativeVersion(name, version).promise()
-               : diskGuard.admit(AhseDiskGuard.NORMAL, value.length)
+               : diskGuard.admit(writeClass, value.length)
                           .async()
                           .flatMap(reservation -> reservation.settle(writeAnchorAsync(name, version, value)));
     }

@@ -26,9 +26,9 @@ import static org.pragmatica.lang.Unit.unit;
 /// write it has admitted that is still in flight or completed since that reading (the ledger), against a floor that
 /// depends on the write's [WriteClass]:
 ///   - [#NORMAL] writes stop at the critical watermark;
-///   - [ReclaimProgress] writes -- a seal's block put, the only writes that free space by letting the log truncate -- may
-///     use the band between the critical watermark and the hard floor. A seal that does not fit is refused whole and
-///     retried; it is never torn;
+///   - [ReclaimProgress] writes -- a seal's block put, and the anchor write of a seal or of retention, the only writes that
+///     free space, by letting a log truncate or a block be deleted -- may use the band between the critical watermark and the
+///     hard floor. One that does not fit is refused whole and retried; it is never torn;
 ///   - [LogRewrite] writes -- the temporary file of a log's compaction and the rewrite of its epoch sidecar -- may use the
 ///     same band down to the hard floor plus one seal (a maximum block and a maximum anchor write), so what they take is
 ///     never the room the next seal needs.
@@ -78,14 +78,14 @@ public final class AhseDiskGuard {
     /// The class of a write, which picks its floor in [#admit].
     public sealed interface WriteClass permits Normal, ReclaimProgress, LogRewrite {}
 
-    /// Every write that is neither a seal's nor a log's own rewrite: stops at the critical watermark. Its one instance is [#NORMAL].
+    /// Every write that is neither a seal's, nor retention's anchor, nor a log's own rewrite: stops at the critical watermark. Its one instance is [#NORMAL].
     public static final class Normal implements WriteClass {
         private Normal() {}
     }
 
-    /// The capability to write into the band below the critical watermark. Constructed only by
-    /// `DefaultStorageInstance#seal` (package-private constructor; a reference test pins the one creation site), because
-    /// only a seal's write lets the log truncate and so frees space.
+    /// The capability to write into the band below the critical watermark. Constructed only by `DefaultStorageInstance#seal` and
+    /// `DefaultStorageInstance#putReclaimAnchor` (package-private constructor; a reference test pins the two creation sites),
+    /// because only their writes free space: the log truncates, or a block is deleted, once the anchor is durable.
     public static final class ReclaimProgress implements WriteClass {
         ReclaimProgress() {}
     }
@@ -97,7 +97,7 @@ public final class AhseDiskGuard {
         LogRewrite() {}
     }
 
-    /// The write class of every write that is neither a seal's nor a log's own rewrite.
+    /// The write class of every write that is neither a seal's, nor retention's anchor, nor a log's own rewrite.
     public static final WriteClass NORMAL = new Normal();
 
     /// How full the volume is, against the watermarks, at the last reading.

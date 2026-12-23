@@ -40,6 +40,8 @@ class AhseDiskGuardWiringTest {
 
     private static final byte[] BLOCK = "sealed block bytes, sixty-four of them at most, for the guard..".getBytes(StandardCharsets.UTF_8);
 
+    private static final AnchorName ANCHOR_NAME = AnchorName.anchorName("main").unwrap();
+
     private static final byte[] WAL_PAYLOAD = new byte[500];
 
     @TempDir
@@ -128,6 +130,34 @@ class AhseDiskGuardWiringTest {
             storage.seal(wal, 0, 2, REF, BLOCK).await().onFailure(cause -> fail(cause.message()));
             assertThat(wal.sealedThrough()).isEqualTo(2L);
             assertThat(filesUnder(dir.resolve("blocks"))).as("the seal's block").isNotEmpty();
+        }
+
+        /// The anchor that lets space be freed is written below the critical watermark, where an ordinary anchor is refused.
+        @Test
+        void putReclaimAnchor_belowCritical_isWrittenWhereAnOrdinaryAnchorIsRefused() {
+            assertReclaimAnchorWritten(storageOn(guardedDisk(new AhseDiskGuardTest.Volume(CRITICAL + 10).guard())));
+        }
+
+        @Test
+        void putReclaimAnchor_throughEncryptedDiskBelowCritical_isWrittenWhereAnOrdinaryAnchorIsRefused() {
+            assertReclaimAnchorWritten(storageOn(encrypted(guardedDisk(new AhseDiskGuardTest.Volume(CRITICAL + 10).guard()))));
+        }
+
+        @Test
+        void putReclaimAnchor_belowHardFloor_isRefusedWithNoFile() throws IOException {
+            var storage = storageOn(guardedDisk(new AhseDiskGuardTest.Volume(HARD_FLOOR + 10).guard()));
+            var refused = failureOf(storage.putReclaimAnchor(ANCHOR_NAME, 0, BLOCK).await());
+
+            assertThat(isStorageFull(refused)).as(refused.message()).isTrue();
+            assertThat(filesUnder(dir.resolve("blocks"))).as("files under the tier").isEmpty();
+        }
+
+        private static void assertReclaimAnchorWritten(StorageInstance storage) {
+            var refused = failureOf(storage.putAnchor(ANCHOR_NAME, 0, BLOCK).await());
+
+            assertThat(isStorageFull(refused)).as(refused.message()).isTrue();
+            storage.putReclaimAnchor(ANCHOR_NAME, 0, BLOCK).await().onFailure(cause -> fail(cause.message()));
+            assertThat(storage.latestAnchor(ANCHOR_NAME).await().unwrap().isPresent()).isTrue();
         }
 
         /// The private (cursor-commit) put is an ordinary write: below critical it is refused retryably, as the public put is,
@@ -326,17 +356,38 @@ class AhseDiskGuardWiringTest {
             assertThat(CREATION.matcher("ReclaimProgress() {}").find()).isFalse();
         }
 
-        /// C-STR-Q10 enforcer: the seal's capability has one package-private constructor and is created in exactly one
-        /// place, the seal in StorageInstance.java. Grep-based, because storage has no ArchUnit: the whole text of every
+        /// Enforcer: the reclaim capability has one package-private constructor and is created in exactly two places of
+        /// StorageInstance.java, the seal and the anchor write that lets a seal truncate and retention delete. Grep-based, because storage has no ArchUnit: the whole text of every
         /// main source of the repository is matched (not line by line), so a split `new`, a constructor reference and
         /// same-package code in another module's main sources are all seen.
         @Test
-        void reclaimProgress_isCreatedOnlyBySeal() throws IOException {
+        void reclaimProgress_isCreatedOnlyBySealAndReclaimAnchor() throws IOException {
             var constructors = AhseDiskGuard.ReclaimProgress.class.getDeclaredConstructors();
 
             assertThat(constructors).hasSize(1);
             assertThat(constructors[0].getModifiers() & (Modifier.PUBLIC | Modifier.PROTECTED | Modifier.PRIVATE)).as("package-private")
                       .isZero();
+            var sites = mainSources().stream().flatMap(Capability::creationSites).toList();
+
+            assertThat(sites).hasSize(2);
+            assertThat(sites).allMatch(site -> site.startsWith("StorageInstance.java:"));
+            assertCreatedIn("public Promise<BlockId> seal(", sites.getFirst());
+            assertCreatedIn("public Promise<Unit> putReclaimAnchor(", sites.getLast());
+        }
+
+        /// The capability is only as narrow as the callers of the method that carries it: one main source outside the storage
+        /// module writes a reclaim anchor, the partition storage, for its seal and its retention. Any other anchor written this
+        /// way would use the room the next seal needs.
+        @Test
+        void putReclaimAnchor_isCalledOnlyByThePartitionStorage() throws IOException {
+            var call = Pattern.compile("(\\.|::)\\s*putReclaimAnchor\\b");
+            var sites = mainSources().stream().flatMap(file -> creationSites(call, file)).toList();
+
+            assertThat(sites).hasSize(1);
+            assertThat(sites.getFirst()).startsWith("AhsePartitionStorage.java:");
+        }
+
+        private static List<Path> mainSources() throws IOException {
             assertThat(REPOSITORY.resolve("integrations/storage")).as("the repository root is found").isDirectory();
             var mainSources = SourceWalk.files(REPOSITORY)
                                         .stream()
@@ -345,17 +396,19 @@ class AhseDiskGuardWiringTest {
                                         .toList();
 
             assertThat(mainSources).as("main sources walked").hasSizeGreaterThan(100);
-            var sites = mainSources.stream().flatMap(Capability::creationSites).toList();
 
-            assertThat(sites).hasSize(1);
-            assertThat(sites.getFirst()).startsWith("StorageInstance.java:");
+            return mainSources;
+        }
+
+        /// `site` lies in the body of the one method of StorageInstance.java that `signature` opens.
+        private static void assertCreatedIn(String signature, String site) {
             var instance = Result.lift(() -> Files.readString(INSTANCE)).unwrap();
-            var siteOffset = Integer.parseInt(sites.getFirst().split(":") [2]);
-            var sealOffset = instance.indexOf("public Promise<BlockId> seal(");
+            var methodOffset = instance.indexOf(signature);
 
-            assertThat(sealOffset).as("DefaultStorageInstance#seal").isNotNegative();
-            assertThat(instance.indexOf("public Promise<BlockId> seal(", sealOffset + 1)).as("one seal").isNegative();
-            assertThat(linesBetween(instance, sealOffset, siteOffset)).as("the creation sits in the body of seal").isBetween(1L, 6L);
+            assertThat(methodOffset).as(signature).isNotNegative();
+            assertThat(instance.indexOf(signature, methodOffset + 1)).as("one %s", signature).isNegative();
+            assertThat(linesBetween(instance, methodOffset, Integer.parseInt(site.split(":") [2]))).as("the creation sits in the body of %s", signature)
+                      .isBetween(1L, 6L);
         }
 
         /// The log's capability ([AhseDiskGuard.LogRewrite], #4212) has one package-private constructor and one creation site, in

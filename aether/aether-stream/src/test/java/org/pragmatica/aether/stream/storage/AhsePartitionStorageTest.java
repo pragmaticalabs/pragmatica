@@ -14,8 +14,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.AhseDiskGuard;
 import org.pragmatica.storage.AppendLog.WalError.EpochRegression;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.CursorExpired;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.CutBelowSealed;
@@ -28,6 +30,7 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordE
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealAboveCommitted.sealAboveCommitted;
 import static org.pragmatica.aether.stream.storage.StreamsFixture.appendDurable;
 import static org.pragmatica.aether.stream.storage.StreamsFixture.refOf;
+import static org.pragmatica.lang.Unit.unit;
 
 /// The order guarantees of [AhsePartitionStorage] (streams spec 4.1, 4.2), one test group per invariant row, against a real
 /// `streams` instance. The orderings are pinned with Promises the test holds and resolves by hand; nothing sleeps.
@@ -61,7 +64,7 @@ class AhsePartitionStorageTest {
         fixture.anchorOverride = () -> Causes.cause("anchor tier down").promise();
 
         assertThat(storage.seal(last, last).await().isFailure()).isTrue();
-        assertThat(fixture.events).containsExactly("seal", "putAnchor");
+        assertThat(fixture.events).containsExactly("seal", "putReclaimAnchor");
         assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(NOTHING_TRUNCATED);
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).hasSize(10);
         assertThat(storage.bounds().sealedOffset()).isZero();
@@ -86,7 +89,7 @@ class AhsePartitionStorageTest {
 
         storage.seal(last, last).await().unwrap();
 
-        assertThat(fixture.events).containsExactly("seal", "putAnchor");
+        assertThat(fixture.events).containsExactly("seal", "putReclaimAnchor");
         assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(last);
         assertThat(storage.bounds().sealedOffset()).isEqualTo(10);
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).usingRecursiveComparison().isEqualTo(before);
@@ -211,13 +214,13 @@ class AhsePartitionStorageTest {
         fixture.events.clear();
         var reclaim = storage.reclaimBefore(5);
 
-        assertThat(fixture.events).containsExactly("putAnchor");
+        assertThat(fixture.events).containsExactly("putReclaimAnchor");
         assertThat(storage.bounds().lowOffset()).isZero();
 
         slowAnchor.succeed(Unit.unit());
 
         assertThat(reclaim.await().unwrap()).isEqualTo(5L);
-        assertThat(fixture.events).containsExactly("putAnchor", refOf(0, 4));
+        assertThat(fixture.events).containsExactly("putReclaimAnchor", refOf(0, 4));
     }
 
     @Test
@@ -227,7 +230,7 @@ class AhsePartitionStorageTest {
         fixture.events.clear();
 
         assertThat(storage.reclaimBefore(5).await().isFailure()).isTrue();
-        assertThat(fixture.events).containsExactly("putAnchor");
+        assertThat(fixture.events).containsExactly("putReclaimAnchor");
         assertThat(storage.bounds().lowOffset()).isZero();
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records().getFirst().offset()).isZero();
     }
@@ -321,7 +324,7 @@ class AhsePartitionStorageTest {
         fixture.events.clear();
 
         assertThat(storage.reclaimBefore(100).await().unwrap()).isEqualTo(5L);
-        assertThat(fixture.events).containsExactly("putAnchor", refOf(0, 4));
+        assertThat(fixture.events).containsExactly("putReclaimAnchor", refOf(0, 4));
 
         var bounds = storage.bounds();
 
@@ -350,6 +353,32 @@ class AhsePartitionStorageTest {
 
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records().getFirst().epoch()).isEqualTo(written);
         assertThat(storage.bounds().lastEpoch().unwrap()).isEqualTo(written);
+    }
+
+    // ---- a full volume still seals and reclaims
+    /// The anchor of a seal and of retention is what lets the log truncate and the block go: refused as an ordinary write, a
+    /// volume below the critical watermark would never free space again.
+    @Test
+    void sealAndReclaim_belowTheCriticalWatermark_writeTheirAnchors() {
+        var guard = guardAtCritical();
+
+        storage.close();
+        fixture = StreamsFixture.over(root.resolve("full"), guard);
+        storage = fixture.open();
+        sealTwoBlocks();
+
+        assertThat(guard.admit(AhseDiskGuard.NORMAL, 1).isFailure()).as("an ordinary write is refused").isTrue();
+        assertThat(storage.bounds().sealedOffset()).isEqualTo(10);
+        assertThat(storage.reclaimBefore(5).await().unwrap()).isEqualTo(5);
+    }
+
+    /// A volume at its critical watermark, with a band of four maximum blocks below it.
+    private static AhseDiskGuard guardAtCritical() {
+        var block = 1L << 20;
+        var watermarks = AhseDiskGuard.Watermarks.watermarks(8 * block, 5 * block, block).unwrap();
+
+        return AhseDiskGuard.ahseDiskGuard(() -> Result.success(5 * block), () -> 0L, watermarks, block, block / 2, (_, _) -> unit())
+                            .unwrap();
     }
 
     private void limitBlocksTo(int maxBlockBytes) {

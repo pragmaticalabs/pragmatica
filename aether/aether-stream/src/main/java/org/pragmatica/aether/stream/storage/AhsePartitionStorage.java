@@ -508,7 +508,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     // ---- anchor
     /// Writes `index` as the next anchor version, durably on every durable tier, and only then publishes it as the in-memory
-    /// mirror. A failed `putAnchor` burns the version (see the type) and publishes nothing; an `encode` failure skips a version
+    /// mirror. The write is of the reclaim class: a seal truncates and retention deletes only after it, so on a full volume it must
+    /// not be refused as an ordinary write. A failed `putReclaimAnchor` burns the version (see the type) and publishes nothing; an `encode` failure skips a version
     /// harmlessly, since no tier ever held it. Publishing and burning are dependent
     /// transforms of the chain, never `onSuccess`/`onFailure`: those are independent actions that run asynchronously, so
     /// the caller could see the write's outcome before the mirror reflects it.
@@ -517,7 +518,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
         return AnchorBlockIndexCodec.encode(index)
                                     .async()
-                                    .flatMap(bytes -> whenOpen(() -> storage.putAnchor(anchorName, version, bytes)))
+                                    .flatMap(bytes -> whenOpen(() -> storage.putReclaimAnchor(anchorName, version, bytes)))
                                     .mapError(cause -> burned(version, cause))
                                     .map(_ -> SealedExtent.sealedExtent(index, version, lowFloor))
                                     .map(this::published);

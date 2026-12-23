@@ -20,6 +20,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.AhseDiskGuard;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
@@ -33,21 +34,21 @@ import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
 
 
 /// A real `streams` storage instance over a temp directory (one `LocalDiskTier`, the logs beside it), seen through a recording
-/// proxy: the proxy logs `putAnchor`, `seal` and `deleteRef` calls in order and lets a test replace the first two with a
+/// proxy: the proxy logs `putReclaimAnchor`, `seal` and `deleteRef` calls in order and lets a test replace the first two with a
 /// Promise it holds (failed, or resolved by hand). Everything else is the real instance.
 final class StreamsFixture {
     static final int PARTITION = 0;
     static final int MAX_BYTES = 1 << 20;
 
-    /// What `putAnchor`, `seal` and `deleteRef` were called with, in call order: `putAnchor`, `seal`, `deleteRef:<name>`.
+    /// What `putReclaimAnchor`, `seal` and `deleteRef` were called with, in call order: `putReclaimAnchor`, `seal`, `deleteRef:<name>`.
     final List<String> events = Collections.synchronizedList(new ArrayList<>());
-    /// The version of every `putAnchor` call, in call order.
+    /// The version of every `putReclaimAnchor` call, in call order.
     final List<Long> anchorVersions = Collections.synchronizedList(new ArrayList<>());
     volatile Supplier<Promise<Unit>> anchorOverride;
     volatile Supplier<Promise<BlockId>> sealOverride;
     /// Answers a block `get` instead of the instance; it is handed the real `get` to call when it wants the real answer.
     volatile UnaryOperator<Supplier<Promise<Option<byte[]>>>> getOverride = UnaryOperator.identity();
-    /// Run before a `seal`, and before a `putAnchor`, reaches the instance or its override: the window in which a test calls a second operation.
+    /// Run before a `seal`, and before a `putReclaimAnchor`, reaches the instance or its override: the window in which a test calls a second operation.
     volatile Runnable beforeSeal = () -> {};
     volatile Runnable beforeAnchor = () -> {};
     /// The instance writes the anchor and the storage is told that it did not: a failed write a restart still finds.
@@ -77,6 +78,18 @@ final class StreamsFixture {
                                      .unwrap();
 
         return new StreamsFixture(streams.storage());
+    }
+
+    /// [#over(Path)] with the disk tier's writes admitted by `guard`; the logs are unguarded.
+    static StreamsFixture over(Path root, AhseDiskGuard guard) {
+        var disk = LocalDiskTier.localDiskTier(root.resolve("blocks"), MAX_BYTES, guard).unwrap().open().unwrap();
+
+        return new StreamsFixture(StreamsInstance.streamsInstance("streams",
+                                                                  List.<StorageTier>of(disk),
+                                                                  MetadataStore.inMemoryMetadataStore("streams"),
+                                                                  root.resolve("logs"))
+                                                 .unwrap()
+                                                 .storage());
     }
 
     /// [#over(Path)] with an instance that accepts blocks of at most `maxBlockBytes`.
@@ -147,7 +160,7 @@ final class StreamsFixture {
 
         return switch (method.getName()) {
             case "openLog" -> remembered(result);
-            case "putAnchor" -> answered((Promise<?>) result);
+            case "putReclaimAnchor" -> answered((Promise<?>) result);
             default -> result;
         };
     }
@@ -165,7 +178,7 @@ final class StreamsFixture {
 
     private Object record(Method method, Object[] args) {
         return switch (method.getName()) {
-            case "putAnchor" -> recordedAnchor(args);
+            case "putReclaimAnchor" -> recordedAnchor(args);
             case "seal" -> recordedSeal();
             case "deleteRef" -> recordedDelete(args);
             default -> null;
@@ -173,7 +186,7 @@ final class StreamsFixture {
     }
 
     private Object recordedAnchor(Object[] args) {
-        events.add("putAnchor");
+        events.add("putReclaimAnchor");
         anchorVersions.add((Long) args[1]);
         beforeAnchor.run();
         return anchorOverride == null ? null : anchorOverride.get();

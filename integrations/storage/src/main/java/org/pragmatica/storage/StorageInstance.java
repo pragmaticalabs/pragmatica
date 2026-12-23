@@ -351,7 +351,17 @@ public interface StorageInstance {
     ///
     /// Once the write has succeeded, versions more than the instance's [AnchorRetention] below `version` are pruned in
     /// the background, at most one prune per anchor at a time. A prune failure is logged and counted, never returned.
+    ///
+    /// An ordinary write for the disk guard ([AhseDiskGuard]): refused below the critical watermark.
     default Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+        return AnchorError.NoDurableTier.noDurableTier(name()).promise();
+    }
+
+    /// [#putAnchor] for the anchor that frees space once it is durable: a seal's, after which its log truncates, and
+    /// retention's, after which blocks are deleted (#4212). For the disk guard it is of the same class as [#seal]'s block, so it
+    /// may use the band below the critical watermark: as an ordinary write it would be refused on a full volume, and nothing
+    /// could then free space there again. For no other anchor. Every other guarantee is [#putAnchor]'s.
+    default Promise<Unit> putReclaimAnchor(AnchorName name, long version, byte[] value) {
         return AnchorError.NoDurableTier.noDurableTier(name()).promise();
     }
 
@@ -1205,7 +1215,7 @@ final class DefaultStorageInstance implements StorageInstance {
     /// Steps 1-3 of the interface doc, as a data dependency: the ref is repointed only in a continuation
     /// of the durable write, and the log's bound moves only in a continuation of the repoint. The block's writes carry
     /// [AhseDiskGuard.ReclaimProgress] (#4197, C-STR-Q10): a seal is what lets the log truncate, so it may use the disk
-    /// guard's band below the critical watermark. This is the one place the capability is created.
+    /// guard's band below the critical watermark. The capability is created here and in [#putReclaimAnchor] only.
     @Override
     public Promise<BlockId> seal(AppendLog log, long fromOffset, long toOffset, String refName, byte[] block) {
         return checkSealable(fromOffset, toOffset).flatMap(_ -> checkBlockSize(block))
@@ -1218,14 +1228,24 @@ final class DefaultStorageInstance implements StorageInstance {
 
     @Override
     public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+        return putAnchor(name, version, value, AhseDiskGuard.NORMAL);
+    }
+
+    @Override
+    public Promise<Unit> putReclaimAnchor(AnchorName name, long version, byte[] value) {
+        return putAnchor(name, version, value, new AhseDiskGuard.ReclaimProgress());
+    }
+
+    private Promise<Unit> putAnchor(AnchorName name, long version, byte[] value, AhseDiskGuard.WriteClass writeClass) {
         if (version < 0) {
             return AnchorError.NegativeVersion.negativeVersion(name, version).promise();
         }
 
         return durableTiers.isEmpty()
                ? AnchorError.NoDurableTier.noDurableTier(this.name).promise()
-               : allSucceeded(durableTiers.stream().map(tier -> tier.putAnchor(name, version, value)).toList()).withSuccess(_ -> startAnchorPrune(name,
-                                                                                                                                                  version))
+               : allSucceeded(durableTiers.stream()
+                                          .map(tier -> TierWrites.putAnchor(tier, name, version, value, writeClass))
+                                          .toList()).withSuccess(_ -> startAnchorPrune(name, version))
                              .mapToUnit();
     }
 
