@@ -45,19 +45,21 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
 
     /// Parks the append at `offset`. The caller must pass an offset above every offset already parked; this is not checked.
     ///
-    /// This is the `pend` part of the model's `OwnerAppend`, which is in the package skeleton. The log append, the replication messages and the
-    /// admission guard (role, fence, lease, `|isr| >= cf`) are PENDING-CODE Wave 2.
-    ///
+    /// This is the `pend` part of the model's `OwnerAppend`, which is on [PartitionEngine] with its admission guard.
     public AckTracker register(long offset, long deadlineMs, OwnerView view) {
         return withWaiters(Stream.concat(waiters.stream(), Stream.of(ackWaiter(offset, deadlineMs, requiredPeers(view)))));
     }
 
-    /// The replicas a new append waits for: every other in-sync member and every replica being added. With `cf == 1` the owner's own durable
-    /// copy is the only one required.
+    /// The replicas a new append waits for: every other in-sync member and every replica being added, whatever `cf` is. A member of the in-sync
+    /// set holds every published record, so a later raise of `cf` finds the copies already there. Empty only while the owner is alone in the
+    /// in-sync set and nothing is being added.
     Set<StorageId> requiredPeers(OwnerView view) {
-        return view.cf() == 1
-               ? Set.of()
-               : others(view);
+        var peers = new HashSet<>(view.isr());
+
+        peers.addAll(pendingFrom.keySet());
+        peers.remove(view.self());
+
+        return peers;
     }
 
     /// Replica `peer` holds every record of the owner's log up to `alignedOffset`. The caller has matched the ack to this owner's stream life
@@ -68,7 +70,7 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     /// is never an aligned offset, and an equal epoch number alone does not make it one. This class cannot check alignment: passing an aligned
     /// offset is the caller's duty.
     ///
-    /// This is the `pend` part of the step. The guard on role, stream life and epoch is PENDING-CODE Wave 2: a later step puts it in the caller.
+    /// This is the `pend` part of the step. [PartitionEngine] holds the guard on role, stream life and epoch.
     ///
     /// ```tla StreamPartition:OwnerReceiveAck
     /// OwnerReceiveAck(o, msg) ==
@@ -92,9 +94,8 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     /// First phase of an ISR expand: from now on every append also waits for `candidate`. The records up to `highOffset`, the owner's high
     /// offset now, do not, which is why [#mayFinishExpand] asks for them.
     ///
-    /// The keys of `pendingFrom` are the model's `pendingIsr`. The guard `durable[cand] >= hw[o]` and the role, life and epoch guards are
-    /// PENDING-CODE Wave 2: a later step puts them in the caller. The offset that guard compares is the candidate's aligned one, as [#acked]
-    /// defines it.
+    /// The keys of `pendingFrom` are the model's `pendingIsr`. [PartitionEngine] holds the guards: the role, life and epoch as for any ack, and
+    /// `durable[cand] >= hw[o]`, which it checks on the offset of the ack that begins the expand, aligned as [#acked] defines it.
     ///
     /// ```tla StreamPartition:BeginIsrExpand
     /// \* Phase 1 enters pendingIsr once durable[cand] >= hw[o] and records
@@ -129,7 +130,7 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     /// owner's may end in records of an older epoch. This class cannot tell the two apart.
     ///
     /// This is the `pendingIsr` and `durable` guard of the step. The committed step is admitted by the expand row of `PartitionMetaTransitions`;
-    /// the proposal that joins the two is PENDING-CODE Wave 2.
+    /// [PartitionEngine] joins the two with a proposal.
     ///
     /// ```tla StreamPartition:FinishIsrExpand
     /// \* Phase 2 commits cand into PartitionMeta.isr once durable >= Max2(hw, pendingFrom)
@@ -158,6 +159,19 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
                      .isPresent();
     }
 
+    /// Ends the expand of `candidate` without adding it: no append waits for it any more, neither a parked one nor a later one.
+    ///
+    /// Only for a candidate that no proposed finish can still add. Otherwise it could join the in-sync set without the records published
+    /// meanwhile. This class cannot check that; [PartitionEngine] does.
+    public AckTracker abandonExpand(StorageId candidate) {
+        var pending = new HashMap<>(pendingFrom);
+
+        pending.remove(candidate);
+
+        return ackTracker(waiters.stream().map(waiter -> waiter.without(candidate)).toList(),
+                          pending);
+    }
+
     /// Decides every parked append against `view`. Called in the same step as anything that changes the view: a local sync, an ack, applied
     /// metadata, a lease change, a clock tick.
     ///
@@ -176,8 +190,8 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     /// `|isr| >= cf` is checked at resolution and not only at admission: a removal may take the in-sync set below `cf` after the remaining
     /// members acknowledged. Such an append ends at once as unknown, because no later ack could publish it before the set is rebuilt.
     ///
-    /// The step is the published outcome. An unknown outcome is no step of the model: there the append is never acknowledged. Advancing `hw` is
-    /// PENDING-CODE Wave 2.
+    /// The step is the published outcome. An unknown outcome is no step of the model: there the append is never acknowledged. `hw` advances in
+    /// [AckReevaluation#highWatermark], which [PartitionEngine] applies in the same step.
     ///
     /// ```tla StreamPartition:CheckLeaseForAck
     /// \* advances hw[owner], enforces fence floor, captures ground-truth LeaseValid
@@ -243,14 +257,5 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
 
     private AckTracker withWaiters(Stream<AckWaiter> next) {
         return ackTracker(next.toList(), pendingFrom);
-    }
-
-    private Set<StorageId> others(OwnerView view) {
-        var peers = new HashSet<>(view.isr());
-
-        peers.addAll(pendingFrom.keySet());
-        peers.remove(view.self());
-
-        return peers;
     }
 }

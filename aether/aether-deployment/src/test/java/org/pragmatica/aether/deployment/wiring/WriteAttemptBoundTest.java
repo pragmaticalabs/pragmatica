@@ -14,6 +14,7 @@ import org.pragmatica.aether.deployment.node.machine.NodeFsmTimings;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.cluster.node.ForwardingClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
@@ -39,7 +40,8 @@ class WriteAttemptBoundTest {
         clock.schedule(() -> {}, timings.writeAttemptMs());
         clock.schedule(() -> applyResult.fail(Causes.cause("apply timeout")), pathTimeout.millis());
         Submitter.submitter(() -> cluster, Submitter.CommittedReader.committedReader(store()))
-                 .submitBatch(List.<KVCommand<AetherKey>>of(new KVCommand.Put<>(desiredKey(ORDERS), desired(org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal.ACTIVE))))
+                 .submitBatch(CorrelationId.randomCorrelationId(),
+                              List.<KVCommand<AetherKey>>of(new KVCommand.Put<>(desiredKey(ORDERS), desired(org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal.ACTIVE))))
                  .onSuccess(outcome -> settledAt.set(outcome instanceof WriteOutcome.Failed ? clock.nowMs : -2));
 
         clock.advance(pathTimeout.millis());

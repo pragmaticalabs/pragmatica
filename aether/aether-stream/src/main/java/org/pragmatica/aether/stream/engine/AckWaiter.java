@@ -37,7 +37,8 @@ public record AckWaiter(long offset, long deadlineMs, Set<StorageId> requiredPee
         return new AckWaiter(offset, deadlineMs, kept);
     }
 
-    private AckWaiter without(StorageId peer) {
+    /// Stops waiting for `peer`, whatever it holds.
+    AckWaiter without(StorageId peer) {
         var kept = new HashSet<>(requiredPeers);
 
         kept.remove(peer);
