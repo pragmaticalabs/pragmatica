@@ -77,6 +77,39 @@ class BlueprintUnreadNameTest {
         softly.assertAll();
     }
 
+    @Test
+    void parse_accepts_anEmptyHeaderAboveReadStages() {
+        var dsl = HEADER
+                + """
+                [deployment]
+                strategy = "canary"
+
+                [deployment.canary]
+
+                [[deployment.canary.stages]]
+                traffic_percent = 10
+                observation_minutes = 5
+                """;
+
+        assertThat(BlueprintParser.parse(dsl).fold(Cause::message, _ -> "accepted")).isEqualTo("accepted");
+    }
+
+    @Test
+    void parse_refuses_anEmptyHeaderAboveNothingRead() {
+        var softly = new SoftAssertions();
+
+        assertRefused(softly,
+                      HEADER + "[deployment.canary]\n[[deployment.canary.stages]]\ntraffic_percent = 10",
+                      "'[deployment.canary]'",
+                      "[[deployment.canary.stages]]");
+        assertRefused(softly, HEADER + "[extra]\n[[extra.things]]\nname = \"a\"", "'[extra]'", "[[extra.things]]");
+        assertRefused(softly,
+                      HEADER + "[deployment]\nstrategy = \"canary\"\n[deployment.other]",
+                      "'[deployment.other]'",
+                      "not read");
+        softly.assertAll();
+    }
+
     private static void assertRefused(SoftAssertions softly, String dsl, String name, String alsoSaid) {
         softly.assertThat(BlueprintParser.parse(dsl).fold(Cause::message, _ -> "accepted"))
               .as(dsl)
