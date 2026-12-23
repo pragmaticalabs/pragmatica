@@ -125,10 +125,12 @@ class RefusedObservedWriteConvergesTest {
                    : new ConsensusError.AlreadyCommitted(SELF, submission.id().id(), CommittedOutcome.APPLIED).promise();
         }
 
-        /// The same row again, under a stamp minted now.
+        /// The same row again, under a stamp minted now. The row is version-fenced, so an equal version is admitted only after a removal, and
+        /// the removal needs its witness.
         private void stampTheRowAnew() {
-            var commands = List.<KVCommand<AetherKey>> of(new KVCommand.Remove<AetherKey>(ROW),
-                                                          new KVCommand.Put<AetherKey, AetherValue>(ROW, store.get(ROW).unwrap()));
+            var row = store.get(ROW).unwrap();
+            var commands = List.<KVCommand<AetherKey>> of(new KVCommand.Remove<AetherKey>(ROW, Option.some(row)),
+                                                          new KVCommand.Put<AetherKey, AetherValue>(ROW, row));
 
             store.<Object> applyCommitted(store.createBatch(commands), store.committedRevision() + 1).unwrap();
         }
