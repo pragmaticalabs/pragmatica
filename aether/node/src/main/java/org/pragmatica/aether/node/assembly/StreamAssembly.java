@@ -45,6 +45,7 @@ import org.pragmatica.aether.node.AetherNode.StreamOwnershipViews;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.ClusterEventsLimits;
 import org.pragmatica.aether.node.EntityOwnershipReconciler;
+import org.pragmatica.aether.node.OpenedStorage;
 import org.pragmatica.aether.node.RouteCollisionAnnouncer;
 import org.pragmatica.aether.node.ScheduledTaskOutcomeAnnouncer;
 import org.pragmatica.aether.node.StorageFactory;
@@ -219,7 +220,8 @@ public sealed interface StreamAssembly {
                                    String clusterEventsStreamName,
                                    ClusterEventAggregator eventAggregator,
                                    OperatorWarningSink operatorWarningSink,
-                                   ArrayList<MessageRouter.Entry<?>> allEntries) {}
+                                   ArrayList<MessageRouter.Entry<?>> allEntries,
+                                   OpenedStorage opened) {}
 
     /// What `streamReplication` hands back for the rest of the assembly.
     record StreamReplicationOutputs(ReplicaRegistry streamReplicaRegistry,
@@ -504,6 +506,8 @@ public sealed interface StreamAssembly {
                                                                                                     RefDurability.snapshotted(streamStorageSetup.snapshotManager())),
                                                               in.streamMemoryBudget().sealPendingCapBytes(),
                                                               sealerThresholds(config.streaming()));
+
+        in.opened().streamWriter(streamSegmentSealer::close);
         var streamPartitionManager = StreamPartitionManager.streamPartitionManager(streamMaxMemoryBytes,
                                                                                    streamSegmentSealer,
                                                                                    streamReplicationManager,
@@ -516,6 +520,7 @@ public sealed interface StreamAssembly {
                                                                                    DurableSealedOffsetSource.fromLatestSnapshot(streamStorageSetup.snapshotManager(),
                                                                                                                                 streamSegmentIndex::adoptions));
 
+        in.opened().streamWriter(streamPartitionManager::close);
         streamPartitionManagerRef.set(streamPartitionManager);
         // #1278 review: each stream's durable refs (sealed segments, reclaimed-through floors) and WAL are keyed by its
         // incarnation; the manager adopts the committed life before a stream materializes, so another life of the

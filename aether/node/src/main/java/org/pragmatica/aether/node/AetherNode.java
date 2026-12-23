@@ -819,32 +819,35 @@ public interface AetherNode extends ManageableNode {
                                                                     StreamMemoryBudget streamMemoryBudget,
                                                                     DispatcherFailureSink dispatcherSink,
                                                                     StorageIdentityLock.Mode storageMode) {
-        return takeStorageIdentity(config, storageMode).flatMap(identity -> createNodeWithStorage(config,
-                                                                                                  delegateRouter,
-                                                                                                  nodeCodec,
-                                                                                                  jvmExit,
-                                                                                                  identityRefusedExit,
-                                                                                                  gossipKeyDivergedExit,
-                                                                                                  storageKeyring,
-                                                                                                  identity,
-                                                                                                  resolvePersistence(config),
-                                                                                                  bootToken,
-                                                                                                  clusterEventsLimits,
-                                                                                                  streamMemoryBudget,
-                                                                                                  dispatcherSink));
+        return takeStorageIdentity(config, storageMode).flatMap(identity -> OpenedStorage.releasedUnlessBuilt(identity.lock(),
+                                                                                                              () -> verifyStreamDirectories(config,
+                                                                                                                                            identity.lock(),
+                                                                                                                                            storageMode),
+                                                                                                              opened -> createNodeWithStorage(config,
+                                                                                                                                              delegateRouter,
+                                                                                                                                              nodeCodec,
+                                                                                                                                              jvmExit,
+                                                                                                                                              identityRefusedExit,
+                                                                                                                                              gossipKeyDivergedExit,
+                                                                                                                                              storageKeyring,
+                                                                                                                                              identity,
+                                                                                                                                              opened,
+                                                                                                                                              resolvePersistence(config),
+                                                                                                                                              bootToken,
+                                                                                                                                              clusterEventsLimits,
+                                                                                                                                              streamMemoryBudget,
+                                                                                                                                              dispatcherSink)));
     }
 
     /// The one place a node takes its stream volume (#3923): no node writes stream data to disk unless it holds the volume's claim and
-    /// knows its id. The directory gates of a production boot run after it, because they create directories inside the volume.
+    /// knows its id. The directory gates of a production boot run after it, because they create directories inside the volume, and inside
+    /// [OpenedStorage#releasedUnlessBuilt], because their refusal must give the volume up.
     /// A storage section whose paths were never derived is refused first: its blank `disk_path` would put the volume under the process's
     /// working directory.
     private static Result<StorageIdentityLock.Outcome> takeStorageIdentity(AetherNodeConfig config,
                                                                            StorageIdentityLock.Mode storageMode) {
-        return StorageFactory.requireDerivedPaths(config.storageConfig())
-                             .flatMap(_ -> StorageIdentityLock.acquire(storageIdentityRequest(config, storageMode)))
-                             .ensureWith(identity -> verifyStreamDirectories(config,
-                                                                             identity.lock(),
-                                                                             storageMode));
+        return StorageFactory.requireDerivedPaths(config.storageConfig()).flatMap(_ -> StorageIdentityLock.acquire(storageIdentityRequest(config,
+                                                                                                                                          storageMode)));
     }
 
     private static Result<Unit> verifyStreamDirectories(AetherNodeConfig config,
@@ -888,6 +891,7 @@ public interface AetherNode extends ManageableNode {
                                                             Runnable gossipKeyDivergedExit,
                                                             Option<EncryptionKeyring> storageKeyring,
                                                             StorageIdentityLock.Outcome storageIdentity,
+                                                            OpenedStorage opened,
                                                             RabiaPersistence<KVCommand<AetherKey>> persistence,
                                                             long bootToken,
                                                             ClusterEventsLimits clusterEventsLimits,
@@ -1098,6 +1102,7 @@ public interface AetherNode extends ManageableNode {
                                                              gossipKeyDivergedExit,
                                                              storageKeyring,
                                                              storageIdentity,
+                                                             opened,
                                                              bootToken,
                                                              clusterEventsLimits,
                                                              streamMemoryBudget,
@@ -1862,6 +1867,7 @@ public interface AetherNode extends ManageableNode {
                                                    Runnable gossipKeyDivergedExit,
                                                    Option<EncryptionKeyring> storageKeyring,
                                                    StorageIdentityLock.Outcome storageIdentity,
+                                                   OpenedStorage opened,
                                                    long bootToken,
                                                    ClusterEventsLimits clusterEventsLimits,
                                                    StreamMemoryBudget streamMemoryBudget,
@@ -1912,6 +1918,8 @@ public interface AetherNode extends ManageableNode {
         }
 
         var storageSetups = storageSetupsResult.fold(_ -> null, setups -> setups);
+
+        storageSetups.values().forEach(setup -> opened.storage(setup.instance()::shutdown));
         var artifactStorageOut = StorageAssembly.artifactStorage(new StorageAssembly.ArtifactStorageInputs(config,
                                                                                                            kvStore,
                                                                                                            clusterNode,
@@ -4033,7 +4041,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                                clusterEventsStreamName,
                                                                                                                eventAggregator,
                                                                                                                operatorWarningSink,
-                                                                                                               allEntries));
+                                                                                                               allEntries,
+                                                                                                               opened));
         var streamReplicaRegistry = streamReplicationOut.streamReplicaRegistry();
         var streamReplicationTransport = streamReplicationOut.streamReplicationTransport();
         var streamReplicationManager = streamReplicationOut.streamReplicationManager();
@@ -4098,6 +4107,7 @@ public interface AetherNode extends ManageableNode {
         var streamReplicaSetController = streamOwnershipOut.streamReplicaSetController();
         var streamReplicationShutdown = streamOwnershipOut.streamReplicationShutdown();
 
+        opened.streamWriter(streamReplicationShutdown);
         StreamAssembly.streamBackfillTick(new StreamAssembly.StreamBackfillTickInputs(streamPartitionBackfill,
                                                                                       streamBackfillExecutor,
                                                                                       periodicTasks::defer));
