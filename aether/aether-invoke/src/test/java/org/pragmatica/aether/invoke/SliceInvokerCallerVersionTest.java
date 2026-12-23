@@ -56,6 +56,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// and the traffic weights are set by the manager's own `start` and `promote`.
 ///
 /// Topology: the invoker's node hosts only the calling slice; one node hosts only the old version, another only the new.
+///
+/// The registry splits traffic only when each version has at least as many instances as its percentage; below that it
+/// sends every call to the old version, and a call naming the old version would pass for that reason alone. The
+/// half-shifted tests therefore register 50 instances of each version (all on that version's node) and make one full
+/// weighted cycle of calls.
 class SliceInvokerCallerVersionTest {
     private static final NodeId SELF = new NodeId("caller-node");
     private static final NodeId OLD_NODE = new NodeId("old-version-node");
@@ -69,11 +74,13 @@ class SliceInvokerCallerVersionTest {
     private static final long TIMEOUT_MS = 2_000L;
     private static final long CLEANUP_INTERVAL_MS = 60_000L;
     private static final int CALLS = 6;
+    private static final int SPLIT_INSTANCES = 50;
+    private static final int SPLIT_CALLS = 100;
 
     private final RoutingNetwork network = new RoutingNetwork();
     private final EndpointRegistry registry = EndpointRegistry.endpointRegistry();
     private final List<Artifact> executed = new CopyOnWriteArrayList<>();
-    private final CountDownLatch oldVersionRuns = new CountDownLatch(CALLS);
+    private volatile CountDownLatch oldVersionRuns = new CountDownLatch(CALLS);
     private DeploymentManager manager;
     private Deployment deployment;
     private SliceInvoker invoker;
@@ -88,7 +95,7 @@ class SliceInvokerCallerVersionTest {
     @Test
     void requestResponse_isAnsweredByTheNamedVersion_withoutRollout() {
         startCluster();
-        assertThat(requestResponseOutcomes(OLD)).containsOnly(answeredBy(OLD)).hasSize(CALLS);
+        assertThat(requestResponseOutcomes(OLD, CALLS)).containsOnly(answeredBy(OLD)).hasSize(CALLS);
     }
 
     @Test
@@ -96,15 +103,15 @@ class SliceInvokerCallerVersionTest {
         startCluster();
         startRollout();
         assertNewVersionShare(0);
-        assertThat(requestResponseOutcomes(OLD)).containsOnly(answeredBy(OLD)).hasSize(CALLS);
+        assertThat(requestResponseOutcomes(OLD, CALLS)).containsOnly(answeredBy(OLD)).hasSize(CALLS);
     }
 
     @Test
     void requestResponse_isAnsweredByTheNamedVersion_whenHalfTheTrafficIsShifted() {
-        startCluster();
+        startCluster(SPLIT_INSTANCES);
         startRollout();
         shiftHalfTheTraffic();
-        assertThat(requestResponseOutcomes(OLD)).containsOnly(answeredBy(OLD)).hasSize(CALLS);
+        assertThat(requestResponseOutcomes(OLD, SPLIT_CALLS)).containsOnly(answeredBy(OLD)).hasSize(SPLIT_CALLS);
     }
 
     @Test
@@ -112,25 +119,26 @@ class SliceInvokerCallerVersionTest {
         startCluster();
         startRollout();
         assertNewVersionShare(0);
-        assertThat(requestResponseOutcomes(NEW)).containsOnly(answeredBy(NEW)).hasSize(CALLS);
+        assertThat(requestResponseOutcomes(NEW, CALLS)).containsOnly(answeredBy(NEW)).hasSize(CALLS);
     }
 
     @Test
     void fireAndForget_runsTheNamedVersion_withoutRollout() throws InterruptedException {
         startCluster();
-        assertFireAndForgetRunsOldVersion();
+        assertFireAndForgetRunsOldVersion(CALLS);
     }
 
     @Test
     void fireAndForget_runsTheNamedVersion_whenHalfTheTrafficIsShifted() throws InterruptedException {
-        startCluster();
+        startCluster(SPLIT_INSTANCES);
         startRollout();
         shiftHalfTheTraffic();
-        assertFireAndForgetRunsOldVersion();
+        assertFireAndForgetRunsOldVersion(SPLIT_CALLS);
     }
 
-    private void assertFireAndForgetRunsOldVersion() throws InterruptedException {
-        var reported = IntStream.range(0, CALLS)
+    private void assertFireAndForgetRunsOldVersion(int calls) throws InterruptedException {
+        oldVersionRuns = new CountDownLatch(calls);
+        var reported = IntStream.range(0, calls)
                                 .mapToObj(i -> invoker.invoke(OLD, METHOD, "request-" + i)
                                                       .await()
                                                       .fold(cause -> "FAILED: " + cause.message(),
@@ -138,13 +146,13 @@ class SliceInvokerCallerVersionTest {
                                 .toList();
         var _ = oldVersionRuns.await(TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
-        assertThat(executed).as("versions that ran for %s calls naming %s; the caller was told %s", CALLS, OLD, reported)
+        assertThat(executed).as("versions that ran for %s calls naming %s; the caller was told %s", calls, OLD, reported)
                   .containsOnly(OLD)
-                  .hasSize(CALLS);
+                  .hasSize(calls);
     }
 
-    private List<String> requestResponseOutcomes(Artifact named) {
-        return IntStream.range(0, CALLS)
+    private List<String> requestResponseOutcomes(Artifact named, int calls) {
+        return IntStream.range(0, calls)
                         .mapToObj(i -> invoker.invoke(named,
                                                       METHOD,
                                                       "request-" + i,
@@ -160,14 +168,17 @@ class SliceInvokerCallerVersionTest {
     }
 
     private void startCluster() {
+        startCluster(1);
+    }
+
+    private void startCluster(int instancesPerVersion) {
         manager = RolloutFixture.managerReadyToRollOut(BLUEPRINT, OLD, NEW);
         var callerHandler = node(SELF);
 
         callerHandler.registerSlice(CALLER, new CallerBridge());
         node(OLD_NODE).registerSlice(OLD, new VersionBridge(OLD));
         node(NEW_NODE).registerSlice(NEW, new VersionBridge(NEW));
-        registry.registerEndpoint(new EndpointKey(OLD, METHOD, 0), EndpointValue.endpointValue(OLD_NODE));
-        registry.registerEndpoint(new EndpointKey(NEW, METHOD, 0), EndpointValue.endpointValue(NEW_NODE));
+        IntStream.range(0, instancesPerVersion).forEach(this::registerInstancePair);
         invoker = SliceInvoker.sliceInvoker(SELF,
                                             network,
                                             registry,
@@ -178,6 +189,11 @@ class SliceInvokerCallerVersionTest {
                                             CLEANUP_INTERVAL_MS,
                                             manager);
         network.invoker = invoker;
+    }
+
+    private void registerInstancePair(int instance) {
+        registry.registerEndpoint(new EndpointKey(OLD, METHOD, instance), EndpointValue.endpointValue(OLD_NODE));
+        registry.registerEndpoint(new EndpointKey(NEW, METHOD, instance), EndpointValue.endpointValue(NEW_NODE));
     }
 
     private InvocationHandler node(NodeId id) {
@@ -209,6 +225,23 @@ class SliceInvokerCallerVersionTest {
         var _ = manager.promote(deployment.deploymentId()).unwrap();
 
         assertNewVersionShare(50);
+        assertRegistrySplitsTraffic();
+    }
+
+    /// Setup check: one weighted cycle of the registry's own pick reaches both nodes.
+    private void assertRegistrySplitsTraffic() {
+        var routing = manager.activeRouting(BASE).unwrap().routing();
+        var picked = IntStream.range(0, SPLIT_CALLS)
+                              .mapToObj(_ -> registry.selectEndpointWithRouting(BASE,
+                                                                                METHOD,
+                                                                                routing,
+                                                                                OLD.version(),
+                                                                                NEW.version())
+                                                     .unwrap()
+                                                     .nodeId())
+                              .toList();
+
+        assertThat(picked).contains(OLD_NODE, NEW_NODE);
     }
 
     private void assertNewVersionShare(int percent) {
