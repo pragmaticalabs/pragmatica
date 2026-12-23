@@ -3115,10 +3115,10 @@ Start a new deployment. Requires leader node.
 
 ### POST /api/v1/deploy/promote/{id}
 
-Advance a deployment to its next stage. The behavior depends on the strategy:
-- **ROLLING**: Shifts traffic to the next routing ratio
-- **CANARY**: Promotes to the next traffic stage (e.g., 1% to 5%)
-- **BLUE_GREEN**: Switches all traffic to the new version
+Advance a deployment to its next stage. It changes the rollout's recorded routing value (`routingNewWeight`/`routingOldWeight`), and no request body field is read. **It does not split or switch traffic by percentage** (see [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)). The value depends on the strategy:
+- **ROLLING**: records 100 % new
+- **CANARY**: records the next stage's percentage; the first call records the second stage's, and after the last stage, 100 % new
+- **BLUE_GREEN**: records 100 % new
 
 Requires leader node.
 
