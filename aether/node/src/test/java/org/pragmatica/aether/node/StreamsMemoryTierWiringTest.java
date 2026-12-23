@@ -81,12 +81,18 @@ class StreamsMemoryTierWiringTest {
     }
 
     // --- no demotion manager touches it ---
+    /// The evicting tier is left out of new block records, so only a record restored from the snapshot of a node that still
+    /// kept the plain tier names it. Such a record is what a demotion manager would act on.
     @Test
     void demotion_leavesTheStreamsMemoryTierAlone() {
         var streams = boot(Option.none(), 16L * MIB, LARGE_HEAP).get("streams");
 
-        streams.instance().put(new byte[8 * MIB]).await().unwrap();
-        streams.instance().put(new byte[7 * MIB]).await().unwrap();
+        for (var size : List.of(8 * MIB, 7 * MIB)) {
+            var block = streams.instance().put(new byte[size]).await().unwrap();
+
+            streams.metadataStore().computeLifecycle(block, record -> record.withTierAdded(TierLevel.MEMORY));
+        }
+        assertThat(streams.metadataStore().listBlocksByTier(TierLevel.MEMORY)).as("control: two candidates").hasSize(2);
         assertThat(memoryOf(streams).usedBytes()).as("control: above the 90 % demotion mark").isEqualTo(15L * MIB);
 
         streams.demotionManager().activate().unwrap();
