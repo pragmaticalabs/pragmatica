@@ -8,10 +8,9 @@ import java.util.List;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
-import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.utils.Causes;
+
+import static org.pragmatica.aether.update.DeploymentError.InvalidTransition.invalidTransition;
 
 
 public record Deployment(String deploymentId,
@@ -28,8 +27,6 @@ public record Deployment(String deploymentId,
                          int newInstances,
                          long createdAt,
                          long updatedAt) {
-    private static final Fn1<Cause, String> INVALID_TRANSITION = Causes.forOneValue("Invalid deployment state transition: %s");
-
     public static Deployment deployment(String deploymentId,
                                         String blueprintId,
                                         Version oldVersion,
@@ -110,7 +107,7 @@ public record Deployment(String deploymentId,
 
     private Result<Deployment> transitionTo(DeploymentState newState) {
         if (!state.validTransitions().contains(newState)) {
-            return INVALID_TRANSITION.apply(state + " -> " + newState).result();
+            return invalidTransition(deploymentId, state, newState).result();
         }
 
         return Result.success(new Deployment(deploymentId,

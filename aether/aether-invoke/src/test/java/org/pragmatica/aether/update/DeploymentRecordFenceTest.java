@@ -32,6 +32,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
@@ -183,6 +184,54 @@ class DeploymentRecordFenceTest {
                                                              cause -> assertThat(cause.state()).isEqualTo(state.name()));
             assertThat(messageOf(late)).contains(id, state.name()).doesNotContain("retry the request");
             assertThat(manager.status(id).unwrap().state()).as("the view equals the committed record").isEqualTo(state);
+        }
+    }
+
+    /// A command that arrives after the deployment ended is a conflict with its state, on the node that ended it and, once leadership moved,
+    /// on a node that restored without it.
+    @Nested
+    class CommandAfterTheEnd {
+        @Test
+        void everyCommand_afterRollback_refusedNamingTheState() {
+            var id = succeeded(start()).deploymentId();
+
+            succeeded(manager.rollback(id));
+            assertEveryCommandRefused(id, DeploymentState.ROLLED_BACK);
+        }
+
+        @Test
+        void everyCommand_afterComplete_refusedNamingTheState() {
+            var id = succeeded(start()).deploymentId();
+
+            succeeded(manager.complete(id));
+            assertEveryCommandRefused(id, DeploymentState.COMPLETED);
+        }
+
+        @Test
+        void everyCommand_afterRollbackAndReassignment_refusedNamingTheState() {
+            var id = succeeded(start()).deploymentId();
+
+            succeeded(manager.rollback(id));
+            manager.deactivate().await();
+            manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
+            assertThat(manager.list()).as("the ended deployment is not restored").isEmpty();
+            assertEveryCommandRefused(id, DeploymentState.ROLLED_BACK);
+        }
+
+        private void assertEveryCommandRefused(String id, DeploymentState state) {
+            var record = committedRecord(id);
+
+            commandSets.clear();
+            List.of(manager.promote(id), manager.rollback(id), manager.complete(id))
+                .forEach(refused -> assertRefusedInState(refused, id, state));
+            assertThat(commandSets).as("nothing is submitted").isEmpty();
+            assertThat(committedRecord(id)).isEqualTo(record);
+        }
+
+        private void assertRefusedInState(Result<Deployment> refused, String id, DeploymentState state) {
+            assertThat(causeOf(refused)).isInstanceOfSatisfying(DeploymentError.InvalidTransition.class,
+                                                                cause -> assertThat(cause.httpStatus()).isEqualTo(HttpStatus.CONFLICT));
+            assertThat(messageOf(refused)).contains(id, state.name()).doesNotContain("retry the request");
         }
     }
 

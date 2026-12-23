@@ -86,6 +86,49 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
+    /// 409 — the deployment is in a state the command does not apply to; for an ended deployment no command does. Nothing was written.
+    record InvalidTransition(String deploymentId, DeploymentState from, DeploymentState to) implements DeploymentError {
+        public static InvalidTransition invalidTransition(String deploymentId,
+                                                          DeploymentState from,
+                                                          DeploymentState to) {
+            return new InvalidTransition(deploymentId, from, to);
+        }
+
+        @Override
+        public String message() {
+            return "Deployment " + deploymentId
+                 + " is in state " + from
+                 + " and cannot move to " + to
+                 + "; this command wrote nothing";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — a slice target or its blueprint kept changing under the write until its rebuilds ran out. Nothing was written. A command sent
+    /// again is decided on the deployment as it is then, possibly after another command moved it, so the message asks for a look first
+    /// and carries no hint that a client repeats on its own.
+    record TargetContended(String write, int submissions) implements DeploymentError {
+        public static TargetContended targetContended(String write, int submissions) {
+            return new TargetContended(write, submissions);
+        }
+
+        @Override
+        public String message() {
+            return "Deployment write " + write
+                 + " was refused " + submissions
+                 + " times by concurrent changes to a slice target or its blueprint; nothing was written. Check the deployment before sending another command.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
     /// 409 — the blueprint's slices, or the version they run, changed after the start was decided. Nothing was written.
     record StartBasisChanged(String blueprintId, Version currentVersion) implements DeploymentError {
         public static StartBasisChanged startBasisChanged(String blueprintId, Version currentVersion) {

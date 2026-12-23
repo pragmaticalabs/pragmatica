@@ -52,6 +52,7 @@ import static org.pragmatica.aether.update.DeploymentError.DeploymentNotFound.de
 import static org.pragmatica.aether.update.DeploymentError.NoCurrentVersion.noCurrentVersion;
 import static org.pragmatica.aether.update.DeploymentError.SameVersionDeployment.sameVersionDeployment;
 import static org.pragmatica.aether.update.DeploymentError.StartBasisChanged.startBasisChanged;
+import static org.pragmatica.aether.update.DeploymentError.TargetContended.targetContended;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 
@@ -693,12 +694,14 @@ final class DeploymentManagerImpl implements DeploymentManager {
         };
     }
 
-    /// `Contended` invites the client to send the request again. When the last submission was refused because the command no longer
-    /// applies, one more build says so, and that is the answer instead.
+    /// `Contended` invites the client to send the request again, which a deployment command must not do. When the last submission was
+    /// refused because the command no longer applies, one more build says so, and that is the answer; else only the targets contended.
     private static Cause lastRefusal(SliceTargetFenceError.Contended contended,
                                      Fn0<Result<LeaderTransaction<AetherKey, AetherValue>>> build) {
         return build.apply()
-                    .fold(refusal -> refusal, _ -> contended);
+                    .fold(refusal -> refusal,
+                          _ -> targetContended(contended.write(),
+                                               contended.submissions()));
     }
 
     private Unit trackCommitted(Deployment deployment) {
@@ -730,8 +733,16 @@ final class DeploymentManagerImpl implements DeploymentManager {
                : syncWithCommitted(deploymentId);
     }
 
+    /// An ended deployment is not restored into the map, so its committed record answers for it: a command then fails on the state it found
+    /// instead of claiming the deployment does not exist. An active record missing from the map was not restored here and is not operable yet.
     private Result<TrackedDeployment> findTracked(String deploymentId) {
-        return option(tracked.get(deploymentId)).toResult(deploymentNotFound(deploymentId));
+        return option(tracked.get(deploymentId)).orElse(() -> endedDeployment(deploymentId))
+                     .toResult(deploymentNotFound(deploymentId));
+    }
+
+    private Option<TrackedDeployment> endedDeployment(String deploymentId) {
+        return committedDeployment(deploymentId).filter(entry -> entry.deployment()
+                                                                      .isTerminal());
     }
 
     @SuppressWarnings("JBCT-RET-01")

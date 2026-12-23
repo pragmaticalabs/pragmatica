@@ -139,8 +139,9 @@ class SliceTargetWriterOrderingTest {
                                                  submissions + 3);
 
             assertThat(committed).as("the retry is bounded").isEqualTo(submissions);
-            assertThat(failure(started.join())).isInstanceOfSatisfying(SliceTargetFenceError.Contended.class,
+            assertThat(failure(started.join())).isInstanceOfSatisfying(DeploymentError.TargetContended.class,
                                                                        cause -> assertThat(cause.submissions()).isEqualTo(submissions));
+            assertThat(failure(started.join()).message()).doesNotContain("retry the request");
             assertThat(committedTarget().map(SliceTargetValue::currentVersion)).as("the target is not moved")
                       .isEqualTo(Option.some(V1));
             assertThat(List.<Object> copyOf(store.snapshot().keySet())).as("no deployment record is written")
