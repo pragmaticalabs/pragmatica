@@ -2,6 +2,7 @@ package org.pragmatica.jbct.lint.cst;
 
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.config.JbctMode;
@@ -55,13 +56,24 @@ public class CstLinter {
     /// Lint a source file.
     public Result<List<Diagnostic>> lint(SourceFile source) {
         return parser.parse(source.content())
-                     .map(root -> analyzeWithRules(root, source));
+                     .map(root -> lintParsed(root, source));
     }
 
     /// Lint an already-parsed CST. Single-pass orchestrators (e.g. ProcessMojo) call
     /// this to avoid re-parsing when the parse tree is already in hand.
     public List<Diagnostic> lintParsed(Cursor root, SourceFile source) {
-        return analyzeWithRules(root, source);
+        // No code token (empty, blank, comments only): there is nothing for a rule to judge (#4392).
+        return hasCode(root)
+               ? analyzeWithRules(root, source)
+               : List.of();
+    }
+
+    private static boolean hasCode(Cursor root) {
+        var tokens = root.cst().tokens();
+
+        return IntStream.range(0,
+                               tokens.count())
+                        .anyMatch(index -> !tokens.isTrivia(index));
     }
 
     /// Check if source passes lint rules.
