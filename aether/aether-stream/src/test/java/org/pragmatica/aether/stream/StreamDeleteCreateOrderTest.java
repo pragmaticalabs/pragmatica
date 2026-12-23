@@ -51,7 +51,7 @@ import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitio
 ///
 /// The fixture is a REAL [KVStore] (so the life fence is the production one) behind a cluster node whose commits are held
 /// by the test and released in a forced order: [ForcedOrderNode#commitNewestFirst] stands in for Rabia committing pending
-/// batches in content-hash order, which is unrelated to submission order. No sleeps: the test thread observes the
+/// batches against submission order, which it does not guarantee. No sleeps: the test thread observes the
 /// create either having submitted its Put (unfixed code) or being parked behind the destroy (fixed code), then commits.
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class StreamDeleteCreateOrderTest {

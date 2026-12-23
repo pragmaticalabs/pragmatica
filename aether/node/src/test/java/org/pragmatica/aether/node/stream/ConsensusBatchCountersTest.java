@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.StreamCursorCheckpointVal
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -171,6 +172,23 @@ class ConsensusBatchCountersTest {
         assertThat(delegate.stopped).isEqualTo(1);
     }
 
+    /// Invariant (#4333): one submission id takes at most one slot's effect, so the decorator hands on the caller's own id with the
+    /// commands, and counts the submission.
+    @Test
+    void batchCounters_clusterNodeDecorator_passesTheSubmissionIdOn() {
+        var delegate = new RecordingNode();
+        var counters = ConsensusBatchCounters.consensusBatchCounters();
+        var submission = CorrelationId.randomCorrelationId();
+        var commands = List.<KVCommand<AetherKey>>of(checkpointPut(0));
+
+        var answer = counters.counting(delegate).apply(submission, commands).await();
+
+        assertThat(answer.isSuccess()).isTrue();
+        assertThat(delegate.submissions).containsExactly(submission);
+        assertThat(delegate.applied).containsExactly(commands);
+        assertThat(counters.commands(KeyClass.CURSOR_PUT)).isEqualTo(1L);
+    }
+
     private static KVCommand.Put<AetherKey, AetherValue> rewindPut(int partition) {
         return new KVCommand.Put<>(StreamCursorCheckpointKey.streamCursorCheckpointKey("orders", partition, "g"),
                                    StreamCursorCheckpointValue.rewindRecord(5L, TOKEN, RewindEpoch.rewindEpoch(0L, 1L, 1L)));
@@ -184,6 +202,7 @@ class ConsensusBatchCountersTest {
     /// A delegate that records what reaches it.
     private static final class RecordingNode implements ClusterNode<KVCommand<AetherKey>> {
         private final List<List<KVCommand<AetherKey>>> applied = new ArrayList<>();
+        private final List<CorrelationId> submissions = new ArrayList<>();
         private final TopologyManager topology = mock(TopologyManager.class);
         private int started;
         private int stopped;
@@ -214,6 +233,12 @@ class ConsensusBatchCountersTest {
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
             applied.add(commands);
             return Promise.success(List.of());
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+            submissions.add(submissionId);
+            return apply(commands);
         }
     }
 }

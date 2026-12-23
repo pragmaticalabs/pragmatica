@@ -15,6 +15,7 @@
  */
 package org.pragmatica.consensus;
 
+import org.pragmatica.consensus.rabia.CommittedOutcome;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 
@@ -81,14 +82,39 @@ public sealed interface ConsensusError extends Cause {
         }
     }
 
-    /// #2045: a peer reported the request committed in a slot this node skipped through a snapshot restore, so its
-    /// result was never computed here. It has applied once; callers must reconcile its outcome before retrying.
+    /// #4333: the submission was committed before this answer, so it took no second slot; `outcome` says what became of it.
+    /// Its per-command results are not available: they went to the attempt that was waiting when the slot was applied, or
+    /// were never computed on this node. Whether it counts as success is decided by [#confirmsApplied(Cause)] only.
+    record AlreadyCommitted(NodeId nodeId, String batchId, CommittedOutcome outcome) implements ConsensusError {
+        @Override
+        public String message() {
+            return "Node " + nodeId.id() + " reports batch " + batchId + " as already committed, outcome " + outcome;
+        }
+    }
+
+    /// #4333: this node type cannot submit under a caller-chosen submission id. Submitting under a new id instead would
+    /// let a retry apply its commands twice, so the submission is refused.
+    record SubmissionIdUnsupported(String nodeType) implements ConsensusError {
+        @Override
+        public String message() {
+            return nodeType + " does not accept a submission id; nothing was submitted";
+        }
+    }
+
+    /// Whether `cause` states that the submission's commands were applied: only [AlreadyCommitted] with
+    /// [CommittedOutcome#APPLIED]. An unknown outcome does not.
+    static boolean confirmsApplied(Cause cause) {
+        return cause instanceof AlreadyCommitted committed && committed.outcome() == CommittedOutcome.APPLIED;
+    }
+
+    /// #2045, #4333: the request was committed, but the outcome recorded for it is one this node cannot name
+    /// ([CommittedOutcome#UNKNOWN]). Callers must reconcile before retrying.
     record CommittedOutcomeUnknown(NodeId nodeId, String batchId) implements ConsensusError {
         @Override
         public String message() {
             return "Node " + nodeId.id()
                  + " learned that batch " + batchId
-                 + " was committed in a slot it did not apply; request outcome is unknown, reconcile before retrying";
+                 + " was committed with an outcome it cannot name; request outcome is unknown, reconcile before retrying";
         }
     }
 

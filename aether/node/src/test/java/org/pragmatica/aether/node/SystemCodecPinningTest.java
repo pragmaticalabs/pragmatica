@@ -73,7 +73,8 @@ class SystemCodecPinningTest {
     /// 0..127 is pinned, 0..20 are the primitives, and a retired tag is never reused).
     ///
     /// `BatchCommitted` (#2045) is exempt like the refusals: a voter sends it only when its committed-batch ledger refuses a
-    /// proposal, none in steady state, and no one-byte slot is free to give it.
+    /// proposal, none in steady state, and no one-byte slot is free to give it. `CommittedOutcome` (#4333) is exempt with it: it
+    /// travels only inside a `BatchCommitted`.
     /// The transaction refusal (#3303 RA-2: `Refusal` and its `RefusalKind`) is exempt because no one-byte slot is free to give it
     /// (every slot 0..127 is pinned, the one unpinned slot 85 sits in the worker block, and two are needed). Its cost, stated: it
     /// rides a `TransactionResult` only when the leader REFUSED the transaction (an accepted one carries an empty Option, one byte),
@@ -232,6 +233,7 @@ class SystemCodecPinningTest {
                                  .stream()
                                  .filter(entry -> !entry.getKey().endsWith(".SyncRejected") && !entry.getKey().endsWith(".HelloRefused")
                                                   && !entry.getKey().endsWith(".BatchCommitted")
+                                                  && !entry.getKey().endsWith(".CommittedOutcome")
                                                   && !entry.getKey().endsWith(".IdentityRefused")
                                                   && !entry.getKey().endsWith(".AppGossip")
                                                   && !entry.getKey().endsWith(".LeaderPreVoteRequest")
