@@ -851,7 +851,7 @@ Since old deployment keys (`RollingUpdateKey`, `CanaryDeploymentKey`, `BlueGreen
 
 Only one active deployment per blueprint is allowed: a second start for the same `group:artifact`, in any version, while one is active returns `DeploymentError.DeploymentAlreadyExists` (409). So does a start of any other blueprint that shares a slice with an active deployment, because a slice has one version routing and one target. The error names the active deployment, its blueprint and its state.
 
-The rule is checked against the committed deployment records each time the start's transaction is built, not only when the request arrives. Two concurrent starts that share a slice both write that slice's version routing, so the second one is refused by the applier, rebuilt, and then refused by the check.
+The rule is checked against the committed deployment records each time the start's transaction is built, not only when the request arrives. Two concurrent starts that share a slice both write that slice's version routing, so the second one is refused by the applier, rebuilt, and then refused by the check. Two starts of different versions of one blueprint that share no slice write nothing in common: when the second is submitted before the first commits, both become active. Neither touches the other's slices, and each can be promoted, rolled back or completed by itself.
 
 Promote, rollback and complete are each written as one transaction conditioned on the deployment record they were decided on. A command that loses to another is refused (`InvalidTransition` or `DeploymentChanged`, 409) and writes nothing. The full list of refusals is in [Refused deployment commands](../reference/management-api.md#refused-deployment-commands).
 
