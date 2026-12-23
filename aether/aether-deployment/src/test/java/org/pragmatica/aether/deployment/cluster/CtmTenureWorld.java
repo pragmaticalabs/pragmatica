@@ -175,7 +175,7 @@ final class CtmTenureWorld implements AutoCloseable {
     /// What the recording writer's commits left in the KV, by key, served to its reads.
     private final Map<AetherKey, AetherValue> committedValues = new ConcurrentHashMap<>();
     /// C-4186-F1: the store refuses a transaction whose mutation expects a value other than the one it holds, as the replicated store does, and keeps the
-    /// refused mutations. Armed by one row only; inert otherwise (the recording writer then accepts every commit).
+    /// refused mutations. Armed by the rows that serve their marks from this store; the others refuse a stale put-if-absent only ([#admitted]).
     private final AtomicBoolean compareAndSetStore = new AtomicBoolean();
     private final Queue<KVCommand.Mutation<?, ?>> refusedMutations = new ConcurrentLinkedQueue<>();
     /// The inventories the next worker listings answer with, in order; an empty queue answers with no instance.
@@ -800,6 +800,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// re-check lists no instance of it, and the operator warning of an absent instance is raised (an unconfirmed-termination event is logged).
     void adoptedMarkIsWarnedOnceAbsent(NodeId node) {
         swimAlive.set(Set.of());
+        // #4363: the second warning follows a COMMITTED write that found the mark still standing.
+        ctm.setHierarchyStateWriter(recordingWriter());
         ctm.setUnconfirmedMarks(() -> Map.of(node, unseenMark()));
         reactivate();
         await().atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) > 0);
@@ -812,6 +814,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// warned, 2 when the chain of e warned under e+1 as well (`operatorOnlyOnceAbsent`, the re-check's failure handler).
     long unconfirmedEventsAfterReplacementDuringMarkRecheck(NodeId node) {
         swimAlive.set(Set.of());
+        // #4363: the second warning follows a COMMITTED write that found the mark still standing.
+        ctm.setHierarchyStateWriter(recordingWriter());
         ctm.setUnconfirmedMarks(() -> Map.of(node, unseenMark()));
         var listing = scriptPendingListing(node);
 
@@ -1091,7 +1095,7 @@ final class CtmTenureWorld implements AutoCloseable {
     CommittedMarkDelete committedMarkDeleteOfAnAdoptedAndOfARaisedEntry(NodeId adopted, NodeId raised) {
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.setUnconfirmedMarks(() -> Map.of(adopted, mark()));
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed mark, so the control below
         // reads a drop of a real adopted entry, not one that was never there.
         reactivate();
@@ -1146,7 +1150,7 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && deleted.get()
                                       ? Map.of()
                                       : Map.of(node, neverSeen));
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
         adoption.run();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
@@ -1205,7 +1209,7 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.setDrainLedgerReader(() -> tickEnded(tickEnds));
         ctm.setUnconfirmedMarks(() -> markReadThenDeleted(deleteOnRead, node));
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         ctm.unconfirmedReaps().add(node);
         deleteOnRead.set(true);
         ctm.activate();
@@ -1223,12 +1227,14 @@ final class CtmTenureWorld implements AutoCloseable {
         return deleteRaceOf(node, unconfirmed);
     }
 
-    /// #4363: what the operator-only warning of an adopted mark does while its rewrite is refused (no authority), and once the writer accepts again.
-    record RefusedRewrite(long eventsWhileRefused, long eventsAfter, long markCommits) {}
+    /// #4363: what the operator-only warning of an adopted mark does while its writes are refused (no authority), and once the writer accepts again:
+    /// `eventsAtTheAbsentWrite` is the count of warnings at the moment the store was asked to mark the node `absent`, the write after which no tenure warns.
+    record RefusedRewrite(long eventsWhileRefused, long eventsAtTheAbsentWrite, long eventsAfter) {}
 
     RefusedRewrite rewriteRefusedOnceThenAccepted(NodeId node) {
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
         var refusals = new AtomicLong();
+        var eventsAtTheAbsentWrite = new AtomicLong(-1);
 
         serveTheMarkFromTheStore(node);
         ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> noAuthority(refusals),
@@ -1239,10 +1245,64 @@ final class CtmTenureWorld implements AutoCloseable {
         await("a rewrite was refused").atMost(Duration.ofSeconds(10)).until(() -> refusals.get() > 0);
         var whileRefused = unconfirmedEventsOf(node);
 
-        ctm.setHierarchyStateWriter(recordingWriter());
-        await("a later re-check rewrote the mark").atMost(Duration.ofSeconds(10)).until(() -> commitsOf(mark) > 0 && unconfirmedEventsOf(node) > 0);
+        ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF, 1)),
+                                                                              key -> Option.option(committedValues.get(key)),
+                                                                              commands -> appliedNotingTheAbsentWrite(commands, node, eventsAtTheAbsentWrite)));
+        await("a later re-check marked the node absent").atMost(Duration.ofSeconds(10)).until(() -> markedAbsent(node) && unconfirmedEventsOf(node) > 0);
 
-        return new RefusedRewrite(whileRefused, unconfirmedEventsOf(node), commitsOf(mark));
+        return new RefusedRewrite(whileRefused, eventsAtTheAbsentWrite.get(), unconfirmedEventsOf(node));
+    }
+
+    private Promise<List<Object>> appliedNotingTheAbsentWrite(List<KVCommand<AetherKey>> commands, NodeId node, AtomicLong events) {
+        if (commands.stream().anyMatch(CtmTenureWorld::writesAnAbsentMark)) {
+            events.compareAndSet(-1, unconfirmedEventsOf(node));
+        }
+
+        return applyCommands(commands);
+    }
+
+    private static boolean writesAnAbsentMark(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               && transaction.mutations().stream()
+                             .anyMatch(mutation -> mutation.replacement()
+                                                           .map(value -> value instanceof UnconfirmedTerminationValue mark && mark.absent())
+                                                           .or(false));
+    }
+
+    private boolean markedAbsent(NodeId node) {
+        return Option.option(storedMarkOf(node).get(node)).map(UnconfirmedTerminationValue::absent).or(false);
+    }
+
+    /// #4363: what became of the warning when the leader that was about to raise it stopped.
+    record StoppedBeforeTheWarning(long eventsAtTheStop, boolean absentAtTheStop, long eventsOfTheNextTenure, long eventsAfterTheLateAnswer) {}
+
+    /// #4363: the re-check's first write, which confirms the mark still stands, has COMMITTED and its answer is in flight when the tenure ends: the warning is
+    /// not raised yet. The next tenure adopts the mark from the store; the late answer then reaches the chain of the ended tenure.
+    StoppedBeforeTheWarning leaderStoppedBetweenTheConfirmingWriteAndTheWarning(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        serveTheMarkFromTheStore(node);
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.setUnconfirmedMarks(() -> storedMarkOf(node));
+        var answer = scriptPendingCommit();
+
+        reactivate();
+        await("the first write of the mark committed").atMost(Duration.ofSeconds(10)).until(() -> commitsOf(mark) == 1);
+        var eventsAtTheStop = unconfirmedEventsOf(node);
+        var absentAtTheStop = markedAbsent(node);
+
+        reactivate();
+        await("the next tenure marked the node absent").atMost(Duration.ofSeconds(10)).until(() -> markedAbsent(node));
+        var eventsOfTheNext = unconfirmedEventsOf(node);
+
+        var dropText = dropLine("reap of", node);
+        var dropsBefore = dropsOfLine(dropText);
+
+        answer.succeed(Unit.unit());
+        await("the late answer was dropped, or warned").atMost(Duration.ofSeconds(10))
+                                                       .until(() -> dropsOfLine(dropText) > dropsBefore || unconfirmedEventsOf(node) > eventsOfTheNext);
+
+        return new StoppedBeforeTheWarning(eventsAtTheStop, absentAtTheStop, eventsOfTheNext, unconfirmedEventsOf(node));
     }
 
     private static Option<LeaderValue> noAuthority(AtomicLong refusals) {
@@ -1316,7 +1376,7 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && deleted.get()
                                       ? Map.of()
                                       : Map.of(node, neverSeen));
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
         reactivate();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
@@ -1353,7 +1413,7 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     /// C-4186-F1 condition 1: the rewrite of an ADOPTED mark against a store whose value changed right after the re-check read it. The store compares each
-    /// mutation's expected value with what it holds ([#compareAndSetStore], armed by this row only).
+    /// mutation's expected value with what it holds ([#compareAndSetStore]).
     record AdoptedMarkRewrite(boolean adopted,
                               UnconfirmedTerminationValue adoptedValue,
                               UnconfirmedTerminationValue otherValue,
@@ -1371,7 +1431,7 @@ final class CtmTenureWorld implements AutoCloseable {
         committedValues.put(mark, adoptedValue);
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.setUnconfirmedMarks(() -> markReadThenReplaced(replaceOnRead, node, adoptedValue, otherValue));
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
         reactivate();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
@@ -1536,7 +1596,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
 
         ctm.setHierarchyStateWriter(recordingWriter());
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         ctm.activate();
         await().atMost(Duration.ofSeconds(10)).until(recheckParked::get);
         ctm.unconfirmedReaps().add(node);
@@ -1550,7 +1610,6 @@ final class CtmTenureWorld implements AutoCloseable {
     private void parkTheRecheck() {
         recheckEntering.set(true);
         LockSupport.parkNanos(Duration.ofMillis(holdEntryMillis.getAndSet(0)).toNanos());
-        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
         recheckParked.set(true);
         await().atMost(Duration.ofSeconds(60)).until(recheckReleased::get);
     }
@@ -1836,7 +1895,7 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private Object appliedOrRefused(KVCommand.LeaderTransaction<?, ?> transaction) {
-        var accepted = !compareAndSetStore.get() || transaction.mutations().stream().allMatch(this::expectedHolds);
+        var accepted = transaction.mutations().stream().allMatch(this::admitted);
 
         if (accepted) {
             recordCommit(transaction);
@@ -1845,6 +1904,12 @@ final class CtmTenureWorld implements AutoCloseable {
         }
 
         return new KVCommand.TransactionResult(transaction.transactionId(), accepted);
+    }
+
+    /// #4363: a put-if-absent of a key the store holds is refused in every row, as the replicated store does; a stale expected VALUE only where the row serves
+    /// its marks from this store ([#compareAndSetStore]), because the other rows serve marks this store was never given.
+    private boolean admitted(KVCommand.Mutation<?, ?> mutation) {
+        return !compareAndSetStore.get() && mutation.expected().isPresent() || expectedHolds(mutation);
     }
 
     private boolean expectedHolds(KVCommand.Mutation<?, ?> mutation) {

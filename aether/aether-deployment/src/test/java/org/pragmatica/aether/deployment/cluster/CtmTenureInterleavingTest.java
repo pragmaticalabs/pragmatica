@@ -525,14 +525,14 @@ class CtmTenureInterleavingTest {
     }
 
     /// #4363: the delete of an ADOPTED mark commits while the listing of the re-check that read it is pending, and its ValueRemove is not delivered. The store
-    /// refuses the rewrite (it expects the value read), and the warning is raised by a COMMITTED rewrite only: the operator has cleared this one.
+    /// refuses the re-check's first write (it expects the value read), and only a COMMITTED one is followed by the warning: the operator has cleared this mark.
     @Test
     void chainG6_markDeletedDuringTheRechecksListing_isNeitherRewrittenNorWarnedAgain() {
         var run = world.recheckWhoseMarkIsDeletedDuringItsListing(PEER_D);
 
         assertSoftly(softly -> {
             softly.assertThat(run.unconfirmedAtTheDelete()).as("precondition: the tenure held the node unconfirmed when the delete committed").isTrue();
-            softly.assertThat(run.refusedExpected()).as("precondition: the re-check's rewrite reached the store after the delete, and was refused").isNotEmpty();
+            softly.assertThat(run.refusedExpected()).as("precondition: the re-check's write reached the store after the delete, and was refused").isNotEmpty();
             softly.assertThat(run.storeEmpty()).as("the mark stays deleted").isTrue();
             softly.assertThat(run.markCommits()).as("no write of the mark after its committed delete").isZero();
             softly.assertThat(run.unconfirmedEvents()).as("no second UNCONFIRMED warning after the committed delete").isZero();
@@ -553,15 +553,30 @@ class CtmTenureInterleavingTest {
         });
     }
 
-    /// #4363: a warning that waits for its write is not lost with it: a refused rewrite raises nothing, and a later re-check asks again and warns once.
+    /// #4363: a warning that waits for a write is not lost with it: a refused write raises nothing, and a later re-check asks again and warns once. The warning
+    /// comes BEFORE the mark is written `absent`: a leader that stopped after that write and before the warning would leave a mark no later tenure warns about.
     @Test
-    void chainG6_rewriteRefusedThenAccepted_warnsOnceWhenItCommits() {
+    void chainG6_writeRefusedThenAccepted_warnsOnceAndBeforeTheMarkIsAbsent() {
         var run = world.rewriteRefusedOnceThenAccepted(PEER_D);
 
         assertSoftly(softly -> {
-            softly.assertThat(run.eventsWhileRefused()).as("no warning while the rewrite is refused").isZero();
-            softly.assertThat(run.eventsAfter()).as("one warning once the rewrite committed").isEqualTo(1);
-            softly.assertThat(run.markCommits()).as("one committed rewrite").isEqualTo(1);
+            softly.assertThat(run.eventsWhileRefused()).as("no warning while the write is refused").isZero();
+            softly.assertThat(run.eventsAtTheAbsentWrite()).as("the warning was raised before the mark was written absent").isEqualTo(1);
+            softly.assertThat(run.eventsAfter()).as("one warning in all").isEqualTo(1);
+        });
+    }
+
+    /// #4363: no node with a mark goes unwarned. The leader stops after its confirming write committed and before the warning: the mark is not `absent`, so the
+    /// next tenure (here the same manager, whose memory still holds the listing evidence) re-checks it and warns; the late answer adds nothing.
+    @Test
+    void chainG6_leaderStoppedBetweenTheConfirmingWriteAndTheWarning_theNextTenureWarns() {
+        var run = world.leaderStoppedBetweenTheConfirmingWriteAndTheWarning(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.eventsAtTheStop()).as("precondition: the stopped leader had not warned").isZero();
+            softly.assertThat(run.absentAtTheStop()).as("the mark the stopped leader left still asks for a re-check").isFalse();
+            softly.assertThat(run.eventsOfTheNextTenure()).as("the next tenure warns").isEqualTo(1);
+            softly.assertThat(run.eventsAfterTheLateAnswer()).as("the chain of the ended tenure adds no warning").isEqualTo(1);
         });
     }
 

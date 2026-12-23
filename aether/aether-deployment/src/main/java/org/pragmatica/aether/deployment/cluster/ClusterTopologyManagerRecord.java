@@ -4457,26 +4457,26 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// Writes (or, with an empty value, removes) the replicated mark for `nodeId`. A failed write is logged: the in-memory mark and the event stand,
     /// and the next tenure simply does not inherit it (its activation replaces `unconfirmedReaps` from the committed marks).
     private void writeMark(NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> value) {
-        writeMark(nodeId,
-                  Option.option(persistedMarks.get().get().get(nodeId)).map(mark -> (AetherValue) mark),
-                  value);
+        commitMark(nodeId,
+                   Option.option(persistedMarks.get().get().get(nodeId)).map(mark -> (AetherValue) mark),
+                   value);
     }
 
     /// The write carries the value the caller READ as its expected previous value: a mark cleared (or replaced) since fails the commit instead of being
-    /// re-created or overwritten by a decision made on a stale read.
-    private void writeMark(NodeId nodeId,
-                           Option<AetherValue> existing,
-                           Option<AetherValue.UnconfirmedTerminationValue> value) {
+    /// re-created or overwritten by a decision made on a stale read. The answer is for a caller whose next act depends on the commit.
+    private Promise<Unit> commitMark(NodeId nodeId,
+                                     Option<AetherValue> existing,
+                                     Option<AetherValue.UnconfirmedTerminationValue> value) {
         var key = new AetherKey.UnconfirmedTerminationKey(nodeId);
 
-        hierarchyWriter.get()
-                       .commit(List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key,
-                                                                                      existing,
-                                                                                      value.map(mark -> (AetherValue) mark))),
-                               List.of())
-                       .onFailure(cause -> log.warn("CTM: the unconfirmed-termination mark of {} was not persisted: {}",
-                                                    nodeId,
-                                                    cause.message()));
+        return hierarchyWriter.get()
+                              .commit(List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key,
+                                                                                             existing,
+                                                                                             value.map(mark -> (AetherValue) mark))),
+                                      List.of())
+                              .onFailure(cause -> log.warn("CTM: the unconfirmed-termination mark of {} was not persisted: {}",
+                                                           nodeId,
+                                                           cause.message()));
     }
 
     /// While active, every marked node whose instance the provider has listed is re-checked at a low bounded rate (one confirmed-reap attempt per node per
@@ -4552,56 +4552,94 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// A mark that met only failed listings is re-checked; the first re-check whose listing SUCCEEDS and shows no instance turns it into the operator
-    /// warning it would have been had that listing come first: the mark is rewritten and the event raised again, with the text that asks for a hand.
+    /// warning it would have been had that listing come first: the event is raised again, with the text that asks for a hand, and the mark is rewritten.
     private Promise<Unit> operatorOnlyOnceAbsent(long epoch,
                                                  NodeId nodeId,
                                                  Option<AetherValue.UnconfirmedTerminationValue> persisted,
                                                  long generation) {
-        return whileCurrent(epoch, REAP_CHAIN, nodeId, () -> operatorWarned(nodeId, persisted, generation));
+        return whileCurrent(epoch, REAP_CHAIN, nodeId, () -> operatorWarned(epoch, nodeId, persisted, generation));
     }
 
-    private Promise<Unit> operatorWarned(NodeId nodeId,
+    /// #4363: three steps, in this order. (1) A compare-and-set that leaves the mark as this re-check READ it: it commits only while that mark stands, so a mark
+    /// whose delete has committed is neither warned about nor written again. (2) The warning. (3) The rewrite of the mark as `absent`, which tells every later
+    /// tenure not to warn. The warning stays BEFORE (3): a leader that stops between any two steps leaves a mark that is not `absent`, and the next leader warns
+    /// (a repeated warning, never a lost one). A delete that commits between (1) and (2) and is not yet delivered here is not seen by (2); (3) is then refused.
+    /// FER: a refused (1) drops the listing evidence, so the next re-check lists again and decides on a fresh read.
+    private Promise<Unit> operatorWarned(long epoch,
+                                         NodeId nodeId,
                                          Option<AetherValue.UnconfirmedTerminationValue> persisted,
                                          long generation) {
         var wasAbsent = persisted.map(AetherValue.UnconfirmedTerminationValue::absent).or(false);
 
-        if (!unconfirmedReaps.contains(nodeId) || !sameIncarnation(nodeId, generation) || wasAbsent || seenInstances.contains(nodeId) || !listedAbsent.contains(nodeId)) {
+        if (wasAbsent || !needsOperator(nodeId, generation)) {
             return Promise.unitPromise();
         }
 
-        var cause = persisted.map(AetherValue.UnconfirmedTerminationValue::cause)
-                             .or("a listing succeeded and showed no instance");
+        var standing = persisted.or(() -> new AetherValue.UnconfirmedTerminationValue("a listing succeeded and showed no instance",
+                                                                                      false,
+                                                                                      false));
 
-        raiseUnconfirmedEvent(nodeId, cause, false, true);
-        writeMark(nodeId,
-                  persisted.map(mark -> (AetherValue) mark),
-                  Option.some(new AetherValue.UnconfirmedTerminationValue(cause, false, true)));
+        return commitMark(nodeId,
+                          persisted.map(mark -> (AetherValue) mark),
+                          Option.some(standing)).onFailure(_ -> listedAbsent.remove(nodeId))
+                         .flatMap(_ -> whileCurrent(epoch,
+                                                    REAP_CHAIN,
+                                                    nodeId,
+                                                    () -> warnedOfStanding(nodeId, standing, generation)));
+    }
 
-        return Promise.unitPromise();
+    private Promise<Unit> warnedOfStanding(NodeId nodeId,
+                                           AetherValue.UnconfirmedTerminationValue standing,
+                                           long generation) {
+        if (!needsOperator(nodeId, generation)) {
+            return Promise.unitPromise();
+        }
+
+        raiseUnconfirmedEvent(nodeId, standing.cause(), false, true);
+
+        return commitMark(nodeId,
+                          Option.some(standing),
+                          Option.some(new AetherValue.UnconfirmedTerminationValue(standing.cause(), false, true)));
+    }
+
+    /// The node is still unconfirmed in the incarnation the re-check listed, and no listing has ever shown its instance although one succeeded.
+    private boolean needsOperator(NodeId nodeId, long generation) {
+        return unconfirmedReaps.contains(nodeId)
+               && sameIncarnation(nodeId, generation)
+               && !seenInstances.contains(nodeId)
+               && listedAbsent.contains(nodeId);
     }
 
     /// A manager that has just become leader inherits the replicated marks: each is adopted without announcing it again (the warning the previous
     /// leader raised is still open, and a confirmation by any leader closes it) and re-checked at once, so a mark whose instance is already gone is
     /// closed now. The adoption REPLACES the in-memory unconfirmed set with the committed marks (C-CTM4138-1.am2): a node the replaced tenure kept in memory
-    /// only (its mark write failed, or its clear's delete committed after the replacement) is not inherited.
+    /// only (its mark write failed, or its clear's delete committed after the replacement) is not inherited. ONE read of the marks decides both what is kept and
+    /// what is ADOPTED (#4363): with two, a delete committing between them left a node kept but not ADOPTED, which neither the delivered delete
+    /// ([#onUnconfirmedMarkRemove]) nor the C-4186-F1 skip drops, and the re-check re-created the cleared mark. The listing evidence is REPLACED by the mark's too: an
+    /// earlier tenure of this manager that listed the node absent and stopped before its warning must not keep this one from re-checking, and so from warning.
     private void adoptPersistedMarks(long epoch) {
-        adoptedMarks.clear();
-        unconfirmedReaps.retainAll(persistedMarks.get().get().keySet());
-        persistedMarks.get()
-                      .get()
-                      .forEach((nodeId, mark) -> {
-                                   unconfirmedReaps.add(nodeId);
-                                   adoptedMarks.add(nodeId);
-                                   if (mark.seen()) {
-                                       seenInstances.add(nodeId);
-                                   }
+        var marks = persistedMarks.get().get();
 
-                                   if (mark.absent()) {
-                                       listedAbsent.add(nodeId);
-                                   }
-                               });
+        adoptedMarks.clear();
+        unconfirmedReaps.retainAll(marks.keySet());
+        marks.forEach(this::adoptMark);
         SharedScheduler.schedule(() -> recheckUnconfirmed(epoch),
                                  TimeSpan.timeSpan(1).millis());
+    }
+
+    @Contract
+    private void adoptMark(NodeId nodeId, AetherValue.UnconfirmedTerminationValue mark) {
+        unconfirmedReaps.add(nodeId);
+        adoptedMarks.add(nodeId);
+        if (mark.seen()) {
+            seenInstances.add(nodeId);
+        }
+
+        if (mark.absent()) {
+            listedAbsent.add(nodeId);
+        } else {
+            listedAbsent.remove(nodeId);
+        }
     }
 
     /// C-4186-R3.am1: the committed delete of a mark key removes the node a tenure ADOPTED from that mark, so a clear whose delete committed after this tenure
