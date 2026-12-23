@@ -93,11 +93,13 @@ import org.pragmatica.config.ConfigError;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumDisappeared;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumEstablished;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.Shutdown;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
@@ -538,7 +540,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
         /// The LOADING and LOADED consensus writes of the load chains. Their exhausted retries are an infrastructure
         /// fault, not a verdict on the artifact: the cause is typed `Intermittent`, so `handleLoadingFailure`'s
         /// PERMANENT disposition (#930, which is for a load that fails on the artifact itself) does not condemn a
-        /// healthy artifact as fatal (#2163). Deliberately not done inside the shared `updateSliceStateWithRetry`.
+        /// healthy artifact as fatal (#2163). Deliberately not done inside the shared `writeState`.
         private Promise<SliceNodeKey> transitionForLoad(SliceNodeKey sliceKey, SliceState newState) {
             return transitionTo(sliceKey, newState).mapError(cause -> new SliceLoadingFailure.Intermittent.Timeout("consensus write of " + newState,
                                                                                                                    cause));
@@ -1212,10 +1214,9 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
             var nodeArtifactKey = NodeArtifactKey.nodeArtifactKey(ctx.self(), artifact);
             KVCommand<AetherKey> command = new KVCommand.Put<>(nodeArtifactKey, endpointBearingActive(slice));
 
-            return applyWithRetry(List.of(command),
-                                  0).onSuccess(_ -> log.debug("Published {} endpoints for slice {}",
-                                                              methods.size(),
-                                                              artifact))
+            return applyWithRetry(List.of(command)).onSuccess(_ -> log.debug("Published {} endpoints for slice {}",
+                                                                             methods.size(),
+                                                                             artifact))
                                  .onFailure(cause -> log.error("Failed to publish endpoints for {}: {}",
                                                                artifact,
                                                                cause.message()));
@@ -1348,7 +1349,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                  .toList();
 
             return refuseTierConflicts(artifact, entries, publishers).async()
-                                      .flatMap(_ -> applyWithRetry(commands, 0))
+                                      .flatMap(_ -> applyWithRetry(commands))
                                       .onSuccess(_ -> log.debug("Published {} topic subscriptions and {} topic publishers for {}",
                                                                 entries.size(),
                                                                 publishers.size(),
@@ -1492,10 +1493,10 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                                                                                                                                        ctx.self()))))
                                  .toList();
 
-            return applyWithRetry(commands, 0).onSuccess(_ -> log.debug("Unpublished {} topic subscriptions and {} topic publishers for {}",
-                                                                        entries.size(),
-                                                                        publishers.size(),
-                                                                        artifact))
+            return applyWithRetry(commands).onSuccess(_ -> log.debug("Unpublished {} topic subscriptions and {} topic publishers for {}",
+                                                                     entries.size(),
+                                                                     publishers.size(),
+                                                                     artifact))
                                  .onFailure(cause -> log.error("Failed to unpublish topic subscriptions for {}: {}",
                                                                artifact,
                                                                cause.message()));
@@ -1756,7 +1757,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
             }
 
             return Promise.resolved(Result.allOf(results))
-                          .flatMap(commands -> applyWithRetry(commands, 0))
+                          .flatMap(commands -> applyWithRetry(commands))
                           .onSuccess(_ -> log.debug("Published {} scheduled tasks for {}",
                                                     results.size(),
                                                     artifact))
@@ -1826,9 +1827,9 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                   .flatMap(entry -> buildScheduledTaskRemoveCommands(artifact, entry))
                                   .toList();
 
-            return applyWithRetry(commands, 0).onSuccess(_ -> log.debug("Unpublished {} scheduled tasks for {}",
-                                                                        entries.size(),
-                                                                        artifact))
+            return applyWithRetry(commands).onSuccess(_ -> log.debug("Unpublished {} scheduled tasks for {}",
+                                                                     entries.size(),
+                                                                     artifact))
                                  .onFailure(cause -> log.error("Failed to unpublish scheduled tasks for {}: {}",
                                                                artifact,
                                                                cause.message()));
@@ -1989,9 +1990,9 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                   .<KVCommand<AetherKey>> map(entry -> buildStreamSubscriptionPutCommand(artifact, entry))
                                   .toList();
 
-            return applyWithRetry(commands, 0).onSuccess(_ -> log.debug("Published {} stream subscriptions for {}",
-                                                                        entries.size(),
-                                                                        artifact))
+            return applyWithRetry(commands).onSuccess(_ -> log.debug("Published {} stream subscriptions for {}",
+                                                                     entries.size(),
+                                                                     artifact))
                                  .onFailure(cause -> log.error("Failed to publish stream subscriptions for {}: {}",
                                                                artifact,
                                                                cause.message()));
@@ -2043,9 +2044,9 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                                                                                             entry))
                                   .toList();
 
-            return applyWithRetry(commands, 0).onSuccess(_ -> log.debug("Unpublished {} stream subscriptions for {}",
-                                                                        entries.size(),
-                                                                        artifact))
+            return applyWithRetry(commands).onSuccess(_ -> log.debug("Unpublished {} stream subscriptions for {}",
+                                                                     entries.size(),
+                                                                     artifact))
                                  .onFailure(cause -> log.error("Failed to unpublish stream subscriptions for {}: {}",
                                                                artifact,
                                                                cause.message()));
@@ -2254,8 +2255,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
             var nodeArtifactKey = NodeArtifactKey.nodeArtifactKey(ctx.self(), sliceKey.artifact());
             KVCommand<AetherKey> removeArtifact = new KVCommand.Remove<>(nodeArtifactKey);
 
-            return applyWithRetry(List.of(removeArtifact),
-                                  0).map(_ -> sliceKey)
+            return applyWithRetry(List.of(removeArtifact)).map(_ -> sliceKey)
                                  .onSuccess(_ -> log.debug("Deleted node-artifact-key {} from KV-Store", nodeArtifactKey));
         }
 
@@ -2292,9 +2292,9 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                 return Promise.unitPromise();
             }
 
-            return applyWithRetry(commands, 0).onSuccess(_ -> log.debug("Released {} stream refs for {}",
-                                                                        commands.size(),
-                                                                        sliceKey.artifact()))
+            return applyWithRetry(commands).onSuccess(_ -> log.debug("Released {} stream refs for {}",
+                                                                     commands.size(),
+                                                                     sliceKey.artifact()))
                                  .onFailure(cause -> log.warn("Failed to release stream refs for {}: {}",
                                                               sliceKey.artifact(),
                                                               cause.message()));
@@ -2481,57 +2481,13 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                    : "";
         }
 
-        /// Variant of [#updateSliceStateWithRetry] that batches `extraCommands` (the stream-ref
+        /// Variant of [#updateSliceState] that batches `extraCommands` (the stream-ref
         /// mutations) into the same `cluster().apply(...)` round as the SliceNodeValue put, so the
         /// refcount mutation is consensus-ordered with the slice-state mutation (spec §8.5).
         Promise<SliceNodeKey> updateSliceStateWithExtraCommands(SliceNodeKey sliceKey,
                                                                 SliceNodeValue value,
                                                                 List<KVCommand<AetherKey>> extraCommands) {
-            return updateSliceStateWithExtraCommandsAndRetry(sliceKey, value, extraCommands, 0);
-        }
-
-        private Promise<SliceNodeKey> updateSliceStateWithExtraCommandsAndRetry(SliceNodeKey sliceKey,
-                                                                                SliceNodeValue value,
-                                                                                List<KVCommand<AetherKey>> extraCommands,
-                                                                                int attempt) {
-            log.debug("updateSliceStateWithExtraCommands: {} -> {} (attempt {}, +{} extras)",
-                      sliceKey,
-                      value.state(),
-                      attempt,
-                      extraCommands.size());
-            var nodeArtifactKey = NodeArtifactKey.nodeArtifactKey(ctx.self(), sliceKey.artifact());
-            var nodeArtifactValue = nodeArtifactValueFor(sliceKey.artifact(), value);
-            var commands = new ArrayList<KVCommand<AetherKey>>();
-
-            commands.add(new KVCommand.Put<>(nodeArtifactKey, nodeArtifactValue));
-            commands.addAll(extraCommands);
-
-            return retriedUnlessRefused(submitStateWrite(sliceKey,
-                                                         value.state(),
-                                                         attempt,
-                                                         commands).timeout(CONSENSUS_OPERATION_TIMEOUT)
-                                                        .map(_ -> sliceKey)
-                                                        .onSuccess(_ -> log.debug("State+refs update succeeded: {} -> {} (+{} extras)",
-                                                                                  sliceKey.artifact(),
-                                                                                  value.state(),
-                                                                                  extraCommands.size())),
-                                        () -> retryConsensusBatch(sliceKey, value, extraCommands, attempt));
-        }
-
-        private Promise<SliceNodeKey> retryConsensusBatch(SliceNodeKey sliceKey,
-                                                          SliceNodeValue value,
-                                                          List<KVCommand<AetherKey>> extraCommands,
-                                                          int attempt) {
-            if (attempt >= CONSENSUS_MAX_RETRIES) {
-                log.warn("Consensus batch failed after {} retries for {} -> {}",
-                         CONSENSUS_MAX_RETRIES,
-                         sliceKey.artifact(),
-                         value.state());
-
-                return Causes.cause("Consensus batch timed out after " + CONSENSUS_MAX_RETRIES + " retries").promise();
-            }
-
-            return updateSliceStateWithExtraCommandsAndRetry(sliceKey, value, extraCommands, attempt + 1);
+            return writeState(stateWrite(sliceKey, value, extraCommands));
         }
 
         /// #930 — every caller states the permanence of an unrecognised cause. The value written
@@ -2541,38 +2497,34 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
         private Promise<SliceNodeKey> transitionToFailed(SliceNodeKey sliceKey,
                                                          Cause cause,
                                                          Unrecognised unrecognised) {
-            return transitionToFailedWithRetry(sliceKey, cause, unrecognised, 0);
+            return transitionToFailedWithRetry(failedWrite(sliceKey, cause, unrecognised), 0);
         }
 
-        Promise<SliceNodeKey> transitionToFailedWithRetry(SliceNodeKey sliceKey,
-                                                          Cause originalCause,
-                                                          Unrecognised unrecognised,
-                                                          int attempt) {
-            return updateSliceState(sliceKey, SliceNodeValue.failedSliceNodeValue(originalCause, unrecognised)).onFailure(writeCause -> handleFailedTransitionRetry(sliceKey,
-                                                                                                                                                                    originalCause,
-                                                                                                                                                                    unrecognised,
-                                                                                                                                                                    writeCause,
-                                                                                                                                                                    attempt));
+        /// #4333: every round of [#transitionToFailedWithRetry] writes this one submission. The value comes from the original
+        /// cause alone, so a round is a repeat of the same decision, not a new one: a round that finds the write already
+        /// committed must not put FAILED over what the leader wrote since.
+        StateWrite failedWrite(SliceNodeKey sliceKey, Cause cause, Unrecognised unrecognised) {
+            return stateWrite(sliceKey, SliceNodeValue.failedSliceNodeValue(cause, unrecognised), List.of());
         }
 
-        void handleFailedTransitionRetry(SliceNodeKey sliceKey,
-                                         Cause originalCause,
-                                         Unrecognised unrecognised,
-                                         Cause writeCause,
-                                         int attempt) {
+        Promise<SliceNodeKey> transitionToFailedWithRetry(StateWrite write, int attempt) {
+            return writeState(write).onFailure(writeCause -> handleFailedTransitionRetry(write, writeCause, attempt));
+        }
+
+        void handleFailedTransitionRetry(StateWrite write, Cause writeCause, int attempt) {
             if (attempt < MAX_TRANSITION_RETRIES) {
                 log.warn("Failed to write FAILED state for {} (attempt {}/{}), retrying in {}ms: {}",
-                         sliceKey.artifact(),
+                         write.sliceKey().artifact(),
                          attempt + 1,
                          MAX_TRANSITION_RETRIES,
                          ctx.transitionRetryDelay().millis(),
                          writeCause.message());
                 ctx.lifetime()
-                   .schedule(_ -> transitionToFailedWithRetry(sliceKey, originalCause, unrecognised, attempt + 1),
+                   .schedule(_ -> transitionToFailedWithRetry(write, attempt + 1),
                              ctx.transitionRetryDelay());
             } else {
                 log.error("CRITICAL: Failed to write FAILED state for {} after {} attempts. Slice stuck in transitional state.",
-                          sliceKey.artifact(),
+                          write.sliceKey().artifact(),
                           MAX_TRANSITION_RETRIES);
             }
         }
@@ -2582,78 +2534,110 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
         }
 
         private Promise<SliceNodeKey> updateSliceState(SliceNodeKey sliceKey, SliceNodeValue value) {
-            return updateSliceStateWithRetry(sliceKey, value, 0);
+            return writeState(stateWrite(sliceKey, value, List.of()));
         }
 
-        private Promise<SliceNodeKey> updateSliceStateWithRetry(SliceNodeKey sliceKey,
-                                                                SliceNodeValue value,
-                                                                int attempt) {
-            log.debug("updateSliceState: {} -> {} (attempt {})",
-                      sliceKey,
-                      value.state(),
-                      attempt);
-            var nodeArtifactKey = NodeArtifactKey.nodeArtifactKey(ctx.self(), sliceKey.artifact());
-            var nodeArtifactValue = nodeArtifactValueFor(sliceKey.artifact(), value);
-            KVCommand<AetherKey> putArtifact = new KVCommand.Put<>(nodeArtifactKey, nodeArtifactValue);
-
-            return retriedUnlessRefused(submitStateWrite(sliceKey,
-                                                         value.state(),
-                                                         attempt,
-                                                         List.of(putArtifact)).timeout(CONSENSUS_OPERATION_TIMEOUT)
-                                                        .map(_ -> sliceKey)
-                                                        .onSuccess(_ -> log.debug("State update succeeded: {} -> {}",
-                                                                                  sliceKey.artifact(),
-                                                                                  value.state())),
-                                        () -> retryConsensusOperation(sliceKey, value, attempt));
+        /// One slice-state write and the submission every attempt of it repeats (#4333).
+        record StateWrite(SliceNodeKey sliceKey,
+                          SliceState state,
+                          CorrelationId submissionId,
+                          List<KVCommand<AetherKey>> commands) {
+            static StateWrite stateWrite(SliceNodeKey sliceKey, SliceState state, List<KVCommand<AetherKey>> commands) {
+                return new StateWrite(sliceKey, state, CorrelationId.randomCorrelationId(), List.copyOf(commands));
+            }
         }
 
-        private Promise<SliceNodeKey> retryConsensusOperation(SliceNodeKey sliceKey,
-                                                              SliceNodeValue value,
-                                                              int attempt) {
+        /// Built once per write, before its first attempt: the value carries the clock for a transitional state and the
+        /// loaded slice's endpoints for ACTIVE, so building it per attempt would make each retry another submission.
+        private StateWrite stateWrite(SliceNodeKey sliceKey,
+                                      SliceNodeValue value,
+                                      List<KVCommand<AetherKey>> extraCommands) {
+            var commands = new ArrayList<KVCommand<AetherKey>>();
+
+            commands.add(new KVCommand.Put<>(NodeArtifactKey.nodeArtifactKey(ctx.self(), sliceKey.artifact()),
+                                             nodeArtifactValueFor(sliceKey.artifact(), value)));
+            commands.addAll(extraCommands);
+
+            return StateWrite.stateWrite(sliceKey, value.state(), commands);
+        }
+
+        private Promise<SliceNodeKey> writeState(StateWrite write) {
+            return attemptStateWrite(write, 0).map(_ -> write.sliceKey())
+                                    .onSuccess(_ -> log.debug("State write succeeded: {} -> {}",
+                                                              write.sliceKey().artifact(),
+                                                              write.state()));
+        }
+
+        private Promise<Unit> attemptStateWrite(StateWrite write, int attempt) {
+            log.debug("State write: {} -> {} (attempt {}, {} commands)",
+                      write.sliceKey(),
+                      write.state(),
+                      attempt,
+                      write.commands().size());
+
+            return retriedUnlessSettled(submitStateWrite(write, attempt).timeout(CONSENSUS_OPERATION_TIMEOUT)
+                                                        .mapToUnit(),
+                                        () -> retryStateWrite(write, attempt));
+        }
+
+        private Promise<Unit> retryStateWrite(StateWrite write, int attempt) {
             if (attempt >= CONSENSUS_MAX_RETRIES) {
                 log.warn("Consensus operation failed after {} retries for {} -> {}",
                          CONSENSUS_MAX_RETRIES,
-                         sliceKey.artifact(),
-                         value.state());
+                         write.sliceKey().artifact(),
+                         write.state());
 
                 return Causes.cause("Consensus operation timed out after " + CONSENSUS_MAX_RETRIES + " retries").promise();
             }
 
-            log.debug("Retrying consensus operation for {} -> {} (attempt {})",
-                      sliceKey.artifact(),
-                      value.state(),
-                      attempt + 1);
-
-            return updateSliceStateWithRetry(sliceKey, value, attempt + 1);
+            return attemptStateWrite(write, attempt + 1);
         }
 
         /// The one submission point of this node's own slice-state writes. [ActivationWriteFault] is a TEST-ONLY fault,
         /// inert unless a test arms it (#1117 tracer): an armed submission is never handed to consensus and the promise
         /// never resolves, which is what an unanswered submission looks like to the caller's timeout and retry.
-        private <R> Promise<List<R>> submitStateWrite(SliceNodeKey sliceKey,
-                                                      SliceState state,
-                                                      int attempt,
-                                                      List<KVCommand<AetherKey>> commands) {
-            if (ActivationWriteFault.leavesUnanswered(ctx.self(), sliceKey.artifact(), state, attempt)) {
+        private <R> Promise<List<R>> submitStateWrite(StateWrite write, int attempt) {
+            if (ActivationWriteFault.leavesUnanswered(ctx.self(),
+                                                      write.sliceKey().artifact(),
+                                                      write.state(),
+                                                      attempt)) {
                 return Promise.promise();
             }
 
             return ctx.cluster()
-                      .apply(commands);
+                      .apply(write.submissionId(),
+                             write.commands());
         }
 
-        Promise<Unit> applyWithRetry(List<KVCommand<AetherKey>> commands, int attempt) {
-            return retriedUnlessRefused(ctx.cluster().apply(commands).timeout(CONSENSUS_OPERATION_TIMEOUT).mapToUnit(),
-                                        () -> retryApply(commands, attempt));
+        /// One submission, attempted up to `1 + CONSENSUS_MAX_RETRIES` times (#4333): every attempt carries the same submission
+        /// id and the same commands, so an attempt that timed out and commits late cannot overwrite a later write.
+        Promise<Unit> applyWithRetry(List<KVCommand<AetherKey>> commands) {
+            return attemptApply(CorrelationId.randomCorrelationId(), List.copyOf(commands), 0);
         }
 
-        /// `attempt`'s own outcome, or the `retry` when it failed. A write the lifetime's gate refused after the stop ([WriteRefused]) is the outcome
-        /// itself: the lifetime never restarts, so a retry cannot change it. It is logged once at DEBUG and never retried.
-        private static <T> Promise<T> retriedUnlessRefused(Promise<T> attempt, Supplier<Promise<T>> retry) {
+        private Promise<Unit> attemptApply(CorrelationId submissionId,
+                                           List<KVCommand<AetherKey>> commands,
+                                           int attempt) {
+            return retriedUnlessSettled(ctx.cluster()
+                                           .apply(submissionId, commands)
+                                           .timeout(CONSENSUS_OPERATION_TIMEOUT)
+                                           .mapToUnit(),
+                                        () -> retryApply(submissionId, commands, attempt));
+        }
+
+        /// `attempt`'s own outcome, or the `retry` when it failed and a retry can change that. Two failures end the loop:
+        /// a cause that confirms the submission was applied is success (#4333; the results are not used here), and a write
+        /// the lifetime's gate refused after the stop ([WriteRefused]) is the outcome itself, because the lifetime never
+        /// restarts. An unknown outcome is retried.
+        private static Promise<Unit> retriedUnlessSettled(Promise<Unit> attempt, Supplier<Promise<Unit>> retry) {
             return attempt.fold(result -> result.fold(cause -> afterFailure(cause, attempt, retry), _ -> attempt));
         }
 
-        private static <T> Promise<T> afterFailure(Cause cause, Promise<T> attempt, Supplier<Promise<T>> retry) {
+        private static Promise<Unit> afterFailure(Cause cause, Promise<Unit> attempt, Supplier<Promise<Unit>> retry) {
+            if (ConsensusError.confirmsApplied(cause)) {
+                return Promise.unitPromise();
+            }
+
             return cause instanceof WriteRefused
                    ? refusedAfterStop(cause, attempt)
                    : retry.get();
@@ -2665,7 +2649,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
             return attempt;
         }
 
-        private Promise<Unit> retryApply(List<KVCommand<AetherKey>> commands, int attempt) {
+        private Promise<Unit> retryApply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands, int attempt) {
             if (attempt >= CONSENSUS_MAX_RETRIES) {
                 log.warn("Consensus batch failed after {} retries ({} commands)", CONSENSUS_MAX_RETRIES, commands.size());
 
@@ -2677,7 +2661,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                       attempt + 1,
                       CONSENSUS_MAX_RETRIES);
 
-            return applyWithRetry(commands, attempt + 1);
+            return attemptApply(submissionId, commands, attempt + 1);
         }
 
         private void logError(Fn1<Cause, SliceNodeKey> errorTemplate, SliceNodeKey sliceKey, Cause cause) {

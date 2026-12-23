@@ -30,7 +30,6 @@ import org.pragmatica.aether.slice.blueprint.SecurityOverridePolicy;
 import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.delegation.DelegationCodecsSlice;
 import org.pragmatica.aether.slice.generation.GenerationCodecsSlice;
-import org.pragmatica.aether.slice.kvstore.AetherKey.AbTestKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AlertThresholdKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyAuditKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
@@ -62,7 +61,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue.AbTestValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AlertThresholdValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyAuditValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
@@ -207,18 +205,6 @@ final class BackupFixtures {
                        new Fixture(SchemaVersionKey.schemaVersionKey("database.orders"),
                                    SchemaVersionValue.schemaVersionValue("database.orders", 3, "V003__add_index.sql", SchemaStatus.FAILED, owner.asString(), owner, 2)),
                        new Fixture(CommunityKey.communityKey("eu-west/workers"), CommunityValue.communityValue("eu-west", "worker", 12)),
-                       new Fixture(AbTestKey.abTestKey("ab-test/checkout-v2").unwrap(),
-                                   AbTestValue.abTestValue("checkout-v2",
-                                                           base,
-                                                           v1,
-                                                           "{\"b\":\"1.3.0\",\"c\":\"1.4.0\"}",
-                                                           "RUNNING",
-                                                           "{\"header\":\"X-Cohort\",\"split\":\"50|50\"}",
-                                                           50,
-                                                           50,
-                                                           owner.asString(),
-                                                           1_700_000_000_000L,
-                                                           1_700_000_000_500L)),
                        new Fixture(ClusterConfigKey.CURRENT,
                                    ClusterConfigValue.clusterConfigValue("[cluster]\nname = \"prod|eu\"\n# ünïcødé = yes\n",
                                                                          "prod",
@@ -296,7 +282,7 @@ final class BackupFixtures {
     /// escaping is exercised through the backup grammar, and a present blueprint version.
     private static List<Fixture> streamFixtures() {
         var uid = StreamUid.streamUid(0x0123_4567_89ab_cdefL, 0x8765_4321_0fed_cba9L);
-        var group = ConsumerGroupId.consumerGroupId("orders/eu", "100%-fold", Option.some("1.2.3"));
+        var group = ConsumerGroupId.consumerGroupId("orders/eu", "100%-fold");
         var node = NodeId.nodeId("core-3").unwrap();
         var epoch = OwnerEpoch.ownerEpoch(1, 2).unwrap();
         var storage = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
@@ -326,7 +312,8 @@ final class BackupFixtures {
                                                                                              Set.of(storage),
                                                                                              List.of(AetherValue.Streams.PartitionEpochStart.partitionEpochStart(epoch, 9L)),
                                                                                              Option.none(),
-                                                                                             1)),
+                                                                                             1,
+                                                                                             7L)),
                        new Fixture(AetherKey.Streams.CursorKey.cursorKey(uid, group, 2).unwrap(),
                                    AetherValue.Streams.CursorValue.cursorValue(10L, epoch, 3L, 1_000L, 4L)),
                        new Fixture(AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(uid, group),

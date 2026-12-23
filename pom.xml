@@ -158,9 +158,6 @@
         <aether.hideDocker>${test.unset}</aether.hideDocker>
         <aether.journal.capacityPerLayer>${test.unset}</aether.journal.capacityPerLayer>
         <aether.jvm-gate.runtime-version>${test.unset}</aether.jvm-gate.runtime-version>
-        <aether.live.hetzner>${test.unset}</aether.live.hetzner>
-        <aether.live.hetzner.image>${test.unset}</aether.live.hetzner.image>
-        <aether.live.hetzner.type>${test.unset}</aether.live.hetzner.type>
         <aether.node.id>${test.unset}</aether.node.id>
         <aether.replacement.timings.ms>${test.unset}</aether.replacement.timings.ms>
         <aether.requireDocker>${test.unset}</aether.requireDocker>
@@ -817,9 +814,6 @@
                             <aether.hideDocker>${aether.hideDocker}</aether.hideDocker>
                             <aether.journal.capacityPerLayer>${aether.journal.capacityPerLayer}</aether.journal.capacityPerLayer>
                             <aether.jvm-gate.runtime-version>${aether.jvm-gate.runtime-version}</aether.jvm-gate.runtime-version>
-                            <aether.live.hetzner>${aether.live.hetzner}</aether.live.hetzner>
-                            <aether.live.hetzner.image>${aether.live.hetzner.image}</aether.live.hetzner.image>
-                            <aether.live.hetzner.type>${aether.live.hetzner.type}</aether.live.hetzner.type>
                             <aether.node.id>${aether.node.id}</aether.node.id>
                             <aether.replacement.timings.ms>${aether.replacement.timings.ms}</aether.replacement.timings.ms>
                             <aether.requireDocker>${aether.requireDocker}</aether.requireDocker>
@@ -930,9 +924,6 @@
                             <aether.hideDocker>${aether.hideDocker}</aether.hideDocker>
                             <aether.journal.capacityPerLayer>${aether.journal.capacityPerLayer}</aether.journal.capacityPerLayer>
                             <aether.jvm-gate.runtime-version>${aether.jvm-gate.runtime-version}</aether.jvm-gate.runtime-version>
-                            <aether.live.hetzner>${aether.live.hetzner}</aether.live.hetzner>
-                            <aether.live.hetzner.image>${aether.live.hetzner.image}</aether.live.hetzner.image>
-                            <aether.live.hetzner.type>${aether.live.hetzner.type}</aether.live.hetzner.type>
                             <aether.node.id>${aether.node.id}</aether.node.id>
                             <aether.replacement.timings.ms>${aether.replacement.timings.ms}</aether.replacement.timings.ms>
                             <aether.requireDocker>${aether.requireDocker}</aether.requireDocker>

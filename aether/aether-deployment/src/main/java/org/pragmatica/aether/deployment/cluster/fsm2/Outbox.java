@@ -27,9 +27,11 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.Provenance;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.Submitted;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.TxDraft;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
@@ -725,7 +727,8 @@ public sealed interface Outbox {
         return routeRefusal(m, ctx, submission, refused, !mirrorBefore.equals(mirrorFingerprint(m, refused)));
     }
 
-    /// The refusal carries the values the applier saw: the ones the mirror lags behind are indexed again.
+    /// The refusal carries the values the applier saw: the ones the mirror lags behind are indexed again. A blueprint attempt the mirror learns here
+    /// has had no put notification, so it is noted for [Routes#classify] (#3864).
     private static ClusterModel reindex(ClusterModel m, Ctx ctx, Settlement.Refused refused) {
         refused.values()
                .entrySet()
@@ -736,10 +739,27 @@ public sealed interface Outbox {
                                       .fold(() -> Indexer.indexRemove(m,
                                                                       ctx,
                                                                       entry.getKey()),
-                                            present -> Indexer.indexPut(m,
-                                                                        ctx,
-                                                                        entry.getKey(),
-                                                                        present)));
+                                            present -> indexRefused(m,
+                                                                    ctx,
+                                                                    entry.getKey(),
+                                                                    present)));
+
+        return m;
+    }
+
+    private static ClusterModel indexRefused(ClusterModel m, Ctx ctx, AetherKey key, AetherValue value) {
+        if (key instanceof AetherKey.AppBlueprintKey k && value instanceof AppBlueprintValue blueprint) {
+            noteUnnotified(m, k.blueprintId(), blueprint);
+        }
+
+        return Indexer.indexPut(m, ctx, key, value);
+    }
+
+    private static ClusterModel noteUnnotified(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        if (m.blueprints.get(id).filter(before -> before.attemptId()
+                                                        .equals(value.attemptId())).isEmpty()) {
+            m.unnotifiedAttempts = m.unnotifiedAttempts.put(id, value.attemptId());
+        }
 
         return m;
     }
@@ -805,6 +825,7 @@ public sealed interface Outbox {
             case AetherKey.FsmWarningKey k -> m.warningRows.get(k).map(v -> (AetherValue) v);
             case AetherKey.NodeRecordKey k -> m.membership.committed(k.nodeId()).map(v -> (AetherValue) v);
             case AetherKey.RingStateKey k -> m.membership.committedRing(k).map(v -> (AetherValue) v);
+            case AetherKey.AdmissionEpochKey _ -> m.highWater.map(v -> (AetherValue) v);
             default -> Option.none();
         };
     }

@@ -686,11 +686,20 @@ public final class OutputNullability {
     private static String unprovenForm(CstNavigator node) {
         return switch (node.rule()) {
             case "AddExpr", "MulExpr", "ExponentExpr" -> "an arithmetic expression is not proven non-null";
-            case "ConcatExpr" -> "a || expression is not proven non-null";
+            case "OtherExpr" -> unprovenOperator(node);
             case "CompareExpr", "IsExpr", "AndExpr", "OrExpr", "NotExpr" -> "a boolean expression is not proven non-null";
             case "PostfixExpr", "ArrayExpr" -> "a JSON, array or field access is not proven non-null";
             default -> "the " + node.rule() + " expression is not proven non-null";
         };
+    }
+
+    /// `||` concatenation, or any other operator of its level (JSON access, containment, overlap, matching).
+    private static String unprovenOperator(CstNavigator expression) {
+        var concatenation = expression.operatorTexts("AddExpr").stream().allMatch("||"::equals);
+
+        return concatenation
+               ? "a || expression is not proven non-null"
+               : "a JSON, array or field access is not proven non-null";
     }
 
     private static Nullability literal(CstNavigator literal) {
@@ -918,7 +927,7 @@ public final class OutputNullability {
 
         if (clause.isPresent()) {
             if (isNotNull(clause.unwrap())) {
-                operand.child("AddExpr").flatMap(add -> chainTo(add, "ColRef")).onPresent(refs::add);
+                operand.child("OtherExpr").flatMap(tested -> chainTo(tested, "ColRef")).onPresent(refs::add);
             }
 
             return;

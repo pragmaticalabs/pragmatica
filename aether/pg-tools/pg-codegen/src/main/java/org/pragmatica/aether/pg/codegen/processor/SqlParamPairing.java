@@ -4,12 +4,15 @@
 package org.pragmatica.aether.pg.codegen.processor;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.pg.parser.PostgresParser.CstNode;
 import org.pragmatica.aether.pg.parser.transform.CstExtractor;
@@ -35,9 +38,8 @@ import org.pragmatica.lang.Option;
 /// The column resolves through the statement's own tables: the target (by name and alias), `FROM`/`USING`
 /// relations, `EXCLUDED` inside `ON CONFLICT`, and the relations of each enclosing `SELECT`. A `WITH` name shadows the
 /// schema table it is named like: its columns are unknown, so it blocks resolution as a derived relation does. An
-/// occurrence under `::type` or `CAST(.. AS type)` is cast (to json, or to another type, by the outermost cast), also
-/// when the `::` follows the operand of a JSON-path or containment operator (`profile @> :raw::jsonb`); every other
-/// occurrence is unplaced.
+/// occurrence under `::type` or `CAST(.. AS type)` is cast (to json, or to another type, by the outermost cast); the
+/// grammar binds `::` to its own operand, as PostgreSQL does. Every other occurrence is unplaced.
 @Contract
 public final class SqlParamPairing {
     private SqlParamPairing() {}
@@ -66,6 +68,117 @@ public final class SqlParamPairing {
         walker.visit(root, Scope.TOP);
 
         return walker.result();
+    }
+
+    /// The parameters of `bindOrder` that may not be bound as one document: each has an occurrence outside the positions
+    /// that take a whole value, or none the tree shows. Those positions are a `VALUES` item of an `INSERT`, a `SET`
+    /// value, an operand of a comparison, of `BETWEEN`, of `@>` / `<@`, of `IS [NOT] DISTINCT FROM` and of
+    /// `IS [NOT] NULL`, bare, parenthesised or cast to `json`/`jsonb`. A `@>` / `<@` operand counts only when it is the
+    /// whole operand of the containment and no other operator or subscript encloses the containment. Read off the tree
+    /// alone, so a column the schema does not pair counts too.
+    public static Set<String> outsideWholeValue(CstNode root, List<String> bindOrder) {
+        var whole = new HashSet<String>();
+        var elsewhere = new HashSet<String>();
+
+        collectOccurrences(root, bindOrder, Collections.newSetFromMap(new IdentityHashMap<>()), whole, elsewhere);
+        whole.removeAll(elsewhere);
+        var outside = new HashSet<>(bindOrder);
+
+        outside.removeAll(whole);
+
+        return Set.copyOf(outside);
+    }
+
+    /// Pre-order, so a node's whole-value slots are known before the walk reaches the tokens in them.
+    private static void collectOccurrences(CstNode node,
+                                           List<String> bindOrder,
+                                           Set<CstNode> slots,
+                                           Set<String> whole,
+                                           Set<String> elsewhere) {
+        if (node instanceof CstNode.NonTerminal nt) {
+            wholeValueExpressions(CstNavigator.cstNavigator(nt)).forEach(expression -> Walker.operandOf(expression)
+                                                                                             .filter(operand -> operand.cast() != Cast.OTHER)
+                                                                                             .onPresent(operand -> slots.add(operand.token())));
+            nt.children().forEach(child -> collectOccurrences(child, bindOrder, slots, whole, elsewhere));
+        } else if (node instanceof CstNode.Token token && "ParamRef".equals(token.ruleName())) {
+            positionName(token.text(), bindOrder).onPresent((slots.contains(token)
+                                                             ? whole
+                                                             : elsewhere)::add);
+        }
+    }
+
+    /// The expressions of `node` that take one whole value.
+    private static List<CstNavigator> wholeValueExpressions(CstNavigator node) {
+        return switch (node.rule()) {
+            case INSERT -> insertedValues(node);
+            case "UpdateSetItem" -> node.child("ExprOrDefaultList").map(values -> values.allChildren("ExprOrDefault")).or(() -> node.allChildren("ExprOrDefault"));
+            case "CompareExpr" -> isComparison(node) || node.has("BetweenExpr")
+                                  ? node.allChildren("IsExpr")
+                                  : List.of();
+            case "BetweenExpr" -> node.allChildren("OtherExpr");
+            case "IsExpr" -> testedOperands(node);
+            case "OtherExpr" -> containmentOperands(node);
+            default -> List.of();
+        };
+    }
+
+    /// Only `IsExpr CompareOp IsExpr` puts a second `IsExpr` there; the operator itself is an unnamed leaf.
+    private static boolean isComparison(CstNavigator compare) {
+        return compare.allChildren("IsExpr")
+                      .size() > 1;
+    }
+
+    private static List<CstNavigator> insertedValues(CstNavigator insert) {
+        return insert.child("InsertSource")
+                     .flatMap(SqlParamPairing::valuesRows)
+                     .map(rows -> rows.allChildren("ExprOrDefaultList")
+                                      .stream()
+                                      .flatMap(row -> row.allChildren("ExprOrDefault")
+                                                         .stream())
+                                      .toList())
+                     .or(List.of());
+    }
+
+    /// The operands of `IS [NOT] DISTINCT FROM` (both) and of `IS [NOT] NULL` (the tested one).
+    private static List<CstNavigator> testedOperands(CstNavigator is) {
+        return is.child("IsClause")
+                 .filter(clause -> clause.has("DistinctKW") || testsForNull(clause))
+                 .map(clause -> Stream.concat(is.allChildren("OtherExpr").stream(),
+                                              clause.allChildren("OtherExpr").stream())
+                                      .toList())
+                 .or(List.of());
+    }
+
+    /// `IS [NOT] NULL`, `ISNULL` or `NOTNULL`. The `NULL` after `IS` may arrive under either of two rule names.
+    private static boolean testsForNull(CstNavigator clause) {
+        return clause.has("NullKW") || clause.has("NullConstraint") || clause.firstLeafText()
+                                                                             .filter(SqlParamPairing::isNullTestWord)
+                                                                             .isPresent();
+    }
+
+    private static boolean isNullTestWord(String word) {
+        return "ISNULL".equalsIgnoreCase(word) || "NOTNULL".equalsIgnoreCase(word);
+    }
+
+    /// The operands of `@>` and `<@` that are whole values. Every operator of this level is left-associative and the
+    /// tree is flat, so only the last operator encloses nothing: its right operand is whole, and its left operand is
+    /// whole when it is the only operator. Any earlier one is itself an operand of a later operator.
+    private static List<CstNavigator> containmentOperands(CstNavigator operatorExpression) {
+        var operators = operatorExpression.operatorTexts("AddExpr");
+
+        if (operators.isEmpty() || !isContainment(operators.getLast())) {
+            return List.of();
+        }
+
+        var operands = operatorExpression.allChildren("AddExpr");
+
+        return operands.size() == 2
+               ? operands
+               : List.of(operands.getLast());
+    }
+
+    private static boolean isContainment(String operator) {
+        return "@>".equals(operator) || "<@".equals(operator);
     }
 
     /// Whether the outermost statement of `root` is an `INSERT` that names its columns.
@@ -176,6 +289,8 @@ public final class SqlParamPairing {
 
     private record Hit(String param, int offset, Cast cast) {}
 
+    private record Operand(CstNode.Token token, Cast cast) {}
+
     private record Column(Table table, String name) {}
 
     private static final class Walker {
@@ -234,7 +349,6 @@ public final class SqlParamPairing {
                 }
                 case "TypeCastExpr", "CastExpr" -> {
                     paramOf(node).filter(hit -> hit.cast() != Cast.NONE).onPresent(hit -> claimed.add(hit.offset()));
-                    operatorOperand(node).onPresent(hit -> claimed.add(hit.offset()));
                     visitChildren(node, scope);
                 }
                 // Visited by the statement that owns it, with the scope its names are visible in (visitWith).
@@ -491,8 +605,8 @@ public final class SqlParamPairing {
         /// `left IS [NOT] DISTINCT FROM right`, which the grammar parses as an `IsClause` of the left operand; either
         /// operand pairs with the other when that one is a column.
         private void pairDistinct(CstNavigator is, Scope scope) {
-            var left = is.child("AddExpr");
-            var right = is.child("IsClause").flatMap(clause -> clause.child("AddExpr"));
+            var left = is.child("OtherExpr");
+            var right = is.child("IsClause").flatMap(clause -> clause.child("OtherExpr"));
 
             if (left.isEmpty() || right.isEmpty()) {
                 return;
@@ -573,6 +687,10 @@ public final class SqlParamPairing {
         /// The parameter an expression is, when it is nothing but a parameter, possibly parenthesised or cast. The
         /// outermost cast is the one the column sees.
         private Option<Hit> paramOf(CstNavigator expression) {
+            return operandOf(expression).flatMap(operand -> hitOf(operand.token(), operand.cast()));
+        }
+
+        private static Option<Operand> operandOf(CstNavigator expression) {
             var current = expression;
             var cast = Cast.NONE;
 
@@ -580,7 +698,7 @@ public final class SqlParamPairing {
                 var parts = current.children();
 
                 if (parts.size() == 1 && parts.getFirst() instanceof CstNode.Token token && "ParamRef".equals(token.ruleName())) {
-                    return hitOf(token, cast);
+                    return Option.present(new Operand(token, cast));
                 }
 
                 var next = onlyRule(current);
@@ -588,7 +706,7 @@ public final class SqlParamPairing {
                 if (next.isEmpty() && "TypeCastExpr".equals(current.rule()) && current.has("DataType")) {
                     cast = outermost(cast,
                                      current.allChildren("DataType").getLast());
-                    next = current.child("PostfixExpr");
+                    next = current.child("ArrayExpr");
                 } else if (next.isEmpty() && "CastExpr".equals(current.rule())) {
                     cast = outermost(cast,
                                      current.child("DataType").unwrap());
@@ -605,37 +723,18 @@ public final class SqlParamPairing {
             }
         }
 
-        /// The parameter a cast reaches through a trailing `@>`, `<@`, `&&`, `->`, `->>`, `#>` or `#>>` operator. The
-        /// grammar hangs those operators under the expression the `::` follows, so `profile @> :raw::jsonb` parses as
-        /// `(profile @> :raw)::jsonb`; PostgreSQL binds `::` to its left operand, `:raw`, and so does this. Only those
-        /// operators put a `PrimaryExpr` in a `PostfixOp` (`.field` and `.*` do not).
-        private Option<Hit> operatorOperand(CstNavigator typeCast) {
-            if (!typeCast.has("DataType")) {
-                return Option.empty();
-            }
-
-            return typeCast.child("PostfixExpr")
-                           .flatMap(Walker::lastOperator)
-                           .flatMap(operator -> operator.child("PrimaryExpr"))
-                           .flatMap(this::paramOf);
-        }
-
-        private static Option<CstNavigator> lastOperator(CstNavigator postfix) {
-            var operators = postfix.allChildren("PostfixOp");
-
-            return operators.isEmpty()
-                   ? Option.empty()
-                   : Option.present(operators.getLast());
-        }
-
         private static Cast outermost(Cast seen, CstNavigator dataType) {
             if (seen != Cast.NONE) {
                 return seen;
             }
 
-            return isJsonType(CstExtractor.extractDataType(dataType))
+            return isJsonDataType(dataType)
                    ? Cast.JSON
                    : Cast.OTHER;
+        }
+
+        private static boolean isJsonDataType(CstNavigator dataType) {
+            return isJsonType(CstExtractor.extractDataType(dataType));
         }
 
         private static boolean isJsonType(DataTypeName type) {
@@ -668,20 +767,20 @@ public final class SqlParamPairing {
 
         /// The bound parameter a `$n` token names, by the generated bind order.
         private Option<Hit> hitOf(CstNode.Token token, Cast cast) {
-            return positionName(token.text()).map(name -> new Hit(name,
-                                                                  token.span().start().offset(),
-                                                                  cast));
+            return positionName(token.text(), bindOrder).map(name -> new Hit(name,
+                                                                             token.span().start().offset(),
+                                                                             cast));
+        }
+    }
+
+    private static Option<String> positionName(String placeholder, List<String> bindOrder) {
+        var index = Integer.parseInt(placeholder.substring(1)) - 1;
+
+        if (index < 0 || index >= bindOrder.size()) {
+            return Option.empty();
         }
 
-        private Option<String> positionName(String placeholder) {
-            var index = Integer.parseInt(placeholder.substring(1)) - 1;
-
-            if (index < 0 || index >= bindOrder.size()) {
-                return Option.empty();
-            }
-
-            return Option.present(bindOrder.get(index));
-        }
+        return Option.present(bindOrder.get(index));
     }
 
     /// The `VALUES` rows of an insert source, which the grammar parses as a `SELECT` whose core is `VALUES`.

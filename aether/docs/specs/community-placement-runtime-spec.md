@@ -172,7 +172,7 @@ mutation keys and attempts to mutate `LeaderKey` are rejected. No notification i
 on refusal. Accepted transactions install every value before routing notifications.
 
 The result is `TransactionResult(transactionId, accepted)`. Submitters select their own ID
-from a merged batch response. They must not infer success from an unqualified successful
+and match their result by it. They must not infer success from an unqualified successful
 consensus promise. A single write also uses a caller-correlated `LeaderTransaction` containing one mutation.
 
 Ordinary Put/Remove cannot modify leader-authorized records. An authorized transaction may

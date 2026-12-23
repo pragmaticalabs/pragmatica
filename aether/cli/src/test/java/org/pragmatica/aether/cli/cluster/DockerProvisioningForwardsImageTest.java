@@ -8,7 +8,6 @@ import java.util.List;
 
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapContext;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
-import org.pragmatica.aether.config.cluster.NodeRole;
 import org.pragmatica.aether.environment.CloudConfig;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.EnvironmentIntegrationFactory;
@@ -22,8 +21,8 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 
-/// #1543 F2: a DOCKER source's containers boot the image their ROLE's runtime profile pins at the cluster version, on both CLI call sites
-/// that provision them (bootstrap, scale wave). Driven from the dispatch points with a factory that records the [CloudConfig] it is given:
+/// #1543 F2: a DOCKER source's containers boot the image their ROLE's runtime profile pins at the cluster version, on the CLI call site
+/// that provisions them (bootstrap). Driven from the dispatch point with a factory that records the [CloudConfig] it is given:
 /// a call site that resolves the provider without the pin leaves `image_name` unset and the provider boots its one default image.
 class DockerProvisioningForwardsImageTest {
     private static final String PINNED = """
@@ -98,18 +97,6 @@ class DockerProvisioningForwardsImageTest {
 
         assertThat(seen).as("CONTROL: the core group reached the provider factory").isNotEmpty();
         assertThat(seen.getFirst().compute()).containsEntry("image_name", "registry/aether-node:1.1.0");
-    }
-
-    /// The provider is resolved per role: a worker role pinning another image must not boot the core's. The core group fails in the
-    /// recording factory and stops the loop, so the worker's provider is read through the scale-wave call site instead.
-    @Test
-    void scaleWaveProvisioning_handsTheProviderTheRolesOwnPin() {
-        var config = ClusterBootstrapConfigParser.parse(PINNED).unwrap();
-
-        WaveExecutor.provisionBySourceType(sourceNameOrDefault("local"), config.sources().get("local"), NodeRole.WORKER, 1, config, ApplyRecorder.applyRecorder(ApplyStateFixtures.state(config.cluster().name())));
-
-        assertThat(seen).as("CONTROL: the call site reached the provider factory exactly once").hasSize(1);
-        assertThat(seen.getFirst().compute()).containsEntry("image_name", "registry/aether-worker:1.1.0");
     }
 
     /// Resolved per role, not per source: a source with only a worker role hands the provider the WORKER's pin.

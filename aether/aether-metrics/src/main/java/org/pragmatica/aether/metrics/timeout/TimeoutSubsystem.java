@@ -7,7 +7,7 @@ package org.pragmatica.aether.metrics.timeout;
 /// `org.pragmatica.aether.config.TimeoutsConfig`. Used by
 /// `TimeoutMetricsRegistry` to count timeout-fired events per subsystem.
 /// Wire identifiers (`id()`) are lowercase to match the TimeoutsConfig
-/// TOML section names operators see in `aether.toml` (`[timeouts.consensus]`,
+/// TOML section names operators see in `aether.toml` (`[timeouts.swim]`,
 /// `[timeouts.dht]`, etc.). The enum membership MUST stay in lockstep with
 /// `TimeoutsConfig` — adding a new subsystem there requires a new entry here
 /// and a counter increment in the subsystem's timeout-fire path.

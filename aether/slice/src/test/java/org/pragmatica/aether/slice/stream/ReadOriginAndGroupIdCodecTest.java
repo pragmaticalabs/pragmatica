@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.stream;
 
-import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
 
@@ -22,11 +21,9 @@ class ReadOriginAndGroupIdCodecTest {
     }
 
     @Test
-    void consumerGroupId_roundTrips_withAndWithoutBlueprintVersion() {
-        var unversioned = ConsumerGroupId.consumerGroupId("orders", "billing", Option.none());
-        var versioned = ConsumerGroupId.consumerGroupId("orders", "billing", Option.some("1.2.0"));
+    void consumerGroupId_roundTrips() {
+        var group = ConsumerGroupId.consumerGroupId("orders", "billing");
 
-        assertThat(roundTrip(unversioned)).isEqualTo(unversioned);
-        assertThat(roundTrip(versioned)).isEqualTo(versioned);
+        assertThat(roundTrip(group)).isEqualTo(group);
     }
 }

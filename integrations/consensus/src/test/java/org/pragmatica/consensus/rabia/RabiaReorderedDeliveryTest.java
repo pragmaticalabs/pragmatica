@@ -2,6 +2,7 @@ package org.pragmatica.consensus.rabia;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.StateMachine.Batch;
@@ -279,10 +280,11 @@ class RabiaReorderedDeliveryTest {
         assertThat(scenario.recovering().consecutiveEmptySlotsWithPending()).as("nothing pending").isZero();
     }
 
-    /// A local caller whose correlation id a peer reports committed cannot get the slot's result from this voter: it fails
-    /// with an unknown outcome instead of waiting for an apply that will never happen here, and the queue drops the batch.
+    /// A local caller whose correlation id a peer reports committed cannot get the slot's results from this voter: it is told
+    /// that its commands were applied (#4333) instead of waiting for an apply that will never happen here, and the queue drops
+    /// the batch.
     @Test
-    void batchCommittedFromATrustedPeer_dropsTheBatch_andTellsTheLocalCallerTheOutcomeIsUnknown() {
+    void batchCommittedFromATrustedPeer_dropsTheBatch_andTellsTheLocalCallerItWasApplied() {
         var cluster = new ScheduledCluster(3, 0);
         clusters.add(cluster);
         cluster.start();
@@ -292,13 +294,83 @@ class RabiaReorderedDeliveryTest {
         cluster.settle();
         var batch = submittedBatch(cluster, commands);
 
-        engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), batch.id(), batch.correlationIds()));
+        engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), batch.id(), batch.correlationIds(), CommittedOutcome.APPLIED));
         cluster.settle();
 
         assertThat(engine.pendingBatchCountForTesting()).isZero();
         var outcome = answer.await(timeSpan(3).seconds());
         assertThat(outcome.isFailure()).isTrue();
-        outcome.onFailure(cause -> assertThat(cause).isInstanceOf(org.pragmatica.consensus.ConsensusError.CommittedOutcomeUnknown.class));
+        outcome.onFailure(cause -> assertThat(cause).isEqualTo(new ConsensusError.AlreadyCommitted(cluster.members.getFirst(),
+                                                                                                   batch.id().id(),
+                                                                                                   CommittedOutcome.APPLIED)));
+        outcome.onFailure(cause -> assertThat(ConsensusError.confirmsApplied(cause)).isTrue());
+    }
+
+    /// Invariant (#4333): an outcome this voter cannot name is never reported as applied, neither to the waiting caller nor
+    /// to a later retry answered from the ledger.
+    @Test
+    void batchCommittedWithAnUnknownOutcome_neverConfirmsTheWrite() {
+        var cluster = new ScheduledCluster(3, 0);
+        clusters.add(cluster);
+        cluster.start();
+        var engine = cluster.engines.getFirst();
+        var submission = CorrelationId.randomCorrelationId();
+        var commands = List.of(new TestCommand("outcome-unknown"));
+        var answer = engine.apply(submission, commands);
+        cluster.settle();
+        var batch = submittedBatch(cluster, commands);
+        var unknown = new ConsensusError.CommittedOutcomeUnknown(cluster.members.getFirst(), batch.id().id());
+
+        engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), batch.id(), batch.correlationIds(), CommittedOutcome.UNKNOWN));
+        cluster.settle();
+        var waiting = answer.await(timeSpan(3).seconds());
+        var retry = engine.apply(submission, commands).await(timeSpan(3).seconds());
+
+        assertThat(waiting).isEqualTo(unknown.result());
+        assertThat(retry).isEqualTo(unknown.result());
+        assertThat(ConsensusError.confirmsApplied(unknown)).isFalse();
+        assertThat(engine.pendingBatchCountForTesting()).isZero();
+    }
+
+    /// Invariant (#4333): past the ledger's window this voter no longer knows the submission and says so by queueing it, never
+    /// by a made-up answer; while the other voters hold the entry the retry still takes no second slot, and it ends with
+    /// their recorded outcome.
+    @Test
+    void retryAfterThisVotersLedgerEvictedTheSubmission_isAnsweredByThePeers_andAppliesOnce() {
+        var cluster = new ScheduledCluster(3, 0);
+        clusters.add(cluster);
+        cluster.start();
+        var engine = cluster.engines.getFirst();
+        var submission = CorrelationId.randomCorrelationId();
+        var commands = List.of(new TestCommand("evicted"));
+        var first = engine.apply(submission, commands);
+        cluster.settle();
+        var batch = submittedBatch(cluster, commands);
+        cluster.pumpUntil(() -> cluster.machines.stream().allMatch(machine -> machine.getProcessedCommands().equals(commands)));
+        assertThat(first.await(timeSpan(3).seconds()).isSuccess()).as("CONTROL: the first attempt is acknowledged").isTrue();
+
+        evictEverything(cluster, engine);
+        var retry = engine.apply(submission, commands);
+        cluster.settle();
+        assertThat(engine.pendingBatchCountForTesting()).as("CONTROL: this voter no longer knows the submission").isEqualTo(1);
+        assertThat(retry.isResolved()).as("nothing is known here, so nothing is answered").isFalse();
+        cluster.pumpUntil(() -> engine.pendingBatchCountForTesting() == 0);
+
+        assertThat(retry.await(timeSpan(3).seconds()))
+            .isEqualTo(new ConsensusError.AlreadyCommitted(cluster.members.getFirst(), batch.id().id(), CommittedOutcome.APPLIED).result());
+        cluster.machines.forEach(machine -> assertThat(machine.getProcessedCommands()).containsExactlyElementsOf(commands));
+    }
+
+    /// Fills the ledger's whole window with records of other submissions.
+    private static void evictEverything(ScheduledCluster cluster, RabiaEngine<TestCommand> engine) {
+        for (int index = 0; index < CommittedBatchLedger.DEFAULT_CAPACITY; index++) {
+            var id = CorrelationId.randomCorrelationId();
+            engine.handleBatchCommitted(new BatchCommitted(cluster.members.get(1), new Batch.Id("filler-" + index), List.of(id), CommittedOutcome.APPLIED));
+            if (index % 1_000 == 0) {
+                cluster.settle();
+            }
+        }
+        cluster.settle();
     }
 
     @Test
@@ -312,7 +384,7 @@ class RabiaReorderedDeliveryTest {
         cluster.settle();
         var batch = submittedBatch(cluster, commands);
 
-        engine.handleBatchCommitted(new BatchCommitted(nodeId("stranger").unwrap(), batch.id(), batch.correlationIds()));
+        engine.handleBatchCommitted(new BatchCommitted(nodeId("stranger").unwrap(), batch.id(), batch.correlationIds(), CommittedOutcome.APPLIED));
         cluster.settle();
 
         assertThat(engine.pendingBatchCountForTesting()).isEqualTo(1);

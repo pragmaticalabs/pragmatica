@@ -3,7 +3,11 @@ package org.pragmatica.consensus.rabia;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.NewBatch;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
@@ -235,6 +239,70 @@ class RabiaRequestSlotOrderTest {
             .allSatisfy(log -> assertThat(log).endsWith(reloaded.toArray(String[]::new)).containsAll(stale));
     }
 
+    /// Invariant (#4333): one submission id takes one slot's effect, and a retry never moves the write behind a later one.
+    /// The first attempt is still pending when the retry arrives, on the same core or on another one; a newer write follows.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void retryOfAPendingSubmission_appliesOnce_beforeTheLaterWrite_andAnswersBothAttempts(boolean sameCore) {
+        var submission = CorrelationId.randomCorrelationId();
+
+        holdTheFirstSlotOpen();
+        var first = submit(slow, submission, "put k=old");
+        var retry = submit(sameCore ? slow : peer, submission, "put k=old");
+        var later = submit(peer, "put k=new");
+        deliverEveryNewBatch();
+        deliverEverything();
+
+        assertThat(IntStream.range(0, 3).mapToObj(this::applied))
+            .allSatisfy(log -> assertThat(log).containsExactly("previous", "put k=old", "put k=new"));
+        assertThat(first.await(COMPLETES).unwrap()).as("the first attempt").containsExactly("result:put k=old");
+        assertThat(retry.await(COMPLETES).unwrap()).as("the retry").containsExactly("result:put k=old");
+        assertThat(later.await(COMPLETES).unwrap()).as("the later write").containsExactly("result:put k=new");
+    }
+
+    /// Invariant (#4333): a submission a replica knows as committed takes no second slot. Any replica that applied it answers
+    /// the retry itself: nothing is queued and nothing is sent.
+    @Test
+    void retryOfACommittedSubmission_isAnsweredFromTheLedger_onEveryReplica() {
+        var submission = CorrelationId.randomCorrelationId();
+        var first = submit(peer, submission, "once");
+        deliverEverything();
+        assertThat(first.await(COMPLETES).isSuccess()).as("CONTROL: the first attempt is acknowledged").isTrue();
+        assertThat(IntStream.range(0, 3).mapToObj(this::applied)).as("CONTROL: applied everywhere")
+                                                                  .allMatch(List.of("once")::equals);
+        var batchId = Batch.create(cluster.machines.getFirst().serializer(), submission, List.of(new TestCommand("once"))).id().id();
+
+        for (int replica = 0; replica < 3; replica++) {
+            var retry = submit(replica, submission, "once").await(COMPLETES);
+            settle();
+
+            assertThat(retry).isEqualTo(new ConsensusError.AlreadyCommitted(cluster.members.get(replica), batchId, CommittedOutcome.APPLIED).result());
+            assertThat(cluster.engines.get(replica).pendingBatchCountForTesting()).as("nothing queued on %s", replica).isZero();
+            assertThat(cluster.emitted).as("nothing sent by %s", replica)
+                                       .noneMatch(delivery -> delivery.message() instanceof NewBatch<?> || delivery.message() instanceof Propose<?>);
+        }
+
+        deliverEverything();
+        assertThat(IntStream.range(0, 3).mapToObj(this::applied)).allMatch(List.of("once")::equals);
+    }
+
+    /// Invariant (#4333): an answer belongs to the commands it was asked for. Other commands under a used submission id are
+    /// another batch: each caller gets the results of its own.
+    @Test
+    void otherCommandsUnderAPendingSubmissionId_getTheirOwnResults() {
+        var submission = CorrelationId.randomCorrelationId();
+
+        holdTheFirstSlotOpen();
+        var one = submit(peer, submission, "one");
+        var other = submit(peer, submission, "other");
+        deliverEveryNewBatch();
+        deliverEverything();
+
+        assertThat(one.await(COMPLETES).unwrap()).containsExactly("result:one");
+        assertThat(other.await(COMPLETES).unwrap()).containsExactly("result:other");
+        assertThat(applied(peer)).containsExactlyInAnyOrder("previous", "one", "other");
+    }
+
     /// Every replica has proposed `previous` in the first slot and none can decide it: all traffic waits on its link.
     private void holdTheFirstSlotOpen() {
         lagging = Set.of(0, 1, 2);
@@ -290,6 +358,10 @@ class RabiaRequestSlotOrderTest {
 
     private Promise<List<String>> submit(int replica, String value) {
         return cluster.engines.get(replica).apply(List.of(new TestCommand(value)));
+    }
+
+    private Promise<List<String>> submit(int replica, CorrelationId submission, String value) {
+        return cluster.engines.get(replica).apply(submission, List.of(new TestCommand(value)));
     }
 
     /// Delivers on `link` up to and including the first message that matches; everything behind it stays in flight.

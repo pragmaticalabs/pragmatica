@@ -1,10 +1,18 @@
 package org.pragmatica.jbct.lint.cst.rules;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import org.pragmatica.testlogging.SourceWalk;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -134,6 +142,55 @@ class MapperSafetyTest {
 
         assertFalse(masked.contains("get()"), "a string argument must not look like empty parens");
         assertTrue(masked.contains("#"), "a string argument must be masked as present-but-opaque");
+    }
+
+    /// The masks try the regex only where a quote or a slash stands (#4336); the plain `find()` loop below is what they replaced.
+    @ParameterizedTest
+    @ValueSource(strings = {"",
+                            "no quote and no slash",
+                            "\"\"",
+                            "a(\"x\")/b/\"y\"",
+                            "\"unterminated\nnext(\"closed\")",
+                            "\"\"\"\n text \"inner\" \"\" \\\"\"\" more\n\"\"\"; \"after\"",
+                            "\"\"\"\n never closed \"x\"",
+                            "'\"' + \"s\" + '\"'",
+                            "\"back\\\\\" + \"slash\\\"d\"",
+                            "a / b / c // tail / \"quoted\"\nnext /* block\n * \"q\" // x\n */ end /",
+                            "/* never closed\n // line\n code",
+                            "/**/ /***/ / * not a comment */ //",
+                            "url(\"http://x/y\") /* \"half */ + \"half\"",
+                            "//\r\n/*\r\n*/\"\\\r\""})
+    void masks_equalPlainRegexScan_forLiteralsAndCommentsInEveryForm(String source) {
+        assertMasksEqualPlainScan(source);
+    }
+
+    @Test
+    void masks_equalPlainRegexScan_forEverySourceOfThisModule() throws IOException {
+        var sources = SourceWalk.files(Path.of("src"))
+                                .stream()
+                                .filter(file -> file.toString().endsWith(".java"))
+                                .toList();
+
+        assertTrue(sources.size() > 100, "walk is not vacuous");
+        for (var file : sources) {
+            assertMasksEqualPlainScan(Files.readString(file));
+        }
+    }
+
+    private static void assertMasksEqualPlainScan(String source) {
+        var blanked = plainFill(source, MapperSafety.STRING_LITERAL, ' ');
+
+        assertEquals(blanked, MapperSafety.blankStrings(source));
+        assertEquals(plainFill(source, MapperSafety.COMMENT, ' '), MapperSafety.blankComments(source));
+        assertEquals(plainFill(blanked, MapperSafety.COMMENT, ' '), MapperSafety.blankNonCode(source));
+        assertEquals(plainFill(plainFill(source, MapperSafety.STRING_LITERAL, '#'), MapperSafety.COMMENT, ' '),
+                     MapperSafety.maskForOps(source));
+    }
+
+    private static String plainFill(String code, Pattern pattern, char fill) {
+        return pattern.matcher(code)
+                      .replaceAll(match -> match.group()
+                                                .replaceAll("[^\\n\\r]", String.valueOf(fill)));
     }
 
     private static String partialOperation(String source) {

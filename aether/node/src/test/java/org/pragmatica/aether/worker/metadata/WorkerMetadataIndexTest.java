@@ -316,7 +316,7 @@ class WorkerMetadataIndexTest {
             case "ArtifactBase" -> ARTIFACT.base();
             case "BlueprintId" -> BlueprintId.blueprintId("org.example:probe:1.0.0").unwrap();
             case "StreamUid" -> StreamUid.streamUid(1L, 1L);
-            case "ConsumerGroupId" -> ConsumerGroupId.consumerGroupId("probe", "probe", Option.none());
+            case "ConsumerGroupId" -> ConsumerGroupId.consumerGroupId("probe", "probe");
             case "ResourceAddress" -> ResourceAddress.resourceAddress("probe", "probe", "1.0.0").unwrap();
             case "MethodName" -> MethodName.methodName("probe").unwrap();
             default -> type.isEnum() ? type.getEnumConstants()[0] : null;

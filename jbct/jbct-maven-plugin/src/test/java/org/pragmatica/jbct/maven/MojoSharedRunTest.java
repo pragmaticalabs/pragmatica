@@ -8,18 +8,27 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import org.pragmatica.jbct.lint.cst.LintRun;
+import org.pragmatica.jbct.lint.cst.RootResolver.RootPlan;
+import org.pragmatica.jbct.lint.cst.RunOutcome.Invocation;
+import org.pragmatica.jbct.lint.cst.RunOutcome.RunResult;
+import org.pragmatica.jbct.lint.cst.RunOutcome.Threads;
 
 import org.pragmatica.jbct.lint.cst.RunOutcome.Level;
 import org.apache.maven.execution.DefaultMavenExecutionRequest;
 import org.apache.maven.execution.DefaultMavenExecutionResult;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.Mojo;
+import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.apache.maven.project.MavenProject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -360,5 +369,51 @@ class MojoSharedRunTest {
             assertThat(outcome.get().getMessage()).contains(root(biz) + ": 1 error(s), 1 warning(s)")
                                                    .contains(root(infra) + ": 1 error(s), 0 warning(s)");
         }
+    }
+
+    // ---- #4336: jbct.threads
+
+    private List<AbstractJbctMojo> everyGoal(Path main) {
+        return Stream.of(new CheckMojo(), new LintMojo(), new ScoreMojo(), new FormatCheckMojo(), new FormatMojo(), new ProcessMojo())
+                     .<AbstractJbctMojo>map(mojo -> wire(mojo, main, null, new Properties()))
+                     .toList();
+    }
+
+    @Test
+    void threads_belowOne_isRefusedByEveryGoal() throws Exception {
+        bothModules();
+
+        for (var mojo : everyGoal(repo)) {
+            var name = mojo.getClass().getSimpleName();
+
+            mojo.threads = 0;
+            var outcome = run(mojo, false);
+
+            assertThat(outcome).as(name).containsInstanceOf(MojoExecutionException.class);
+            assertThat(outcome.get().getMessage()).as(name).contains("-Djbct.threads must be at least 1, not 0");
+        }
+    }
+
+    @Test
+    void threads_setOrUnset_reachesTheInvocationOfEveryGoal() throws Exception {
+        bothModules();
+
+        for (var mojo : everyGoal(repo)) {
+            var name = mojo.getClass().getSimpleName();
+            var seen = new ArrayList<Threads>();
+
+            mojo.performer = (plan, invocation) -> recordThreads(seen, plan, invocation);
+            attempt(mojo);
+            mojo.threads = 7;
+            attempt(mojo);
+
+            assertThat(seen).as(name).containsExactly(Threads.byDefault(), new Threads(7));
+        }
+    }
+
+    private static Result<RunResult> recordThreads(List<Threads> seen, RootPlan plan, Invocation invocation) {
+        seen.add(invocation.threads());
+
+        return LintRun.lintRun(plan).perform(invocation);
     }
 }
