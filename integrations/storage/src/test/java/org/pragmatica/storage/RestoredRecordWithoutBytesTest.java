@@ -15,8 +15,6 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.testing.PollUntil.pollUntil;
@@ -34,28 +32,44 @@ class RestoredRecordWithoutBytesTest {
     @TempDir
     Path dir;
 
-    @ParameterizedTest
-    @EnumSource(TierScope.class)
-    void storeAfterCollectionAndCrash_recordRestoredWithCountZero_writesTheBytes(TierScope scope) {
-        assertStoreWritesTheBytes(restartAfterCollection(0), scope, 1);
+    @Test
+    void storeAfterCollectionAndCrash_recordRestoredWithCountZero_writesTheBytes() {
+        assertStoreWritesTheBytes(restartAfterCollection(0), TierScope.ALL, 1);
     }
 
-    @ParameterizedTest
-    @EnumSource(TierScope.class)
-    void storeAfterCollectionAndCrash_recordRestoredWithCountAboveZero_writesTheBytes(TierScope scope) {
-        assertStoreWritesTheBytes(restartAfterCollection(1), scope, 2);
+    @Test
+    void privateStoreAfterCollectionAndCrash_recordRestoredWithCountZero_writesTheBytes() {
+        assertStoreWritesTheBytes(restartAfterCollection(0), TierScope.PRIVATE, 1);
     }
 
-    @ParameterizedTest
-    @EnumSource(TierScope.class)
-    void storeAfterDeleteAndCrash_recordRestoredWithCountZero_writesTheBytes(TierScope scope) {
-        assertStoreWritesTheBytes(restartAfterDelete(0), scope, 1);
+    @Test
+    void storeAfterCollectionAndCrash_recordRestoredWithCountAboveZero_writesTheBytes() {
+        assertStoreWritesTheBytes(restartAfterCollection(1), TierScope.ALL, 2);
     }
 
-    @ParameterizedTest
-    @EnumSource(TierScope.class)
-    void storeAfterDeleteAndCrash_recordRestoredWithCountAboveZero_writesTheBytes(TierScope scope) {
-        assertStoreWritesTheBytes(restartAfterDelete(1), scope, 2);
+    @Test
+    void privateStoreAfterCollectionAndCrash_recordRestoredWithCountAboveZero_writesTheBytes() {
+        assertStoreWritesTheBytes(restartAfterCollection(1), TierScope.PRIVATE, 2);
+    }
+
+    @Test
+    void storeAfterDeleteAndCrash_recordRestoredWithCountZero_writesTheBytes() {
+        assertStoreWritesTheBytes(restartAfterDelete(0), TierScope.ALL, 1);
+    }
+
+    @Test
+    void privateStoreAfterDeleteAndCrash_recordRestoredWithCountZero_writesTheBytes() {
+        assertStoreWritesTheBytes(restartAfterDelete(0), TierScope.PRIVATE, 1);
+    }
+
+    @Test
+    void storeAfterDeleteAndCrash_recordRestoredWithCountAboveZero_writesTheBytes() {
+        assertStoreWritesTheBytes(restartAfterDelete(1), TierScope.ALL, 2);
+    }
+
+    @Test
+    void privateStoreAfterDeleteAndCrash_recordRestoredWithCountAboveZero_writesTheBytes() {
+        assertStoreWritesTheBytes(restartAfterDelete(1), TierScope.PRIVATE, 2);
     }
 
     /// The store that names nothing takes the same path as the one that names a reference.
