@@ -259,7 +259,7 @@ public final class ClusterDeploymentContext {
                                                                                                                                      .or(TimeSpan.timeSpan(2).minutes()));
 
     /// A slice whose LOAD the gate refused since `since`; `warned` once the warning was raised, `lastResubmitMs` when its target put was last re-submitted,
-    /// `resubmission` the unowned re-submission that is not known to be applied yet (#4333).
+    /// `resubmission` the unowned re-submission whose outcome is not known yet (#4333).
     public record AwaitedTarget(long since,
                                 boolean warned,
                                 long lastResubmitMs,
@@ -278,7 +278,7 @@ public final class ClusterDeploymentContext {
                    : awaitedTarget(since, warned, lastResubmitMs, Option.some(decision));
         }
 
-        private AwaitedTarget applied(CorrelationId submissionId) {
+        private AwaitedTarget decided(CorrelationId submissionId) {
             return awaitedTarget(since,
                                  warned,
                                  lastResubmitMs,
@@ -364,11 +364,11 @@ public final class ClusterDeploymentContext {
         return Option.option(awaitedTargets.computeIfPresent(artifact, (_, entry) -> entry.resubmitting(decision))).flatMap(AwaitedTarget::resubmission);
     }
 
-    /// The re-submission was applied (#4333). It is forgotten, so a target that is replaced afterwards is put by a new submission;
-    /// repeating this one would be answered `AlreadyCommitted` and write nothing.
+    /// The re-submission was applied (#4333) or refused (#4334). It is forgotten, so the target is put again by a new submission;
+    /// repeating this one would be answered with the same outcome and write nothing.
     @Contract
-    void resubmissionApplied(Artifact artifact, CorrelationId submissionId) {
-        awaitedTargets.computeIfPresent(artifact, (_, entry) -> entry.applied(submissionId));
+    void resubmissionDecided(Artifact artifact, CorrelationId submissionId) {
+        awaitedTargets.computeIfPresent(artifact, (_, entry) -> entry.decided(submissionId));
     }
 
     /// How long the gate may refuse LOAD for a desired slice before the operator is told and the target put is re-submitted; the same default as

@@ -271,7 +271,7 @@ sealed interface Probes {
                                         List<KVCommand<AetherKey>> batch,
                                         long correlation,
                                         int probe) {
-        var submission = write.probing().last().followedBy(batch, fsm::newSubmissionId);
+        var submission = write.probing().next(batch, fsm::newSubmissionId);
         var recorded = write.withProbing(write.probing().resubmitted(correlation, submission));
 
         return t.update(artifact,

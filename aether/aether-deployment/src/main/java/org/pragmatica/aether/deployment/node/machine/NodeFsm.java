@@ -9,7 +9,10 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.rabia.CorrelationId;
+
+import static org.pragmatica.lang.Option.some;
 
 
 /// The node deployment state machine as a pure function (spec R-3.1.1): `step(model, input)` returns the next model and
@@ -147,7 +150,23 @@ public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock, Supplier<Cor
                : t.instance(artifact)
                   .write()
                   .fold(() -> Transition.transition(t.model()).ignoring(),
-                        write -> settledFor(t, artifact, write, settled));
+                        write -> settledFor(remembering(t, artifact, write, settled),
+                                            artifact,
+                                            write,
+                                            settled));
+    }
+
+    /// A refused submission is refused every time (#4334), so its id is dropped before the next attempt or probe picks one. The
+    /// retry is judged as after any failure: the applied mirror first, then the version-fenced list again as a new submission.
+    private static Transition remembering(Transition t, Artifact artifact, InFlight write, NodeFsmInput.WriteSettled settled) {
+        return isRefusal(settled.outcome())
+               ? t.update(artifact,
+                          rec -> rec.withWrite(some(write.refused(settled.correlation()))))
+               : t;
+    }
+
+    private static boolean isRefusal(NodeFsmInput.WriteOutcome outcome) {
+        return outcome instanceof NodeFsmInput.WriteOutcome.Failed failed && failed.cause() instanceof SubmissionRefusal;
     }
 
     /// The attempt's own settlement is judged; a probe resubmission's is metric-only (spec R-3.4.4): `Accepted` does nothing and

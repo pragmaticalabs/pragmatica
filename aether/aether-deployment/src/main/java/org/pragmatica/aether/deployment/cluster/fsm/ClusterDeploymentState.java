@@ -108,6 +108,7 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.Shutdown;
 import org.pragmatica.consensus.topology.MembershipDecision;
@@ -2207,19 +2208,24 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
             termWriter.<Object> write(WriteSite.AWAITED_TARGET_RESUBMIT,
                                       resubmission.submissionId(),
                                       resubmission.commands())
-                      .onSuccess(_ -> ctx.resubmissionApplied(artifact,
+                      .onSuccess(_ -> ctx.resubmissionDecided(artifact,
                                                               resubmission.submissionId()))
                       .onFailure(cause -> handleUnownedResubmissionFailure(artifact, resubmission, cause));
         }
 
         /// FER (degrade forward): a failed attempt is reported and the submission is kept. Guarantee earned: the next attempt repeats it.
         /// Mechanism: [AwaitedTargetWatch], once per bound while no committed target names the slice. Only a cause that confirms the
-        /// submission was applied ends it as a success; an unknown outcome does not.
+        /// submission was applied ends it as a success; an unknown outcome does not. A [SubmissionRefusal] (#4334) is reported too, but
+        /// the submission is forgotten: it is refused every time, so the next bound decides again and submits anew.
         private void handleUnownedResubmissionFailure(Artifact artifact, TargetResubmission resubmission, Cause cause) {
             if (ConsensusError.confirmsApplied(cause)) {
-                ctx.resubmissionApplied(artifact, resubmission.submissionId());
+                ctx.resubmissionDecided(artifact, resubmission.submissionId());
 
                 return;
+            }
+
+            if (cause instanceof SubmissionRefusal) {
+                ctx.resubmissionDecided(artifact, resubmission.submissionId());
             }
 
             handleBatchFailure(cause, resubmission.commands());

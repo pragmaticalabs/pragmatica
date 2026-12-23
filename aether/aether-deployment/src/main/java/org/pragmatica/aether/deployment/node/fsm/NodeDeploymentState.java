@@ -95,6 +95,7 @@ import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumDisappeared;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumEstablished;
@@ -2625,10 +2626,11 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                         () -> retryApply(submissionId, commands, attempt));
         }
 
-        /// `attempt`'s own outcome, or the `retry` when it failed and a retry can change that. Two failures end the loop:
-        /// a cause that confirms the submission was applied is success (#4333; the results are not used here), and a write
+        /// `attempt`'s own outcome, or the `retry` when it failed and a retry can change that. Three failures end the loop:
+        /// a cause that confirms the submission was applied is success (#4333; the results are not used here); a write
         /// the lifetime's gate refused after the stop ([WriteRefused]) is the outcome itself, because the lifetime never
-        /// restarts. An unknown outcome is retried.
+        /// restarts; and so is a [SubmissionRefusal] (#4334), because the same submission is refused every time. An unknown
+        /// outcome is retried.
         private static Promise<Unit> retriedUnlessSettled(Promise<Unit> attempt, Supplier<Promise<Unit>> retry) {
             return attempt.fold(result -> result.fold(cause -> afterFailure(cause, attempt, retry), _ -> attempt));
         }
@@ -2638,13 +2640,13 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                 return Promise.unitPromise();
             }
 
-            return cause instanceof WriteRefused
-                   ? refusedAfterStop(cause, attempt)
+            return cause instanceof WriteRefused || cause instanceof SubmissionRefusal
+                   ? refusedForGood(cause, attempt)
                    : retry.get();
         }
 
-        private static <T> Promise<T> refusedAfterStop(Cause cause, Promise<T> attempt) {
-            log.debug("Consensus write refused after stop, not retried: {}", cause.message());
+        private static <T> Promise<T> refusedForGood(Cause cause, Promise<T> attempt) {
+            log.debug("Consensus write refused, not retried: {}", cause.message());
 
             return attempt;
         }
