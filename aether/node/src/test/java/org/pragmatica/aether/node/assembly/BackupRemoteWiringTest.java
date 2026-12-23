@@ -30,6 +30,7 @@ import org.pragmatica.serialization.Serializer;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
+import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -137,8 +138,13 @@ class BackupRemoteWiringTest {
         raw.process(raw.createBatch(List.of(new KVCommand.Put(LeaderKey.INSTANCE, LeaderValue.leaderValue(SELF, 1L)))));
     }
 
-    /// No snapshot is taken or installed here, so neither codec is used.
+    /// A batch is named by its encoded commands, so the serializer has to answer; nothing is read back.
     private static KVStore<AetherKey, AetherValue> store() {
-        return new KVStore<>(MessageRouter.mutable(), mock(Serializer.class), mock(Deserializer.class));
+        return new KVStore<>(MessageRouter.mutable(),
+                             new Serializer() {
+                                 @Override
+                                 public <T> void write(ByteBuf buffer, T value) {}
+                             },
+                             mock(Deserializer.class));
     }
 }
