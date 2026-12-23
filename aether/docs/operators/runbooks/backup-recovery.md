@@ -104,7 +104,7 @@ the block: the restore cannot tell whether a missing or undecodable object can b
 names depends on one fact only, whether the restore has committed its `IN_PROGRESS` marker:
 
 **`value inadmissible`**: the document decodes, but holds at least one value that is no legal state, for example a stream
-definition with no partitions. The warning names each such entry as `key: reason`. Every read of a backup, a resumed one
+definition with no partitions. The warning names each such entry as `key: reason`. Every read by the restore, a resumed one
 included, judges the whole document before it submits anything. With no marker, nothing is installed and no marker is
 committed; a backup head that holds only legal values is restored by a later retry. Under a committed marker, that pass
 submits nothing more, and chunks an earlier leader installed stay. The marker pins the commit, so fixing the branch head
@@ -314,7 +314,7 @@ The exit abandons the rc4 backup, and the cluster starts empty (no state, keys o
 3. Start the nodes with `[backup] restore = "fresh"`.
 4. Re-apply blueprints and config. The backup is change-triggered, so the first flush follows the first cluster-state write.
 5. Confirm the first flush writes: the new repository's head commit exists.
-6. After the new backup is confirmed, set `[backup] restore` back to `auto` and restart. `restore` is read on every cold start that finds no cluster state (`BackupRestoreCoordinator.route` `:412-424`): a node that still says `fresh` skips the restore and starts empty instead of reading the new backup, and its own backup is then GATED (`BACKUP_GATED`) against the head of the previous lineage until `aether backup declare-genesis`. A cluster that already holds state ignores `restore` (`EXISTING_STATE`), so forgetting this step shows only at the next cold start `[unverified: not run; code read of route()]`.
+6. After the new backup is confirmed, set `[backup] restore` back to `auto` and restart. `restore` is read on every cold start that finds no cluster state (`BackupRestoreCoordinator.route` `:541-554`): a node that still says `fresh` skips the restore and starts empty instead of reading the new backup, and its own backup is then GATED (`BACKUP_GATED`) against the head of the previous lineage until `aether backup declare-genesis`. A cluster that already holds state ignores `restore` (`EXISTING_STATE`), so forgetting this step shows only at the next cold start `[unverified: not run; code read of route()]`.
 
 Starting with `restore = "fresh"` against the OLD remote, without step 2, is not an exit. The cluster opens its gate, but the backup stays
 `HEAD_UNREADABLE` (`BACKUP_REMOTE_UNREADABLE`): the flush refuses to write over a head it cannot decode, and `aether backup declare-genesis`

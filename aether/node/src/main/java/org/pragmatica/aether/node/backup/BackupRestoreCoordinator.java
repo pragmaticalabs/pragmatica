@@ -93,7 +93,7 @@ import static org.pragmatica.lang.Result.success;
 ///    resumes once what the failed step names is readable again at the source, and if it cannot be repaired there a whole-cluster
 ///    cold start with `fresh` is the exit.
 ///
-/// **An inadmissible value blocks the whole backup.** Every read of a backup, a resumed one included, judges the whole decoded document before anything is
+/// **An inadmissible value blocks the whole backup.** Every read by the restore, a resumed one included, judges the whole decoded document before anything is
 /// submitted: one [TransitionFenced] value with a [TransitionFenced#restoreRefusal] blocks the pass, so under a fresh decision nothing is
 /// installed and no marker is committed. The applier refuses such a value too; it judges one transaction at a time, so on its own it would
 /// leave the earlier chunks installed.
