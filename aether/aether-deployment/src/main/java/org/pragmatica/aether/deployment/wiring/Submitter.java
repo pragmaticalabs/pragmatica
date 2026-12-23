@@ -24,6 +24,7 @@ import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -176,7 +177,9 @@ public final class Submitter {
 
     private static List<AetherKey> mutatedKeys(List<ClusterEffect.Submit> submits) {
         return submits.stream()
-                      .flatMap(submit -> submit.transaction().mutations().stream())
+                      .flatMap(submit -> submit.transaction()
+                                               .mutations()
+                                               .stream())
                       .map(KVCommand.Mutation::key)
                       .toList();
     }
