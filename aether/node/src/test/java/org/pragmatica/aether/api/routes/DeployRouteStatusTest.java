@@ -357,6 +357,48 @@ class DeployRouteStatusTest {
         }
     }
 
+    /// #4328: a command refused because another one changed the deployment is a conflict whose body names the state found. The CLI sends a
+    /// 409 again by itself when the body holds "retry the request", which must not happen to a deployment command.
+    @Nested
+    class CommandRefused {
+        private static final List<ManagementRoute> COMMANDS = List.of(ManagementRoute.DEPLOY_PROMOTE,
+                                                                      ManagementRoute.DEPLOY_ROLLBACK,
+                                                                      ManagementRoute.DEPLOY_COMPLETE);
+
+        @Test
+        void commandRoutes_respondConflictNamingTheState_whenTheDeploymentChanged() {
+            assertConflictNaming(DeploymentError.DeploymentChanged.deploymentChanged(DEPLOYMENT_ID, "ROLLED_BACK", "0:1"), "ROLLED_BACK");
+        }
+
+        @Test
+        void commandRoutes_respondConflictNamingTheState_whenTheDeploymentHasEnded() {
+            assertConflictNaming(DeploymentError.InvalidTransition.invalidTransition(DEPLOYMENT_ID,
+                                                                                     DeploymentState.COMPLETED,
+                                                                                     DeploymentState.PROMOTING),
+                                 "COMPLETED");
+        }
+
+        @Test
+        void commandRoutes_respondConflictWithoutRetryHint_whenTheTargetIsContended() {
+            assertConflictNaming(DeploymentError.TargetContended.targetContended("deployment-promote " + DEPLOYMENT_ID, 6), "nothing was written");
+        }
+
+        private static void assertConflictNaming(Cause refusal, String found) {
+            COMMANDS.forEach(route -> assertConflictNaming(route, refusal, found));
+        }
+
+        private static void assertConflictNaming(ManagementRoute route, Cause refusal, String found) {
+            var cause = causeFrom(route,
+                                  new StubDeploymentManager(refusal),
+                                  new StubRequestContext(List.of(DEPLOYMENT_ID), Option.none(), STATUS_INSTANCE));
+
+            assertThat(statusOf(cause, STATUS_INSTANCE)).as(route.name()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(bodyOf(cause, STATUS_INSTANCE)).as(route.name())
+                      .contains(DEPLOYMENT_ID, found)
+                      .doesNotContain("retry the request");
+        }
+    }
+
     // --- helpers ---
     /// Runs the emerging cause through the exact funnel call `ManagementRouter.writeError` makes.
     private static HttpStatus statusOf(Cause cause, String instance) {
@@ -504,17 +546,17 @@ class DeployRouteStatusTest {
 
         @Override
         public Result<Deployment> promote(String deploymentId) {
-            return unsupported("promote");
+            return failure.result();
         }
 
         @Override
         public Result<Deployment> rollback(String deploymentId) {
-            return unsupported("rollback");
+            return failure.result();
         }
 
         @Override
         public Result<Deployment> complete(String deploymentId) {
-            return unsupported("complete");
+            return failure.result();
         }
 
         @Override
