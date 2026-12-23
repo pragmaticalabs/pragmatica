@@ -773,10 +773,8 @@ When the `[alerts.webhook]` section is absent, webhook delivery is off. A presen
 |-----|------|---------|-------------|
 | `enabled` | boolean | `false` | Turns delivery on. Requires at least one URL: `enabled = true` with an empty `urls` is refused at boot |
 | `urls` | string list | `[]` | Endpoints that receive each forwarded alert as an HTTP `POST` with a JSON body. A node sends to every URL in the list |
-| `retry_count` | int | `3` | Retries, with jittered backoff, after a non-2xx HTTP response. A transport error (connection refused, timeout) or a URL that does not parse is retried the same way. `0` means one attempt. After the last retry the failure is logged at ERROR and the alert is not re-sent |
+| `retry_count` | int | `3` | Retries, with jittered backoff, after a non-2xx HTTP response. A transport error (connection refused, timeout) is not retried: that delivery fails at once. `0` means one attempt. After the last retry the failure is logged at ERROR and the alert is not re-sent |
 | `timeout` | duration | `5s` | Per-request timeout |
-
-Which alerts are forwarded: a threshold alert, when it is raised or changes severity, by every node that evaluates the breach; a node-health alert, once per raise by each node that observes the death (`observedBy` tells the copies apart); the all-instances-failed alert, by the leader. No resolution is sent. Injected alerts are not forwarded.
 
 ## Backup Configuration
 
