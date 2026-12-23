@@ -61,7 +61,9 @@ public final class CstNodes {
 
     // ===== Search (DFS) =====
     public static List<Cursor> findAll(Cursor root, RuleKind kind) {
-        return findAll(root, n -> n.kindIs(kind));
+        return root.tree()
+                   .findAll(root.idx(),
+                            kind);
     }
 
     public static List<Cursor> findAll(Cursor root, Predicate<Cursor> predicate) {
@@ -70,7 +72,9 @@ public final class CstNodes {
     }
 
     public static Option<Cursor> findFirst(Cursor root, RuleKind kind) {
-        return findFirst(root, n -> n.kindIs(kind));
+        return root.tree()
+                   .findFirst(root.idx(),
+                              kind);
     }
 
     public static Option<Cursor> findFirst(Cursor root, Predicate<Cursor> predicate) {
@@ -132,7 +136,7 @@ public final class CstNodes {
         }
 
         for (int idx = target.idx(); idx != CstArray.NO_NODE; idx = cst.parentAt(idx)) {
-            path.add(Cursor.wrap(cst, idx));
+            path.add(Cursor.wrap(target.tree(), idx));
             if (idx == root.idx()) {
                 Collections.reverse(path);
 
@@ -154,30 +158,14 @@ public final class CstNodes {
     /// `root` and its descendants in preorder. Lazy: nothing past the last consumed node is
     /// visited. Walks the CstArray by index, so a node costs the same at any depth.
     public static Stream<Cursor> stream(Cursor root) {
-        var cst = root.cst();
+        var tree = root.tree();
+        var cst = tree.cst();
         var start = root.idx();
-        var preorder = IntStream.iterate(start, idx -> idx != CstArray.NO_NODE, idx -> nextPreorder(cst, start, idx));
+        var preorder = IntStream.iterate(start,
+                                         idx -> idx != CstArray.NO_NODE,
+                                         idx -> CstTree.nextPreorder(cst, start, idx));
 
-        return preorder.mapToObj(idx -> Cursor.wrap(cst, idx));
-    }
-
-    /// The node after `idx` in the preorder walk of `start`'s subtree, `NO_NODE` after the last.
-    private static int nextPreorder(CstArray cst, int start, int idx) {
-        var child = cst.firstChildAt(idx);
-
-        if (child != CstArray.NO_NODE) {
-            return child;
-        }
-
-        for (int current = idx; current != start; current = cst.parentAt(current)) {
-            var sibling = cst.nextSiblingAt(current);
-
-            if (sibling != CstArray.NO_NODE) {
-                return sibling;
-            }
-        }
-
-        return CstArray.NO_NODE;
+        return preorder.mapToObj(idx -> Cursor.wrap(tree, idx));
     }
 
     // ===== Children by index/rule =====
@@ -484,7 +472,12 @@ public final class CstNodes {
     }
 
     public static List<Cursor> findAllMethods(Cursor root) {
-        return findAll(root, CstNodes::isMethodMember);
+        return root.tree()
+                   .findAllOf(root.idx(),
+                              METHOD_MEMBER_KINDS)
+                   .stream()
+                   .filter(member -> hasChildOfRule(member, RuleKind.METHOD_DECL))
+                   .toList();
     }
 
     /// Return the `Type` (return-type) node for a method member. Walks

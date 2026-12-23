@@ -11,8 +11,8 @@ import org.pragmatica.peg.cst.CstArray;
 import org.pragmatica.peg.token.TokenArray;
 
 
-/// Navigation primitive over the v6 flat-`int[]` CST. A Cursor pairs a `CstArray` with a
-/// node index — 16 bytes per instance, no tree materialization.
+/// Navigation primitive over the v6 flat-`int[]` CST. A Cursor pairs the `CstTree` of its file
+/// with a node index — 16 bytes per instance, no tree materialization.
 ///
 /// Sealed into three variants matching the CST node taxonomy:
 /// - `Leaf` — a terminal node (no CST children; corresponds to grammar-literal or
@@ -23,8 +23,12 @@ import org.pragmatica.peg.token.TokenArray;
 /// Exhaustive switches over Cursor are checked at compile time. Switches over `kind()`
 /// (RuleKind enum) likewise.
 public sealed interface Cursor permits Cursor.Leaf, Cursor.Branch, Cursor.ErrorNode {
-    CstArray cst();
+    CstTree tree();
     int idx();
+
+    default CstArray cst() {
+        return tree().cst();
+    }
 
     default int kindId() {
         return cst().kindAt(idx());
@@ -99,7 +103,7 @@ public sealed interface Cursor permits Cursor.Leaf, Cursor.Branch, Cursor.ErrorN
 
         return p == CstArray.NO_NODE
                ? Optional.empty()
-               : Optional.of(wrap(cst(), p));
+               : Optional.of(wrap(tree(), p));
     }
 
     default Stream<Cursor> ancestors() {
@@ -125,62 +129,64 @@ public sealed interface Cursor permits Cursor.Leaf, Cursor.Branch, Cursor.ErrorN
         return StreamSupport.stream(iter.spliterator(), false);
     }
 
-    /// Wrap a (cst, idx) pair as the appropriate Cursor variant. Returns Leaf for nodes
+    /// Wrap a (tree, idx) pair as the appropriate Cursor variant. Returns Leaf for nodes
     /// with no children, ErrorNode for error nodes, Branch otherwise.
-    static Cursor wrap(CstArray cst, int idx) {
+    static Cursor wrap(CstTree tree, int idx) {
+        var cst = tree.cst();
+
         if (cst.isError(idx)) {
-            return new ErrorNode(cst, idx);
+            return new ErrorNode(tree, idx);
         }
 
         if (cst.firstChildAt(idx) == CstArray.NO_NODE) {
-            return new Leaf(cst, idx);
+            return new Leaf(tree, idx);
         }
 
-        return new Branch(cst, idx);
+        return new Branch(tree, idx);
     }
 
-    /// Cursor for the root of the CST.
+    /// Cursor for the root of the CST. Builds the kind index of the file, so it is called once per parse.
     static Cursor root(CstArray cst) {
-        return wrap(cst, cst.rootIndex());
+        return wrap(CstTree.cstTree(cst), cst.rootIndex());
     }
 
-    record Leaf(CstArray cst, int idx) implements Cursor {
+    record Leaf(CstTree tree, int idx) implements Cursor {
         public CharSequence text() {
-            return cst.textAt(idx);
+            return cst().textAt(idx);
         }
     }
 
-    record Branch(CstArray cst, int idx) implements Cursor {
+    record Branch(CstTree tree, int idx) implements Cursor {
         public Optional<Cursor> firstChild() {
-            int c = cst.firstChildAt(idx);
+            int c = cst().firstChildAt(idx);
 
             return c == CstArray.NO_NODE
                    ? Optional.empty()
-                   : Optional.of(wrap(cst, c));
+                   : Optional.of(wrap(tree, c));
         }
 
         public Optional<Cursor> nextSibling() {
-            int s = cst.nextSiblingAt(idx);
+            int s = cst().nextSiblingAt(idx);
 
             return s == CstArray.NO_NODE
                    ? Optional.empty()
-                   : Optional.of(wrap(cst, s));
+                   : Optional.of(wrap(tree, s));
         }
 
         public Stream<Cursor> children() {
-            return cst.children(idx)
-                      .mapToObj(i -> wrap(cst, i));
+            return cst().children(idx)
+                      .mapToObj(i -> wrap(tree, i));
         }
 
         public Stream<Cursor> descendants() {
-            return cst.descendants(idx)
-                      .mapToObj(i -> wrap(cst, i));
+            return cst().descendants(idx)
+                      .mapToObj(i -> wrap(tree, i));
         }
 
         public int childCount() {
             int n = 0;
 
-            for (int c = cst.firstChildAt(idx); c != CstArray.NO_NODE; c = cst.nextSiblingAt(c)) {
+            for (int c = cst().firstChildAt(idx); c != CstArray.NO_NODE; c = cst().nextSiblingAt(c)) {
                 n++;
             }
 
@@ -188,9 +194,9 @@ public sealed interface Cursor permits Cursor.Leaf, Cursor.Branch, Cursor.ErrorN
         }
     }
 
-    record ErrorNode(CstArray cst, int idx) implements Cursor {
+    record ErrorNode(CstTree tree, int idx) implements Cursor {
         public CharSequence skippedText() {
-            return cst.textAt(idx);
+            return cst().textAt(idx);
         }
     }
 
