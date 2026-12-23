@@ -11,7 +11,7 @@
 /// a copy keeps of what it acknowledged. It lives in doc-comment fragments. This skeleton carries the state, the helpers, `Init`, the
 /// invariants, `Next`, the fairness and every action that has no code yet. The actions that have code sit on it:
 /// - `OwnerReceiveAck`, `BeginIsrExpand`, `FinishIsrExpand` and `CheckLeaseForAck` on [AckTracker];
-/// - `OwnerAppend`, `LocalAhseSync` and `SendAck` on [PartitionEngine];
+/// - `OwnerAppend`, `LocalAhseSync`, `SendAck` and `RenewLease` on [PartitionEngine];
 /// - `CommitEpochStart` and `CfRaise` on `PartitionMetaTransitions.isCommitEpochStart` and `isCfRaise` (`aether/slice`);
 /// - `FinishRead` on `AppendLog.checkCutGeneration` (`integrations/storage`).
 ///
@@ -461,22 +461,6 @@
 ///       (role[n] = "Owner" \/ ~up[n] \/ LastMeta.owner # n \/ Len(hist) >= MaxHist - 1)
 /// ```
 ///
-/// RenewLease: PENDING-CODE Wave 2: the lease renewal of the owner.
-///
-/// ```tla StreamPartition:RenewLease
-/// RenewLease(n) ==
-///   /\ up[n]
-///   /\ role[n] = "Owner"
-///   /\ applied[n] = Len(hist)
-///   /\ IF AllowLeaseClock THEN leaseAnc[n] <= Len(hist)
-///      ELSE leaseAnc[n] < floor + HolderMargin
-///   /\ leaseAnc' = [leaseAnc EXCEPT ![n] = Len(hist) + 1]
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
-///                  durable, hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, floor,
-///                  nodeFloor, pend, msgs, acked, readSnap, servedReads,
-///                  servedAfterCut, crashes>>
-/// ```
-///
 /// AdvanceGlobalFloor: PENDING-CODE Wave 2: the clock is the environment; the code is the lease expiry a fencing candidate waits for.
 ///
 /// ```tla StreamPartition:AdvanceGlobalFloor
@@ -491,7 +475,9 @@
 ///                  servedAfterCut, crashes>>
 /// ```
 ///
-/// CatchUpNodeClock: PENDING-CODE Wave 2: the clock is the environment; the code is the tick that re-evaluates the parked appends.
+/// CatchUpNodeClock: PENDING-CODE Wave 2: the clock is the environment; the code is the tick that re-evaluates the parked appends. The model
+/// drops them once the lease lapsed. [PartitionEngine] keeps them parked: a renewal that follows every earlier metadata step may still publish
+/// them, and their deadline ends them otherwise.
 ///
 /// ```tla StreamPartition:CatchUpNodeClock
 /// CatchUpNodeClock(n) ==
@@ -629,7 +615,9 @@
 ///                  msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
-/// ApplyMeta: PENDING-CODE Wave 2: the transition function on applied partition metadata.
+/// ApplyMeta: PENDING-CODE Wave 2: the transition function on applied partition metadata. [PartitionEngine] has the part of an owner in the same
+/// stream life: a newer in-sync set or `cf`, and the end of its ownership, to `Unproven`. The roles a replica takes from there, the lost copy
+/// and the new stream life are not built.
 ///
 /// ```tla StreamPartition:ApplyMeta
 /// ApplyMeta(n) ==

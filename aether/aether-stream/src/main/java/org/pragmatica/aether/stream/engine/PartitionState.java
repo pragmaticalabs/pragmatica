@@ -137,6 +137,32 @@ public sealed interface PartitionState {
                          nextAcks);
         }
 
+        Owner withMeta(PartitionMetaValue applied) {
+            return owner(uid,
+                         partition,
+                         applied,
+                         followers,
+                         highOffset,
+                         durableOffset,
+                         highWatermark,
+                         leaseExpiresAtMs,
+                         fencedAt,
+                         acks);
+        }
+
+        Owner withLease(long expiresAtMs) {
+            return owner(uid,
+                         partition,
+                         meta,
+                         followers,
+                         highOffset,
+                         durableOffset,
+                         highWatermark,
+                         expiresAtMs,
+                         fencedAt,
+                         acks);
+        }
+
         Owner withDurableOffset(long offset) {
             return owner(uid,
                          partition,

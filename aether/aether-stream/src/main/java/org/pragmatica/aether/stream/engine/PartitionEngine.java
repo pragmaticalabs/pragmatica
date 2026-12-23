@@ -8,9 +8,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongFunction;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
 import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.stream.engine.PartitionEvent.AppendRequested;
@@ -39,11 +41,15 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.utils.Causes;
 
+import static org.pragmatica.aether.stream.engine.AckResolution.NotOwner.notOwner;
 import static org.pragmatica.aether.stream.engine.OwnerView.ownerView;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.AppendLocal.appendLocal;
+import static org.pragmatica.aether.stream.engine.PartitionEffect.ClosePartition.closePartition;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.CompleteAppends.completeAppends;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.EmitReplicateBatch.emitReplicateBatch;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.RefuseAppend.refuseAppend;
+import static org.pragmatica.aether.stream.engine.PartitionState.Closed.closed;
+import static org.pragmatica.aether.stream.engine.PartitionState.Unproven.unproven;
 import static org.pragmatica.aether.stream.engine.ReplicaProgress.replicaProgress;
 import static org.pragmatica.aether.stream.engine.StepResult.stepResult;
 import static org.pragmatica.aether.stream.storage.StoredRecord.storedRecord;
@@ -85,7 +91,10 @@ public record PartitionEngine(StorageId self, long leaseMarginMs) {
             case AppendRequested request -> append(owner, request);
             case LocalSyncDone sync -> synced(owner, sync);
             case ReplicaAck ack -> acked(owner, ack);
-            case MetaCommitted _, StreamTombstoned _, LeaseRenewed _, LeaseExpired _ -> unchanged(owner);
+            case MetaCommitted committed -> applied(owner, committed);
+            case StreamTombstoned _ -> tombstoned(owner);
+            case LeaseRenewed renewed -> renewed(owner, renewed);
+            case LeaseExpired expired -> expired(owner, expired);
             case Ticked _, FenceProbed _, LogDamaged _, ReplicateAppend _, RangeFetched _, ProbeReplied _ -> unchanged(owner);
         };
     }
@@ -291,6 +300,86 @@ public record PartitionEngine(StorageId self, long leaseMarginMs) {
         return reported.durableOffset() > known.durableOffset()
                ? reported
                : known;
+    }
+
+    /// The owner's metadata moves here and nowhere else, so a proposal that was not committed leaves no trace in it. A value that is not newer
+    /// than the applied one is a late duplicate and changes nothing.
+    private StepResult applied(Owner owner, MetaCommitted committed) {
+        return committed.meta()
+                        .revision() <= owner.meta()
+                                            .revision()
+               ? unchanged(owner)
+               : appliedNewer(owner, committed);
+    }
+
+    /// Another owner or another epoch ends this ownership in the same step: nothing parked is published any more. Otherwise the new in-sync set
+    /// and `cf` decide the parked appends at once.
+    private StepResult appliedNewer(Owner owner, MetaCommitted committed) {
+        var meta = committed.meta();
+
+        if (!meta.owner().equals(self)) {
+            return demoted(owner, meta, offset -> notOwner(offset, meta.owner()));
+        }
+
+        return meta.epoch()
+                   .equals(owner.epoch())
+               ? settled(owner.withMeta(meta), committed.nowMs(), List.of())
+               : demoted(owner, meta, AckResolution.OutcomeUnknown::outcomeUnknown);
+    }
+
+    /// The parked appends end as `ending` says. For a new epoch of this same replica that is an unknown outcome: "not the owner" would name the
+    /// replica the client already asked.
+    private static StepResult demoted(Owner owner, PartitionMetaValue meta, LongFunction<AckResolution> ending) {
+        return stepResult(unproven(owner.uid(), owner.partition(), some(meta)),
+                          answering(List.of(), ended(owner, ending)));
+    }
+
+    /// The parked appends are answered before the storage closes under them.
+    private static StepResult tombstoned(Owner owner) {
+        var effects = new ArrayList<>(answering(List.of(), ended(owner, AckResolution.OutcomeUnknown::outcomeUnknown)));
+
+        effects.add(closePartition());
+
+        return stepResult(closed(owner.uid(), owner.partition()),
+                          effects);
+    }
+
+    private static List<AckResolution> ended(Owner owner, LongFunction<AckResolution> ending) {
+        return owner.acks()
+                    .waiters()
+                    .stream()
+                    .map(AckWaiter::offset)
+                    .map(ending::apply)
+                    .toList();
+    }
+
+    /// Appends parked over a lapse of the lease publish here if everything else holds. That is safe only because of what [LeaseRenewed]
+    /// promises: the metadata committed before the renewal was applied first, so an owner appointed during the lapse has already ended this one.
+    ///
+    /// ```tla StreamPartition:RenewLease
+    /// RenewLease(n) ==
+    ///   /\ up[n]
+    ///   /\ role[n] = "Owner"
+    ///   /\ applied[n] = Len(hist)
+    ///   /\ IF AllowLeaseClock THEN leaseAnc[n] <= Len(hist)
+    ///      ELSE leaseAnc[n] < floor + HolderMargin
+    ///   /\ leaseAnc' = [leaseAnc EXCEPT ![n] = Len(hist) + 1]
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
+    ///                  durable, hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, floor,
+    ///                  nodeFloor, pend, msgs, acked, readSnap, servedReads,
+    ///                  servedAfterCut, crashes>>
+    /// ```
+    private StepResult renewed(Owner owner, LeaseRenewed renewed) {
+        return settled(owner.withLease(renewed.leaseExpiresAtMs()),
+                       renewed.nowMs(),
+                       List.of());
+    }
+
+    /// The lease ends now at the latest; an expiry never extends it. The parked appends stay parked until a renewal or their deadline.
+    private StepResult expired(Owner owner, LeaseExpired expired) {
+        return settled(owner.withLease(Math.min(owner.leaseExpiresAtMs(), expired.nowMs())),
+                       expired.nowMs(),
+                       List.of());
     }
 
     /// Decides every parked append against the state this step leaves, raises the high watermark over what was published, and answers what

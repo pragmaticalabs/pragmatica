@@ -138,7 +138,8 @@ public sealed interface PartitionEvent {
         }
     }
 
-    /// This node's lease now runs to `leaseExpiresAtMs`.
+    /// This node's lease now runs to `leaseExpiresAtMs`. Delivered only after every metadata value committed before the renewal was applied here:
+    /// an owner appointed while the lease had lapsed must be known before the lease counts again. The step cannot check this.
     record LeaseRenewed(long leaseExpiresAtMs, long nowMs) implements PartitionEvent {
         public static LeaseRenewed leaseRenewed(long leaseExpiresAtMs, long nowMs) {
             return new LeaseRenewed(leaseExpiresAtMs, nowMs);
