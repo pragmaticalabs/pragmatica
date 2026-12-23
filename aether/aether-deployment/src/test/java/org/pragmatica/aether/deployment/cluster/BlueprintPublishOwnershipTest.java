@@ -2022,6 +2022,22 @@ class BlueprintPublishOwnershipTest {
             assertThat(deployedSchemaRequired()).isTrue();
         }
 
+        @Test
+        void publishFromArtifact_warns_whenResourcesTomlHoldsOnlyADeploymentSubTable() {
+            publish(OWNER_COORDS, jarWith("", Option.some("[deployment.canary]\nanalysis_window = \"5m\"\n")))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
+        }
+
+        @Test
+        void publishFromArtifact_warns_whenResourcesTomlHoldsOnlyADeploymentTableArray() {
+            publish(OWNER_COORDS, jarWith("", Option.some("[[deployment.canary.stages]]\ntraffic_percent = 5\n")))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
+        }
+
         private static List<String> deploymentTableRules(PublishedBlueprint published) {
             return published.warnings()
                             .stream()
