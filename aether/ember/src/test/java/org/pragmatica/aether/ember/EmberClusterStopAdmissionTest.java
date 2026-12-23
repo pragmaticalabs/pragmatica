@@ -330,11 +330,13 @@ class EmberClusterStopAdmissionTest {
     @Timeout(60)
     void stop_afterAKillWhoseNodeStopFailed_failsNamingTheNode_everyTime() {
         var harness = Harness.created();
+        var stops = new AtomicInteger();
 
-        harness.adopt("admit-broken", STOP_FAILED.promise());
+        harness.adopt("admit-broken", STOP_FAILED.promise(), stops);
         assertThat(harness.cluster().killNode("admit-broken").await(SETTLED).isFailure()).isTrue();
         assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains("admit-broken");
         assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains("admit-broken");
+        assertThat(stops.get()).as("the node's stop is run once, whoever asks for it").isEqualTo(1);
     }
 
     @Test
@@ -345,6 +347,38 @@ class EmberClusterStopAdmissionTest {
         harness.adopt("admit-broken", STOP_FAILED.promise());
         harness.cluster().abortStart(Causes.cause("start failed"), Map.of()).await(SETTLED);
         assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains("admit-broken");
+    }
+
+    @Test
+    @Timeout(60)
+    void killNode_ofARunningNode_leavesTheHeldBackNodeHeld() {
+        var harness = Harness.created();
+
+        harness.adopt("admit-1", Promise.success(unit()));
+        harness.cluster()
+               .adoptHeldBackNode("admit-held",
+                                  fakeNode("admit-held",
+                                           Promise.success(unit()),
+                                           Promise.success(unit())));
+        assertThat(harness.cluster().killNode("admit-1").await(SETTLED)).isEqualTo(success(unit()));
+        assertThat(harness.cluster().heldBackNode("admit-held").isPresent()).isTrue();
+    }
+
+    /// The first held-back node is stopped while its start runs, which never ends: its id is free for the next cluster start.
+    @Test
+    @Timeout(60)
+    void startHeldBackNodes_afterAStopTookAStartingNodeOfTheSameId_startsTheNewOne() {
+        var harness = Harness.created();
+        var cluster = harness.cluster();
+
+        cluster.adoptHeldBackNode("admit-held",
+                                  fakeNode("admit-held", Promise.promise(), Promise.success(unit())));
+        cluster.startHeldBackNodes();
+        assertThat(cluster.stop().await(SETTLED)).isEqualTo(success(unit()));
+        cluster.adoptHeldBackNode("admit-held",
+                                  fakeNode("admit-held", Promise.success(unit()), Promise.success(unit())));
+        assertThat(cluster.startHeldBackNodes().await(SETTLED)).isEqualTo(success(unit()));
+        assertThat(cluster.getNode("admit-held").isPresent()).isTrue();
     }
 
     /// A second start registers new nodes under the ids of the first: the first ones leave the registry, so they are stopped.
