@@ -426,6 +426,9 @@ public final class AppendLog implements AutoCloseable {
     /// was never created holds nothing, an empty page, unless `heldBound` is not [#NO_HELD_BOUND]: a log the caller has acknowledged
     /// offsets of is not a log that was never created, and the missing file is [WalError.LogDamaged] (C-A2-5-X2). Same validity rules and the same fixed [#REPLAY_BUFFER_BYTES] buffer as
     /// [#replay]; only delivered payloads are allocated.
+    ///
+    /// A read never returns a wrong record; damage above the last covered entry can be reported one read later when an append
+    /// runs at the same time.
     public static Result<RangePage> readRange(Path file,
                                               long fromOffset,
                                               int maxRecords,
