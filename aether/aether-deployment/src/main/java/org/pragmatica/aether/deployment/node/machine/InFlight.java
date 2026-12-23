@@ -94,7 +94,8 @@ public record InFlight(long correlation,
         /// The submission to send `commands` under: see [Submission#followedBy]; a new one when the last was refused.
         public Submission next(List<KVCommand<AetherKey>> commands, Supplier<CorrelationId> newId) {
             return last.map(submission -> submission.followedBy(commands, newId))
-                       .or(() -> Submission.submission(newId.get(), commands));
+                       .or(() -> Submission.submission(newId.get(),
+                                                       commands));
         }
 
         /// Submission `refused` never applies (#4334): forgotten if it is the last one, so it is not repeated.
@@ -223,8 +224,7 @@ public record InFlight(long correlation,
     public InFlight refused(long settled) {
         var refusedId = settled == correlation
                         ? some(submissionId)
-                        : probing.lastSentBy(settled)
-                                 .map(Submission::submissionId);
+                        : probing.lastSentBy(settled).map(Submission::submissionId);
 
         return refusedId.map(id -> withProbing(probing.withoutRefused(id)))
                         .or(this);

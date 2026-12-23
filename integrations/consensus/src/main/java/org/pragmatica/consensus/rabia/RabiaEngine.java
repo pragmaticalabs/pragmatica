@@ -2469,13 +2469,12 @@ public class RabiaEngine<C extends Command> {
     /// "applied" as success then reads its own write in every subscriber's view. When the state machine fails that wait (its
     /// delivery has stopped) the caller gets that cause instead: the write may never become visible here.
     private void answerCommitted(Id batchId, SubmissionOutcome outcome, Consumer<Cause> onRejected) {
-        failAfterDelivery(outcome.cause(self, batchId.id()), onRejected);
+        failAfterDelivery(outcome.cause(self, batchId.id()),
+                          onRejected);
     }
 
     private void failAfterDelivery(Cause cause, Consumer<Cause> onRejected) {
-        var delivered = Promise.<Unit> promise()
-                               .onSuccessRun(() -> onRejected.accept(cause))
-                               .onFailure(onRejected);
+        var delivered = Promise.<Unit> promise().onSuccessRun(() -> onRejected.accept(cause)).onFailure(onRejected);
 
         stateMachine.completeAfterDelivery(delivered, Unit.unit());
     }
@@ -4764,7 +4763,7 @@ public class RabiaEngine<C extends Command> {
         for (var correlationId : decided) {
             Option.option(correlationMap.remove(PendingAnswer.pendingAnswer(decision.value().id(),
                                                                             correlationId))).onPresent(promise -> answerDecided(promise,
-                                                                                                                             outcome));
+                                                                                                                                outcome));
         }
     }
 

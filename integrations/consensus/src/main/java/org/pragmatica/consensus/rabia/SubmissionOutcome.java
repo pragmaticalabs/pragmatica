@@ -46,8 +46,8 @@ public record SubmissionOutcome(CommittedOutcome kind, Option<SubmissionRefusal>
     public Cause cause(NodeId node, String batchId) {
         return switch (kind) {
             case APPLIED -> new ConsensusError.AlreadyCommitted(node, batchId, kind);
-            case REFUSED -> refusal.<Cause> map(cause -> cause)
-                                   .or(() -> new ConsensusError.CommittedOutcomeUnknown(node, batchId));
+            case REFUSED -> refusal.<Cause> map(cause -> cause).or(() -> new ConsensusError.CommittedOutcomeUnknown(node,
+                                                                                                                    batchId));
             case UNKNOWN -> new ConsensusError.CommittedOutcomeUnknown(node, batchId);
         };
     }

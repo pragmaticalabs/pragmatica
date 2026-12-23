@@ -17,7 +17,7 @@ import org.pragmatica.utility.ULID;
 @Codec
 public record StaleSubmission(StructuredKey key, String refusingStamp, String message) implements SubmissionRefusal {
     static final Fn2<StaleSubmission, StructuredKey, String> FACTORY = Causes.forTwoValues("Submission is older than the committed state of %s (recorded stamp %s)",
-                                                                                         StaleSubmission::new);
+                                                                                           StaleSubmission::new);
 
     public static StaleSubmission staleSubmission(StructuredKey key, ULID refusingStamp) {
         return FACTORY.apply(key, refusingStamp.encoded());

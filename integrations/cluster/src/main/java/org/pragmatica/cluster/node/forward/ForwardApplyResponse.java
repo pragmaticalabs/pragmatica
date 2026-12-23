@@ -94,7 +94,8 @@ public record ForwardApplyResponse<R>(NodeId sender,
     }
 
     private Option<Cause> failure() {
-        return outcome.map(decided -> decided.cause(sender, batchId.or(UNNAMED_BATCH)))
+        return outcome.map(decided -> decided.cause(sender,
+                                                    batchId.or(UNNAMED_BATCH)))
                       .orElse(() -> error.map(Causes::cause));
     }
 
