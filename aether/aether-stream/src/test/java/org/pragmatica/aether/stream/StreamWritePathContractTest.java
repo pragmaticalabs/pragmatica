@@ -128,18 +128,18 @@ class StreamWritePathContractTest {
         }
 
         /// #1361 (M12): the router reads `min-sync-replicas` ONCE per publish, and that one value feeds both
-        /// the pre-append floor and the post-append barrier. A config raised between the two — here, from
-        /// inside the floor check itself — does not move the barrier of the publish already in flight; the
-        /// NEXT publish reads the raised value (see `publish_awaitsTheRaisedMinSyncBarrier_…`). A router that
+        /// the pre-append floor and the post-append barrier. The factors of a life are fixed (#3564), so the value can
+        /// move only with a new life: here the stream is destroyed and re-created with a larger one from inside the
+        /// floor check itself, and the barrier of the publish already in flight does not move. A router that
         /// re-read the config for the barrier would await RAISED − 1 here.
         @Test
-        void publish_barrierUsesTheMinSyncReadAtEntry_notOneRaisedDuringTheAppend() {
-            onFloorCheck = () -> partitionManager.onStreamConfigPut(configPut(config(STREAM, ConsistencyMode.EVENTUAL, RAISED_MIN_SYNC)));
+        void publish_barrierUsesTheMinSyncReadAtEntry_notThatOfALifeCreatedDuringTheAppend() {
+            onFloorCheck = StreamWritePathContractTest.this::recreateWithRaisedMinSync;
 
             publish(STREAM, SELF).await().onFailureRun(Assertions::fail);
 
             assertThat(awaitedMinAcks).containsExactly(DECLARED_MIN_SYNC - 1);
-            assertThat(partitionManager.confirmationFactorFor(STREAM)).as("the raise itself landed").isEqualTo(RAISED_MIN_SYNC);
+            assertThat(partitionManager.confirmationFactorFor(STREAM)).as("the new life itself landed").isEqualTo(RAISED_MIN_SYNC);
         }
 
         @Test
@@ -167,15 +167,18 @@ class StreamWritePathContractTest {
             assertThat(awaitedMinAcks).containsExactly(DECLARED_MIN_SYNC - 1);
         }
 
-        /// "Read live" means per publish, not per construction: the committed config is raised between two
-        /// publishes on the SAME entry point instance, and the second publish must wait for the new barrier.
+        /// "Read live" means per publish, not per construction, on the SAME entry point instance: a raise of the committed
+        /// stream is refused (#3564) and the next publish waits for the old barrier; after the stream is destroyed and
+        /// re-created with a larger one, the next publish waits for the new barrier.
         @Test
-        void publish_awaitsTheRaisedMinSyncBarrier_afterTheCommittedConfigChanges() {
+        void publish_keepsTheMinSyncBarrier_whenARaiseIsRefused_andAwaitsTheLargerOne_ofANewLife() {
             publish(STREAM, SELF).await().onFailureRun(Assertions::fail);
             partitionManager.onStreamConfigPut(configPut(config(STREAM, ConsistencyMode.EVENTUAL, RAISED_MIN_SYNC)));
             publish(STREAM, SELF).await().onFailureRun(Assertions::fail);
+            recreateWithRaisedMinSync();
+            publish(STREAM, SELF).await().onFailureRun(Assertions::fail);
 
-            assertThat(awaitedMinAcks).containsExactly(DECLARED_MIN_SYNC - 1, RAISED_MIN_SYNC - 1);
+            assertThat(awaitedMinAcks).containsExactly(DECLARED_MIN_SYNC - 1, DECLARED_MIN_SYNC - 1, RAISED_MIN_SYNC - 1);
         }
 
         @Test
@@ -393,6 +396,11 @@ class StreamWritePathContractTest {
         return partitionManager.partitionBuffer(stream, PARTITION)
                                .map(OffHeapRingBuffer::headOffset)
                                .or(Long.MIN_VALUE);
+    }
+
+    private void recreateWithRaisedMinSync() {
+        partitionManager.destroyStream(STREAM).onFailureRun(Assertions::fail);
+        partitionManager.createStream(config(STREAM, ConsistencyMode.EVENTUAL, RAISED_MIN_SYNC)).onFailureRun(Assertions::fail);
     }
 
     private static StreamConfig config(String name, ConsistencyMode mode) {
