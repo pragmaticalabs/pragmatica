@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -166,6 +167,9 @@ public final class EmberCluster {
     private final Map<Object, InFlightStop> inFlightStops = new ConcurrentHashMap<>();
     /// The per-node stop bound of this cluster: [#NODE_TIMEOUT], unless a test shortens it ([#nodeTimeoutForTest]).
     private volatile TimeSpan nodeTimeout = NODE_TIMEOUT;
+
+    /// What constructs a node: the product's factory, unless a test replaces it ([#nodeFactoryForTest]).
+    private volatile Functions.Fn2<Result<AetherNode>, AetherNodeConfig, IntConsumer> nodeFactory = AetherNode::aetherNode;
 
     private record InFlightStop(String nodeId, Promise<Unit> stop) {}
 
@@ -1570,6 +1574,12 @@ public final class EmberCluster {
         nodeTimeout = bound;
     }
 
+    /// TEST SEAM (#3923): a test that holds a construction, or needs the real add and start paths over fakes, supplies the node itself.
+    @Contract
+    void nodeFactoryForTest(Functions.Fn2<Result<AetherNode>, AetherNodeConfig, IntConsumer> factory) {
+        nodeFactory = factory;
+    }
+
     private Option<Promise<Unit>> inFlightStopOf(String nodeId) {
         return Option.from(inFlightStops.values()
                                         .stream()
@@ -2225,9 +2235,9 @@ public final class EmberCluster {
         // cluster), do NOT halt the JVM (would kill all other in-process nodes). Record the exit code
         // the process would have exited with, then stop the node gracefully and remove it from the
         // cluster's registry instead.
-        return Result.lift(() -> AetherNode.aetherNode(config,
-                                                       code -> onNodeExit(nodeId.id(),
-                                                                          code)))
+        return Result.lift(() -> nodeFactory.apply(config,
+                                                   code -> onNodeExit(nodeId.id(),
+                                                                      code)))
                      .flatMap(created -> created)
                      .map(this::publicationHoldApplied);
     }
