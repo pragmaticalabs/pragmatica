@@ -9,12 +9,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.pragmatica.jbct.lint.cst.RootResolver.RootPlan;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Invocation;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Kind;
@@ -24,10 +18,19 @@ import org.pragmatica.jbct.lint.cst.RunOutcome.RunResult;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Verdict;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
 import picocli.CommandLine;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #2525 step 3a: `format` and `check` print the lines of the run they received and map its verdict to an exit status:
 /// CLEAN 0, FINDINGS 1, INCOMPLETE 2, NOTHING_COLLECTED 0 (the status of both commands before the run printed its own lines).
@@ -42,6 +45,7 @@ class CliRunVerdictExitTest {
                                             }
                                         }
                                         """;
+
     private static final Line BEFORE_INFO = Line.line(Level.INFO, "before-info");
     private static final Line BEFORE_ERROR = Line.line(Level.ERROR, "before-error");
     private static final Line BEFORE_DETAIL = Line.line(Level.DETAIL, "before-detail");
@@ -71,15 +75,16 @@ class CliRunVerdictExitTest {
     }
 
     private static BiFunction<RootPlan, Invocation, Result<RunResult>> withVerdict(Kind kind) {
-        return (plan, invocation) -> CliRoots.PERFORM.apply(plan, invocation)
-                                                     .map(real -> RunResult.runResult(real.files(),
-                                                                                      real.roots(),
-                                                                                      real.findings(),
-                                                                                      verdictOf(kind),
-                                                                                      List.of(BEFORE_INFO, BEFORE_ERROR, BEFORE_DETAIL),
-                                                                                      List.of(AFTER_WARN),
-                                                                                      real.totals(),
-                                                                                      real.score()));
+        return (plan, invocation) -> CliRoots.PERFORM.apply(plan, invocation).map(real -> RunResult.runResult(real.files(),
+                                                                                                              real.roots(),
+                                                                                                              real.findings(),
+                                                                                                              verdictOf(kind),
+                                                                                                              List.of(BEFORE_INFO,
+                                                                                                                      BEFORE_ERROR,
+                                                                                                                      BEFORE_DETAIL),
+                                                                                                              List.of(AFTER_WARN),
+                                                                                                              real.totals(),
+                                                                                                              real.score()));
     }
 
     private static Verdict verdictOf(Kind kind) {
@@ -190,7 +195,6 @@ class CliRunVerdictExitTest {
     @Test
     void lint_machineFormat_keepsStdoutForTheDocument_andPrintsTheRunsLinesToStderr() {
         lint(withVerdict(Kind.CLEAN), "--format", "json");
-
         assertThat(err.toString(UTF_8).lines()).containsExactly("before-info", "before-error", "after-warn");
         assertThat(out.toString(UTF_8)).startsWith("{").doesNotContain("before-info");
     }
@@ -198,13 +202,11 @@ class CliRunVerdictExitTest {
     @Test
     void format_printsErrorToStderrDetailOnlyVerbose_andTheRestToStdoutInOrder() {
         format(withVerdict(Kind.CLEAN));
-
         assertThat(out.toString(UTF_8).lines()).containsExactly("before-info", "after-warn");
         assertThat(err.toString(UTF_8).lines()).containsExactly("before-error");
         out.reset();
         err.reset();
         format(withVerdict(Kind.CLEAN), "--verbose");
-
         assertThat(out.toString(UTF_8).lines()).containsExactly("before-info", "before-detail", "after-warn");
         assertThat(err.toString(UTF_8).lines()).containsExactly("before-error");
     }
@@ -212,21 +214,18 @@ class CliRunVerdictExitTest {
     @Test
     void check_printsErrorToStderrDetailOnlyVerbose_andTheRestToStdoutInOrder() {
         check(withVerdict(Kind.CLEAN));
-
         assertThat(out.toString(UTF_8).lines()).containsExactly("before-info", "after-warn");
         assertThat(err.toString(UTF_8).lines()).containsExactly("before-error");
         out.reset();
         err.reset();
         check(withVerdict(Kind.CLEAN), "--verbose");
-
         assertThat(out.toString(UTF_8).lines()).containsExactly("before-info", "before-detail", "after-warn");
         assertThat(err.toString(UTF_8).lines()).containsExactly("before-error");
     }
 
     @Test
     void format_andCheck_refusedRun_printTheCauseWithTheErrorPrefixAndExitWithTheConfigStatus() {
-        BiFunction<RootPlan, Invocation, Result<RunResult>> refusing = (plan, invocation) -> Causes.cause("refused for the test")
-                                                                                                      .result();
+        BiFunction<RootPlan, Invocation, Result<RunResult>> refusing = (plan, invocation) -> Causes.cause("refused for the test").result();
 
         assertThat(format(refusing)).isEqualTo(CliConfig.CONFIG_ERROR_EXIT);
         assertThat(err.toString(UTF_8).lines()).containsExactly("Error: refused for the test");
