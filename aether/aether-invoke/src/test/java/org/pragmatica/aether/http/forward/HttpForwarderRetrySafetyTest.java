@@ -120,6 +120,24 @@ class HttpForwarderRetrySafetyTest {
         assertThat(failureOf(result)).isInstanceOf(ForwardError.NotRetried.class);
     }
 
+    /// A departed target may already hold the request: departure is not `Undelivered`.
+    @Test
+    void forward_postWhoseTargetDepartsAfterSend_isNotResent() {
+        var targets = new CopyOnWriteArrayList<NodeId>();
+        var network = new ScriptedClusterNetwork(Set.of(A, B), node -> sentRecordingTarget(targets, node));
+        var forwarder = appForwarder(network, "POST");
+        var pending = forwarder.forward(context("POST", PATH), "POST", PREFIX, "post-departed");
+
+        network.disconnect(targets.getFirst());
+        forwarder.onNodeDeparture(targets.getFirst());
+        var failure = failureOf(pending.await(timeSpan(5).seconds()));
+
+        assertThat(network.requests()).as("the departed target may have received it").hasSize(1);
+        assertThat(failure).isInstanceOf(ForwardError.NotRetried.class);
+        assertThat(((ForwardError.NotRetried) failure).origin().message()).as("departure ended the hop, not the timeout")
+                  .contains("departed");
+    }
+
     @Test
     void forward_putWhoseFirstHopTimesOut_isRetried() {
         var network = new ScriptedClusterNetwork(Set.of(A, B), _ -> WriteOutcome.Sent::new);
@@ -381,6 +399,12 @@ class HttpForwarderRetrySafetyTest {
 
         assertThat(result.isSuccess()).as(method + " was served by a later attempt: " + failureOf(result)).isTrue();
         assertThat(network.requests()).hasSize(sends);
+    }
+
+    private static Fn1<WriteOutcome, NodeId> sentRecordingTarget(List<NodeId> targets, NodeId node) {
+        targets.add(node);
+
+        return WriteOutcome.Sent::new;
     }
 
     private static ScriptedClusterNetwork refusingFirstSend(Set<NodeId> connected) {
