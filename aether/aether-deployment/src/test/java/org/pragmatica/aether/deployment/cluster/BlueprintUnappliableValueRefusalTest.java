@@ -111,6 +111,42 @@ class BlueprintUnappliableValueRefusalTest {
         softly.assertAll();
     }
 
+    /// A blueprint holding a name nothing reads, and what the refusal has to say about it.
+    private record Unread(String sections, String name, String nearest) {
+        String dsl() {
+            return HEADER + sections;
+        }
+    }
+
+    private static final List<Unread> UNREAD = List.of(
+        new Unread("[deployment]\nschema_requird = true", "[deployment] schema_requird", "[deployment] schema_required"),
+        new Unread("[security.overrides.extra]\n\"GET /x\" = \"public\"", "[security.overrides.extra]", ""),
+        new Unread("[security]\n\"GET /x\" = \"authenticated\"", "[security] \"GET /x\"", ""),
+        new Unread("[resources]\ncpu = \"2\"", "[resources]", ""),
+        new Unread("[config]", "[config]", ""),
+        new Unread("[securty]\noverride_policy = \"full\"", "[securty]", "[security]"));
+
+    @Test
+    void everyRoute_refusesAnUnreadName() {
+        var softly = new SoftAssertions();
+
+        for (var refused : UNREAD) {
+            var service = service(refused.dsl());
+            var answers = List.of(failureOf(service.publish(refused.dsl())),
+                                  service.validate(refused.dsl()).fold(Cause::message, _ -> "accepted"),
+                                  failureOf(service.publishFromArtifact(COORDS + ":blueprint")));
+
+            for (var answer : answers) {
+                softly.assertThat(answer)
+                      .as(refused.dsl())
+                      .contains(refused.name())
+                      .contains(refused.nearest());
+            }
+        }
+
+        softly.assertAll();
+    }
+
     @Test
     void stageListOfNonTables_underAStrategy_isATypedRefusalOnBothRoutes() {
         var dsl = HEADER + "[deployment]\nstrategy = \"canary\"\n\n[deployment.canary]\nstages = [1]";
