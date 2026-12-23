@@ -11,7 +11,7 @@
 /// a copy keeps of what it acknowledged. It lives in doc-comment fragments. This skeleton carries the state, the helpers, `Init`, the
 /// invariants, `Next`, the fairness and every action that has no code yet. The actions that have code sit on it:
 /// - `OwnerReceiveAck`, `BeginIsrExpand`, `FinishIsrExpand` and `CheckLeaseForAck` on [AckTracker];
-/// - `OwnerAppend`, `LocalAhseSync`, `SendAck`, `RenewLease` and `IsrShrink` on [PartitionEngine];
+/// - `OwnerAppend`, `LocalAhseSync`, `SendAck`, `RenewLease`, `IsrShrink`, `ProposeFinish` and `AbandonExpand` on [PartitionEngine];
 /// - `CommitEpochStart` and `CfRaise` on `PartitionMetaTransitions.isCommitEpochStart` and `isCfRaise` (`aether/slice`);
 /// - `FinishRead` on `AppendLog.checkCutGeneration` (`integrations/storage`).
 ///
@@ -951,30 +951,6 @@
 ///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
-/// ProposeFinish: PENDING-CODE Wave 2: the owner proposes the finish of an expand, built on its applied revision. [AckTracker#mayFinishExpand] is its offset guard.
-///
-/// ```tla StreamPartition:ProposeFinish
-/// \* the owner submits the finish built on its applied revision. Submitting again changes nothing.
-/// ProposeFinish(o, cand) ==
-///   /\ AllowIsrChange /\ AsyncExpand
-///   /\ up[o] /\ role[o] = "Owner"
-///   /\ cand \in pendingIsr[o] /\ cand \notin View(o).isr
-///   /\ LET need  == Max2(hw[o], pendingFrom[o][cand])
-///          \* it answers now, or an earlier acknowledgement of this epoch is enough
-///          fresh == /\ ~OwnHistory
-///                   /\ up[cand] /\ role[cand] \in {"FollowerCatchup", "FollowerInSync"}
-///                   /\ localUid[cand] = localUid[o] /\ localEp[cand] = localEp[o]
-///                   /\ Counted(o, cand) >= need
-///          known == \E m \in msgs : /\ m.type = "ReplicateAck" /\ m.from = cand /\ m.to = o
-///                                   /\ m.uid = localUid[o] /\ m.ep = localEp[o] /\ m.off >= need
-///      IN \/ fresh /\ prom' = Promised(cand, localEp[cand], Counted(o, cand), View(o).epochStarts)
-///         \/ known /\ prom' = prom
-///   /\ fins' = fins \cup { [o |-> o, cand |-> cand, base |-> applied[o]] }
-///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log, durable,
-///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
-///                  pend, msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
 /// CommitFinish: PENDING-CODE Wave 2: the commit of a proposed finish, only at the revision it was built on.
 ///
 /// ```tla StreamPartition:CommitFinish
@@ -987,26 +963,6 @@
 ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, applied, up, role, localUid, localEp, log, durable,
 ///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
 ///                  pend, msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
-/// AbandonExpand: PENDING-CODE Wave 2: the owner gives up a replica it is adding. [AckTracker] has no operation for it yet.
-///
-/// ```tla StreamPartition:AbandonExpand
-/// \* The owner gives a candidate up: none of its finishes was built on the applied revision or a later one.
-/// \* The parked appends stop waiting for it.
-/// AbandonExpand(o, cand) ==
-///   /\ AsyncExpand
-///   /\ Mut # "no_abandon"
-///   /\ up[o] /\ role[o] = "Owner"
-///   /\ cand \in pendingIsr[o]
-///   /\ (Mut = "abandon_in_flight" \/
-///         \A f \in fins : (f.o = o /\ f.cand = cand) => applied[o] > f.base)
-///   /\ pendingIsr' = [pendingIsr EXCEPT ![o] = @ \ {cand}]
-///   /\ pendingFrom' = [pendingFrom EXCEPT ![o][cand] = 0]
-///   /\ pend' = { IF p.owner = o THEN [p EXCEPT !.reqPeers = @ \ {cand}] ELSE p : p \in pend }
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log, durable,
-///                  hw, cutGen, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
-///                  msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
 /// LosePromise: PENDING-CODE Wave 2: a fault of the environment; the code is the check of the stored promise at boot.

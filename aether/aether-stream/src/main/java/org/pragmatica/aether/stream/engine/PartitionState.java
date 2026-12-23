@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.engine;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -215,7 +216,12 @@ public sealed interface PartitionState {
                          finishBases);
         }
 
+        /// The last action of every step. A replica that is no longer being added leaves `finishBases` here.
         Owner resolved(long newHighWatermark, AckTracker nextAcks) {
+            var bases = new HashMap<>(finishBases);
+
+            bases.keySet().retainAll(nextAcks.pendingFrom().keySet());
+
             return owner(uid,
                          partition,
                          meta,
@@ -226,7 +232,26 @@ public sealed interface PartitionState {
                          leaseExpiresAtMs,
                          fencedAt,
                          nextAcks,
-                         finishBases);
+                         bases);
+        }
+
+        /// A finish of the expand of `candidate` is proposed, built on the applied revision.
+        Owner finishing(StorageId candidate) {
+            var bases = new HashMap<>(finishBases);
+
+            bases.put(candidate, meta.revision());
+
+            return owner(uid,
+                         partition,
+                         meta,
+                         followers,
+                         highOffset,
+                         durableOffset,
+                         highWatermark,
+                         leaseExpiresAtMs,
+                         fencedAt,
+                         acks,
+                         bases);
         }
 
         /// The replicas in the first phase of an ISR expand. Derived from the tracker, so the set and the offset each of them must reach

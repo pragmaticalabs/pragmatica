@@ -59,21 +59,20 @@ import static org.pragmatica.aether.stream.engine.ReplicaProgress.replicaProgres
 import static org.pragmatica.aether.stream.engine.StepResult.stepResult;
 import static org.pragmatica.aether.stream.storage.StoredRecord.storedRecord;
 import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Option.some;
 
 
 /// The transition function of one partition replica (streams spec 5.1): the next state and the effects to execute, from the state and one
 /// event alone. `self` is the storage this replica lives on; `leaseMarginMs` is what an owner gives up at the end of its lease
-/// ([OwnerView]), and is not negative, because a negative one would let it publish past the lease. `isrLagTimeoutMs` is how long an in-sync
-/// member may stay behind the owner's log without advancing before its removal is proposed; it is positive, because with none every member
-/// would be late the moment a record is appended.
+/// ([OwnerView]), and is not negative, because a negative one would let it publish past the lease. `isrLagTimeoutMs` is how long a
+/// replica may stay behind the owner's log without advancing before the owner proposes its removal from the in-sync set, or stops adding it;
+/// it is positive, because with none every replica would be late the moment a record is appended.
 ///
 /// **Every step of an owner that can change what is published ends in [#settled]**, which decides the parked appends against the state the
 /// step leaves behind. No step publishes in any other way, so the conditions of [AckTracker#reevaluate] hold for every published record.
 ///
 /// **Not built yet.** These pairs change nothing and emit nothing:
-/// - `Owner` with [ReplicaAck], the part that adds a replica to the in-sync set: an ack is counted, but begins and finishes no expand;
-/// - `Owner` with [Ticked], the part that gives up a replica being added, or submits its finish again;
 /// - `Owner` with [FenceProbed] and [LogDamaged]: `fencedAt` is respected, but no step sets it;
 /// - `Owner` with [ReplicateAppend], [RangeFetched] and [ProbeReplied];
 /// - every event in `Unproven`, `Follower` and `Promoting`. In `Closed` that is final.
@@ -292,10 +291,99 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
         return settled(owner.withDurableOffset(durable), sync.nowMs(), List.of());
     }
 
+    /// Counts the ack. One of a replica outside the in-sync set may also begin its expand, and one of a replica being added may let its expand
+    /// finish; the ack that begins an expand can finish it at once, when the replica holds the whole log.
     private StepResult acked(Owner owner, ReplicaAck ack) {
         return isCountable(owner, ack)
-               ? settled(acknowledged(owner, ack), ack.nowMs(), List.of())
+               ? counted(begun(acknowledged(owner, ack), ack), ack)
                : unchanged(owner);
+    }
+
+    /// An ack proposes a finish once per revision. Repeating a lost proposal is left to the tick.
+    private StepResult counted(Owner owner, ReplicaAck ack) {
+        return isReady(owner, ack.from()) && !mayStillCommitFinish(owner, ack.from())
+               ? finishing(owner, ack.from(), ack.nowMs())
+               : settled(owner, ack.nowMs(), List.of());
+    }
+
+    /// Begins the expand on the offset of this ack alone. What the replica acknowledged before is forgotten, with its lag clock: it may have lost
+    /// its copy since, and the higher offset of the old copy would let it join without records it no longer holds.
+    private static Owner begun(Owner owner, ReplicaAck ack) {
+        return mayBegin(owner, ack)
+               ? owner.acknowledged(progressReset(owner.followers(), ack),
+                                    owner.acks().beginExpand(ack.from(), owner.highOffset()))
+               : owner;
+    }
+
+    private static boolean mayBegin(Owner owner, ReplicaAck ack) {
+        return ! owner.meta()
+                      .isr()
+                      .contains(ack.from())
+               && !owner.pendingIsrAdditions()
+                        .contains(ack.from())
+               && ack.durableOffset() >= owner.highWatermark();
+    }
+
+    private static Map<StorageId, ReplicaProgress> progressReset(Map<StorageId, ReplicaProgress> followers,
+                                                                 ReplicaAck ack) {
+        var progress = new HashMap<>(followers);
+
+        progress.put(ack.from(),
+                     replicaProgress(ack.durableOffset(), ack.nowMs()));
+
+        return progress;
+    }
+
+    /// Whether `candidate` is being added and acknowledged every record that could have been published without it. Once true it stays true: the
+    /// high watermark passes the start of the expand only over records the candidate acknowledged.
+    private static boolean isReady(Owner owner, StorageId candidate) {
+        return progressOf(owner, candidate).filter(progress -> owner.acks()
+                                                                    .mayFinishExpand(candidate,
+                                                                                     progress.durableOffset(),
+                                                                                     owner.highWatermark()))
+                         .isPresent();
+    }
+
+    /// Whether a finish proposed for `candidate` can still commit: it was built on the applied revision. One built on an earlier revision is
+    /// refused for good, because a step commits only as the next revision of the value it was built on.
+    private static boolean mayStillCommitFinish(Owner owner, StorageId candidate) {
+        return option(owner.finishBases().get(candidate)).filter(base -> base >= owner.meta()
+                                                                                      .revision())
+                     .isPresent();
+    }
+
+    private static Option<ReplicaProgress> progressOf(Owner owner, StorageId replica) {
+        return option(owner.followers().get(replica));
+    }
+
+    /// Proposes the metadata with `candidate` in the in-sync set. The state keeps only the revision the proposal was built on: until the metadata
+    /// with the candidate is applied it is still being added, and every append since the begin waits for it, before the commit and after it.
+    ///
+    /// The model lets a candidate that answers now count as well as one that acknowledged before. Here only acks count.
+    ///
+    /// ```tla StreamPartition:ProposeFinish
+    /// \* the owner submits the finish built on its applied revision. Submitting again changes nothing.
+    /// ProposeFinish(o, cand) ==
+    ///   /\ AllowIsrChange /\ AsyncExpand
+    ///   /\ up[o] /\ role[o] = "Owner"
+    ///   /\ cand \in pendingIsr[o] /\ cand \notin View(o).isr
+    ///   /\ LET need  == Max2(hw[o], pendingFrom[o][cand])
+    ///          \* it answers now, or an earlier acknowledgement of this epoch is enough
+    ///          fresh == /\ ~OwnHistory
+    ///                   /\ up[cand] /\ role[cand] \in {"FollowerCatchup", "FollowerInSync"}
+    ///                   /\ localUid[cand] = localUid[o] /\ localEp[cand] = localEp[o]
+    ///                   /\ Counted(o, cand) >= need
+    ///          known == \E m \in msgs : /\ m.type = "ReplicateAck" /\ m.from = cand /\ m.to = o
+    ///                                   /\ m.uid = localUid[o] /\ m.ep = localEp[o] /\ m.off >= need
+    ///      IN \/ fresh /\ prom' = Promised(cand, localEp[cand], Counted(o, cand), View(o).epochStarts)
+    ///         \/ known /\ prom' = prom
+    ///   /\ fins' = fins \cup { [o |-> o, cand |-> cand, base |-> applied[o]] }
+    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log, durable,
+    ///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
+    ///                  pend, msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
+    /// ```
+    private StepResult finishing(Owner owner, StorageId candidate, long nowMs) {
+        return settled(owner.finishing(candidate), nowMs, proposal(with(owner.meta(), candidate)));
     }
 
     /// Whether the ack speaks of this owner's log: the same stream life and epoch, from another replica of the partition, and of no record this
@@ -416,12 +504,73 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
                        List.of());
     }
 
-    /// Proposes the removal of a member that lags and ends the appends whose deadline passed. The state keeps no trace of the proposal: until
-    /// the metadata without the member is applied, every append still waits for it, and the next tick decides again.
+    /// Gives up the replicas being added that lag, then proposes at most one step, and ends the appends whose deadline passed. A removal goes
+    /// before a finish: both would be built on the same revision, so only one could commit, and the appends wait for the member that lags.
+    ///
+    /// The state keeps no trace of a proposed removal: until the metadata without the member is applied, every append still waits for it, and
+    /// the next tick decides again.
     private StepResult ticked(Owner owner, Ticked ticked) {
-        return settled(owner,
-                       ticked.nowMs(),
-                       shrink(owner, ticked.nowMs()).map(PartitionEngine::proposal).or(List.of()));
+        var kept = withoutLateCandidates(owner, ticked.nowMs());
+
+        return shrink(kept, ticked.nowMs()).fold(() -> finishingNext(kept, ticked.nowMs()),
+                                                 meta -> settled(kept, ticked.nowMs(), proposal(meta)));
+    }
+
+    /// Proposes the finish of one replica that is ready, again if it was proposed before: the proposal may have been lost, and two equal ones
+    /// commit at most once. The lowest id first; the others follow when it is committed.
+    private StepResult finishingNext(Owner owner, long nowMs) {
+        return Option.from(owner.pendingIsrAdditions()
+                                .stream()
+                                .filter(candidate -> isReady(owner, candidate))
+                                .min(Comparator.comparing(StorageId::value))).fold(() -> settled(owner, nowMs, List.of()),
+                                                                                   candidate -> finishing(owner,
+                                                                                                          candidate,
+                                                                                                          nowMs));
+    }
+
+    /// A silent replica being added holds up every append, so the owner gives it up by the same clock as a member. It needs no commit, because
+    /// the replica was never in the committed in-sync set. The parked appends it held up are decided at the end of the same step.
+    ///
+    /// It is kept while a finish for it can still commit, however long it is silent. Given up then, it could join the in-sync set without the
+    /// records published meanwhile. The finish is proposed again instead: either it commits, and the replica leaves as a lagging member, or
+    /// another step takes the revision, and the replica can be given up.
+    ///
+    /// The model gives up one replica per step; here several are as many of its steps in a row.
+    ///
+    /// ```tla StreamPartition:AbandonExpand
+    /// \* The owner gives a candidate up: none of its finishes was built on the applied revision or a later one.
+    /// \* The parked appends stop waiting for it.
+    /// AbandonExpand(o, cand) ==
+    ///   /\ AsyncExpand
+    ///   /\ Mut # "no_abandon"
+    ///   /\ up[o] /\ role[o] = "Owner"
+    ///   /\ cand \in pendingIsr[o]
+    ///   /\ (Mut = "abandon_in_flight" \/
+    ///         \A f \in fins : (f.o = o /\ f.cand = cand) => applied[o] > f.base)
+    ///   /\ pendingIsr' = [pendingIsr EXCEPT ![o] = @ \ {cand}]
+    ///   /\ pendingFrom' = [pendingFrom EXCEPT ![o][cand] = 0]
+    ///   /\ pend' = { IF p.owner = o THEN [p EXCEPT !.reqPeers = @ \ {cand}] ELSE p : p \in pend }
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log, durable,
+    ///                  hw, cutGen, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
+    ///                  msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
+    /// ```
+    private Owner withoutLateCandidates(Owner owner, long nowMs) {
+        var acks = owner.acks();
+
+        for (var candidate : owner.pendingIsrAdditions()) {
+            acks = isAbandonable(owner, candidate, nowMs)
+                   ? acks.abandonExpand(candidate)
+                   : acks;
+        }
+
+        return owner.acknowledged(owner.followers(), acks);
+    }
+
+    private boolean isAbandonable(Owner owner, StorageId candidate, long nowMs) {
+        return ! mayStillCommitFinish(owner, candidate) && progressOf(owner, candidate).filter(progress -> isLagging(progress,
+                                                                                                                     owner,
+                                                                                                                     nowMs))
+                                                                     .isPresent();
     }
 
     private static List<PartitionEffect> proposal(PartitionMetaValue meta) {
@@ -494,6 +643,14 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
         var isr = new HashSet<>(meta.isr());
 
         isr.remove(member);
+
+        return nextWithIsr(meta, isr);
+    }
+
+    private static PartitionMetaValue with(PartitionMetaValue meta, StorageId member) {
+        var isr = new HashSet<>(meta.isr());
+
+        isr.add(member);
 
         return nextWithIsr(meta, isr);
     }
