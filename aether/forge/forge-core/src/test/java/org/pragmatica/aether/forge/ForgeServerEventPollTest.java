@@ -5,7 +5,6 @@
 package org.pragmatica.aether.forge;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -21,6 +20,7 @@ import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.http.JdkHttpOperations;
 import org.pragmatica.http.routing.JsonCodecAdapter;
 import org.pragmatica.lang.Option;
+import org.pragmatica.portbind.HeldPort;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -47,7 +47,7 @@ class ForgeServerEventPollTest {
 
     @BeforeEach
     void startStubNode() throws IOException {
-        node = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        node = HeldPort.httpServer();
         node.createContext("/", this::answer);
         node.start();
         var base = EmberConfig.DEFAULT;
