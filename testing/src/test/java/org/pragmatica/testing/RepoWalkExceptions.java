@@ -64,7 +64,6 @@ final class RepoWalkExceptions {
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapLaunchOnceTest.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapLaunchOnceTest.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapLaunchOnceTest.java",
-        "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/LedgerDirExtension.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/SshKeyResolverTest.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/EmberColdRestartAckedLossTripwireTest.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/IdentityRestartHarness.java",

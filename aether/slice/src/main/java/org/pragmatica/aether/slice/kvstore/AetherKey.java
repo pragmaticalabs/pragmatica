@@ -1187,6 +1187,30 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
+    /// #4226 I-EPOCH: the key of the ONE admission epoch high-water of the cluster. Runtime state, as every key that holds an incarnation pair: a
+    /// cold restore drops it together with every record and persisted pair, so restarted epochs collide with no surviving fact; read only by the
+    /// cluster FSM and not replicated to workers. A [LeaderAuthorizedKey]: only the admission's leader transaction writes it.
+    record AdmissionEpochKey() implements RuntimeKey, LeaderAuthorizedKey {
+        public static final AdmissionEpochKey INSTANCE = new AdmissionEpochKey();
+        private static final String KEY = "admission-epoch/high-water";
+
+        @Override
+        public String asString() {
+            return KEY;
+        }
+
+        @Override
+        public String toString() {
+            return KEY;
+        }
+
+        public static Result<AdmissionEpochKey> admissionEpochKey(String key) {
+            return KEY.equals(key)
+                   ? success(INSTANCE)
+                   : ADMISSION_EPOCH_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
     record ConfigKey(String key, Option<NodeId> nodeScope) implements ClusterStateKey {
         private static final String CLUSTER_PREFIX = "config/";
         /// A node-scoped override lives under its own top-level prefix, never under [#CLUSTER_PREFIX]:
@@ -1547,34 +1571,6 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             }
 
             return success(new CommunityKey(communityId));
-        }
-    }
-
-    record AbTestKey(String testId) implements ClusterStateKey {
-        private static final String PREFIX = "ab-test/";
-
-        @Override
-        public String asString() {
-            return PREFIX + testId;
-        }
-
-        @Override
-        public String toString() {
-            return asString();
-        }
-
-        public static Result<AbTestKey> abTestKey(String key) {
-            if (!key.startsWith(PREFIX)) {
-                return AB_TEST_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            var id = key.substring(PREFIX.length());
-
-            if (id.isEmpty()) {
-                return AB_TEST_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            return success(new AbTestKey(id));
         }
     }
 
@@ -2041,13 +2037,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid config key format: %s");
     Fn1<Cause, String> DRAIN_LEDGER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid drain-ledger key format: %s");
 
+    Fn1<Cause, String> ADMISSION_EPOCH_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid admission-epoch key format: %s");
+
     Fn1<Cause, String> ACTIVATION_DIRECTIVE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid activation key format: %s");
 
     Fn1<Cause, String> SCHEMA_VERSION_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid schema-version key format: %s");
 
     Fn1<Cause, String> SCHEMA_MIGRATION_LOCK_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid schema-lock key format: %s");
-
-    Fn1<Cause, String> AB_TEST_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid ab-test key format: %s");
 
     Fn1<Cause, String> CLUSTER_CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid cluster-config key format: %s");
 
@@ -3551,14 +3547,14 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 var error = CURSOR_KEY_FORMAT_ERROR.apply(key);
 
                 return Streams.body(key, PREFIX, CURSOR_KEY_FORMAT_ERROR)
-                              .flatMap(text -> Streams.segments(text, 5, error))
+                              .flatMap(text -> Streams.segments(text, 4, error))
                               .flatMap(parts -> fromParts(parts, error));
             }
 
             private static Result<CursorKey> fromParts(String[] parts, Cause error) {
                 return Result.all(Streams.uid(parts[0], error),
-                                  Streams.group(parts[1], parts[2], parts[3], error),
-                                  Streams.number(parts[4], error))
+                                  Streams.group(parts[1], parts[2], error),
+                                  Streams.number(parts[3], error))
                              .map(CursorKey::new);
             }
         }
@@ -3586,13 +3582,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 var error = CONSUMER_GROUP_KEY_FORMAT_ERROR.apply(key);
 
                 return Streams.body(key, PREFIX, CONSUMER_GROUP_KEY_FORMAT_ERROR)
-                              .flatMap(text -> Streams.segments(text, 4, error))
+                              .flatMap(text -> Streams.segments(text, 3, error))
                               .flatMap(parts -> fromParts(parts, error));
             }
 
             private static Result<Streams.ConsumerGroupKey> fromParts(String[] parts, Cause error) {
                 return Result.all(Streams.uid(parts[0], error),
-                                  Streams.group(parts[1], parts[2], parts[3], error))
+                                  Streams.group(parts[1], parts[2], error))
                              .map(Streams.ConsumerGroupKey::new);
             }
         }
@@ -3750,28 +3746,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                                  error);
         }
 
-        /// `<namespace>/<name>/<blueprint version>` with each free-text component escaped: `-` is no version, `v:<escaped>` is one (so no version and
-        /// an empty one stay distinct).
+        /// `<namespace>/<name>` with each component escaped. No blueprint version: the text is the same for every version of the declaring blueprint.
         private static String groupText(ConsumerGroupId group) {
-            return escape(group.namespace())
-                 + "/" + escape(group.name())
-                 + "/" + group.blueprintVersion()
-                              .map(version -> "v:" + escape(version))
-                              .or("-");
+            return escape(group.namespace()) + "/" + escape(group.name());
         }
 
-        private static Result<ConsumerGroupId> group(String namespace, String name, String version, Cause error) {
-            return Result.all(unescape(namespace, error), unescape(name, error), blueprintVersion(version, error)).map(ConsumerGroupId::new);
-        }
-
-        private static Result<Option<String>> blueprintVersion(String text, Cause error) {
-            if (text.equals("-")) {
-                return success(none());
-            }
-
-            return text.startsWith("v:")
-                   ? unescape(text.substring(2), error).map(Option::some)
-                   : error.result();
+        private static Result<ConsumerGroupId> group(String namespace, String name, Cause error) {
+            return Result.all(unescape(namespace, error), unescape(name, error)).map(ConsumerGroupId::consumerGroupId);
         }
 
         private static String escape(String text) {

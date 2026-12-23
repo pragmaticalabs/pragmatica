@@ -391,7 +391,7 @@ public sealed interface AetherValue {
         }
 
         /// #1497 — the one availability floor for every writer that has no explicit value: `ceil(n/2)`, the
-        /// blueprint default. CLI/REST deploy, `addSliceTargetCommand`, A/B tests and rollback used to write
+        /// blueprint default. CLI/REST deploy, `addSliceTargetCommand` and rollback used to write
         /// `minInstances == instances`; the #1488 drain guard then could never drain an owner of such a slice,
         /// so a surplus drain deferred forever. `minInstances` also feeds the autoscaler's floor, but the
         /// autoscaler never scales a slice below 3 (#1495: its floor is `max(minInstances, 3)`), so a slice
@@ -3054,42 +3054,6 @@ public sealed interface AetherValue {
         }
     }
 
-    record AbTestValue(String testId,
-                       ArtifactBase artifactBase,
-                       Version baselineVersion,
-                       String variantVersionsJson,
-                       String state,
-                       String splitRuleJson,
-                       int newWeight,
-                       int oldWeight,
-                       String blueprintId,
-                       long createdAt,
-                       long updatedAt) implements AetherValue {
-        public static AbTestValue abTestValue(String testId,
-                                              ArtifactBase artifactBase,
-                                              Version baselineVersion,
-                                              String variantVersionsJson,
-                                              String state,
-                                              String splitRuleJson,
-                                              int newWeight,
-                                              int oldWeight,
-                                              String blueprintId,
-                                              long createdAt,
-                                              long updatedAt) {
-            return new AbTestValue(testId,
-                                   artifactBase,
-                                   baselineVersion,
-                                   variantVersionsJson,
-                                   state,
-                                   splitRuleJson,
-                                   newWeight,
-                                   oldWeight,
-                                   blueprintId,
-                                   createdAt,
-                                   updatedAt);
-        }
-    }
-
     /// Committed assignee of one consumer group's partition (#1271). Written by the leader-only
     /// `ConsumerAssignmentWriter`; read by every node's attach admission and by the applier's cross-key
     /// guard on [StreamCursorCheckpointValue] writes. `epoch` is `Epoch(rabiaTerm, assignmentTerm)`, so it
@@ -5304,6 +5268,16 @@ public sealed interface AetherValue {
     @Codec
     record ProcessIncarnation(long bootIncarnation, long bootToken) {}
 
+    /// One incarnation of a NodeId (#4226 I-ID): the admission `epoch` of its record and the admitted `process`. Two pairs are the same
+    /// incarnation only by `Incarnations.sameIncarnation` (aether-deployment fsm2): equal epochs and no positive evidence of a different process
+    /// (C-4226-R5a), never by `equals`. An absent record is epoch 0 with the unknown process.
+    @Codec
+    record IncarnationPair(long epoch, ProcessIncarnation process) {
+        public static IncarnationPair incarnationPair(long epoch, ProcessIncarnation process) {
+            return new IncarnationPair(epoch, process);
+        }
+    }
+
     /// What the leader wants of one (node, artifact) pair (spec R-1.6.1).
     @Codec
     enum SliceGoal {
@@ -5446,6 +5420,16 @@ public sealed interface AetherValue {
     record DirectiveReceiptValue(String role) implements AetherValue, LeaderAuthorized {
         public static DirectiveReceiptValue directiveReceiptValue(String role) {
             return new DirectiveReceiptValue(role);
+        }
+    }
+
+    /// The admission epoch high-water of the cluster, under [AetherKey.AdmissionEpochKey] (#4226 I-EPOCH): the largest admission epoch committed
+    /// since the store last started from zero. Every admission commits `max(highWater, epochOf(expected)) + 1` and writes it here in the same
+    /// leader transaction, expecting the value it read, so no epoch is reused across retires or NodeIds. [LeaderAuthorized]: every write is a
+    /// `LeaderTransaction` mutation.
+    record AdmissionEpochValue(long highWater) implements AetherValue, LeaderAuthorized {
+        public static AdmissionEpochValue admissionEpochValue(long highWater) {
+            return new AdmissionEpochValue(highWater);
         }
     }
 
@@ -5826,6 +5810,15 @@ public sealed interface AetherValue {
         /// the last COMMITTED epoch start, D-1), the ISR, the placement, the epoch lineage and the fence target. `cf` is the partition's effective
         /// confirmation factor (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: every step is a row of the one table in
         /// [PartitionMetaTransitions], the single enforcer of I-6, P-1, the strictly increasing epoch and `|isr| >= cf`.
+        ///
+        /// [VersionFenced]: `revision` advances by exactly one per write. The other components repeat (the ISR grows by a member, loses it, and
+        /// is what it was), so a late duplicate of a step finds the value it was built on again; while the key exists the revision never comes
+        /// back, and the applier refuses the duplicate. A first write is admitted at any revision, because there is none to follow; a restore
+        /// installs a backed-up value that way, at the revision it was backed up with.
+        ///
+        /// The fence holds only while the key exists: a removal followed by a first write is not fenced, so an old step would be admitted
+        /// again. No production code writes or removes this value yet. A future remover must remove it together with the stream definition,
+        /// and a proposer must not re-stamp an old step over an absent key.
         record PartitionMetaValue(StorageId owner,
                                   StorageId activeOwner,
                                   OwnerEpoch epoch,
@@ -5833,7 +5826,8 @@ public sealed interface AetherValue {
                                   Set<StorageId> replicas,
                                   List<PartitionEpochStart> epochStarts,
                                   Option<FenceTarget> pendingFence,
-                                  int cf) implements AetherValue, LeaderAuthorized, TransitionFenced {
+                                  int cf,
+                                  long revision) implements AetherValue, LeaderAuthorized, TransitionFenced, VersionFenced {
             public PartitionMetaValue {
                 isr = Set.copyOf(isr);
                 replicas = Set.copyOf(replicas);
@@ -5847,8 +5841,22 @@ public sealed interface AetherValue {
                                                                 Set<StorageId> replicas,
                                                                 List<PartitionEpochStart> epochStarts,
                                                                 Option<FenceTarget> pendingFence,
-                                                                int cf) {
-                return new PartitionMetaValue(owner, activeOwner, epoch, isr, replicas, epochStarts, pendingFence, cf);
+                                                                int cf,
+                                                                long revision) {
+                return new PartitionMetaValue(owner,
+                                              activeOwner,
+                                              epoch,
+                                              isr,
+                                              replicas,
+                                              epochStarts,
+                                              pendingFence,
+                                              cf,
+                                              revision);
+            }
+
+            @Override
+            public long fenceVersion() {
+                return revision;
             }
 
             /// A committed value of another type cannot sit under the key; it is read as no value (a first write).

@@ -373,6 +373,8 @@ to a fresh, unmarked directory or DHT namespace (`#831`). This marker/refusal pa
 per-instance disk/DHT path above and, since `#849`, both sides of the built-in `streams` segment
 tiers: the `stream-segments` DHT namespace carries the same Core KV marker, written and checked on
 the same post-formation admission as every `<name>-blocks` namespace, and refuses the same way. The Core KV marker survives a whole-cluster restart only through `[backup]`: without it the consensus log is in memory only, so a cluster restarted from nothing no longer knows its DHT namespaces were encrypted and this refusal does not fire for them. When the refusal comes from the Core KV marker the key id is not recorded, and the message asks for the original keyring instead of naming a key id.
+
+**Encrypted DHT requires `[backup]` with a remote (O-1219-ENC-B).** Because an encrypted DHT namespace's marker lives only in Core KV, a node refuses to boot with `EncryptedDhtRequiresBackup`, naming the instance, when any instance is encrypted over a DHT tier (or `streams_encrypted` is on with the DHT enabled) and `[backup]` is off, has no `path`, or has a blank `remote`. A local-only backup is refused the same way: it shares the node's failure domain and only the leader holds it. The refused instance builds no tier, and the refused boot writes no encryption marker (a sibling instance built in the same pass may already have created its disk directory). An encrypted instance with no DHT tier (an S3 shared tier, or a node without a DHT) keeps its marker beside its own blocks and is not refused, and neither is a plaintext DHT namespace. Once booted, an encrypted namespace stays gated, and the node stays not-ready, until the leader's backup worker has pushed a capture holding the marker to the remote and recorded that in Core KV (the namespace is then *covered*). Covered means only that a push to the remote holding the marker capture completed. It does not mean that backup can be restored.
 **A refused boot leaves no disk marker behind (`#852`).** Storage construction is two-phase: the
 guards of every configured instance *and* of the built-in `streams` segment tiers all run first, and
 only when all of them pass are the `.encryption-enabled` disk markers written. So a boot refused by
@@ -727,25 +729,19 @@ var config = AetherNodeConfig.builder()
 
 ## Worker Configuration
 
-```toml
-[worker]
-group_name = "default"
-zone = "local"
-```
+There is no `[worker]` section. Worker nodes were folded into the node layer (#3922): a node that carries `[worker]`
+or `[worker.swim]` is refused at load, with an error naming the key and `removed in rc6`. Every key the section held
+was read by no production code (its only consumer, the worker group-splitting chain, was deleted in #673,
+2026-09-14). Two of them have a live home elsewhere, and the refusal says where:
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `group_name` | string | `"default"` | Logical group name for this worker pool. Parsed, validated and stored; **read by no production code** (see below) |
-| `zone` | string | `"local"` | Zone identifier. Parsed, validated and stored; **read by no production code** (see below). Not the same knob as the `AETHER_ZONE` environment variable |
-| `max_group_size` | — | — | **Removed (#673, 2026-09-14).** A present key is refused at parse: worker group splitting was never wired, and communities are one per source (`<source>-w-0`). Remove the key from any `[worker]` table. |
-| `core_nodes` | string list | `[]` | Core node addresses. Parsed and stored on `WorkerConfig`; **read by no production code** today |
-| `swim.indirect_probes` | int | `3` | Indirect probes per suspected member. Parsed and stored on `SwimSettings`; **read by no production code** today |
-| `swim.max_piggyback` | int | `8` | Maximum piggybacked updates per SWIM message. Parsed and stored on `SwimSettings`; **read by no production code** today |
+| Former key | Where it lives now |
+|------------|--------------------|
+| `[worker] cluster_port` | `[cluster.ports] cluster` |
+| `[worker] zone` | the `AETHER_ZONE` environment variable |
+| `[worker.swim] period`, `probe_timeout`, `suspect_timeout` | `[timeouts.swim]` |
 
-Both keys above are parsed, validated and stored on `AetherNodeConfig`, and then **read by nothing**. Their only
-consumer was the worker group-splitting chain (`GroupMembershipTracker` → `GroupAssignment.computeGroups`), which
-was never wired into a live node and was deleted in #673 (2026-09-14). Setting either key changes no behaviour
-today; they are documented because they are still accepted, not because they do anything.
+Any other former key (`group_name`, `core_nodes`, `max_group_size`, `swim.indirect_probes`, `swim.max_piggyback`) has no
+replacement: delete it. Worker membership uses the cluster SWIM settings.
 
 NodeId-derived zones were removed in #592 (2026-08-17). A node's zone is no longer inferred by splitting its id at
 the last dash — that was identifier parsing rather than zone awareness, and it put `node-1` in a zone called
@@ -794,7 +790,7 @@ restore = "auto"
 |-------|------|---------|-------------|
 | `enabled` | boolean | `false` | Enable the change-triggered KV backup and the cold-start restore (also needs a non-blank `path`) |
 | `path` | string | env-dependent | Directory holding the backup repository `<path>/kv-backup` |
-| `remote` | string | `""` | Git remote the leader pushes to, fast-forward only |
+| `remote` | string | `""` | Git remote the leader pushes to, fast-forward only. Required (with `enabled` and `path`) when any instance is encrypted over a DHT tier: boot refuses with `EncryptedDhtRequiresBackup` otherwise |
 | `restore` | string | `"auto"` | `auto`: a cold start restores the backup head (fresh when empty); `fresh`: ignore the backup |
 
 Each key is overridable by an environment variable: `AETHER_BACKUP_ENABLED`, `AETHER_BACKUP_PATH`, `AETHER_BACKUP_REMOTE`, `AETHER_BACKUP_RESTORE`.

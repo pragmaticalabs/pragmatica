@@ -105,7 +105,7 @@ this build; absent, older, or newer values are rejected before any other field i
 |---|---|---|---|---|
 | `min` | int | none | no | Lower bound checked against the *derived* CORE count (sum of every `[source.<name>.core]` `count`/`hosts` across all sources). No bound is enforced if omitted. |
 | `max` | int | none | no | Upper bound, same derivation. |
-| `max_unavailable` | int | `1` | no | Rolling-restart budget for `aether cluster apply`. |
+| `max_unavailable` | int | `1` | no | Rolling-restart budget. Validated, but no command performs a rolling restart with it (#3925). |
 
 If `[cluster.core]` is absent entirely, `min`/`max` are unset (no bound) and `max_unavailable` is `1`.
 

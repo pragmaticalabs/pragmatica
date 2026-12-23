@@ -6,7 +6,10 @@ package org.pragmatica.aether.node;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.pragmatica.lang.Cause;
@@ -17,6 +20,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,9 +33,11 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// What each row pins, through the component's own calls: how often its start, its stop (run by the stopper) and its teardown (run by
 /// the starter's finish step) ran, and the outcome of the start the row names. The invariant: once a stop was called, after the start
-/// settles the component's stop or teardown ran exactly once, never both, and a start never escapes its promise by throwing.
+/// settles the component's stop or teardown ran exactly once, never both, every stop issued settled, and a start never escapes its
+/// promise by throwing.
 class ComponentLifecycleTest {
     private static final Cause REFUSAL = Causes.cause("refused by a stop");
+    private static final String TEARDOWN_THREW = "the component's teardown threw";
     private static final long SETTLE_MS = 5_000L;
 
     enum Starter {
@@ -116,9 +122,101 @@ class ComponentLifecycleTest {
         var outcome = row.scenario().run(fixture);
 
         assertThat(outcome).as("the start's outcome").isEqualTo(row.outcome());
+        fixture.assertStopsSettled();
         assertThat(fixture.starts.get()).as("the component's start ran").isEqualTo(row.starts());
         assertThat(fixture.stops.get()).as("the component's stop ran (stopper)").isEqualTo(row.stops());
         assertThat(fixture.teardowns.get()).as("the component's teardown ran (the starter's finish step)").isEqualTo(row.teardowns());
+    }
+
+    /// C-LC-R1: the stopper of a component that is starting carries the settlement of the teardown the start owes it.
+    @ParameterizedTest(name = "[{0} starter]")
+    @EnumSource(Starter.class)
+    void stopDuringStart_isUnresolvedWhileTheTeardownRuns_andSucceedsWithIt(Starter starter) {
+        var lifecycle = ComponentLifecycle.componentLifecycle(REFUSAL);
+        var stopping = new AtomicReference<Promise<Unit>>();
+        var settledEarly = new AtomicBoolean(true);
+
+        startedWith(starter,
+                    lifecycle,
+                    () -> stopping.set(lifecycle.stopped(Promise::unitPromise)),
+                    () -> observed(settledEarly, stopping.get())).await(timeSpan(SETTLE_MS).millis());
+
+        assertThat(settledEarly.get()).as("the stopper had resolved before the teardown ran").isFalse();
+        assertThat(stopping.get().await(timeSpan(SETTLE_MS).millis()).isSuccess()).as("the stopper succeeds with the teardown").isTrue();
+    }
+
+    @ParameterizedTest(name = "[{0} starter]")
+    @EnumSource(value = Starter.class, names = {"ON_CALL", "ON_SETTLE"})
+    void stopDuringStart_staysUnresolvedUntilAnAsynchronousTeardownSettles(Starter starter) {
+        var lifecycle = ComponentLifecycle.componentLifecycle(REFUSAL);
+        var stopping = new AtomicReference<Promise<Unit>>();
+        var teardown = Promise.<Unit> promise();
+
+        startedWith(starter, lifecycle, () -> stopping.set(lifecycle.stopped(Promise::unitPromise)), () -> teardown);
+
+        assertThat(stopping.get().isResolved()).as("the stopper resolved while the teardown was pending").isFalse();
+        teardown.succeed(Unit.unit());
+        assertThat(stopping.get().await(timeSpan(SETTLE_MS).millis()).isSuccess()).as("the stopper succeeds with the teardown").isTrue();
+    }
+
+    @ParameterizedTest(name = "[{0} starter]")
+    @EnumSource(Starter.class)
+    void stopDuringStart_failsWithTheCauseOfAThrowingTeardown(Starter starter) {
+        var lifecycle = ComponentLifecycle.componentLifecycle(REFUSAL);
+        var stopping = new AtomicReference<Promise<Unit>>();
+        var started = startedWith(starter,
+                                  lifecycle,
+                                  () -> stopping.set(lifecycle.stopped(Promise::unitPromise)),
+                                  ComponentLifecycleTest::throwingTeardown).await(timeSpan(SETTLE_MS).millis());
+
+        assertThat(messageOf(stopping.get().await(timeSpan(SETTLE_MS).millis()))).as("the stopper carries the teardown's failure")
+                                                                                .contains(TEARDOWN_THREW);
+        assertThat(Fixture.outcome(started)).as("the start still settles with the refusal").isEqualTo(Outcome.REFUSED);
+    }
+
+    private static Promise<Unit> startedWith(Starter starter, ComponentLifecycle lifecycle, Runnable start, Supplier<Promise<Unit>> teardown) {
+        return switch (starter) {
+            case NOW -> lifecycle.startedNow(start, teardown::get);
+            case ON_CALL -> lifecycle.startedOnCall(() -> ranAsync(start), teardown);
+            case ON_SETTLE -> lifecycle.startedOnSettle(() -> ranAsync(start), teardown);
+        };
+    }
+
+    private static Promise<Unit> ranAsync(Runnable action) {
+        action.run();
+
+        return Promise.unitPromise();
+    }
+
+    private static Promise<Unit> observed(AtomicBoolean settledEarly, Promise<Unit> stopping) {
+        settledEarly.set(stopping.isResolved());
+
+        return Promise.unitPromise();
+    }
+
+    private static Promise<Unit> throwingTeardown() {
+        throw new IllegalStateException(TEARDOWN_THREW);
+    }
+
+    private static String messageOf(Result<Unit> settled) {
+        return settled.fold(Cause::message, _ -> "succeeded");
+    }
+
+    /// The synchronous stopper carries the same settlement as the asynchronous one: the component's own stop throwing, and a teardown
+    /// throwing in the finish step of the start it interrupted.
+    @ParameterizedTest(name = "[{0} starter]")
+    @EnumSource(Starter.class)
+    void stoppedNow_carriesAThrowingStopOrTeardown_ofEitherSide(Starter starter) {
+        var starting = ComponentLifecycle.componentLifecycle(REFUSAL);
+        var stopping = new AtomicReference<Promise<Unit>>();
+
+        startedWith(starter, starting, () -> stopping.set(starting.stoppedNow(() -> {})), ComponentLifecycleTest::throwingTeardown);
+
+        assertThat(messageOf(stopping.get().await(timeSpan(SETTLE_MS).millis()))).as("deferred to the start").contains(TEARDOWN_THREW);
+
+        var idle = ComponentLifecycle.componentLifecycle(REFUSAL).stoppedNow(ComponentLifecycleTest::throwingTeardown);
+
+        assertThat(messageOf(idle.await(timeSpan(SETTLE_MS).millis()))).as("run by the stopper").contains(TEARDOWN_THREW);
     }
 
     private static Outcome stopThenStart(Fixture fixture) {
@@ -223,6 +321,7 @@ class ComponentLifecycleTest {
         private final AtomicInteger starts = new AtomicInteger();
         private final AtomicInteger stops = new AtomicInteger();
         private final AtomicInteger teardowns = new AtomicInteger();
+        private final List<Promise<Unit>> stopping = new ArrayList<>();
         private Runnable during = () -> {};
         private boolean throwing;
 
@@ -252,19 +351,23 @@ class ComponentLifecycleTest {
             }
         }
 
-        Unit stop() {
-            return switch (stopper) {
+        /// Issues a stop without waiting for it: from inside the start it settles only after that start (C-LC-R1); the row's test waits for all of them.
+        void stop() {
+            stopping.add(switch (stopper) {
                 case NOW -> lifecycle.stoppedNow(stops::incrementAndGet);
-                case ASYNC -> lifecycle.stopped(this::stopAsync)
-                                       .await(timeSpan(SETTLE_MS).millis())
-                                       .unwrap();
-            };
+                case ASYNC -> lifecycle.stopped(this::stopAsync);
+            });
         }
 
-        Unit stopTwice() {
+        void stopTwice() {
             stop();
+            stop();
+        }
 
-            return stop();
+        /// Every stop issued so far settled, successfully.
+        void assertStopsSettled() {
+            assertThat(stopping).allSatisfy(stop -> assertThat(stop.await(timeSpan(SETTLE_MS).millis()).isSuccess()).as("a stop settled")
+                                                                                                                   .isTrue());
         }
 
         Outcome stopThenStart() {

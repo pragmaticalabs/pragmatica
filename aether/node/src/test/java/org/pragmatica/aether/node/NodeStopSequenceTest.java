@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -22,7 +23,9 @@ import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #3565 (generalising #1612): once a node's stop begins, every step runs exactly once, in order, whatever any
 /// earlier step returned, and the stop SUCCEEDS with a report carrying every failure, in step order. Before, a failed `leaveQuorum` (and, before
@@ -287,6 +290,67 @@ class NodeStopSequenceTest {
         ran.add(call);
 
         throw failure;
+    }
+
+    /// Several components of one step fail, one returning and one throwing: the report names each, and the throw's stack trace is in the log.
+    @Test
+    void run_severalComponentsOfAStepFail_theReportNamesEach_andTheThrowKeepsItsStackTraceInTheLog() {
+        var outcome = NodeStopSequence.run(stepsWithComponents(() -> NodeStopSequence.allSettled(List.of(componentStop("snapshot collector", STOP_TIMED_OUT),
+                                                                                                         componentStop("slice invoker",
+                                                                                                                       NodeStopSequence.Threw.threw(BOOM))))))
+                                      .await();
+
+        assertThat(failuresOf(outcome)).singleElement()
+                                       .satisfies(failure -> assertThat(failure).startsWith("Node components: ")
+                                                                                .contains("snapshot collector did not stop cleanly: " + STOP_TIMED_OUT.message())
+                                                                                .contains("slice invoker did not stop cleanly: " + STEP_THREW));
+        assertThat(capture.events()).filteredOn(event -> event.getThrown() == BOOM)
+                                    .as("the throw is logged once with its stack trace, under its component")
+                                    .singleElement()
+                                    .satisfies(event -> assertThat(event.getMessage().getFormattedMessage()).contains("slice invoker"));
+    }
+
+    /// One component of a step throws: named in the report, its stack trace in the log, as with several.
+    @Test
+    void run_oneComponentOfAStepThrows_theReportNamesIt_andTheThrowKeepsItsStackTraceInTheLog() {
+        var outcome = NodeStopSequence.run(stepsWithComponents(() -> componentStop("formation effects", NodeStopSequence.Threw.threw(BOOM))))
+                                      .await();
+
+        assertThat(failuresOf(outcome)).containsExactly("Node components: formation effects did not stop cleanly: " + STEP_THREW);
+        assertThat(capture.events()).singleElement()
+                                    .satisfies(event -> assertThat(event.getThrown()).isSameAs(BOOM));
+    }
+
+    /// A teardown that throws after its step's bound ended is no longer in the report, so the log is its only record: the stack trace is there.
+    @Test
+    void settledWithin_aLateTeardownThatThrew_keepsItsStackTraceInTheLog() {
+        var teardown = Promise.<Unit> promise();
+        var waited = NodeStopSequence.settledWithin("slice invoker", timeSpan(50).millis(), teardown).await();
+
+        assertThat(waited.isFailure()).as("control: the wait was cut").isTrue();
+        teardown.fail(NodeStopSequence.Threw.threw(BOOM));
+
+        await().atMost(Duration.ofSeconds(10))
+               .untilAsserted(() -> assertThat(capture.events()).anySatisfy(event -> assertThat(event.getThrown()).isSameAs(BOOM)));
+    }
+
+    private static Promise<Unit> componentStop(String component, Cause failure) {
+        return NodeStopSequence.settledWithin(component, timeSpan(5).seconds(), failure.promise());
+    }
+
+    private NodeStopSequence.Steps stepsWithComponents(Supplier<Promise<Unit>> nodeComponents) {
+        return NodeStopSequence.Steps.steps(record("prologue", Promise.unitPromise()),
+                                            record("leaveQuorum", Promise.unitPromise()),
+                                            record("deploymentWiring", Promise.unitPromise()),
+                                            nodeComponents,
+                                            record("streamStorage", Promise.unitPromise()),
+                                            record("deactivate", Promise.unitPromise()),
+                                            record("management", Promise.unitPromise()),
+                                            record("appHttp", Promise.unitPromise()),
+                                            record("sliceInvoker", Promise.unitPromise()),
+                                            record("sharedResources", Promise.unitPromise()),
+                                            storage("storage"),
+                                            record("clusterNode", Promise.unitPromise()));
     }
 
     /// The report of a stop that must have succeeded (a failed stop fails the calling assertion).

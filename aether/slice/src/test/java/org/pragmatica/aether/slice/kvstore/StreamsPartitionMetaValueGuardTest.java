@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// (A-STR-1 Q8). Every refusal goes through a real `KVStore` leader transaction that also carries a second mutation, and each asserts BOTH that the
 /// step is refused and that the companion mutation was not applied. Every committed state is built by legal steps from a first write, so no
 /// fixture holds a state the table would refuse; each refusal is paired with the legal twin that differs from it in one component.
+/// Every step of the table's tests carries the committed revision + 1; the revision itself is attacked in the last section.
 class StreamsPartitionMetaValueGuardTest {
     private static final StorageId A = id(1);
     private static final StorageId B = id(2);
@@ -33,6 +34,7 @@ class StreamsPartitionMetaValueGuardTest {
     private static final OwnerEpoch E4 = epoch(4);
     private static final Set<StorageId> ABC = Set.of(A, B, C);
     private static final Set<StorageId> AB = Set.of(A, B);
+    private static final long FIRST_REVISION = 1L;
 
     private StreamsKvHarness kv;
 
@@ -64,7 +66,28 @@ class StreamsPartitionMetaValueGuardTest {
                                            List<PartitionEpochStart> starts,
                                            Option<FenceTarget> pendingFence,
                                            int cf) {
-        return PartitionMetaValue.partitionMetaValue(owner, activeOwner, epoch, isr, ABC, starts, pendingFence, cf);
+        return PartitionMetaValue.partitionMetaValue(owner, activeOwner, epoch, isr, ABC, starts, pendingFence, cf, FIRST_REVISION);
+    }
+
+    private static PartitionMetaValue at(PartitionMetaValue value, long revision) {
+        return PartitionMetaValue.partitionMetaValue(value.owner(),
+                                                     value.activeOwner(),
+                                                     value.epoch(),
+                                                     value.isr(),
+                                                     value.replicas(),
+                                                     value.epochStarts(),
+                                                     value.pendingFence(),
+                                                     value.cf(),
+                                                     revision);
+    }
+
+    /// `to` at the revision a step from `from` must carry, so that a refusal below is the table's and never the revision's.
+    private static PartitionMetaValue next(PartitionMetaValue from, PartitionMetaValue to) {
+        return at(to, from.revision() + 1);
+    }
+
+    private boolean admits(PartitionMetaValue from, PartitionMetaValue to) {
+        return kv.step(Option.some(from), next(from, to));
     }
 
     //----- the committed chain: first write, move, CommitEpochStart, RestartEpochBump (every step is legal)
@@ -92,13 +115,13 @@ class StreamsPartitionMetaValueGuardTest {
     }
 
     private PartitionMetaValue advance(PartitionMetaValue from, PartitionMetaValue to) {
-        assertThat(kv.step(Option.some(from), to)).as("setup: a legal step commits").isTrue();
+        assertThat(admits(from, to)).as("setup: a legal step commits").isTrue();
 
-        return to;
+        return next(from, to);
     }
 
     private void assertRefused(PartitionMetaValue from, PartitionMetaValue to, String why) {
-        assertThat(kv.step(Option.some(from), to)).as(why).isFalse();
+        assertThat(admits(from, to)).as(why).isFalse();
         assertThat(kv.sidePresent).as("a refused transaction applies none of its mutations").isFalse();
         assertThat(kv.stored()).as("the committed value is untouched").isEqualTo(from);
     }
@@ -116,7 +139,7 @@ class StreamsPartitionMetaValueGuardTest {
     void commitEpochStart_atTheLastOffsetAndAbove_isAdmitted() {
         var from = restarted();
 
-        assertThat(kv.step(Option.some(from), meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 5)), Option.none(), 2)))
+        assertThat(admits(from, meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 5)), Option.none(), 2)))
                   .as("the control of the I-6 attack: (e3,5) does not decrease").isTrue();
     }
 
@@ -165,7 +188,7 @@ class StreamsPartitionMetaValueGuardTest {
     void ownerChange_withAnEpochBumpAndTheFenceOfTheActiveOwner_isAdmitted() {
         var from = restarted();
 
-        assertThat(kv.step(Option.some(from), meta(C, B, E4, ABC, List.of(start(E1, 0), start(E2, 5)), fence(B), 2)))
+        assertThat(admits(from, meta(C, B, E4, ABC, List.of(start(E1, 0), start(E2, 5)), fence(B), 2)))
                   .as("the legal twin: epoch rises, fence target = activeOwner").isTrue();
     }
 
@@ -189,7 +212,7 @@ class StreamsPartitionMetaValueGuardTest {
     void restartEpochBump_afterTheStartIsCommitted_isAdmitted() {
         var from = started();
 
-        assertThat(kv.step(Option.some(from), meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2)))
+        assertThat(admits(from, meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2)))
                   .as("the legal twin: e2 has a start").isTrue();
     }
 
@@ -205,7 +228,7 @@ class StreamsPartitionMetaValueGuardTest {
     void isrShrink_aboveTheCf_isAdmitted() {
         var from = first();
 
-        assertThat(kv.step(Option.some(from), meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2)))
+        assertThat(admits(from, meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2)))
                   .as("the legal twin: |isr| == 3 > cf == 2").isTrue();
     }
 
@@ -227,7 +250,7 @@ class StreamsPartitionMetaValueGuardTest {
     void isrExpand_byOneMember_isAdmitted() {
         var from = committed(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
 
-        assertThat(kv.step(Option.some(from), meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2))).as("FinishIsrExpand").isTrue();
+        assertThat(admits(from, meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2))).as("FinishIsrExpand").isTrue();
     }
 
     @Test
@@ -241,7 +264,7 @@ class StreamsPartitionMetaValueGuardTest {
     void cfRaise_withinTheCommittedIsr_isAdmitted() {
         var from = first();
 
-        assertThat(kv.step(Option.some(from), meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 3)))
+        assertThat(admits(from, meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 3)))
                   .as("the legal twin: cf 2 -> 3 with |isr| == 3").isTrue();
     }
 
@@ -263,7 +286,7 @@ class StreamsPartitionMetaValueGuardTest {
     @Test
     void cfRaise_withChangedReplicas_isRefused() {
         var from = first();
-        var to = PartitionMetaValue.partitionMetaValue(A, A, E1, ABC, Set.of(A, B, C, D), List.of(start(E1, 0)), Option.none(), 3);
+        var to = PartitionMetaValue.partitionMetaValue(A, A, E1, ABC, Set.of(A, B, C, D), List.of(start(E1, 0)), Option.none(), 3, FIRST_REVISION);
 
         assertRefused(from, to, "cf 2 -> 3 and replicas ABC -> ABCD");
     }
@@ -291,6 +314,27 @@ class StreamsPartitionMetaValueGuardTest {
     }
 
     @Test
+    void ownerMove_withAChangedIsr_isRefused() {
+        var from = first();
+
+        assertRefused(from, meta(B, A, E2, AB, List.of(start(E1, 0)), fence(A), 2), "a move keeps the in-sync set");
+    }
+
+    @Test
+    void restartEpochBump_withAChangedIsr_isRefused() {
+        var from = started();
+
+        assertRefused(from, meta(B, B, E3, AB, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2), "a restart bump keeps the in-sync set");
+    }
+
+    @Test
+    void isrExpand_thatDropsACurrentMember_isRefused() {
+        var from = committed(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
+
+        assertRefused(from, meta(A, A, E1, Set.of(B, C), List.of(start(E1, 0)), Option.none(), 1), "an expand keeps every current member");
+    }
+
+    @Test
     void cfDecrease_isRefused() {
         var from = first();
 
@@ -304,7 +348,7 @@ class StreamsPartitionMetaValueGuardTest {
         var keepsOld = meta(B, B, E2, AB, List.of(start(E1, 0), start(E2, 0)), fence(A), 1);
 
         assertRefused(movedOne, keepsOld, "at cf == 1 the ISR is {owner}");
-        assertThat(kv.step(Option.some(movedOne), meta(B, B, E2, Set.of(B), List.of(start(E1, 0), start(E2, 0)), fence(A), 1)))
+        assertThat(admits(movedOne, meta(B, B, E2, Set.of(B), List.of(start(E1, 0), start(E2, 0)), fence(A), 1)))
                   .as("the legal twin").isTrue();
     }
 
@@ -330,5 +374,61 @@ class StreamsPartitionMetaValueGuardTest {
         var from = first();
 
         assertRefused(from, from, "no row of the table is a no-op");
+    }
+
+    //----- the revision: a step is admitted only at the committed revision + 1, whatever the other components say
+    /// In-sync set {A}, the expand to {A,B} commits, B is shrunk away, back to {A}: every component but the revision has returned to the value
+    /// the finish was built on. The leader stamps the late duplicate with a fresh read of the committed value, so the transaction's own
+    /// comparison passes and only the revision tells the two states apart. Admitted, B would be in the in-sync set without the records written
+    /// while it was out.
+    @Test
+    void duplicateIsrExpand_afterTheInSyncSetReturnedToItsOldValue_isRefused() {
+        var alone = committed(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
+        var finish = next(alone, meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 1));
+
+        assertThat(kv.step(Option.some(alone), finish)).as("the expand commits once").isTrue();
+
+        var shrunk = advance(finish, alone);
+
+        assertThat(at(shrunk, alone.revision())).as("precondition: only the revision differs from the state the finish was built on").isEqualTo(alone);
+        assertThat(kv.step(Option.some(shrunk), finish)).as("the late duplicate, compared with a fresh read of the committed value").isFalse();
+        assertThat(kv.sidePresent).as("a refused transaction applies none of its mutations").isFalse();
+        assertThat(kv.step(Option.some(alone), finish)).as("the late duplicate, compared with the value it was built on").isFalse();
+        assertThat(kv.stored()).as("the in-sync set is still {A}").isEqualTo(shrunk);
+        assertThat(admits(shrunk, finish)).as("the legal twin: a new expand, built on the committed revision").isTrue();
+    }
+
+    /// One legal step per row of the table, each offered at the committed revision, at a jump of two, and one below: refused; then at the
+    /// committed revision + 1: admitted. The revision is judged for every row, not only for the expand.
+    @Test
+    void everyRow_isAdmittedOnlyAtTheCommittedRevisionPlusOne() {
+        var starts = List.of(start(E1, 0));
+
+        assertOnlyTheNextRevision(first(), meta(B, A, E2, ABC, starts, fence(A), 2), "owner move");
+        assertOnlyTheNextRevision(started(), meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2), "RestartEpochBump");
+        assertOnlyTheNextRevision(first(), meta(A, A, E1, AB, starts, Option.none(), 2), "IsrShrink");
+        assertOnlyTheNextRevision(committed(meta(A, A, E1, AB, starts, Option.none(), 2)), meta(A, A, E1, ABC, starts, Option.none(), 2), "FinishIsrExpand");
+        assertOnlyTheNextRevision(moved(), meta(B, B, E2, ABC, List.of(start(E1, 0), start(E2, 5)), fence(A), 2), "CommitEpochStart");
+        assertOnlyTheNextRevision(first(), meta(A, A, E1, ABC, starts, Option.none(), 3), "CfRaise");
+    }
+
+    private void assertOnlyTheNextRevision(PartitionMetaValue from, PartitionMetaValue to, String row) {
+        for (var wrong : List.of(from.revision() - 1, from.revision(), from.revision() + 2)) {
+            assertThat(kv.step(Option.some(from), at(to, wrong))).as("%s at revision %d over %d", row, wrong, from.revision()).isFalse();
+            assertThat(kv.stored()).as("%s: the committed value is untouched", row).isEqualTo(from);
+        }
+
+        assertThat(admits(from, to)).as("%s at the committed revision + 1", row).isTrue();
+        kv = new StreamsKvHarness();
+    }
+
+    /// There is no committed revision to follow, so a first write is judged by its row alone. A restore relies on it: it installs a backed-up
+    /// value, whose revision is whatever the old cluster had reached, as a first write.
+    @Test
+    void firstWrite_atAnyRevision_isAdmitted_andTheNextStepFollowsIt() {
+        var restored = at(meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2), 41L);
+
+        committed(restored);
+        assertOnlyTheNextRevision(restored, meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2), "IsrShrink after a restore");
     }
 }

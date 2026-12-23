@@ -81,6 +81,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConsumerAssignmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityFoldCheckpointValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamPartitionOwnershipValue;
+import org.pragmatica.aether.slice.kvstore.CoalescedRounds;
 import org.pragmatica.aether.slice.stream.StreamNamespacesService;
 import org.pragmatica.aether.storage.DelegatedStorageAdapter;
 import org.pragmatica.aether.stream.CommittedEpochStarts;
@@ -728,6 +729,7 @@ public sealed interface StreamAssembly {
                                  HlcClock hlcClock,
                                  BooleanSupplier isLeaderSupplier,
                                  Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier,
+                                 CoalescedRounds linearizableRounds,
                                  ClusterTopologyManager clusterTopologyManager,
                                  AtomicReference<ReplicaSetController> clusterEventsControllerRef,
                                  OperatorWarningSink operatorWarningSink,
@@ -762,6 +764,7 @@ public sealed interface StreamAssembly {
         var hlcClock = in.hlcClock();
         var isLeaderSupplier = in.isLeaderSupplier();
         var clusterCommandApplier = in.clusterCommandApplier();
+        var linearizableRounds = in.linearizableRounds();
         var clusterTopologyManager = in.clusterTopologyManager();
         var clusterEventsControllerRef = in.clusterEventsControllerRef();
         var operatorWarningSink = in.operatorWarningSink();
@@ -1018,8 +1021,7 @@ public sealed interface StreamAssembly {
                                                                                                       StreamPartitionOwnershipValue.class),
                                                               (stream, partition) -> streamReplicaSetController.roleFor(stream,
                                                                                                                         partition) == ReplicaSetController.Role.OWNER,
-                                                              Option.some(LinearizableBarrier.noOpRound(clusterCommandApplier,
-                                                                                                        streamingConfig.readForwardTimeout())),
+                                                              Option.some(LinearizableBarrier.noOpRound(linearizableRounds)),
                                                               placementMembers,
                                                               (target, stream, partition) -> probePeerAppendedWatermark(streamForwardClient,
                                                                                                                         target,
@@ -1234,7 +1236,7 @@ public sealed interface StreamAssembly {
                                TopicSubscriptionRegistry topicSubscriptionRegistry,
                                StreamConsumerRegistry streamConsumerRegistry,
                                BooleanSupplier isLeaderSupplier,
-                               Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier,
+                               CoalescedRounds linearizableRounds,
                                OperatorWarningSink operatorWarningSink,
                                SliceInvoker sliceInvoker,
                                Supplier<Set<NodeId>> liveWorkers,
@@ -1310,7 +1312,7 @@ public sealed interface StreamAssembly {
         var topicSubscriptionRegistry = in.topicSubscriptionRegistry();
         var streamConsumerRegistry = in.streamConsumerRegistry();
         var isLeaderSupplier = in.isLeaderSupplier();
-        var clusterCommandApplier = in.clusterCommandApplier();
+        var linearizableRounds = in.linearizableRounds();
         var operatorWarningSink = in.operatorWarningSink();
         var sliceInvoker = in.sliceInvoker();
         var taskGroupOwnerResolver = in.taskGroupOwnerResolver();
@@ -1344,13 +1346,12 @@ public sealed interface StreamAssembly {
         // #535 HOISTED: this block used to sit BELOW the declarative-consumer wiring. It moved up as a
         // UNIT because the consumer runtime now reads through `streamReadRouter`. Only
         // `committedStreamOwnerSource` and `linearizableBarrier` were created after that point, and both
-        // depend solely on state built far earlier (kvStore, clusterCommandApplier, streamingConfig), so
+        // depend solely on state built far earlier (kvStore, linearizableRounds, streamingConfig), so
         // the move needs no late-binding seam. Keep the block together if it ever moves again —
         // linearizableOwnerServe and streamForwardHandler consume both of those locals.
         var committedStreamOwnerSource = KvCommittedStreamOwnerSource.kvCommittedStreamOwnerSource(kvStore);
         Option<LinearizableBarrier> linearizableBarrier = streamingConfig.readLinearization() == ReadLinearizationMode.NO_OP_ROUND
-                                                          ? Option.some(LinearizableBarrier.noOpRound(clusterCommandApplier,
-                                                                                                      streamingConfig.readForwardTimeout()))
+                                                          ? Option.some(LinearizableBarrier.noOpRound(linearizableRounds))
                                                           : Option.none();
         var linearizableOwnerServe = LinearizableOwnerServe.<OffHeapRingBuffer.RawEvent> linearizableOwnerServe(config.self(),
                                                                                                                 Option.some(streamReplicaRegistry),

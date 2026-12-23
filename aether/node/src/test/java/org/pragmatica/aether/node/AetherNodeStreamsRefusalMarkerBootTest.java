@@ -152,6 +152,9 @@ class AetherNodeStreamsRefusalMarkerBootTest {
                                 .environment(environment)
                                 .managementHttpProtocol(HttpProtocol.H1)
                                 .storageConfig(Map.of("artifacts", artifactsConfig))
+                                // O-1219-ENC-B: without a backup remote the encrypted DHT `artifacts` is refused first, before
+                                // the streams arm this test is about.
+                                .backupConfig(HermeticStorage.constructionOnlyRemoteBackupIn(tempDir))
                                 .build()
                                 .withStorageEncryption(encryption);
     }

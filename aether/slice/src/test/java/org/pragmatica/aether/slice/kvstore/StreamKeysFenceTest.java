@@ -63,8 +63,8 @@ class StreamKeysFenceTest {
     private static final LeaderValue LEADER = new LeaderValue(NODE, 5L);
     private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
     private static final StreamUid OTHER_UID = StreamUid.streamUid(11L, 23L);
-    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
-    private static final ConsumerGroupId OTHER_GROUP = ConsumerGroupId.consumerGroupId("orders", "audit", Option.none());
+    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold");
+    private static final ConsumerGroupId OTHER_GROUP = ConsumerGroupId.consumerGroupId("orders", "audit");
     private static final OwnerEpoch EPOCH = OwnerEpoch.ownerEpoch(1, 2).unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:orders:1.0.0").unwrap();
     private static final ResourceAddress ADDRESS = ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap();

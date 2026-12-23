@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.Partition;
@@ -59,7 +60,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// [#createAll_fails_whenDiskAlreadyHoldsPlaintextAndEncryptionRequested] replaces the old
 /// `createAll_omitsInstance_...` test that pinned the pre-ruling drop-and-continue behaviour.
 class StorageFactoryEncryptionTest {
-    private final ScriptedMarkerKv markers = ScriptedMarkerKv.scriptedMarkerKv();
+    private final ScriptedMarkerKv markers = ScriptedMarkerKv.scriptedMarkerKv()
+                                                             .attestingCoverage();
 
     private static final byte[] PLAINTEXT = "storage-factory-plaintext-block-253".getBytes(StandardCharsets.UTF_8);
     private static final long MEMORY_MAX_BYTES = 8L * 1024 * 1024;
@@ -1783,6 +1785,122 @@ class StorageFactoryEncryptionTest {
               .onSuccess(_ -> fail("a raw plaintext block predating encryption must not decrypt or pass through "
                                    + "silently just because a later boot enabled encryption over this DHT namespace"))
               .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.LegacyPlaintextBlock.class));
+    }
+
+    /// O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5/Q6): the boot decision with `[backup]` stated, reduced to the
+    /// `backupWithRemote` boolean exactly as `StorageAssembly` reduces it, through [StorageFactory#backupWithRemote].
+    /// `artifacts`/`content` get explicit plaintext disk paths, so the only encrypted arms are the ones a case names.
+    private Result<Map<String, StorageFactory.StorageSetup>> bootWithBackup(Path instanceDir,
+                                                                            boolean instanceEncrypted,
+                                                                            Option<DHTClient> dhtClient,
+                                                                            Option<EncryptionKeyring> keyring,
+                                                                            Option<EncryptionKeyring> streamsKeyring,
+                                                                            Option<BackupConfig> backup) {
+        var configs = Map.of(INSTANCE, storageConfigAt(instanceDir, instanceEncrypted),
+                             ARTIFACTS, storageConfigAt(instanceDir.resolveSibling(instanceDir.getFileName() + "-artifacts"), false),
+                             CONTENT, storageConfigAt(instanceDir.resolveSibling(instanceDir.getFileName() + "-content"), false));
+
+        return StorageFactory.createAll(configs,
+                                         NODE_ID,
+                                         dhtClient,
+                                         keyring,
+                                         new StorageFactory.StreamSetupRequest(dhtClient,
+                                                                               instanceDir.resolveSibling(instanceDir.getFileName() + "-streams"),
+                                                                               NODE_ID,
+                                                                               streamsKeyring),
+                                         synthesisDefaults(),
+                                         Runtime.getRuntime()::maxMemory,
+                                         StorageFactory.backupWithRemote(backup));
+    }
+
+    private Option<BackupConfig> backupWithRemote(String remote) {
+        return Option.some(BackupConfig.backupConfig(true, tempDir.resolve("backup").toString(), remote, BackupConfig.RestoreMode.AUTO));
+    }
+
+    private static void assertRefusedForMissingBackup(Result<Map<String, StorageFactory.StorageSetup>> boot, String instanceName, String row) {
+        boot.onSuccess(_ -> fail(row + ": boot must refuse an encrypted DHT namespace that no remote backup keeps"))
+            .onFailure(cause -> assertThat(cause).as(row + ": the refusal is EncryptedDhtRequiresBackup naming the instance")
+                                                 .isEqualTo(new EncryptionError.EncryptedDhtRequiresBackup(instanceName)));
+    }
+
+    /// R1: an encrypted instance with a DHT tier and no `[backup]` is refused at boot, naming the instance, and the
+    /// refused boot stamps no marker on its disk.
+    @Test
+    void encryptedDht_withoutBackup_isRefusedAtBoot_namingTheInstance() {
+        var instanceDir = tempDir.resolve("r1-vault-disk");
+
+        assertRefusedForMissingBackup(bootWithBackup(instanceDir,
+                                                     true,
+                                                     Option.some(new InMemoryDHTClient()),
+                                                     Option.some(singleKeyRing("key-1")),
+                                                     Option.none(),
+                                                     Option.none()),
+                                      INSTANCE,
+                                      "R1");
+        assertThat(Files.exists(instanceDir.resolve(EncryptingStorageTier.MARKER_FILE_NAME))).as("R1: a refused boot stamps no marker")
+                                                                                       .isFalse();
+    }
+
+    /// R2: `[backup]` enabled with a blank `remote` is a local-only backup, which keeps nothing outside the node's failure
+    /// domain (am1 section 4); it is refused exactly as no `[backup]` at all.
+    @Test
+    void encryptedDht_withLocalOnlyBackup_isRefusedAtBoot() {
+        assertRefusedForMissingBackup(bootWithBackup(tempDir.resolve("r2-vault-disk"),
+                                                     true,
+                                                     Option.some(new InMemoryDHTClient()),
+                                                     Option.some(singleKeyRing("key-1")),
+                                                     Option.none(),
+                                                     backupWithRemote("")),
+                                      INSTANCE,
+                                      "R2");
+    }
+
+    /// R3: the same instance with `[backup]` and a remote boots; its namespace then opens once covered (the gate).
+    @Test
+    void encryptedDht_withRemoteBackup_boots() {
+        bootWithBackup(tempDir.resolve("r3-vault-disk"),
+                       true,
+                       Option.some(new InMemoryDHTClient()),
+                       Option.some(singleKeyRing("key-1")),
+                       Option.none(),
+                       backupWithRemote("file:///srv/aether-backup.git"))
+            .onFailure(cause -> fail("R3: an encrypted DHT instance with a backup remote must boot: " + cause.message()))
+            .onSuccess(setups -> assertThat(setups).containsKey(INSTANCE));
+    }
+
+    /// R4 (keep-out): an encrypted instance with no DHT tier keeps its marker FILE on its own disk, so it needs no remote
+    /// backup and boots without `[backup]`.
+    @Test
+    void encryptedLocalDisk_withoutDhtTier_withoutBackup_boots() {
+        var instanceDir = tempDir.resolve("r4-vault-disk");
+
+        bootWithBackup(instanceDir, true, Option.none(), Option.some(singleKeyRing("key-1")), Option.none(), Option.none())
+            .onFailure(cause -> fail("R4: an encrypted instance with no DHT tier must boot without [backup]: " + cause.message()))
+            .onSuccess(setups -> assertThat(setups).containsKey(INSTANCE));
+        assertThat(Files.exists(instanceDir.resolve(EncryptingStorageTier.MARKER_FILE_NAME))).as("R4: its marker file stays on its disk")
+                                                                                       .isTrue();
+    }
+
+    /// R5: `streams_encrypted` over a DHT client and no backup remote is refused by the streams arm, naming `streams`.
+    @Test
+    void encryptedStreams_withDhtClient_withoutBackup_isRefusedAtBoot() {
+        assertRefusedForMissingBackup(bootWithBackup(tempDir.resolve("r5-vault-disk"),
+                                                     false,
+                                                     Option.some(new InMemoryDHTClient()),
+                                                     Option.none(),
+                                                     Option.some(singleKeyRing("key-1")),
+                                                     Option.none()),
+                                      STREAMS,
+                                      "R5");
+    }
+
+    /// R6: a plaintext DHT namespace needs no backup: nothing is lost with the marker that a keyring-less boot cannot
+    /// rebuild.
+    @Test
+    void plaintextDht_withoutBackup_boots() {
+        bootWithBackup(tempDir.resolve("r6-vault-disk"), false, Option.some(new InMemoryDHTClient()), Option.none(), Option.none(), Option.none())
+            .onFailure(cause -> fail("R6: a plaintext DHT instance must boot without [backup]: " + cause.message()))
+            .onSuccess(setups -> assertThat(setups).containsKey(INSTANCE));
     }
 
 

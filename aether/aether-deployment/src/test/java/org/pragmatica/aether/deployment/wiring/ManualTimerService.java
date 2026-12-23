@@ -9,6 +9,8 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 
+import org.pragmatica.lang.Contract;
+
 /// A timer service driven by the test: nothing runs until `advance` or `run`, and a cancelled body is skipped by `advance` but can still
 /// be run by hand with `run`, which is how a body that was already executing when its timer was replaced is simulated.
 final class ManualTimerService implements FsmTimers.TimerService {
@@ -48,6 +50,16 @@ final class ManualTimerService implements FsmTimers.TimerService {
                .toList()
                .forEach(this::runAtDueTime);
         nowMs = target;
+    }
+
+    /// Runs the armed entries of exactly `delayMs` and no other, each at its own due time: a test that orders two timers against each other fires the
+    /// later one without the earlier one.
+    @Contract
+    void fire(long delayMs) {
+        snapshot().stream()
+               .filter(entry -> !entry.cancelled && !entry.ran && entry.delayMs == delayMs)
+               .toList()
+               .forEach(this::runAtDueTime);
     }
 
     /// Moves time to `now + ms` FIRST, then runs every due body. A body hands its tick to the consumer thread, which reads the injected clock when
