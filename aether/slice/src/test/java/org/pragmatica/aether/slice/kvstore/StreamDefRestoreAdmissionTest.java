@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.aether.slice.kvstore;
+
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamDefValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamLifecycleState;
+import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.lang.Option;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/// A restore installs every legal STATE of a stream definition, not only a legal beginning (#2981): a tombstoned definition goes in as it was
+/// backed up, because it keeps an old stream identity from coming back. Only the committed restore decision gives that admission, and only while
+/// it admits restore writes. All cases run through a real `KVStore` applier.
+class StreamDefRestoreAdmissionTest {
+    private static final ResourceAddress ADDRESS = ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap();
+    private static final BackupRestoreValue RESTORING = decision("lineage", "commit");
+    private static final StreamDefValue TOMBSTONED = def(4, 3, 2, StreamLifecycleState.TOMBSTONED);
+
+    private StreamsKvHarness kv;
+
+    @BeforeEach
+    void setUp() {
+        kv = new StreamsKvHarness();
+    }
+
+    private static BackupRestoreValue decision(String lineage, String commit) {
+        return BackupRestoreValue.backupRestoreValue(BackupRestoreOutcome.IN_PROGRESS, lineage, 1L, 1L, commit);
+    }
+
+    private static StreamDefValue def(int partitions, int rf, int cf, StreamLifecycleState state) {
+        var retention = RetentionPolicy.retentionPolicy(Option.none(), Option.none(), Option.some(100L), false, RetentionCombinator.ANY);
+
+        return StreamDefValue.streamDefValue(ADDRESS, partitions, rf, cf, "streams", retention, state, 1_700_000_000_000L);
+    }
+
+    private void restoreStarts() {
+        assertThat(kv.mark(Option.none(), RESTORING)).as("setup: the restore decision commits").isTrue();
+    }
+
+    private void assertNothingInstalled() {
+        assertThat(kv.stored()).as("nothing is installed").isNull();
+        assertThat(kv.sidePresent).as("a refused transaction applies none of its mutations").isFalse();
+    }
+
+    @Test
+    void aTombstonedDefinition_isInstalledUnchangedByTheRestore() {
+        restoreStarts();
+
+        assertThat(kv.restoreStep(Option.some(RESTORING), Option.none(), TOMBSTONED)).as("the restore installs the tombstone").isTrue();
+        assertThat(kv.stored()).isEqualTo(TOMBSTONED);
+        assertThat(kv.sidePresent).isTrue();
+    }
+
+    @Test
+    void aTombstonedDefinition_isRefusedOutsideARestore() {
+        assertThat(kv.step(Option.none(), TOMBSTONED)).as("no restore").isFalse();
+        assertNothingInstalled();
+
+        restoreStarts();
+        assertThat(kv.step(Option.none(), TOMBSTONED)).as("a restore runs, but the transaction does not witness it").isFalse();
+        assertNothingInstalled();
+    }
+
+    @Test
+    void aTombstonedDefinition_isRefusedAfterTheRestoreEnded() {
+        restoreStarts();
+        assertThat(kv.mark(Option.some(RESTORING), RESTORING.restored())).as("setup: the restore ends").isTrue();
+
+        assertThat(kv.restoreStep(Option.some(RESTORING), Option.none(), TOMBSTONED)).as("a late transaction of the ended restore").isFalse();
+        assertNothingInstalled();
+        assertThat(kv.restoreStep(Option.some(RESTORING.restored()), Option.none(), TOMBSTONED)).as("witnesses the terminal decision").isFalse();
+        assertNothingInstalled();
+    }
+
+    @Test
+    void aTombstonedDefinition_isRefusedUnderAForeignAuthority() {
+        restoreStarts();
+
+        assertThat(kv.restoreStep(Option.some(decision("other-lineage", "commit")), Option.none(), TOMBSTONED)).as("another lineage").isFalse();
+        assertNothingInstalled();
+        assertThat(kv.restoreStep(Option.some(decision("lineage", "other-commit")), Option.none(), TOMBSTONED)).as("another commit").isFalse();
+        assertNothingInstalled();
+    }
+
+    /// The tombstone expects the committed definition, so only the step rule can judge it: `rf` falls.
+    @Test
+    void aPresentDefinition_keepsTheStepRuleDuringTheRestore() {
+        var live = def(4, 3, 2, StreamLifecycleState.ACTIVE);
+
+        restoreStarts();
+        assertThat(kv.restoreStep(Option.some(RESTORING), Option.none(), live)).as("setup: an active definition is restored").isTrue();
+
+        assertThat(kv.restoreStep(Option.some(RESTORING), Option.some(live), def(4, 2, 2, StreamLifecycleState.TOMBSTONED))).as("rf 3 -> 2").isFalse();
+        assertThat(kv.stored()).isEqualTo(live);
+        assertThat(kv.sidePresent).isFalse();
+    }
+}

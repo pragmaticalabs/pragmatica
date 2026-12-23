@@ -166,4 +166,18 @@ class PartitionMetaRestoreAdmissionTest {
         assertThat(kv.restoreStep(Option.none(), Option.none(), THREE_STARTS)).as("witnesses that no decision exists").isFalse();
         assertNothingInstalled();
     }
+
+    /// An in-progress decision that is not the committed one is refused before the admission is asked: the witness compares the whole decision.
+    @Test
+    void theRestoreAdmission_isNotGivenToAForeignAuthority() {
+        var otherLineage = BackupRestoreValue.backupRestoreValue(BackupRestoreOutcome.IN_PROGRESS, "other-lineage", 1L, 1L, "commit");
+        var otherCommit = BackupRestoreValue.backupRestoreValue(BackupRestoreOutcome.IN_PROGRESS, "lineage", 1L, 1L, "other-commit");
+
+        committedMarker(RESTORING);
+
+        assertThat(kv.restoreStep(Option.some(otherLineage), Option.none(), THREE_STARTS)).as("another lineage").isFalse();
+        assertNothingInstalled();
+        assertThat(kv.restoreStep(Option.some(otherCommit), Option.none(), THREE_STARTS)).as("another commit").isFalse();
+        assertNothingInstalled();
+    }
 }

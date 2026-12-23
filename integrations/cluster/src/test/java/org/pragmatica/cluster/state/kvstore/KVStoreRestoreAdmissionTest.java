@@ -148,6 +148,14 @@ class KVStoreRestoreAdmissionTest {
     }
 
     @Test
+    void anotherAdmittingDecisionThanTheCommittedOne_isRefusedAtTheWitness() {
+        committed(KA, TERMINAL);
+
+        assertThat(write(witness(KA, RESTORING), KEY, VALUE)).isEqualTo(Option.some(KVCommand.RefusalKind.WITNESS));
+        assertThat(store.get(KEY).isEmpty()).isTrue();
+    }
+
+    @Test
     void aValueThatRefusesOrDoesNotDeclareTheAdmission_keepsTheFirstWriteRule() {
         committed(KA, RESTORING);
 
