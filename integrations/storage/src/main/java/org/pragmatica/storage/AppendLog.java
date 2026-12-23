@@ -369,6 +369,9 @@ public final class AppendLog implements AutoCloseable {
     /// After a full seal-truncate with compaction the WAL is empty (`low` and `head` are `-1`, no `lastEpoch`) while the data
     /// continues in the sealed tier, and `low` depends on the compaction threshold. A caller ranking copies therefore combines
     /// this with what the sealed tier holds, and never ranks or compares on `low` alone (know 744c149fe4).
+    ///
+    /// A read never returns a wrong record; damage above the last covered entry can be reported one read later when an append
+    /// runs at the same time.
     public static Result<LogExtent> inspect(Path file) {
         return inspect(file, NO_HELD_BOUND);
     }
