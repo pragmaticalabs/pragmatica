@@ -695,9 +695,7 @@ public final class OutputNullability {
 
     /// `||` concatenation, or any other operator of its level (JSON access, containment, overlap, matching).
     private static String unprovenOperator(CstNavigator expression) {
-        var concatenation = expression.operatorTexts("AddExpr")
-                                      .stream()
-                                      .allMatch("||"::equals);
+        var concatenation = expression.operatorTexts("AddExpr").stream().allMatch("||"::equals);
 
         return concatenation
                ? "a || expression is not proven non-null"

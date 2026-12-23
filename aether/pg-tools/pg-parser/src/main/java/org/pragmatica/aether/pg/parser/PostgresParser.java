@@ -75,12 +75,37 @@ public final class PostgresParser {
 
     /// The characters PostgreSQL builds operator names from.
     private static final String OPERATOR_CHARS = "+-*/<>=~!@#%^&|`?";
+
     /// An operator name holding one of these may end in `+` or `-`; any other may not, so there they start a new one.
     private static final String SIGN_KEEPING_CHARS = "~!@#%^&|`?";
+
     /// The operators the grammar's expression rules take; see `OtherOp` and the levels below it in `postgres.peg`.
-    private static final Set<String> SUPPORTED_OPERATORS = Set.of("=", "<>", "!=", "<", ">", "<=", ">=", "+", "-", "*",
-                                                                  "/", "%", "^", "||", "->", "->>", "#>", "#>>", "@>",
-                                                                  "<@", "&&", "@@", "@?", "?", "?|", "?&");
+    private static final Set<String> SUPPORTED_OPERATORS = Set.of("=",
+                                                                  "<>",
+                                                                  "!=",
+                                                                  "<",
+                                                                  ">",
+                                                                  "<=",
+                                                                  ">=",
+                                                                  "+",
+                                                                  "-",
+                                                                  "*",
+                                                                  "/",
+                                                                  "%",
+                                                                  "^",
+                                                                  "||",
+                                                                  "->",
+                                                                  "->>",
+                                                                  "#>",
+                                                                  "#>>",
+                                                                  "@>",
+                                                                  "<@",
+                                                                  "&&",
+                                                                  "@@",
+                                                                  "@?",
+                                                                  "?",
+                                                                  "?|",
+                                                                  "?&");
 
     private PostgresParser() {}
 
@@ -110,14 +135,17 @@ public final class PostgresParser {
     }
 
     private static boolean isOperatorChar(String sql, int index) {
-        return index >= 0 && index < sql.length() && OPERATOR_CHARS.indexOf(sql.charAt(index)) >= 0;
+        return index >= 0
+               && index < sql.length()
+               && OPERATOR_CHARS.indexOf(sql.charAt(index)) >= 0;
     }
 
     /// The operator a run of operator characters starts with: a comment ends it, and so does a trailing sign.
     private static String operatorName(String run) {
         var name = withoutComment(withoutComment(run, "--"), "/*");
 
-        while (name.length() > 1 && endsWithSign(name) && name.chars().noneMatch(c -> SIGN_KEEPING_CHARS.indexOf(c) >= 0)) {
+        while (name.length() > 1 && endsWithSign(name) && name.chars()
+                                                              .noneMatch(c -> SIGN_KEEPING_CHARS.indexOf(c) >= 0)) {
             name = name.substring(0, name.length() - 1);
         }
 
@@ -174,10 +202,7 @@ public final class PostgresParser {
             var more = diagnostics.size() > 1
                        ? " (+%d more)".formatted(diagnostics.size() - 1)
                        : "";
-
-            var unsupported = unsupportedOperator(input, first.offset())
-                                  .map(PostgresParser::unsupportedNotice)
-                                  .or("");
+            var unsupported = unsupportedOperator(input, first.offset()).map(PostgresParser::unsupportedNotice).or("");
 
             return "%s at %d:%d%s%s".formatted(expected, at.line(), at.column(), more, unsupported);
         }
