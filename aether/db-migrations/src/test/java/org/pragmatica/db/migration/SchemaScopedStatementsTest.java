@@ -23,6 +23,10 @@ class SchemaScopedStatementsTest {
     private static final String QUALIFIER = "\"entity_orders\".aether_schema_";
     private static final Option<PgSchemaName> SCHEMA = Option.some(PgSchemaName.pgSchemaName("entity_orders").unwrap());
 
+    /// A constraint is named within its table: PostgreSQL takes no schema on it. The clause is removed before the
+    /// check, so the table of the same statement still has to be qualified, and a qualified constraint still fails.
+    private static final String UNQUALIFIABLE = "DROP CONSTRAINT \"aether_schema_history_pkey\"";
+
     @Test
     void scopedRepository_qualifiesEveryHistoryMetaAndOwnerTable() {
         var operations = HistoryOperations.record(DatabaseType.POSTGRESQL, SchemaHistoryRepository.schemaHistoryRepository(SCHEMA));
@@ -34,7 +38,7 @@ class SchemaScopedStatementsTest {
             assertThat(entry.getValue()).as("operation " + entry.getKey()).isNotEmpty();
 
             for (var statement : entry.getValue()) {
-                assertThat(statement.replace(QUALIFIER, "")).as(entry.getKey() + ": " + statement).doesNotContain("aether_schema_");
+                assertThat(statement.replace(UNQUALIFIABLE, "").replace(QUALIFIER, "")).as(entry.getKey() + ": " + statement).doesNotContain("aether_schema_");
             }
         }
 

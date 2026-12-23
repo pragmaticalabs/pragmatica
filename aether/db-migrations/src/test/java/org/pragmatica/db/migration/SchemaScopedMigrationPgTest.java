@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.resource.db.PgSchemaName;
 import org.pragmatica.aether.resource.db.PoolConfig;
@@ -139,6 +140,43 @@ class SchemaScopedMigrationPgTest {
 
         assertThat(retried.isSuccess()).as("after the grant").isTrue();
         assertThat(scalar("SELECT count(*) FROM not_made.aether_schema_history")).isEqualTo(1);
+    }
+
+    /// An existing table in an entity schema is changed where it is; the user path's table of the same name is not.
+    @Test
+    void migrate_existingTableInAnEntitySchema_changesThatTableOnly() throws SQLException {
+        freshDatabase(MIGRATOR);
+        var first = script(1, "orders", "SELECT 1");
+        var connector = connector(MIGRATOR);
+
+        oldTable(connector, "public", first);
+        execute("CREATE SCHEMA entity_orders AUTHORIZATION " + MIGRATOR);
+        oldTable(connector, "entity_orders", first);
+
+        var result = migrate(SchemaMigrations.schemaMigrations(GENEROUS, Option.some(schemaName("entity_orders"))),
+                             connector, "entity-app", first);
+        String outcome = result.fold(cause -> cause.message(), value -> "applied " + value.appliedCount());
+
+        assertThat(outcome).isEqualTo("applied 0");
+        assertThat(scalar(keyColumns("entity_orders"))).isEqualTo(3);
+        assertThat(scalar(keyColumns("public"))).isEqualTo(2);
+    }
+
+    private static void oldTable(SqlConnector connector, String schema, MigrationScript applied) {
+        Stream.of("CREATE TABLE " + schema + ".aether_schema_history (version INTEGER NOT NULL, type VARCHAR(16) NOT NULL, "
+                  + "description VARCHAR(256) NOT NULL, script VARCHAR(512) NOT NULL, checksum BIGINT NOT NULL, "
+                  + "applied_by VARCHAR(128) NOT NULL, applied_at BIGINT NOT NULL, execution_ms INTEGER NOT NULL, "
+                  + "PRIMARY KEY (version, type))",
+                  "CREATE TABLE " + schema + ".aether_schema_history_meta (schema_version INTEGER NOT NULL)",
+                  "INSERT INTO " + schema + ".aether_schema_history_meta VALUES (1)",
+                  "INSERT INTO " + schema + ".aether_schema_history VALUES (1, 'VERSIONED', 'old', '" + applied.filename()
+                  + "', " + applied.checksum() + ", 'node', 1, 1)")
+              .forEach(sql -> assertThat(connector.update(sql).await().isSuccess()).as(sql).isTrue());
+    }
+
+    private static String keyColumns(String schema) {
+        return "SELECT count(*) FROM information_schema.key_column_usage WHERE table_name = 'aether_schema_history' "
+               + "AND table_schema = '" + schema + "'";
     }
 
     private static PgSchemaName schemaName(String raw) {

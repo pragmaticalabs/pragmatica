@@ -297,6 +297,28 @@ class RepeatableHistoryLiveTest {
             assertEvolved();
         }
 
+        /// Undo forgets one row per undone version by its full key; a repeatable row is another key and stays.
+        @Test
+        void undo_onAChangedTable_removesTheVersionedRowOnly() throws SQLException {
+            var first = mark("V1__first.sql", "v1");
+            var kept = mark("R__a.sql", "a");
+            var undo = script("U1__first.sql", "DELETE FROM marks WHERE name = 'v1';\n");
+
+            oldTable(1, first, kept);
+            assertApplied(migrate(List.of(first, kept)), 0);
+            assertApplied(SchemaMigrations.schemaMigrations(timeSpan(60).seconds())
+                                          .undo("repeatables",
+                                                0,
+                                                List.of(first, undo, kept),
+                                                connector(),
+                                                "node",
+                                                "repeatable-test")
+                                          .await(),
+                          1);
+            assertThat(scalar("SELECT count(*) FROM aether_schema_history WHERE type = 'VERSIONED'")).isZero();
+            assertThat(rows()).isEqualTo(1);
+        }
+
         /// The version is raised last: a key change that never ran is still owed to the next start.
         @Test
         void migrate_keyChangeNotRun_leavesTheVersionForTheNextRun() throws SQLException {

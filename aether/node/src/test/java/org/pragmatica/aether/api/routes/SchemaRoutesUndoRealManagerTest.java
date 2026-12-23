@@ -110,7 +110,7 @@ class SchemaRoutesUndoRealManagerTest {
     /// into that class's internals.
     private static final String QUERY_APPLIED_SQL = "SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms "
                                                    + "FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version";
-    private static final String DELETE_SQL = "DELETE FROM aether_schema_history WHERE version = ? AND type = ?";
+    private static final String DELETE_SQL = "DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?";
 
     private static final String UNDO_V3_SQL = "DROP INDEX idx_orders_v3;";
     private static final String UNDO_V2_SQL = "DROP INDEX idx_orders_v2;";
