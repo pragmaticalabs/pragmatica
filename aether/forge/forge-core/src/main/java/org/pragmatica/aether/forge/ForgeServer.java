@@ -66,6 +66,7 @@ public final class ForgeServer {
     private volatile Option<ForgeApiHandler> apiHandler = Option.empty();
 
     private static final long EVENT_POLL_WARN_INTERVAL_MS = 60_000;
+    private static final Pattern JSON_STRING = Pattern.compile("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"");
     private static final Pattern EVENT_TIME = Pattern.compile("\"at\":\\{\"packed\":(\\d+)");
 
     private final java.util.concurrent.atomic.AtomicLong lastEventPollWarnMs = new java.util.concurrent.atomic.AtomicLong();
@@ -652,13 +653,16 @@ public final class ForgeServer {
                      .map(Instant::ofEpochMilli);
     }
 
+    /// Braces are counted outside string literals only: an alert message is free text, and one unbalanced brace in it
+    /// would otherwise swallow the rest of the batch and hold the poll at the same `since` for good (#3733).
     private static List<String> splitJsonObjects(String content) {
+        var structure = JSON_STRING.matcher(content).replaceAll(found -> "_".repeat(found.end() - found.start()));
         var objects = new ArrayList<String>();
         var depth = 0;
         var start = -1;
 
         for (int i = 0; i < content.length(); i++) {
-            var ch = content.charAt(i);
+            var ch = structure.charAt(i);
 
             if (ch == '{') {
                 if (depth == 0) {
