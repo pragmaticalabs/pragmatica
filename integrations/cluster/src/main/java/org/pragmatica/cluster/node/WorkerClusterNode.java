@@ -23,6 +23,7 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.net.quic.QuicClusterNetwork;
 import org.pragmatica.consensus.net.quic.QuicTlsProvider;
 import org.pragmatica.consensus.rabia.ClusterConfig;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.ReconfigurationError;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
@@ -277,6 +278,11 @@ public final class WorkerClusterNode<C extends Command> implements WorkerNode<C>
     @Override
     public <R> Promise<List<R>> apply(List<C> commands) {
         return forwarding.apply(commands);
+    }
+
+    @Override
+    public <R> Promise<List<R>> apply(CorrelationId submissionId, List<C> commands) {
+        return forwarding.apply(submissionId, commands);
     }
 
     /// Always false: a worker observes no committed frontier, so nothing local trails one. Readiness of its replica is the owner's signal.

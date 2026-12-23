@@ -17,9 +17,9 @@ package org.pragmatica.consensus;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Promise;
@@ -39,8 +39,8 @@ import org.slf4j.LoggerFactory;
 ///
 /// The state machine is batch-oriented: consensus operates on [Batch] values, and
 /// [#process(Batch)] is the single command-application entry point. Batch identity and
-/// creation are centralized here via [#createBatch(List)] and [#merge(Batch, Batch)] so a
-/// single, deterministic content id is produced for every batch across the cluster.
+/// creation are centralized here via [#createBatch(List)] and [#merge(Batch, Batch)]: every
+/// submission has its own batch id, and that id is the same on every node the batch reaches.
 ///
 /// @param <C> Command type
 public interface StateMachine<C extends Command> {
@@ -130,26 +130,30 @@ public interface StateMachine<C extends Command> {
 
     /// The serializer this state machine uses for snapshot serialization. The capability is
     /// intrinsic to being a `StateMachine` (its `makeSnapshot`/`restoreSnapshot` API already
-    /// implies it serializes); [#createBatch(List)] reuses it to derive a deterministic,
-    /// content-based batch id via the same on-the-wire `@Codec` encoding.
+    /// implies it serializes); [#createBatch(List)] reuses it to encode the commands that go
+    /// into the batch id, via the same on-the-wire `@Codec` encoding.
     Serializer serializer();
 
-    /// Single creation point for command batches. Identity is derived from the commands
-    /// only (correlationIds / timestamp are excluded from the id), guaranteeing the same
-    /// command list yields the same id on every node. The id is the SHA-256 of the
-    /// `serializer()`-encoded command list, so identical commands hash identically across
-    /// nodes (the encoding must be deterministic — no `Map`/`Set` iteration-order or
-    /// identity in command fields).
+    /// Single creation point for command batches. Each call is a new submission with its own
+    /// batch id, also when the commands equal those of another batch: a request must complete
+    /// only with a slot decided after it was submitted (#4333). See [Batch#create(Serializer, List)].
     default Batch<C> createBatch(List<C> commands) {
         return Batch.create(serializer(), commands);
     }
 
-    /// Merges two batches that share the same id. Combines their correlationIds (this
-    /// batch's first, then the other's) and keeps the earliest timestamp; the id and
+    /// The batch of the submission `submissionId`: a retry with the same id and the same commands gives the same batch id
+    /// (#4333). See [Batch#create(Serializer, CorrelationId, List)].
+    default Batch<C> createBatch(CorrelationId submissionId, List<C> commands) {
+        return Batch.create(serializer(), submissionId, commands);
+    }
+
+    /// Merges two batches that share the same id. Combines their distinct correlationIds
+    /// (this batch's first, then the other's) and keeps the earliest timestamp; the id and
     /// commands of the first batch are retained.
     ///
-    /// Two batches with the same id are required to have identical content (the id is a
-    /// content hash). Differing ids indicate a programming error and are rejected.
+    /// Two batches with the same id are copies of one submission, delivered more than once, so
+    /// they carry the same commands and merging them changes nothing but the timestamp.
+    /// Differing ids indicate a programming error and are rejected.
     @SuppressWarnings("JBCT-EX-01")  // throws on differing ids (a programming error), not a Result
     default Batch<C> merge(Batch<C> a, Batch<C> b) {
         if (!a.id().equals(b.id())) {
@@ -158,21 +162,22 @@ public interface StateMachine<C extends Command> {
             throw new IllegalArgumentException("Cannot merge batches with different ids: " + a.id() + " vs " + b.id());
         }
 
-        var merged = new ArrayList<>(a.correlationIds());
-
-        merged.addAll(b.correlationIds());
+        var merged = Stream.concat(a.correlationIds().stream(),
+                                   b.correlationIds().stream()).distinct().toList();
         var earliestTimestamp = Math.min(a.timestamp(), b.timestamp());
 
-        return new Batch<>(a.id(), List.copyOf(merged), earliestTimestamp, a.commands());
+        return new Batch<>(a.id(), merged, earliestTimestamp, a.commands());
     }
 
     /// Represents a proposal value (batch of commands) in the consensus protocol.
-    /// The [Id] is content-based (hash of commands) to enable consolidation of identical
-    /// batches across nodes.
+    /// The [Id] names one submission (submission id and a short hash of the commands): copies of a
+    /// batch that reach a node more than once share it, separate submissions never do.
     ///
     /// @param <C> Command type
     @Codec
     record Batch<C extends Command>(Id id, List<CorrelationId> correlationIds, long timestamp, List<C> commands) implements Comparable<Batch<C>> {
+        private static final int SHORT_HASH_BYTES = 8;
+
         public Batch {
             commands = List.copyOf(commands);
             correlationIds = List.copyOf(correlationIds);
@@ -190,22 +195,36 @@ public interface StateMachine<C extends Command> {
                      .compareTo(o.id.id());
         }
 
+        /// A new submission of `commands`: mints the submission id.
         public static <C extends Command> Batch<C> create(Serializer serializer, List<C> commands) {
-            // Route through the validating Id factory rather than `new Id(...)` (JBCT-VO-02).
-            // The argument is a non-blank SHA-256 hex prefix, so validation always succeeds; the
-            // `randomId` fallback is unreachable and exists only to satisfy the bare-Batch return.
-            var batchId = Id.id("batch-" + sha256Hex(serializer.encode(commands))).or(Id.randomId());
-
-            return new Batch<>(batchId,
-                               List.of(CorrelationId.randomCorrelationId()),
-                               System.nanoTime(),
-                               commands);
+            return create(serializer, CorrelationId.randomCorrelationId(), commands);
         }
 
-        /// SHA-256 of the given bytes, lowercase hex. A fresh `MessageDigest` per call (the
-        /// instance is not thread-safe); cheap, runs on the caller thread.
-        private static String sha256Hex(byte[] bytes) {
-            return HexFormat.of().formatHex(sha256().digest(bytes));
+        /// The batch of the submission `submissionId`. The same submission id with the same commands gives the same batch id, a different
+        /// submission id or a changed command gives another. The commands' encoding must be deterministic for that (no `Map`/`Set`
+        /// iteration order or identity in command fields). Encoding here also refuses a command that cannot be encoded before it is queued.
+        public static <C extends Command> Batch<C> create(Serializer serializer,
+                                                          CorrelationId submissionId,
+                                                          List<C> commands) {
+            // Route through the validating Id factory rather than `new Id(...)` (JBCT-VO-02).
+            // The argument is never blank, so validation always succeeds; the `randomId` fallback is
+            // unreachable and exists only to satisfy the bare-Batch return.
+            //
+            // The submission id comes first because a voter proposes its lowest pending batch id: ids
+            // minted by `randomCorrelationId` sort by time, so an older submission is proposed before a
+            // newer one, whatever their commands, and a retry under the same submission id keeps its place.
+            // This is a preference, not a guarantee: a voter that never received the older batch, or clocks
+            // that differ by more than the gap between two submissions, can still reorder them.
+            var batchId = Id.id("batch-" + submissionId.id() + "-" + shortHash(serializer.encode(commands))).or(Id.randomId());
+
+            return new Batch<>(batchId, List.of(submissionId), System.nanoTime(), commands);
+        }
+
+        /// The first 8 bytes of the SHA-256 of the encoded commands, lowercase hex: it only has to tell apart
+        /// command lists sent under one submission id. A fresh `MessageDigest` per call (the instance is not
+        /// thread-safe); cheap, runs on the caller thread.
+        private static String shortHash(byte[] encodedCommands) {
+            return HexFormat.of().formatHex(sha256().digest(encodedCommands), 0, SHORT_HASH_BYTES);
         }
 
         @SuppressWarnings("JBCT-EX-01")  // SHA-256 is a JVM-mandated algorithm (always present); the

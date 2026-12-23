@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,7 +38,7 @@ class NodeFsmSurvivorPinsTest {
     @DisplayName("N19: the retry timer is dropped for a busy key and for a key owing nothing; an idle key owing a write is re-driven")
     void failedRetry_redrives_onlyAnIdleKeyThatOwesAWrite() {
         var h = new NodeHarness().establish();
-        var inFlight = InFlight.inFlight(77L, 3L, SliceObservedState.FAILED, List.of(), InFlight.Purpose.FAILED, 0);
+        var inFlight = InFlight.inFlight(77L, CorrelationId.randomCorrelationId(), 3L, SliceObservedState.FAILED, List.of(), InFlight.Purpose.FAILED, 0);
         var busy = retry(h, owing(h).withWrite(Option.some(inFlight)));
         var owesNothing = retry(h, InstanceRecord.instanceRecord().withDesired(Option.some(new SliceDesiredValue(SliceGoal.ACTIVE, G1, h.wall))));
         var redriven = retry(h, owing(h));

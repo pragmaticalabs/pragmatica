@@ -67,8 +67,8 @@ public interface ScheduledClaimStore {
         return new over(applier);
     }
 
-    /// A batch of one command, built without `createBatch`: its id is a hash of the encoded command, and the codec of an
-    /// in-memory applier has no encoding for the claim types (it is never asked to encode anything else either).
+    /// A batch of one command, built without `createBatch`, which hashes the encoded command into the id: the codec
+    /// of an in-memory applier has no encoding for the claim types (it is never asked to encode anything else either).
     private static Batch<KVCommand<AetherKey>> batchOf(KVCommand<AetherKey> command) {
         return new Batch<>(Batch.Id.randomId(),
                            List.of(CorrelationId.randomCorrelationId()),
