@@ -134,7 +134,6 @@ class ProblemTypeGoldenTest {
                                                       "org.pragmatica.aether.deployment.schema.SchemaError",
                                                       "org.pragmatica.aether.http.security.SecurityError",
                                                       "org.pragmatica.aether.update.DeploymentError",
-                                                      "org.pragmatica.aether.update.AbTestDeploymentError",
                                                       "org.pragmatica.aether.api.routes.SchemaRouteError",
                                                       "org.pragmatica.aether.api.routes.ScaleRouteError",
                                                       "org.pragmatica.aether.api.routes.CommunityRouteError",
