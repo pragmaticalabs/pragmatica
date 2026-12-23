@@ -4,3 +4,6 @@
   the same release as the Quick Start. A CI check refuses a README where the two differ; it does not check that the version
   is published. `tools/quickstart-check.sh` requires the Quick Start version to equal the tree's only with `--release`.
   [mechanism: CI step "README versions agree" runs `tools/check-readme-versions.py`]
+- `core/README.md` and `jbct/README.md` named `1.0.0-rc5` too; they now name `1.0.0-rc4`, except `micrometer`, which was not
+  published for rc4 and names `1.0.0-rc3`. The same CI step refuses another `org.pragmatica*` version or Maven badge in
+  these two files. [mechanism: `module_violation` in `tools/check-readme-versions.py`]

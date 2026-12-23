@@ -3,7 +3,7 @@
 
 The READMEs stay on the latest PUBLISHED release while the tree moves ahead, so no pom is read here. The guarantee is
 agreement only: every `<version>` of the root README, and every `org.pragmatica*` version and Maven badge of the module
-READMEs in MODULE_READMES, equals the root Quick Start's single `AETHER_VERSION=`. Places that agree on an unpublished
+READMEs in MODULE_READMES, equals the root Quick Start's single `AETHER_VERSION=` (exceptions: NOT_PUBLISHED). Places that agree on an unpublished
 version pass, and prose sentences are not read. Which version that is gets decided at a release
 (docs/release/release-steps.md).
 
@@ -15,6 +15,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE_READMES = ("core/README.md", "jbct/README.md")
+# (release, artifact) -> the version a module README names instead, because Central has no such artifact at that release.
+# The entry stops applying when AETHER_VERSION moves.
+NOT_PUBLISHED = {("1.0.0-rc4", "micrometer"): "1.0.0-rc3"}
 # A Maven dependency or plugin of ours, a Gradle coordinate of ours, and the badge (which doubles each hyphen).
 OWN_VERSIONS = (
     r"<groupId>\s*org\.pragmatica[\w.-]*\s*</groupId>(?:(?!<groupId>|</dependency>|</plugin>).)*?<version>\s*([^<]*?)\s*</version>",
@@ -43,6 +46,10 @@ def violation(text):
 
 def module_violation(text, published):
     """Why a module README is refused, or None."""
+    for (release, artifact), latest in NOT_PUBLISHED.items():
+        if release == published:
+            block = rf"(<artifactId>{artifact}</artifactId>\s*)<version>{re.escape(latest)}</version>"
+            text = re.sub(block, r"\1", text)
     named = [version.replace("--", "-") for pattern in OWN_VERSIONS for version in re.findall(pattern, text, re.DOTALL)]
     if not named:
         return "found no org.pragmatica version: the install block is missing, nothing to compare"

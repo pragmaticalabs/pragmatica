@@ -62,6 +62,15 @@ class ModuleReadmeTest(unittest.TestCase):
 
                 self.assertEqual("AETHER_VERSION=1.0.0-rc4 but this README names 1.0.0-rc5", found)
 
+    def test_micrometer_may_stay_behind_only_for_the_release_that_did_not_publish_it(self):
+        def block(artifact):
+            return module_readme() + (f"<dependency>\n    <groupId>org.pragmatica-lite</groupId>\n"
+                                      f"    <artifactId>{artifact}</artifactId>\n    <version>1.0.0-rc3</version>\n</dependency>\n")
+
+        self.assertIsNone(readme_versions.module_violation(block("micrometer"), "1.0.0-rc4"))
+        self.assertIn("names 1.0.0-rc3", readme_versions.module_violation(block("jackson"), "1.0.0-rc4"))
+        self.assertIn("1.0.0-rc3", readme_versions.module_violation(block("micrometer"), "1.0.0-rc5"))
+
     def test_a_module_readme_naming_no_version_is_refused(self):
         self.assertIn("found no", readme_versions.module_violation("# Title\n", "1.0.0-rc4"))
 

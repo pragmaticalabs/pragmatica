@@ -10,6 +10,7 @@ Steps a release needs that no build enforces. Add a step here when a release dep
 2. **Move the README to the release in the commit that gets tagged** (#1209). Until then `README.md` names the latest published
    release, in both places: the Quick Start's `AETHER_VERSION` and every `<version>` of "Using in Your Project". CI
    (`tools/check-readme-versions.py`) holds only that the two agree, not that the version is published, so a version bump does
-   not move them. Set both to the release, then run the Quick Start gate on that commit with
+   not move them. The same check holds `core/README.md` and `jbct/README.md` to that version: move them too, and confirm
+   every artifact they name is on Maven Central. Set all of them to the release, then run the Quick Start gate on that commit with
    `tools/quickstart-check.sh --release --ref <commit> --maven-repo <staged repository>`: it refuses a README whose
    `AETHER_VERSION` is not the tree's version. The staged repository is what `tools/quickstart-check.sh stage-repo` builds.
