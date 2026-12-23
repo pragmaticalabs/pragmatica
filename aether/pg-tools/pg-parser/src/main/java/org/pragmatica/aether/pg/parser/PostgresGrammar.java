@@ -16,12 +16,19 @@ public final class PostgresGrammar {
     public static final String GRAMMAR = loadGrammar().unwrap();
 
     private static Result<String> loadGrammar() {
-        try (var stream = PostgresGrammar.class.getResourceAsStream("postgres.peg")) {
-            if (stream == null) {
-                return Causes.cause("postgres.peg resource not found").result();
-            }
+        var url = PostgresGrammar.class.getResource("postgres.peg");
 
-            return Result.success(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+        if (url == null) {
+            return Causes.cause("postgres.peg resource not found").result();
+        }
+
+        try {
+            var connection = url.openConnection();
+            // #4345: the JVM-shared `jar:` cache can hold a jar another class loader has closed.
+            connection.setUseCaches(false);
+            try (var stream = connection.getInputStream()) {
+                return Result.success(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+            }
         } catch (IOException e) {
             return Causes.cause("Failed to load postgres.peg: " + e.getMessage()).result();
         }
