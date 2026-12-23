@@ -6,6 +6,8 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.List;
 import java.util.Set;
 
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.FenceTarget;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
@@ -18,7 +20,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// The ONE table of legal steps of a partition's committed metadata (`PartitionMetaValue.admitsFrom`, streams W1 V): I-6 (`epochStarts` never
-/// decreases), the P-1 CommitEpochStart compare-and-set, a strictly increasing `OwnerEpoch`, and `|isr| >= cf` with a `cf` that only rises
+/// decreases: a lower start removes those above it), the first start of a term, the P-1 CommitEpochStart compare-and-set, a strictly increasing `OwnerEpoch`, and `|isr| >= cf` with a `cf` that only rises
 /// (A-STR-1 Q8). Every refusal goes through a real `KVStore` leader transaction that also carries a second mutation, and each asserts BOTH that the
 /// step is refused and that the companion mutation was not applied. Every committed state is built by legal steps from a first write, so no
 /// fixture holds a state the table would refuse; each refusal is paired with the legal twin that differs from it in one component.
@@ -32,9 +34,17 @@ class StreamsPartitionMetaValueGuardTest {
     private static final OwnerEpoch E2 = epoch(2);
     private static final OwnerEpoch E3 = epoch(3);
     private static final OwnerEpoch E4 = epoch(4);
+    /// Two epochs of the term after the one of E1-E4.
+    private static final OwnerEpoch T2 = epoch(2, 1);
+    private static final OwnerEpoch T2_NEXT = epoch(2, 2);
     private static final Set<StorageId> ABC = Set.of(A, B, C);
     private static final Set<StorageId> AB = Set.of(A, B);
     private static final long FIRST_REVISION = 1L;
+    private static final BackupRestoreValue RESTORING = BackupRestoreValue.backupRestoreValue(BackupRestoreOutcome.IN_PROGRESS,
+                                                                                              "lineage",
+                                                                                              1L,
+                                                                                              1L,
+                                                                                              "commit");
 
     private StreamsKvHarness kv;
 
@@ -48,7 +58,11 @@ class StreamsPartitionMetaValueGuardTest {
     }
 
     private static OwnerEpoch epoch(int seq) {
-        return OwnerEpoch.ownerEpoch(1, seq).unwrap();
+        return epoch(1, seq);
+    }
+
+    private static OwnerEpoch epoch(int term, int seq) {
+        return OwnerEpoch.ownerEpoch(term, seq).unwrap();
     }
 
     private static PartitionEpochStart start(OwnerEpoch epoch, long offset) {
@@ -92,7 +106,7 @@ class StreamsPartitionMetaValueGuardTest {
 
     //----- the committed chain: first write, move, CommitEpochStart, RestartEpochBump (every step is legal)
     private PartitionMetaValue first() {
-        return committed(meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2));
+        return begun(meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2));
     }
 
     private PartitionMetaValue moved() {
@@ -114,6 +128,25 @@ class StreamsPartitionMetaValueGuardTest {
         return value;
     }
 
+    /// `value`, whose epoch has its first start, reached the only legal way: a first write without a start, then CommitFirstStartOfTerm.
+    private PartitionMetaValue begun(PartitionMetaValue value) {
+        var written = committed(at(withStarts(value, List.of()), value.revision() - 1));
+
+        return advance(written, value);
+    }
+
+    private static PartitionMetaValue withStarts(PartitionMetaValue value, List<PartitionEpochStart> starts) {
+        return PartitionMetaValue.partitionMetaValue(value.owner(),
+                                                     value.activeOwner(),
+                                                     value.epoch(),
+                                                     value.isr(),
+                                                     value.replicas(),
+                                                     starts,
+                                                     value.pendingFence(),
+                                                     value.cf(),
+                                                     value.revision());
+    }
+
     private PartitionMetaValue advance(PartitionMetaValue from, PartitionMetaValue to) {
         assertThat(admits(from, to)).as("setup: a legal step commits").isTrue();
 
@@ -128,11 +161,36 @@ class StreamsPartitionMetaValueGuardTest {
 
     //----- I-6 and the P-1 CAS
     @Test
-    void commitEpochStart_withALowerOffsetThanTheLastStart_isRefused() {
+    void commitEpochStart_belowTheLastStart_removesTheStartsAboveIt() {
         var from = restarted();
-        var lower = meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 4)), Option.none(), 2);
+        var kept = meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 4)), Option.none(), 2);
+        var tooMuch = meta(B, B, E3, ABC, List.of(start(E3, 4)), Option.none(), 2);
 
-        assertRefused(from, lower, "epochStarts [(e1,0),(e2,5)] + (e3,4) decreases");
+        assertRefused(from, kept, "(e2,5) lies above (e3,4) and must go");
+        assertRefused(from, tooMuch, "(e1,0) does not lie above (e3,4) and must stay");
+        assertThat(admits(from, meta(B, B, E3, ABC, List.of(start(E1, 0), start(E3, 4)), Option.none(), 2)))
+                  .as("the legal twin: only the start above the new one is removed").isTrue();
+    }
+
+    @Test
+    void commitEpochStart_thatRemovesAStartAtOrBelowTheNewOne_isRefused() {
+        assertRefused(restarted(),
+                      meta(B, B, E3, ABC, List.of(start(E1, 0), start(E3, 5)), Option.none(), 2),
+                      "(e2,5) is at the new offset, not above it");
+    }
+
+    @Test
+    void commitEpochStart_belowOffsetZero_isRefused() {
+        assertRefused(restarted(), meta(B, B, E3, ABC, List.of(start(E3, -1)), Option.none(), 2), "no start is below 0");
+    }
+
+    @Test
+    void commitEpochStart_withAnotherNewStart_isRefused() {
+        var from = advance(restarted(), meta(C, B, E4, ABC, List.of(start(E1, 0), start(E2, 5)), fence(B), 2));
+
+        assertRefused(from,
+                      meta(C, C, E4, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 5), start(E4, 5)), fence(B), 2),
+                      "e3 was never started, and it is of the epoch's own term");
     }
 
     @Test
@@ -219,7 +277,7 @@ class StreamsPartitionMetaValueGuardTest {
     //----- |isr| >= cf, and cf only rises (A-STR-1 Q8)
     @Test
     void isrShrink_atTheCf_isRefused() {
-        var from = committed(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
+        var from = begun(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
 
         assertRefused(from, meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 2), "|isr| == cf == 2");
     }
@@ -241,21 +299,21 @@ class StreamsPartitionMetaValueGuardTest {
 
     @Test
     void isrShrink_byTwoMembers_isRefused() {
-        var from = committed(meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 1));
+        var from = begun(meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 1));
 
         assertRefused(from, meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1), "a shrink is one member");
     }
 
     @Test
     void isrExpand_byOneMember_isAdmitted() {
-        var from = committed(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
+        var from = begun(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
 
         assertThat(admits(from, meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2))).as("FinishIsrExpand").isTrue();
     }
 
     @Test
     void cfRaise_beyondTheCommittedIsr_isRefused() {
-        var from = committed(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
+        var from = begun(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
 
         assertRefused(from, meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 3), "cf 2 -> 3 with |isr| == 2");
     }
@@ -301,7 +359,7 @@ class StreamsPartitionMetaValueGuardTest {
     //----- every node a step names must be one of the committed `replicas`: the placement is fixed, so a step cannot add a node to the group
     @Test
     void isrExpand_byANodeOutsideTheReplicas_isRefused() {
-        var from = committed(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
+        var from = begun(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
 
         assertRefused(from, meta(A, A, E1, Set.of(A, B, D), List.of(start(E1, 0)), Option.none(), 2), "FinishIsrExpand naming D, which is not in replicas ABC");
     }
@@ -329,7 +387,7 @@ class StreamsPartitionMetaValueGuardTest {
 
     @Test
     void isrExpand_thatDropsACurrentMember_isRefused() {
-        var from = committed(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
+        var from = begun(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
 
         assertRefused(from, meta(A, A, E1, Set.of(B, C), List.of(start(E1, 0)), Option.none(), 1), "an expand keeps every current member");
     }
@@ -342,14 +400,168 @@ class StreamsPartitionMetaValueGuardTest {
     }
 
     @Test
-    void commitEpochStart_atCfOne_collapsesTheIsrToTheOwner() {
-        var cfOne = committed(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
+    void commitEpochStart_atCfOne_addsTheOwnerToTheIsr() {
+        var cfOne = begun(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
         var movedOne = advance(cfOne, meta(B, A, E2, Set.of(A), List.of(start(E1, 0)), fence(A), 1));
-        var keepsOld = meta(B, B, E2, AB, List.of(start(E1, 0), start(E2, 0)), fence(A), 1);
+        var dropsOld = meta(B, B, E2, Set.of(B), List.of(start(E1, 0), start(E2, 0)), fence(A), 1);
 
-        assertRefused(movedOne, keepsOld, "at cf == 1 the ISR is {owner}");
-        assertThat(admits(movedOne, meta(B, B, E2, Set.of(B), List.of(start(E1, 0), start(E2, 0)), fence(A), 1)))
+        assertRefused(movedOne, dropsOld, "the old owner leaves by a shrink, not by the start");
+        assertThat(admits(movedOne, meta(B, B, E2, AB, List.of(start(E1, 0), start(E2, 0)), fence(A), 1)))
                   .as("the legal twin").isTrue();
+    }
+
+    @Test
+    void commitEpochStart_thatReplacesTheIsr_isRefused() {
+        assertRefused(moved(),
+                      meta(B, B, E2, AB, List.of(start(E1, 0), start(E2, 5)), fence(A), 2),
+                      "e1 started this term, so the ISR only gains the owner");
+    }
+
+    //----- the first start of a term: CommitFirstStartOfTerm
+    /// Term 1 started at e1 and e2; the owner then took the first epoch of term 2, which has no start.
+    private PartitionMetaValue inANewTerm() {
+        return advance(started(), meta(B, B, T2, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2));
+    }
+
+    /// `value` installed by a restore: a state no first write can produce.
+    private PartitionMetaValue restored(PartitionMetaValue value) {
+        assertThat(kv.mark(Option.none(), RESTORING)).as("setup: the restore decision commits").isTrue();
+        assertThat(kv.restoreStep(Option.some(RESTORING), Option.none(), value)).as("setup: the restore installs the value").isTrue();
+
+        return value;
+    }
+
+    private static PartitionMetaValue firstStart(Set<StorageId> isr, PartitionEpochStart... starts) {
+        return meta(B, B, T2, isr, List.of(starts), Option.none(), 2);
+    }
+
+    @Test
+    void firstStartOfTerm_ofANewStream_isAdmitted() {
+        var from = committed(meta(A, A, E1, ABC, List.of(), Option.none(), 2));
+
+        assertThat(admits(from, meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2))).as("the start names the copies that hold the log").isTrue();
+    }
+
+    @Test
+    void firstStartOfTerm_addsTheNewerStartsOfOlderTerms() {
+        assertThat(admits(inANewTerm(), firstStart(AB, start(E1, 0), start(E2, 5), start(E3, 7), start(E4, 9), start(T2, 12)))).isTrue();
+    }
+
+    @Test
+    void firstStartOfTerm_removesTheCommittedStartsAboveTheLowestAddedOne() {
+        var from = inANewTerm();
+
+        assertRefused(from, firstStart(AB, start(E1, 0), start(E2, 5), start(E3, 3), start(T2, 12)), "(e2,5) lies above (e3,3)");
+        assertRefused(from, firstStart(AB, start(E1, 0), start(E3, 7), start(T2, 12)), "(e2,5) lies above none of the added starts");
+        assertThat(admits(from, firstStart(AB, start(E1, 0), start(E3, 3), start(T2, 12)))).as("the legal twin").isTrue();
+    }
+
+    @Test
+    void firstStartOfTerm_withAddedStartsOutOfOrder_isRefused() {
+        var from = inANewTerm();
+
+        assertRefused(from, firstStart(AB, start(E1, 0), start(E2, 5), start(E4, 7), start(E3, 9), start(T2, 12)), "e4 before e3");
+        assertRefused(from, firstStart(AB, start(E1, 0), start(E2, 5), start(E3, 9), start(E4, 7), start(T2, 12)), "(e3,9) lies above (e4,7)");
+    }
+
+    @Test
+    void firstStartOfTerm_belowOffsetZero_isRefused() {
+        assertRefused(inANewTerm(), firstStart(AB, start(T2, -1)), "no start is below 0");
+    }
+
+    @Test
+    void firstStartOfTerm_withoutTheStartOfTheEpoch_isRefused() {
+        var from = inANewTerm();
+
+        assertRefused(from, firstStart(AB, start(E1, 0), start(E2, 5), start(E3, 7)), "the last start is the epoch's");
+        assertRefused(from, firstStart(AB, start(E1, 0), start(E2, 5)), "no start is added");
+    }
+
+    /// The committed epoch is the second one of its term and the first has no start: no record can be of it.
+    @Test
+    void firstStartOfTerm_withAnotherStartOfTheSameTerm_isRefused() {
+        var from = advance(inANewTerm(), meta(C, B, T2_NEXT, ABC, List.of(start(E1, 0), start(E2, 5)), fence(B), 2));
+
+        assertRefused(from,
+                      meta(C, C, T2_NEXT, ABC, List.of(start(E1, 0), start(E2, 5), start(T2, 7), start(T2_NEXT, 9)), fence(B), 2),
+                      "an added start is of an older term");
+        assertThat(admits(from, meta(C, C, T2_NEXT, ABC, List.of(start(E1, 0), start(E2, 5), start(T2_NEXT, 9)), fence(B), 2)))
+                  .as("the legal twin").isTrue();
+    }
+
+    @Test
+    void firstStartOfTerm_withoutTheOwnerInTheIsr_isRefused() {
+        assertRefused(inANewTerm(), firstStart(Set.of(A, C), start(E1, 0), start(E2, 5), start(T2, 5)), "the owner holds the log");
+    }
+
+    @Test
+    void firstStartOfTerm_withANodeOutsideTheReplicas_isRefused() {
+        assertRefused(inANewTerm(), firstStart(Set.of(B, D), start(E1, 0), start(E2, 5), start(T2, 5)), "D is not in replicas ABC");
+    }
+
+    @Test
+    void firstStartOfTerm_withAnIsrBelowTheCf_isRefused() {
+        assertRefused(inANewTerm(), firstStart(Set.of(B), start(E1, 0), start(E2, 5), start(T2, 5)), "|isr| 1 < min(cf 2, |committed isr| 3)");
+    }
+
+    /// The restored value has fewer in-sync copies than its cf: the start needs no more than there were, in any of the replicas.
+    @Test
+    void firstStartOfTerm_afterARestoreBelowTheCf_needsAsManyCopiesAsWereInSync() {
+        var from = restored(meta(B, B, T2, Set.of(A), List.of(start(E1, 0)), Option.none(), 2));
+
+        assertThat(admits(from, firstStart(Set.of(B), start(E1, 0), start(T2, 5)))).as("|isr| 1 = min(cf 2, |committed isr| 1)").isTrue();
+    }
+
+    @Test
+    void firstStartOfTerm_afterARestoreWithoutAnyInSyncCopy_isRefused() {
+        var from = restored(meta(B, B, T2, Set.of(), List.of(start(E1, 0)), Option.none(), 2));
+
+        assertRefused(from, firstStart(Set.of(B), start(E1, 0), start(T2, 5)), "no in-sync copy can have answered");
+    }
+
+    @Test
+    void firstStartOfTerm_thatChangesAnotherComponent_isRefused() {
+        var starts = List.of(start(E1, 0), start(E2, 5), start(T2, 5));
+        var from = advance(started(), meta(C, B, T2, ABC, List.of(start(E1, 0), start(E2, 5)), fence(B), 2));
+
+        assertRefused(from, meta(C, B, T2, ABC, starts, fence(B), 2), "activeOwner becomes the owner");
+        assertRefused(from, meta(A, A, T2, ABC, starts, fence(B), 2), "the owner is the committed one");
+        assertRefused(from, meta(C, C, T2_NEXT, ABC, List.of(start(E1, 0), start(E2, 5), start(T2_NEXT, 5)), fence(B), 2), "the epoch is the committed one");
+        assertRefused(from, meta(C, C, T2, ABC, starts, Option.none(), 2), "the fence stays");
+        assertRefused(from, meta(C, C, T2, ABC, starts, fence(B), 3), "cf stays");
+        assertRefused(from,
+                      PartitionMetaValue.partitionMetaValue(C, C, T2, ABC, Set.of(A, B, C, D), starts, fence(B), 2, FIRST_REVISION),
+                      "the replicas stay");
+        assertThat(admits(from, meta(C, C, T2, ABC, starts, fence(B), 2))).as("the legal twin").isTrue();
+    }
+
+    //----- a term without a start: only a move, a bump into a later term and the first start leave it
+    @Test
+    void restartEpochBump_intoALaterTerm_needsNoCommittedStart() {
+        assertThat(admits(moved(), meta(B, A, T2, ABC, List.of(start(E1, 0)), fence(A), 2))).as("e2 has no start and never gets one").isTrue();
+    }
+
+    @Test
+    void isrShrink_beforeTheFirstStartOfTheTerm_isRefused() {
+        assertRefused(inANewTerm(), meta(B, B, T2, AB, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2), "term 2 has no start");
+    }
+
+    @Test
+    void isrExpand_beforeTheFirstStartOfTheTerm_isRefused() {
+        var starts = List.of(start(E1, 0));
+        var from = advance(begun(meta(A, A, E1, AB, starts, Option.none(), 2)), meta(A, A, T2, AB, starts, Option.none(), 2));
+
+        assertRefused(from, meta(A, A, T2, ABC, starts, Option.none(), 2), "term 2 has no start");
+    }
+
+    @Test
+    void cfRaise_beforeTheFirstStartOfTheTerm_isRefused() {
+        assertRefused(inANewTerm(), meta(B, B, T2, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 3), "term 2 has no start");
+    }
+
+    @Test
+    void isrShrink_atALaterEpochOfAStartedTerm_isAdmitted() {
+        assertThat(admits(moved(), meta(B, A, E2, Set.of(A, B), List.of(start(E1, 0)), fence(A), 2))).as("e1 started the term of e2").isTrue();
     }
 
     //----- the first write and the no-op
@@ -360,13 +572,14 @@ class StreamsPartitionMetaValueGuardTest {
 
     @Test
     void firstWrite_whoseIsrIsSmallerThanTheCf_isRefused() {
-        assertThat(kv.step(Option.none(), meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 2))).as("|isr| 1 < cf 2").isFalse();
+        assertThat(kv.step(Option.none(), meta(A, A, E1, Set.of(A), List.of(), Option.none(), 2))).as("|isr| 1 < cf 2").isFalse();
         assertThat(kv.sidePresent).isFalse();
     }
 
     @Test
-    void firstWrite_withAStartAboveZero_isRefused() {
-        assertThat(kv.step(Option.none(), meta(A, A, E1, ABC, List.of(start(E1, 7)), Option.none(), 2))).as("a first start is offset 0").isFalse();
+    void firstWrite_withAStart_isRefused() {
+        assertThat(kv.step(Option.none(), meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2))).as("a start is a step of its own").isFalse();
+        assertThat(kv.step(Option.none(), meta(A, A, E1, ABC, List.of(start(E1, 7)), Option.none(), 2))).as("at any offset").isFalse();
     }
 
     @Test
@@ -383,7 +596,7 @@ class StreamsPartitionMetaValueGuardTest {
     /// while it was out.
     @Test
     void duplicateIsrExpand_afterTheInSyncSetReturnedToItsOldValue_isRefused() {
-        var alone = committed(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
+        var alone = begun(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
         var finish = next(alone, meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 1));
 
         assertThat(kv.step(Option.some(alone), finish)).as("the expand commits once").isTrue();
@@ -407,9 +620,10 @@ class StreamsPartitionMetaValueGuardTest {
         assertOnlyTheNextRevision(first(), meta(B, A, E2, ABC, starts, fence(A), 2), "owner move");
         assertOnlyTheNextRevision(started(), meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2), "RestartEpochBump");
         assertOnlyTheNextRevision(first(), meta(A, A, E1, AB, starts, Option.none(), 2), "IsrShrink");
-        assertOnlyTheNextRevision(committed(meta(A, A, E1, AB, starts, Option.none(), 2)), meta(A, A, E1, ABC, starts, Option.none(), 2), "FinishIsrExpand");
+        assertOnlyTheNextRevision(begun(meta(A, A, E1, AB, starts, Option.none(), 2)), meta(A, A, E1, ABC, starts, Option.none(), 2), "FinishIsrExpand");
         assertOnlyTheNextRevision(moved(), meta(B, B, E2, ABC, List.of(start(E1, 0), start(E2, 5)), fence(A), 2), "CommitEpochStart");
         assertOnlyTheNextRevision(first(), meta(A, A, E1, ABC, starts, Option.none(), 3), "CfRaise");
+        assertOnlyTheNextRevision(committed(meta(A, A, E1, ABC, List.of(), Option.none(), 2)), meta(A, A, E1, ABC, starts, Option.none(), 2), "CommitFirstStartOfTerm");
     }
 
     private void assertOnlyTheNextRevision(PartitionMetaValue from, PartitionMetaValue to, String row) {
@@ -428,7 +642,7 @@ class StreamsPartitionMetaValueGuardTest {
     void firstWrite_atAnyRevision_isAdmitted_andTheNextStepFollowsIt() {
         var restored = at(meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2), 41L);
 
-        committed(restored);
+        begun(restored);
         assertOnlyTheNextRevision(restored, meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2), "IsrShrink after a restore");
     }
 }

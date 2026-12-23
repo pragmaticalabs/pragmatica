@@ -39,6 +39,8 @@ class PartitionMetaRestoreRefusalTest {
     private static final OwnerEpoch E1 = epoch(1);
     private static final OwnerEpoch E2 = epoch(2);
     private static final OwnerEpoch E3 = epoch(3);
+    /// The first epoch of the term after the one of E1-E3.
+    private static final OwnerEpoch T2 = epoch(2, 1);
     private static final Set<StorageId> AB = Set.of(A, B);
     private static final Set<StorageId> ABC = Set.of(A, B, C);
     private static final Option<FenceTarget> NO_FENCE = Option.none();
@@ -55,7 +57,11 @@ class PartitionMetaRestoreRefusalTest {
     }
 
     private static OwnerEpoch epoch(int seq) {
-        return OwnerEpoch.ownerEpoch(1, seq).unwrap();
+        return epoch(1, seq);
+    }
+
+    private static OwnerEpoch epoch(int term, int seq) {
+        return OwnerEpoch.ownerEpoch(term, seq).unwrap();
     }
 
     private static PartitionEpochStart start(OwnerEpoch epoch, long offset) {
@@ -190,9 +196,9 @@ class PartitionMetaRestoreRefusalTest {
     }
 
     //----- no reachable value is refused
-    /// Breadth-first from every legal first write over a universe of 3 replicas, 3 epochs, offsets 0-1 and cf 1-3. A step is whatever the production
-    /// table admits among ALL shapes of the universe whose lineage is the committed one or that plus one start: the only two lineages any row
-    /// allows. The revision takes no part in the table and stays fixed.
+    /// Breadth-first from every legal first write over a universe of 3 replicas, 3 epochs in 2 terms, offsets 0-1 and cf 1-3. A step is whatever the
+    /// production table admits among ALL shapes of the universe, under every lineage with rising epochs. The revision takes no part in the table
+    /// and stays fixed.
     @Test
     void noValueTheCommittedStepsReach_isRefused() {
         var universe = new Universe();
@@ -209,6 +215,8 @@ class PartitionMetaRestoreRefusalTest {
         assertReached(reached, "a fence kept after CommitEpochStart", value -> isStarted(value) && value.pendingFence().isPresent());
         assertReached(reached, "three starts", value -> value.epochStarts().size() == 3);
         assertReached(reached, "cf 3", value -> value.cf() == 3);
+        assertReached(reached, "a later term without a start", value -> value.epoch().equals(T2) && value.epochStarts().size() == 2);
+        assertReached(reached, "a first start of a term that adds an older one", value -> value.epochStarts().equals(List.of(start(E2, 1), start(T2, 1))));
     }
 
     private static void assertReached(Collection<PartitionMetaValue> reached, String what, Predicate<PartitionMetaValue> state) {
@@ -226,7 +234,7 @@ class PartitionMetaRestoreRefusalTest {
         var reached = new HashSet<PartitionMetaValue>();
         var frontier = new ArrayDeque<PartitionMetaValue>();
 
-        universe.firstLineages()
+        universe.lineages()
                 .flatMap(lineage -> universe.shapes(lineage).stream())
                 .filter(value -> PartitionMetaTransitions.admits(Option.none(), value))
                 .filter(reached::add)
@@ -235,7 +243,7 @@ class PartitionMetaRestoreRefusalTest {
         while (!frontier.isEmpty()) {
             var from = Option.some(frontier.remove());
 
-            universe.nextLineages(from.unwrap().epochStarts())
+            universe.lineages()
                     .flatMap(lineage -> universe.shapes(lineage).stream())
                     .filter(to -> PartitionMetaTransitions.admits(from, to))
                     .filter(reached::add)
@@ -248,14 +256,13 @@ class PartitionMetaRestoreRefusalTest {
     /// Every combination of the components other than the lineage, built once per lineage.
     private static final class Universe {
         private static final List<StorageId> NODES = List.of(A, B, C);
-        private static final List<OwnerEpoch> EPOCHS = List.of(E1, E2, E3);
+        private static final List<OwnerEpoch> EPOCHS = List.of(E1, E2, T2);
         private static final List<Set<StorageId>> ISRS = IntStream.range(0, 8).mapToObj(Universe::subset).toList();
         private static final List<Option<FenceTarget>> FENCES = Stream.concat(Stream.of(NO_FENCE),
                                                                               NODES.stream().map(PartitionMetaRestoreRefusalTest::fence))
                                                                       .toList();
-        private static final List<PartitionEpochStart> STARTS = EPOCHS.stream()
-                                                                      .flatMap(epoch -> Stream.of(start(epoch, 0), start(epoch, 1)))
-                                                                      .toList();
+        private static final List<List<PartitionEpochStart>> LINEAGES = EPOCHS.stream()
+                                                                              .reduce(List.of(List.of()), Universe::extended, (_, later) -> later);
 
         private final Map<List<PartitionEpochStart>, List<PartitionMetaValue>> shapes = new HashMap<>();
 
@@ -263,12 +270,15 @@ class PartitionMetaRestoreRefusalTest {
             return Set.copyOf(IntStream.range(0, 3).filter(at -> (bits >> at & 1) == 1).mapToObj(NODES::get).toList());
         }
 
-        Stream<List<PartitionEpochStart>> firstLineages() {
-            return nextLineages(List.of());
+        Stream<List<PartitionEpochStart>> lineages() {
+            return LINEAGES.stream();
         }
 
-        Stream<List<PartitionEpochStart>> nextLineages(List<PartitionEpochStart> committed) {
-            return Stream.concat(Stream.of(committed), STARTS.stream().map(start -> append(committed, start)));
+        /// Every lineage so far, without a start of `epoch` and with one at each offset.
+        private static List<List<PartitionEpochStart>> extended(List<List<PartitionEpochStart>> lineages, OwnerEpoch epoch) {
+            return lineages.stream()
+                           .flatMap(lineage -> Stream.of(lineage, append(lineage, start(epoch, 0)), append(lineage, start(epoch, 1))))
+                           .toList();
         }
 
         private static List<PartitionEpochStart> append(List<PartitionEpochStart> committed, PartitionEpochStart start) {
