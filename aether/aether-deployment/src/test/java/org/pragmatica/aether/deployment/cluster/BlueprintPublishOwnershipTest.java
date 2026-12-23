@@ -1941,5 +1941,84 @@ class BlueprintPublishOwnershipTest {
             return target;
         }
     }
-}
 
+    /// #3922 measurement: `schema_required = false` as a user writes it, sent through the real publish path and
+    /// read back by [SchemaHold], the reader the activation gate and the schema fold share in effect. Stubbed:
+    /// artifact lookup and consensus (applied to the in-process store). `strategy` is written too, because
+    /// without it the parser ignores the whole `[deployment]` section.
+    @Nested
+    class SchemaRequiredThroughPublish {
+        private static final String OPT_OUT = """
+
+                [deployment]
+                strategy = "rolling"
+                schema_required = false
+                """;
+
+        @Test
+        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenWrittenInBlueprintToml() {
+            publish(OWNER_COORDS, jarWith(OPT_OUT, Option.none()))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).as("blueprint.toml says schema_required = false")
+                                                .isFalse();
+        }
+
+        @Test
+        void publishDsl_deploysWithSchemaRequiredFalse_whenWrittenInTheSubmittedBlueprint() {
+            BlueprintService.blueprintService(cluster, store, repository())
+                            .publish("id = \"" + OWNER_COORDS + "\"\n" + SLICE_STANZA + OPT_OUT)
+                            .await()
+                            .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).as("the submitted blueprint says schema_required = false")
+                                                .isFalse();
+        }
+
+        @Test
+        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenWrittenInResourcesTomlAlone() {
+            publish(OWNER_COORDS, jarWith("", Option.some(OPT_OUT)))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).as("resources.toml says schema_required = false")
+                                                .isFalse();
+        }
+
+        /// Control: the same path and reader do return `false` once resources.toml is also a parsable blueprint.
+        @Test
+        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenResourcesTomlAlsoCarriesARootId() {
+            publish(OWNER_COORDS, jarWith("", Option.some("id = \"" + OWNER_COORDS + "\"\n" + OPT_OUT)))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).as("resources.toml with a root id and schema_required = false")
+                                                .isFalse();
+        }
+
+        private byte[] jarWith(String blueprintExtra, Option<String> resourcesToml) {
+            var bytes = new ByteArrayOutputStream();
+
+            try (var zip = new ZipOutputStream(bytes)) {
+                writeEntry(zip,
+                           "META-INF/blueprint.toml",
+                           "id = \"" + OWNER_COORDS + "\"\n" + SLICE_STANZA + blueprintExtra);
+
+                if (resourcesToml.isPresent()) {
+                    writeEntry(zip, "META-INF/resources.toml", resourcesToml.unwrap());
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException("Failed to build test blueprint jar", e);
+            }
+
+            return bytes.toByteArray();
+        }
+
+        /// What the deployment gets: the stored blueprint's declared value, `true` when none resolves.
+        private boolean deployedSchemaRequired() {
+            assertThat(store.get(AppBlueprintKey.appBlueprintKey(OWNER)).isPresent()).as("blueprint stored")
+                                                                                     .isTrue();
+
+            return SchemaHold.resolveDeclaredSchemaRequired(store, OWNER)
+                             .or(true);
+        }
+    }
+}
