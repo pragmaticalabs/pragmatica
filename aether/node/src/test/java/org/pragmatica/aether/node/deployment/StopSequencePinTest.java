@@ -233,7 +233,7 @@ class StopSequencePinTest {
         var tail = code(source.substring(source.indexOf(COMPONENTS_END)));
 
         assertThat(count(Pattern.compile(Pattern.quote(COMPONENTS_END)), source)).isEqualTo(1L);
-        assertThat(tail).startsWith(COMPONENTS_END + " aggregatorStopped, collectorStopped, invokerCleared, renewalStopped, swimStopped, watchingStopped, formationWithdrawn)); }");
+        assertThat(tail).startsWith(COMPONENTS_END + " aggregatorStopped, collectorStopped, invokerCleared, renewalStopped, swimStopped, forwarderClosed, watchingStopped, formationWithdrawn)); }");
     }
 
     /// C-LC-R1: every stop of a component with a [ComponentLifecycle] is waited for within a bound, by name: six in the components' stop

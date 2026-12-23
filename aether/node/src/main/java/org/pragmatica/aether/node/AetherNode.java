@@ -2363,7 +2363,8 @@ public interface AetherNode extends ManageableNode {
                 Option.option(governorAnnouncerHolder.get()).onPresent(GovernorAnnouncer::stop);
                 streamRetentionEnforcer.close();
                 // The webhook forwarder owns a JDK HttpClient (a selector thread) when webhooks are enabled.
-                alertManager.closeForwarder();
+                var forwarderClosed = componentStopped("webhook forwarder", alertManager.closeForwarder());
+
                 observabilityBaseline.sampler().onPresent(AdaptiveSampler::stop);
                 var watchingStopped = componentStopped("discovery watching",
                                                        discoveryProvider.map(this::discoveryWatchingStopped)
@@ -2378,6 +2379,7 @@ public interface AetherNode extends ManageableNode {
                                                            invokerCleared,
                                                            renewalStopped,
                                                            swimStopped,
+                                                           forwarderClosed,
                                                            watchingStopped,
                                                            formationWithdrawn));
             }
