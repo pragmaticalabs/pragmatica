@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,10 +38,11 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 
 /// #1818 L1 (v1820 r4's probe): the drain set reaches the pusher and each receiver in separate leader pings,
 /// so a receiver may not yet know a co-drainer the pusher excluded. A newcomer the pusher legitimately targets
-/// must still take the copy, because nothing retries a nacked departure batch. Real rings of 5–9 nodes,
+/// must still take the copy: a refusal that never clears loses it. Real rings of 5–9 nodes,
 /// under-replicated keys (one responsible replica lacks each, as run 7's joiners left them), two or three
 /// concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the
-/// positive control. Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
+/// positive control. The receiver's use of the carried leaving set is pinned apart, with one drainer more
+/// than the replication factor: with fewer, a first surviving target accepts even without it.
 class DHTDepartureReceiverViewTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
@@ -110,6 +112,27 @@ class DHTDepartureReceiverViewTest {
         }
 
         assertThat(lost).as("the forced case: keys no survivor holds").isPositive();
+    }
+
+    /// #1818 L1, the receiver's half. A survivor that ignores the pusher's carried leaving set counts the co-drainers it has not heard
+    /// of as replicas ahead of it, finds itself outside the replica set and refuses the page. With the pusher itself dropped either way,
+    /// that takes as many co-drainers as there are replicas, so one drainer more than the replication factor.
+    @Test
+    void receiversKnowNothing_oneDrainerMoreThanReplicas_noSurvivorRefusesTheCopy() {
+        var rnd = new Random(1821);
+
+        for (int t = 0; t < 3; t++) {
+            var names = IntStream.range(0, 9).mapToObj(_ -> "node-" + Integer.toString(rnd.nextInt(1 << 20), 36)).toList();
+            var drainers = names.stream()
+                                .limit(CONFIG.effectiveReplicationFactor(names.size()) + 1)
+                                .map(NodeId::new)
+                                .collect(Collectors.toSet());
+            var outcome = losses(names, drainers, drainers, Set.of());
+
+            assertThat(outcome.enumerated()).as("every push listed its keys: %s", outcome).isTrue();
+            assertThat(outcome.refused()).as("keys of pages a survivor refused: %s", outcome).isEmpty();
+            assertThat(outcome.broken()).as("keys lost against the push's promise: %s", outcome).isEmpty();
+        }
     }
 
     @Test
