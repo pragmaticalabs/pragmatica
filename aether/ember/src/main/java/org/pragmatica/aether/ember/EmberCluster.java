@@ -1405,7 +1405,7 @@ public final class EmberCluster {
 
     /// The stop of every node this cluster constructed, the failed ones included: a failed start does not stop its node, and the clear
     /// that follows forgets it (#3923). FER: a stop that fails or outlives [#nodeTimeout] does not replace the start failure the caller
-    /// is about to see.
+    /// is about to see, so the record of the late ones is only logged here.
     private Promise<Unit> everyNodeStopped() {
         var registered = registeredNow();
         var stopPromises = registered.stream()
@@ -1413,7 +1413,7 @@ public final class EmberCluster {
                                                          .recover(_ -> Unit.unit()))
                                      .toList();
 
-        return settledWithLateArrivals(stopPromises, registered);
+        return settledWithLateArrivals(stopPromises, registered, new ConcurrentLinkedQueue<>());
     }
 
     private Unit clearClusterStateOnFailure(Unit unit) {
@@ -1455,7 +1455,8 @@ public final class EmberCluster {
                                      .toList();
 
         return clearThenSettle(settledWithLateArrivals(Stream.concat(pending.stream(), stopPromises.stream()).toList(),
-                                                       registered),
+                                                       registered,
+                                                       unstopped),
                                this::clearClusterState,
                                () -> unstoppedOutcome(unstopped));
     }
@@ -1493,14 +1494,17 @@ public final class EmberCluster {
     /// auto-heal put nodes into the registry while an abort or a stop is already running; the clear that follows used to drop such a
     /// node without stopping it, leaving its QUIC, management and app-HTTP sockets bound until the JVM exited (the harness-only
     /// leak behind the SameIdentityRelaunch port exhaustion). Harness-scoped: a production process exits instead.
-    private Promise<Unit> settledWithLateArrivals(List<Promise<Unit>> stopPromises, Set<AetherNode> registered) {
+    private Promise<Unit> settledWithLateArrivals(List<Promise<Unit>> stopPromises,
+                                                  Set<AetherNode> registered,
+                                                  ConcurrentLinkedQueue<String> unstopped) {
         return Promise.allOf(stopPromises)
                       .mapToUnit()
-                      .flatMap(_ -> stopLateArrivals(registered));
+                      .flatMap(_ -> stopLateArrivals(registered, unstopped));
     }
 
     /// Repeats until the registry holds no node the teardown has not stopped: a node can also arrive while a late one is stopping (#3923).
-    private Promise<Unit> stopLateArrivals(Set<AetherNode> stopped) {
+    /// A late node that does not stop is recorded in `unstopped` like any other, so [#stop] fails naming it.
+    private Promise<Unit> stopLateArrivals(Set<AetherNode> stopped, ConcurrentLinkedQueue<String> unstopped) {
         var late = nodes.values().stream().filter(node -> !stopped.contains(node)).toList();
 
         if (late.isEmpty()) {
@@ -1508,9 +1512,13 @@ public final class EmberCluster {
         }
 
         stopped.addAll(late);
-        var stops = late.stream().map(node -> submitStop(node).recover(_ -> Unit.unit())).toList();
+        var stops = late.stream()
+                        .map(node -> submitStop(node).recover(cause -> noteUnstopped(unstopped,
+                                                                                     node.self().id(),
+                                                                                     cause)))
+                        .toList();
 
-        return Promise.allOf(stops).flatMap(_ -> stopLateArrivals(stopped));
+        return Promise.allOf(stops).flatMap(_ -> stopLateArrivals(stopped, unstopped));
     }
 
     /// Run one node's stop OFF the caller's thread so [`#NODE_TIMEOUT`] can actually see it (#929).
