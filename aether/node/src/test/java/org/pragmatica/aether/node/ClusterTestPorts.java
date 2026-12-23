@@ -69,7 +69,8 @@ import static org.pragmatica.lang.Result.success;
 /// Residual, stated: a process that does not use the lock directory and binds an explicit port inside the window can
 /// still take it (none now on the Linux default range, window 61000-65535; on macOS the window is 32768-49151, which contains `M1StreamLoadTest`'s 44000-46999. The #2731 grep of 61000-65535 found range-validation bounds and config-parse literals, and
 /// `M1StreamLoadTest`'s default base 63000, which #2741 moved to 44000). The lock directory is a fixed path, not `java.io.tmpdir`, so forks with a
-/// redirected tmpdir still meet.
+/// redirected tmpdir still meet. A test that must control who can open the lock files (their mode, their existence) passes a
+/// directory of its own to the `Path lockDir` seams and never alters the shared one.
 public final class ClusterTestPorts {
     private static final int SWIM_OFFSET = CoreSwimHealthDetector.SWIM_PORT_OFFSET;
     private static final int MAX_PORT = 65_535;
@@ -81,12 +82,13 @@ public final class ClusterTestPorts {
     static final int MIN_WINDOW_PORTS = 1_000;
     static final Path LOCK_DIR = Path.of("/tmp/aether-test-ports-shared");
     static final Window WINDOW = Window.choose(EphemeralRange.ofThisHost());
-    private static final Map<Integer, FileChannel> HELD = new ConcurrentHashMap<>();
+    /// Keyed by lock file: a descriptor is per file, and a test may lock in a directory of its own.
+    private static final Map<Path, FileChannel> HELD = new ConcurrentHashMap<>();
     /// #2902: locks a TEST took ahead of an allocation attempt ([#reserve]); an attempt adopts them instead of racing for them.
-    private static final Map<Integer, FileChannel> RESERVED = new ConcurrentHashMap<>();
+    private static final Map<Path, FileChannel> RESERVED = new ConcurrentHashMap<>();
 
     static {
-        prepareLockDir();
+        prepareLockDir(LOCK_DIR);
         System.err.println("ClusterTestPorts (#2731): ephemeral range " + WINDOW.ephemeral()
                            + "; issuing from " + WINDOW.first() + "-" + WINDOW.last()
                            + " (" + WINDOW.size() + " ports); locks under " + LOCK_DIR);
@@ -255,7 +257,7 @@ public final class ClusterTestPorts {
 
     /// The public form's allocation over `window`: every port of it once, from `start`.
     static int freeClusterPort(Window window, int start, List<Skip> skips) {
-        return freeClusterPort(walk(window, start), window.size(), window, false, skips);
+        return freeClusterPort(LOCK_DIR, walk(window, start), window.size(), window, false, skips);
     }
 
     /// Candidate source injected so a test can offer a taken or already-issued port and watch it be refused. Only this seam
@@ -266,10 +268,20 @@ public final class ClusterTestPorts {
 
     /// As [#freeClusterPort(IntSupplier)], appending a [Skip] to `skips` for every candidate it did not issue.
     static int freeClusterPort(IntSupplier candidates, List<Skip> skips) {
-        return freeClusterPort(candidates, ATTEMPTS, WINDOW, true, skips);
+        return freeClusterPort(LOCK_DIR, candidates, skips);
     }
 
-    private static int freeClusterPort(IntSupplier candidates, int attempts, Window window, boolean adoptReserved, List<Skip> skips) {
+    /// As [#freeClusterPort(IntSupplier, List)], locking in `lockDir`.
+    static int freeClusterPort(Path lockDir, IntSupplier candidates, List<Skip> skips) {
+        return freeClusterPort(lockDir, candidates, ATTEMPTS, WINDOW, true, skips);
+    }
+
+    private static int freeClusterPort(Path lockDir,
+                                       IntSupplier candidates,
+                                       int attempts,
+                                       Window window,
+                                       boolean adoptReserved,
+                                       List<Skip> skips) {
         var earlier = skips.size();
 
         for (int attempt = 0; attempt < attempts; attempt++) {
@@ -277,12 +289,12 @@ public final class ClusterTestPorts {
 
             if (!(window.contains(candidate) && window.contains(candidate + SWIM_OFFSET))) {
                 skips.add(Skip.skip(candidate, SkipCause.OutsideWindow.outsideWindow()));
-            } else if (claimAll(adoptReserved, skips, candidate, candidate + SWIM_OFFSET)) {
+            } else if (claimAll(lockDir, adoptReserved, skips, candidate, candidate + SWIM_OFFSET)) {
                 return candidate;
             }
         }
         throw new IllegalStateException("no cluster port with free UDP, TCP and SWIM UDP"
-                                        + refusals(window, attempts, skips.subList(earlier, skips.size())));
+                                        + refusals(lockDir, window, attempts, skips.subList(earlier, skips.size())));
     }
 
     /// A port free on BOTH TCP and UDP, for a listener whose protocol (H1, H3, BOTH) the test does not fix. Not for a
@@ -308,12 +320,12 @@ public final class ClusterTestPorts {
 
             if (!WINDOW.contains(candidate)) {
                 skips.add(Skip.skip(candidate, SkipCause.OutsideWindow.outsideWindow()));
-            } else if (claimAll(adoptReserved, skips, candidate)) {
+            } else if (claimAll(LOCK_DIR, adoptReserved, skips, candidate)) {
                 return candidate;
             }
         }
         throw new IllegalStateException("no port free on both TCP and UDP"
-                                        + refusals(WINDOW, attempts, skips.subList(earlier, skips.size())));
+                                        + refusals(LOCK_DIR, WINDOW, attempts, skips.subList(earlier, skips.size())));
     }
 
     private static IntSupplier walk(Window window, int start) {
@@ -323,7 +335,7 @@ public final class ClusterTestPorts {
     }
 
     /// Why an allocation found nothing: the window, and how many candidates each reason turned away.
-    private static String refusals(Window window, int attempts, List<Skip> skips) {
+    private static String refusals(Path lockDir, Window window, int attempts, List<Skip> skips) {
         var unopenable = skips.stream()
                               .map(Skip::cause)
                               .filter(SkipCause.LockUnopenable.class::isInstance)
@@ -337,7 +349,7 @@ public final class ClusterTestPorts {
                + " attempts: lock held " + count(skips, SkipCause.LockRefused.class) + ", lock not openable " + unopenable.size()
                + example + ", probe busy: cluster UDP " + probedBusy(skips, Protocol.UDP, false) + ", cluster TCP "
                + probedBusy(skips, Protocol.TCP, false) + ", SWIM UDP " + probedBusy(skips, Protocol.UDP, true)
-               + ", outside window " + count(skips, SkipCause.OutsideWindow.class) + " (locks: " + LOCK_DIR + ")";
+               + ", outside window " + count(skips, SkipCause.OutsideWindow.class) + " (locks: " + lockDir + ")";
     }
 
     private static long count(List<Skip> skips, Class<? extends SkipCause> cause) {
@@ -385,17 +397,30 @@ public final class ClusterTestPorts {
 
     /// True when this JVM already holds the lock on `port` (issued, or part of an issued cluster port).
     static boolean heldHere(int port) {
-        return HELD.containsKey(port) || RESERVED.containsKey(port);
+        return heldHere(lockFile(LOCK_DIR, port));
+    }
+
+    private static boolean heldHere(Path file) {
+        return HELD.containsKey(file) || RESERVED.containsKey(file);
+    }
+
+    private static Path lockFile(Path lockDir, int port) {
+        return lockDir.resolve(port + ".lock");
     }
 
     /// #2902: takes the cross-JVM lock on every port and keeps it, so that no other allocator can issue them while a test occupies
     /// the sockets on them. Nothing is probed. A refusal (held here or by another JVM) takes nothing. An allocation attempt
     /// ([#freeClusterPort]) on a reserved port skips only the lock step: it probes the sockets, and on a refusal the reservation
     /// stays; on success the lock becomes the issued port's. Release what is left with [#unreserve].
-    static synchronized boolean reserve(int... ports) {
+    static boolean reserve(int... ports) {
+        return reserve(LOCK_DIR, ports);
+    }
+
+    /// As [#reserve(int...)], in `lockDir`.
+    static synchronized boolean reserve(Path lockDir, int... ports) {
         for (int i = 0; i < ports.length; i++) {
-            if (lock(ports[i], RESERVED).isPresent()) {
-                unreserve(java.util.Arrays.copyOf(ports, i));
+            if (lock(lockDir, ports[i], RESERVED).isPresent()) {
+                unreserve(lockDir, java.util.Arrays.copyOf(ports, i));
                 return false;
             }
         }
@@ -403,54 +428,64 @@ public final class ClusterTestPorts {
     }
 
     /// Drops the reservation of every port in `ports` that is still reserved (an issued port is not touched).
-    static synchronized void unreserve(int... ports) {
+    static void unreserve(int... ports) {
+        unreserve(LOCK_DIR, ports);
+    }
+
+    /// As [#unreserve(int...)], in `lockDir`.
+    static synchronized void unreserve(Path lockDir, int... ports) {
         for (int port : ports) {
-            release(RESERVED.remove(port));
+            release(RESERVED.remove(lockFile(lockDir, port)));
         }
     }
 
     /// Locks every port in `ports`, then probes them; on any refusal, releases what this call locked and records the [Skip] with its
     /// [SkipCause] (#3471): held, lock file not openable, or the probes that read a port busy.
-    private static synchronized boolean claimAll(boolean adoptReserved, List<Skip> skips, int first, int... rest) {
+    private static synchronized boolean claimAll(Path lockDir,
+                                                 boolean adoptReserved,
+                                                 List<Skip> skips,
+                                                 int first,
+                                                 int... rest) {
         var ports = new int[rest.length + 1];
 
         ports[0] = first;
         System.arraycopy(rest, 0, ports, 1, rest.length);
         for (int i = 0; i < ports.length; i++) {
-            var refusal = adoptReserved && RESERVED.containsKey(ports[i])
+            var refusal = adoptReserved && RESERVED.containsKey(lockFile(lockDir, ports[i]))
                           ? Option.<SkipCause>empty()
-                          : lock(ports[i], HELD);
+                          : lock(lockDir, ports[i], HELD);
 
             if (refusal.isPresent()) {
-                releaseFirst(ports, i);
+                releaseFirst(lockDir, ports, i);
                 refusal.onPresent(cause -> skips.add(Skip.skip(first, cause)));
                 return false;
             }
         }
         return SkipCause.ProbeBusy.probeBusy(allBusy(ports))
-                        .fold(_ -> issue(ports), busy -> refuse(ports, skips, first, busy));
+                        .fold(_ -> issue(lockDir, ports), busy -> refuse(lockDir, ports, skips, first, busy));
     }
 
     /// No probe read a port busy: the locks become the issued port's.
-    private static boolean issue(int[] ports) {
-        adoptReserved(ports);
+    private static boolean issue(Path lockDir, int[] ports) {
+        adoptReserved(lockDir, ports);
         return true;
     }
 
     /// A probe read a port busy: nothing stays locked, and the skip carries the probes.
-    private static boolean refuse(int[] ports, List<Skip> skips, int first, SkipCause.ProbeBusy busy) {
-        releaseFirst(ports, ports.length);
+    private static boolean refuse(Path lockDir, int[] ports, List<Skip> skips, int first, SkipCause.ProbeBusy busy) {
+        releaseFirst(lockDir, ports, ports.length);
         skips.add(Skip.skip(first, busy));
         return false;
     }
 
     /// An issued port's lock lives in `HELD`, whether this call took it or a test reserved it first.
-    private static void adoptReserved(int[] ports) {
+    private static void adoptReserved(Path lockDir, int[] ports) {
         for (int port : ports) {
-            var reserved = RESERVED.remove(port);
+            var file = lockFile(lockDir, port);
+            var reserved = RESERVED.remove(file);
 
             if (reserved != null) {
-                HELD.put(port, reserved);
+                HELD.put(file, reserved);
             }
         }
     }
@@ -475,31 +510,31 @@ public final class ClusterTestPorts {
         return busy;
     }
 
-    private static void releaseFirst(int[] ports, int count) {
+    private static void releaseFirst(Path lockDir, int[] ports, int count) {
         for (int i = 0; i < count; i++) {
-            release(HELD.remove(ports[i]));
+            release(HELD.remove(lockFile(lockDir, ports[i])));
         }
     }
 
     /// Caller holds the class monitor. Opens a lock file only when this JVM holds no descriptor for it (POSIX trap).
     /// Empty when the lock was taken into `into`, else why it was not.
-    private static Option<SkipCause> lock(int port, Map<Integer, FileChannel> into) {
-        if (heldHere(port)) {
+    private static Option<SkipCause> lock(Path lockDir, int port, Map<Path, FileChannel> into) {
+        var file = lockFile(lockDir, port);
+
+        if (heldHere(file)) {
             return Option.some(SkipCause.LockRefused.lockRefused());
         }
-        var file = LOCK_DIR.resolve(port + ".lock");
-
         try {
-            return tryLock(openForEveryUser(file), file, port, into);
+            return tryLock(openForEveryUser(file), file, into);
         } catch (IOException e) {
             return Option.some(SkipCause.LockUnopenable.lockUnopenable(file, e.toString()));
         }
     }
 
-    private static Option<SkipCause> tryLock(FileChannel channel, Path file, int port, Map<Integer, FileChannel> into) {
+    private static Option<SkipCause> tryLock(FileChannel channel, Path file, Map<Path, FileChannel> into) {
         try {
             if (channel.tryLock() != null) {
-                into.put(port, channel);
+                into.put(file, channel);
                 return Option.empty();
             }
         } catch (OverlappingFileLockException e) {
@@ -555,14 +590,14 @@ public final class ClusterTestPorts {
         }
     }
 
-    private static void prepareLockDir() {
+    static void prepareLockDir(Path lockDir) {
         try {
-            Files.createDirectories(LOCK_DIR);
+            Files.createDirectories(lockDir);
         } catch (IOException e) {
-            throw new UncheckedIOException("#2731: cannot create the test-port lock directory " + LOCK_DIR, e);
+            throw new UncheckedIOException("#2731: cannot create the test-port lock directory " + lockDir, e);
         }
         try {
-            Files.setPosixFilePermissions(LOCK_DIR, PosixFilePermissions.fromString("rwxrwxrwx"));
+            Files.setPosixFilePermissions(lockDir, PosixFilePermissions.fromString("rwxrwxrwx"));
         } catch (IOException | UnsupportedOperationException e) {
             // another user created it, or no POSIX attributes: locking still works for whoever can write there
         }

@@ -37,6 +37,7 @@ import com.sun.management.UnixOperatingSystemMXBean;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,7 +57,6 @@ class ClusterTestPortsTest {
     /// positives; telling them apart needs data flow (the port came from a closed socket), which this scan cannot see.
     private static final java.util.regex.Pattern RESERVES = java.util.regex.Pattern.compile("ServerSocket\\(\\s*0|ServerSocketChannel\\.open\\(\\s*(?:\\)|(?:java\\.net\\.)?StandardProtocolFamily\\.INET)|\\.bind\\(\\s*new (?:java\\.net\\.)?InetSocketAddress\\([^()]*(?:\\([^()]*\\))?[^()]*\\b0\\s*\\)\\s*\\)");
     private final List<int[]> reservations = new ArrayList<>();
-    private final List<Path> madeReadOnly = new ArrayList<>();
     /// TCP-only holders: the first holds a management port for an HTTP/1 server; the three TLS fail-closed tests (#3321) hold the
     /// app or management HTTP port so that a bind attempt by the subject would surface as a bind error, never as the TLS refusal.
     /// `AlertForwarderTransportRetryTest` (#3536) holds a plain TCP socket as the webhook receiver. No node binds UDP on any of those ports.
@@ -69,7 +69,6 @@ class ClusterTestPortsTest {
     @AfterEach
     void dropLeftoverReservations() {
         reservations.forEach(ClusterTestPorts::unreserve);
-        madeReadOnly.forEach(ClusterTestPortsTest::makeWritable);
     }
 
     @Test
@@ -547,17 +546,21 @@ class ClusterTestPortsTest {
 
     /// #4377: a lock file this user cannot open is not a held port. Counted as held, it hid the cause: on a host where another
     /// user's files covered most of the window the allocation failed and said only that 200 attempts had been made. Read-only
-    /// mode stands in for "owned by another user": both make the write-open fail.
+    /// mode stands in for "owned by another user": both make the write-open fail. The lock directory is the test's own: the
+    /// shared one holds other users' files, whose mode this user cannot change.
     @Test
-    void unopenableLockFile_isItsOwnReason_withCountPathAndError() {
-        var port = portWithUnwritableLockFiles();
+    void unopenableLockFile_isItsOwnReason_withCountPathAndError(@TempDir Path lockDir) throws IOException {
+        var port = ClusterTestPorts.WINDOW.first();
         var skips = new ArrayList<ClusterTestPorts.Skip>();
 
-        assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(() -> port, skips))
+        createUnwritable(lockFile(lockDir, port));
+        createUnwritable(lockFile(lockDir, port + SWIM));
+
+        assertThatThrownBy(() -> ClusterTestPorts.freeClusterPort(lockDir, () -> port, skips))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("lock held 0")
             .hasMessageContaining("lock not openable 200")
-            .hasMessageContaining(lockFile(port).toString())
+            .hasMessageContaining(lockFile(lockDir, port).toString())
             .hasMessageContaining("AccessDeniedException");
         assertThat(skips).hasSize(200).allSatisfy(skip -> assertThat(skip.cause().toString()).startsWith("LockUnopenable"));
     }
@@ -605,69 +608,32 @@ class ClusterTestPortsTest {
         }
     }
 
-    /// A lock file is shared by every user of the host, so whoever creates it leaves it writable by all of them.
+    /// A lock file is shared by every user of the host, so whoever creates it leaves it writable by all of them. A directory of
+    /// the test's own, so that the lock file is new and this user's in every run.
     @Test
-    void createdLockFile_isWritableByEveryUser() throws IOException {
-        var port = IntStream.range(1, ClusterTestPorts.WINDOW.first())
-                            .filter(candidate -> !Files.exists(lockFile(candidate)))
-                            .findFirst()
-                            .orElseThrow();
+    void createdLockFile_isWritableByEveryUser(@TempDir Path lockDir) throws IOException {
+        var port = ClusterTestPorts.WINDOW.first();
 
-        assertThat(ClusterTestPorts.reserve(port)).isTrue();
-        reservations.add(new int[] {port});
-
-        assertThat(Files.getPosixFilePermissions(lockFile(port))).contains(PosixFilePermission.GROUP_WRITE,
-                                                                           PosixFilePermission.OTHERS_WRITE);
-        assertThat(Files.getPosixFilePermissions(ClusterTestPorts.LOCK_DIR)).contains(PosixFilePermission.GROUP_WRITE,
-                                                                                     PosixFilePermission.OTHERS_WRITE);
-    }
-
-    private int portWithUnwritableLockFiles() {
-        var port = ownedUnlockedCandidate();
-
-        makeReadOnly(port);
-        return port;
-    }
-
-    /// A free, unlocked candidate whose two lock files this user owns, so the test may change their mode.
-    private static int ownedUnlockedCandidate() {
-        return IntStream.generate(() -> unlockedFreeCandidate(0))
-                        .limit(2_000)
-                        .filter(port -> ownedHere(lockFile(port)) && ownedHere(lockFile(port + SWIM)))
-                        .findFirst()
-                        .orElseThrow();
-    }
-
-    private static boolean ownedHere(Path file) {
+        ClusterTestPorts.prepareLockDir(lockDir);
+        assertThat(ClusterTestPorts.reserve(lockDir, port)).isTrue();
         try {
-            return Files.getOwner(file).getName().equals(System.getProperty("user.name"));
-        } catch (IOException e) {
-            throw new java.io.UncheckedIOException(e);
+            assertThat(Files.getPosixFilePermissions(lockFile(lockDir, port))).contains(PosixFilePermission.GROUP_WRITE,
+                                                                                        PosixFilePermission.OTHERS_WRITE);
+            assertThat(Files.getPosixFilePermissions(lockDir)).contains(PosixFilePermission.GROUP_WRITE,
+                                                                        PosixFilePermission.OTHERS_WRITE);
+        } finally {
+            ClusterTestPorts.unreserve(lockDir, port);
         }
     }
 
-    private static Path lockFile(int port) {
-        return ClusterTestPorts.LOCK_DIR.resolve(port + ".lock");
+    private static Path lockFile(Path lockDir, int port) {
+        return lockDir.resolve(port + ".lock");
     }
 
-    private void makeReadOnly(int port) {
-        for (var file : List.of(lockFile(port), lockFile(port + SWIM))) {
-            madeReadOnly.add(file);
-            setMode(file, "r--r--r--");
-            assumeFalse(Files.isWritable(file), "this user writes read-only files (root)");
-        }
-    }
-
-    private static void makeWritable(Path file) {
-        setMode(file, "rw-rw-rw-");
-    }
-
-    private static void setMode(Path file, String mode) {
-        try {
-            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(mode));
-        } catch (IOException e) {
-            throw new java.io.UncheckedIOException(e);
-        }
+    private static void createUnwritable(Path file) throws IOException {
+        Files.createFile(file);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("r--r--r--"));
+        assumeFalse(Files.isWritable(file), "this user writes read-only files (root)");
     }
 
     /// Positive controls: each probe must read a port this test holds as taken, or "free" is vacuous.
