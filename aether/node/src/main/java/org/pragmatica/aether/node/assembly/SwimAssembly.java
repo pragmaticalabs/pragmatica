@@ -28,7 +28,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.worker.metrics.WorkerMetricsAggregator;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
@@ -77,7 +77,7 @@ public sealed interface SwimAssembly {
     /// What `swimDetector` reads from the assembly built so far.
     record SwimDetectorInputs(AetherNodeConfig config,
                               MessageRouter.DelegateRouter delegateRouter,
-                              RabiaNode<KVCommand<AetherKey>> clusterNode,
+                              WorkerNode<KVCommand<AetherKey>> clusterNode,
                               Serializer serializer,
                               Deserializer deserializer,
                               Runnable jvmExit,

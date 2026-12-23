@@ -12,20 +12,27 @@ import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.cluster.node.ForwardingError.OutcomeUnknown.outcomeUnknown;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
 /// A ClusterNode that forwards apply() calls to a core peer via TCP.
 /// Used by worker nodes that cannot participate in consensus directly.
+///
+/// **What a failed `apply` says.** [ForwardingError.General] refusals mean the commands were not sent. [ForwardingError.OutcomeUnknown]
+/// means they were handed to the transport and no answer came before the wait ended or this node stopped: they may have been applied. Any
+/// other cause is the core's own answer, relayed as text.
 public final class ForwardingClusterNode<C extends Command> implements ClusterNode<C> {
     private static final Logger log = LoggerFactory.getLogger(ForwardingClusterNode.class);
     /// How long `apply` waits for the core's answer; also the longest the request frame may sit in an offline buffer.
@@ -33,24 +40,60 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
 
     private final ClusterNode<C> underlying;
     private final ClusterNetwork network;
+    private final TimeSpan applyWait;
     private final AtomicLong correlationCounter = new AtomicLong();
-
-    @SuppressWarnings("rawtypes")
-    private final Map<Long, Promise> pendingRequests = new ConcurrentHashMap<>();
-
+    private final Map<Long, PendingForward> pendingRequests = new ConcurrentHashMap<>();
     private volatile NodeId[] peerArray;
+    /// Set before [#stop] sweeps the pending forwards and read by [#apply] after it registered one, so a forward is swept or refused,
+    /// never left waiting.
+    private volatile boolean stopped;
     private final AtomicLong roundRobinIndex = new AtomicLong();
 
-    private ForwardingClusterNode(ClusterNode<C> underlying, ClusterNetwork network, Set<NodeId> corePeers) {
+    /// A forward awaiting its answer, with the core it was sent to.
+    @SuppressWarnings("rawtypes")
+    private record PendingForward(NodeId core, Promise answer) {
+        static PendingForward pendingForward(NodeId core, Promise<?> answer) {
+            return new PendingForward(core, answer);
+        }
+
+        @SuppressWarnings("unchecked")
+        Unit complete(ForwardApplyResponse<?> response) {
+            response.error()
+                    .onPresent(errorMessage -> answer.fail(Causes.cause(errorMessage)))
+                    .onEmpty(() -> answer.succeed(response.results()));
+
+            return Unit.unit();
+        }
+
+        Unit abandon() {
+            answer.fail(outcomeUnknown(core, ForwardingError.General.NODE_STOPPED));
+
+            return Unit.unit();
+        }
+    }
+
+    private ForwardingClusterNode(ClusterNode<C> underlying,
+                                  ClusterNetwork network,
+                                  Set<NodeId> corePeers,
+                                  TimeSpan applyWait) {
         this.underlying = underlying;
         this.network = network;
+        this.applyWait = applyWait;
         this.peerArray = corePeers.toArray(new NodeId[0]);
     }
 
     public static <C extends Command> ForwardingClusterNode<C> forwardingClusterNode(ClusterNode<C> underlying,
                                                                                      ClusterNetwork network,
                                                                                      Set<NodeId> corePeers) {
-        return new ForwardingClusterNode<>(underlying, network, corePeers);
+        return forwardingClusterNode(underlying, network, corePeers, FORWARD_APPLY_TIMEOUT);
+    }
+
+    /// The wait is a parameter for tests only; production always waits [#forwardApplyTimeout].
+    static <C extends Command> ForwardingClusterNode<C> forwardingClusterNode(ClusterNode<C> underlying,
+                                                                              ClusterNetwork network,
+                                                                              Set<NodeId> corePeers,
+                                                                              TimeSpan applyWait) {
+        return new ForwardingClusterNode<>(underlying, network, corePeers, applyWait);
     }
 
     /// How long a worker's `apply` waits for the core's answer: the submitting path's timeout a worker's write timers
@@ -66,20 +109,17 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
     }
 
     /// Handle a response from a core node. Called by the message router.
-    @SuppressWarnings("unchecked")
     @Contract
     public void onForwardApplyResponse(ForwardApplyResponse<?> response) {
-        var promise = pendingRequests.remove(response.correlationId());
+        var pending = pendingRequests.remove(response.correlationId());
 
-        if (promise == null) {
+        if (pending == null) {
             log.warn("Received ForwardApplyResponse for unknown correlation {}", response.correlationId());
 
             return;
         }
 
-        response.error()
-                .onPresent(errorMessage -> promise.fail(Causes.cause(errorMessage)))
-                .onEmpty(() -> promise.succeed(response.results()));
+        pending.complete(response);
     }
 
     @Override
@@ -94,12 +134,15 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
 
     @Override
     public Promise<Unit> start() {
+        stopped = false;
+
         return underlying.start();
     }
 
     @Override
     public Promise<Unit> stop() {
-        pendingRequests.forEach((_, promise) -> promise.fail(Causes.cause("ForwardingClusterNode stopped")));
+        stopped = true;
+        pendingRequests.values().forEach(PendingForward::abandon);
         pendingRequests.clear();
 
         return underlying.stop();
@@ -110,19 +153,32 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
         var peers = peerArray;
 
         if (peers.length == 0) {
-            return Causes.cause("No core peers available for forwarding").promise();
+            return ForwardingError.General.NO_CORE_PEERS.promise();
         }
 
         var correlationId = correlationCounter.incrementAndGet();
         var target = selectPeer(peers);
         var promise = Promise.<List<R>> promise();
 
-        pendingRequests.put(correlationId, promise);
-        // The caller stops waiting at FORWARD_APPLY_TIMEOUT, so the frame must not outlive it in an offline buffer (#1996).
-        network.send(target, new ForwardApplyRequest<>(self(), correlationId, commands), FORWARD_APPLY_TIMEOUT);
+        pendingRequests.put(correlationId, PendingForward.pendingForward(target, promise));
+        if (stopped) {
+            pendingRequests.remove(correlationId);
 
-        return promise.timeout(FORWARD_APPLY_TIMEOUT)
-                      .onResultRun(() -> pendingRequests.remove(correlationId));
+            return ForwardingError.General.NODE_STOPPED.promise();
+        }
+        // The caller stops waiting at the same moment, so the frame must not outlive it in an offline buffer (#1996).
+        network.send(target, new ForwardApplyRequest<>(self(), correlationId, commands), applyWait);
+
+        return promise.timeout(applyWait)
+                      .onResultRun(() -> pendingRequests.remove(correlationId))
+                      .mapError(cause -> unknownIfTimedOut(target, cause));
+    }
+
+    /// Only this node's own wait produces a [CoreError.Timeout] here: a timeout on the core arrives as relayed text.
+    private static Cause unknownIfTimedOut(NodeId core, Cause cause) {
+        return cause instanceof CoreError.Timeout
+               ? outcomeUnknown(core, cause)
+               : cause;
     }
 
     private NodeId selectPeer(NodeId[] peers) {
