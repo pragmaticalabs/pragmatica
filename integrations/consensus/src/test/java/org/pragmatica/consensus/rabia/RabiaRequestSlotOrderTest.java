@@ -47,6 +47,9 @@ class RabiaRequestSlotOrderTest {
 
     private final Map<Link, Deque<Delivery>> inFlight = new HashMap<>();
     private final List<Delivery> disseminated = new ArrayList<>();
+    /// The source of every submission here. Pending batches are decided in the order of their stamps, and stamps that the engines mint themselves
+    /// within one millisecond have no order between engines (#4334): one source gives the order of the calls.
+    private final SubmissionIds submissionIds = SubmissionIds.submissionIds();
     private Set<Integer> lagging = Set.of();
     private ScheduledCluster cluster;
     private int slow;
@@ -244,7 +247,7 @@ class RabiaRequestSlotOrderTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void retryOfAPendingSubmission_appliesOnce_beforeTheLaterWrite_andAnswersBothAttempts(boolean sameCore) {
-        var submission = CorrelationId.randomCorrelationId();
+        var submission = submissionIds.next();
 
         holdTheFirstSlotOpen();
         var first = submit(slow, submission, "put k=old");
@@ -264,7 +267,7 @@ class RabiaRequestSlotOrderTest {
     /// the retry itself: nothing is queued and nothing is sent.
     @Test
     void retryOfACommittedSubmission_isAnsweredFromTheLedger_onEveryReplica() {
-        var submission = CorrelationId.randomCorrelationId();
+        var submission = submissionIds.next();
         var first = submit(peer, submission, "once");
         deliverEverything();
         assertThat(first.await(COMPLETES).isSuccess()).as("CONTROL: the first attempt is acknowledged").isTrue();
@@ -290,7 +293,7 @@ class RabiaRequestSlotOrderTest {
     /// another batch: each caller gets the results of its own.
     @Test
     void otherCommandsUnderAPendingSubmissionId_getTheirOwnResults() {
-        var submission = CorrelationId.randomCorrelationId();
+        var submission = submissionIds.next();
 
         holdTheFirstSlotOpen();
         var one = submit(peer, submission, "one");
@@ -357,7 +360,7 @@ class RabiaRequestSlotOrderTest {
     }
 
     private Promise<List<String>> submit(int replica, String value) {
-        return cluster.engines.get(replica).apply(List.of(new TestCommand(value)));
+        return submit(replica, submissionIds.next(), value);
     }
 
     private Promise<List<String>> submit(int replica, CorrelationId submission, String value) {
