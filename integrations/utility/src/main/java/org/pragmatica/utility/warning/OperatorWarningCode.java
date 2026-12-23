@@ -202,6 +202,8 @@ public enum OperatorWarningCode {
     /// D.6 row 10: an artifact's placement does not parse, so its target is unplaced; once per episode. Subject is the artifact. Closed by
     /// [#PLACEMENT_VALID].
     INVALID_PLACEMENT("invalid-placement", "deployment", WarningLevel.WARNING),
+    /// A pending join of a node whose committed membership record departed was refused: that NodeId is not re-admitted. Subject is the node.
+    JOIN_REFUSED_DEPARTED("join-refused-departed", "deployment", WarningLevel.INFO),
     /// D.6 row 11: the refused process does not return under that id.
     JOIN_REFUSED_PROCESS("join-refused-process", "deployment", WarningLevel.INFO),
     /// D.6 row 12: supersession is permanent for that incarnation.
