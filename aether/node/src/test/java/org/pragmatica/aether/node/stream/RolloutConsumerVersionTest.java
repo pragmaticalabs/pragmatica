@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.stream;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -13,7 +14,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -63,6 +64,7 @@ import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.Serializer;
 import org.pragmatica.serialization.SliceCodec;
+import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -93,8 +95,8 @@ class RolloutConsumerVersionTest {
     private static final String TOPIC_ADDRESS = "org.example:order-events:1.0.0";
     private static final String GROUP = "orders-onPlaced";
     private static final List<String> RECORDS = List.of("r0", "r1", "r2", "r3");
-    private static final long PASS_INTERVAL_MS = 300;
-    private static final long CASE_DEADLINE_MS = 8_000;
+    private static final Duration PASS_INTERVAL = Duration.ofMillis(300);
+    private static final Duration CASE_DEADLINE = Duration.ofSeconds(8);
     private static final int SETTLE_PASSES = 3;
 
     enum Trigger {
@@ -404,22 +406,25 @@ class RolloutConsumerVersionTest {
                              .mapToUnit();
         }
 
-        private void reconcileUntilHandled() throws InterruptedException {
-            var deadline = System.currentTimeMillis() + CASE_DEADLINE_MS;
+        private void reconcileUntilHandled() {
+            var passes = new AtomicInteger();
 
-            while (handled.size() < RECORDS.size() && System.currentTimeMillis() < deadline) {
-                pass();
-            }
+            PollUntil.pollUntil(this::pass, count -> count == RECORDS.size(), CASE_DEADLINE, PASS_INTERVAL);
+            PollUntil.pollUntil(() -> {
+                                    pass();
 
-            for (var i = 0; i < SETTLE_PASSES; i++) {
-                pass();
-            }
+                                    return passes.incrementAndGet();
+                                },
+                                count -> count >= SETTLE_PASSES,
+                                CASE_DEADLINE,
+                                PASS_INTERVAL);
         }
 
-        private void pass() throws InterruptedException {
+        private int pass() {
             managers.forEach(StreamConsumerManager::reconcile);
             commitProposed();
-            TimeUnit.MILLISECONDS.sleep(PASS_INTERVAL_MS);
+
+            return handled.size();
         }
 
         private String observed() {
