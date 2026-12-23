@@ -19,6 +19,7 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.Pause;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -199,17 +200,9 @@ class EmberWorkerDepartureEventsTest {
                 return;
             }
 
-            sleepQuietly(500L);
+            Pause.pause(Duration.ofMillis(500));
         }
 
         assertThat(condition.getAsBoolean()).as(what.get()).isTrue();
-    }
-
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 }

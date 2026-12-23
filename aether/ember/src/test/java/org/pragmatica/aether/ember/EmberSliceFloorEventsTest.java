@@ -6,6 +6,7 @@ package org.pragmatica.aether.ember;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -16,6 +17,7 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.Pause;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -49,7 +51,7 @@ class EmberSliceFloorEventsTest {
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final long BUDGET_MS = 120_000L;
-    private static final long SETTLE_MS = 5_000L;
+    private static final Duration SETTLE = Duration.ofSeconds(5);
     private static final String REFUSED = "slice-floor-drain-refused";
     private static final String ADMITTED = "slice-floor-drain-admitted";
     private static final Artifact SLICE = Artifact.artifact("org.example:w2015-floor-slice:1.0.0").unwrap();
@@ -88,7 +90,7 @@ class EmberSliceFloorEventsTest {
         awaitRefusedDrain(target);
         awaitAdmittedForcedDrain(target);
         awaitEvent(ADMITTED, target);
-        sleepQuietly(SETTLE_MS);
+        Pause.pause(SETTLE);
 
         assertThat(count(REFUSED, target)).as("one refused event across the leader change: %s", floorEvents(target)).isEqualTo(1);
         assertThat(count(ADMITTED, target)).as("one admitted event: %s", floorEvents(target)).isEqualTo(1);
@@ -188,13 +190,5 @@ class EmberSliceFloorEventsTest {
                                                                                                .equals(event.details().get("subject")))
                        .map(event -> event.details().get("code") + " " + event.details().get("eventId"))
                        .toList();
-    }
-
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 }
