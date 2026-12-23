@@ -5,7 +5,7 @@
   a block is stored, and the durable tier is asked before each drop]
 - **`StorageInstance.view` returns a block read-only.** With an evicting tier, a block is verified against its id when it enters
   memory and not again on each read; damage to the heap after that is not detected. A block that does not fit is served without
-  being kept, and one deleted while it is being read does not stay in memory. No configuration selects this tier yet.
+  being kept, and one deleted while it is being read does not stay in memory.
   [mechanism: every block read from another tier is hashed before it is kept, and the keep is undone if the block was removed]
 - **A read of a sealed stream block decodes only the records it returns.** It takes the block as a `view`, starts at the nearest
   mini-index entry and copies only the payloads it serves; before, each read decoded the whole block. An index entry or a record

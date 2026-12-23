@@ -633,7 +633,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `upload-byte-budget-exhausted` (WARNING — an upload was refused `503` because the declared bytes of the uploads in flight reached `[app-http.upload] max_in_flight_size`; `subject` is the node; raised once per episode on the first refusal, not once per refused request; issue #2410)
 - `upload-byte-budget-restored` (INFO — the recovery: releases left at most half of the budget reserved; published only after a published `upload-byte-budget-exhausted` for the same `subject`)
 - `storage-disk-tier-unavailable` (CRITICAL — a storage instance's disk tier could not be opened and the instance runs on memory plus the shared tier, so its writes are acknowledged without a durable local copy; raised for the instances the node placed itself (the synthesized `artifacts` and `content`, a derived path) and for `streams` on a directly built node, while an operator-written `disk_path` that does not exist or cannot open refuses the boot; `subject` is the instance, gauge `aether.storage.disk.degraded{instance}` is 1; fixed by repairing the path and restarting, so it has no recovery event)
-- `storage-memory-tier-clamped` (WARNING — an instance's configured `memory_max_bytes` was cut because the memory tiers of all instances exceeded 25% of the maximum heap; `subject` is the instance, the message names the configured and effective bytes and the heap; boot-time, so it has no recovery event)
+- `storage-memory-tier-clamped` (WARNING — an instance's configured `memory_max_bytes` was cut because the memory tiers of all instances exceeded 25% of the maximum heap, or a written `[storage.streams] memory_max_bytes` alone exceeded it; `subject` is the instance, the message names the configured and effective bytes and the heap; boot-time, so it has no recovery event)
 - `storage-demotion-refused` (WARNING — a durable tier is above its high watermark and holds the only durable copy of its blocks, so nothing is demoted; writes that need it fail with `TierFull` once it is full; `subject` is the instance; raised once per episode)
 - `storage-demotion-resumed` (INFO — the recovery: the tier is back under its high watermark; raised only after `storage-demotion-refused` was offered to the event feed for the same `subject`)
 - `storage-snapshot-write-failed` (WARNING — the instance's metadata snapshot cannot be written, so the references it holds are unprotected across a restart; `subject` is the instance; raised once, not on every 10 s tick)
@@ -2593,6 +2593,9 @@ wal_path = "/data/aether/stream-wal"
 
 An unwritable WAL directory is a **boot error** (#634 item 2): a node that cannot honour the
 durability its streams declare refuses to start rather than silently acking publishes without fsync.
+
+The only other key this section carries is `memory_max_bytes`, the size of the `streams` memory tier (see the
+[configuration reference](configuration.md)).
 
 ### GET /api/v1/storage/retention
 

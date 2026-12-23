@@ -334,11 +334,29 @@ What this does and does not guarantee:
 `streams` keeps its per-node directory instead.
 
 **Memory tiers are bounded by the heap (A0b).** The memory tiers of all instances together may take at most 25% of the JVM's
-maximum heap (the `streams` hot ring of 16 MiB counts against it). When the configured `memory_max_bytes` values add up to more,
-each instance is cut in proportion to what it asked for, never below 1 MiB, with a WARN and the `storage-memory-tier-clamped`
-operator warning naming the configured and the effective bytes. At the stock `-Xmx256m` the 25% is 64 MiB, of which the `streams` ring takes 16 MiB, so the instances' memory tiers share
-48 MiB and the default 256 + 256 MiB is cut. The 1 MiB floor is applied after the cut, so with many instances the total can
+maximum heap. The size of the `streams` memory tier (below) is taken out of that share first; the other instances share what is
+left. When their configured `memory_max_bytes` values add up to more, each is cut in proportion to what it asked for, never
+below 1 MiB, with a WARN and the `storage-memory-tier-clamped` operator warning naming the configured and the effective bytes.
+At the stock `-Xmx256m` the 25% is 64 MiB, of which `streams` takes 32 MiB by default, so `artifacts` and `content` get 16 MiB
+each and their default 256 + 256 MiB is cut. The 1 MiB floor is applied after the cut, so with many instances the total can
 exceed the 25%. Raise `-Xmx`, or lower `memory_max_bytes`, to quiet it.
+
+**The `streams` memory tier (`[storage.streams] memory_max_bytes`).** It holds sealed stream blocks in heap for reads. It is read
+at boot only.
+
+```toml
+[storage.streams]
+memory_max_bytes = 67108864   # 64 MiB
+```
+
+- **Absent (the default):** one eighth of the maximum heap, at least 32 MiB and at most 128 MiB.
+- **Written:** a whole number of bytes, at least 16777216 (16 MiB, two sealed blocks of 8 MiB). A smaller or non-numeric value
+  is refused when the configuration is loaded; it is not raised to the minimum.
+- **A written value above 25% of the maximum heap is cut** to that share, but never below 16 MiB, with the
+  `storage-memory-tier-clamped` warning. A derived size is never cut, so on a heap below 128 MiB its 32 MiB floor is more than 25%.
+- **When the tier is full** it drops its least recently used blocks, each only after the local disk tier answers that it holds it.
+  Where the disk tier did not open (a node started with `-Daether.allowNonDurableStreams=true`, or built directly), the memory
+  tier drops nothing and refuses new blocks instead.
 
 **Not the same as `[streams.X].encryption_key_id`.** That per-stream blueprint key is unrelated and
 was already found structurally inert and rejected at validation (`#576`, 2026-08-27) —
