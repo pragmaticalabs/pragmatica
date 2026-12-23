@@ -380,7 +380,8 @@ class SmallJobTest(unittest.TestCase):
         # the sharding mechanism itself is also pinned by the Epoch fixtures above.
         self.assertEqual(sharded, {('CommittedMembership', 'a'), ('CommittedMembership', 'b'),
                                    ('DhtDataPlane', 'dht1'), ('DhtDataPlane', 'dht2'), ('DhtDataPlane', 'dht3'),
-                                   ('DirectiveReceipt', 'a'), ('DirectiveReceipt', 'b')})
+                                   ('DirectiveReceipt', 'a'), ('DirectiveReceipt', 'b'),
+                                   ('StreamPartition', 'sp1'), ('StreamPartition', 'sp2'), ('StreamPartition', 'sp3')})
 
 
 def plan_skips(t, h):
