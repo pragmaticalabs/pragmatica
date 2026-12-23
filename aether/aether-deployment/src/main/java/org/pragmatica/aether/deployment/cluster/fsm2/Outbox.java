@@ -927,8 +927,12 @@ public sealed interface Outbox {
 
     /// A removal is sent again at the mirror's current values: a key that is gone needs no removal, one whose value moved is removed at
     /// its new value. Nothing else derives it, because the blueprint is already unindexed. A target that names another blueprint by now is
-    /// left alone.
+    /// left alone, and a blueprint that is published again keeps everything: the values are those of its new deployment.
     private static Option<TxDraft> refreshedRemoval(ClusterModel m, TxDraft draft) {
+        if (publishedAgain(m, draft.key())) {
+            return Option.none();
+        }
+
         var current = draft.mutations()
                            .stream()
                            .flatMap(mutation -> mirrored(m,
@@ -950,6 +954,10 @@ public sealed interface Outbox {
                                          draft.node(),
                                          draft.attempt() + 1,
                                          List.of()));
+    }
+
+    private static boolean publishedAgain(ClusterModel m, AetherKey draftKey) {
+        return draftKey instanceof AppBlueprintKey(var removed) && m.blueprints.containsKey(removed);
     }
 
     private static boolean stillRemovable(AetherKey draftKey, KVCommand.Mutation<AetherKey, AetherValue> removal) {
