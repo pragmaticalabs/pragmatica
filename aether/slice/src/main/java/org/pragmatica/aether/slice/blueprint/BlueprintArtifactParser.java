@@ -80,11 +80,10 @@ public interface BlueprintArtifactParser {
         var resourcesConfig = Option.option(resourcesToml);
         var roleHints = aggregateRoleHints(sliceManifestProps);
 
-        return BlueprintParser.parse(blueprintToml)
-                     .map(blueprint -> BlueprintArtifact.blueprintArtifact(blueprint,
-                                                                           resourcesConfig,
-                                                                           schemaMigrations,
-                                                                           roleHints));
+        return BlueprintParser.parse(blueprintToml).map(blueprint -> BlueprintArtifact.blueprintArtifact(blueprint,
+                                                                                                         resourcesConfig,
+                                                                                                         schemaMigrations,
+                                                                                                         roleHints));
     }
 
     private static String readEntry(ZipInputStream zis) throws IOException {

@@ -25,7 +25,6 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
-
 import static org.pragmatica.lang.io.FileOps.readString;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
@@ -64,8 +63,9 @@ public interface BlueprintParser {
 
         @Override
         public String message() {
-            return "Blueprint name '" + name + "' is not read by anything" + nearest.map(near -> ", did you mean " + near + "?")
-                                                                              .or("") + hint;
+            return "Blueprint name '" + name
+                 + "' is not read by anything" + nearest.map(near -> ", did you mean " + near + "?")
+                                                        .or("") + hint;
         }
     }
 
@@ -78,9 +78,7 @@ public interface BlueprintParser {
         var written = toml.recordingReads();
         var doc = expandDeploymentInlineTables(written);
 
-        return parseDocument(doc).flatMap(blueprint -> requireApplicable(written,
-                                                                         doc,
-                                                                         blueprint.deploymentConfig()).map(_ -> blueprint));
+        return parseDocument(doc).flatMap(blueprint -> requireApplicable(written, doc, blueprint.deploymentConfig()).map(_ -> blueprint));
     }
 
     private static Result<TomlDocument> tomlDocument(String dsl) {
@@ -115,7 +113,8 @@ public interface BlueprintParser {
                   .stream()
                   .<Cause> map(unread -> UnreadName.unreadName(unread.name(),
                                                                unread.nearest(),
-                                                               inactiveDeploymentHint(unread.table(), deployment)))
+                                                               inactiveDeploymentHint(unread.table(),
+                                                                                      deployment)))
                   .toList();
     }
 

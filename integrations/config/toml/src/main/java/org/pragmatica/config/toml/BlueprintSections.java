@@ -15,8 +15,6 @@ public interface BlueprintSections {
                                   "slices",
                                   "security",
                                   "security.overrides",
-                                  "resources",
-                                  "config",
                                   "deployment",
                                   "deployment.canary");
 

@@ -3,11 +3,13 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.blueprint;
 
-import org.assertj.core.api.SoftAssertions;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
 
+import org.assertj.core.api.SoftAssertions;
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #4448: every key and table of a blueprint is read by the parser or refused.
 class BlueprintUnreadNameTest {
@@ -19,7 +21,8 @@ class BlueprintUnreadNameTest {
             """;
 
     /// Every name the parser reads, each written once.
-    private static final String EVERY_READ_NAME = HEADER + """
+    private static final String EVERY_READ_NAME = HEADER
+                                                + """
             instances = 3
             minAvailable = 2
             maxInstances = 5
@@ -67,8 +70,10 @@ class BlueprintUnreadNameTest {
                       "\"deployment.strategy\" = \"canary\"\n" + HEADER,
                       "\"deployment.strategy\"",
                       "[deployment] strategy");
-        assertRefused(softly, HEADER + "[deployment]\nmax_latency_ms = 100", "[deployment] max_latency_ms", "strategy or schema_required");
-
+        assertRefused(softly,
+                      HEADER + "[deployment]\nmax_latency_ms = 100",
+                      "[deployment] max_latency_ms",
+                      "strategy or schema_required");
         softly.assertAll();
     }
 

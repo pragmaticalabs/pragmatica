@@ -3,10 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.config.toml;
 
-import org.pragmatica.config.toml.TomlDocument.Read;
-import org.pragmatica.config.toml.TomlDocument.Unread;
-import org.pragmatica.lang.Option;
-
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +10,10 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+
+import org.pragmatica.config.toml.TomlDocument.Read;
+import org.pragmatica.config.toml.TomlDocument.Unread;
+import org.pragmatica.lang.Option;
 
 
 /// The difference between what a document holds and what was asked of it ([TomlDocument#unreadNames]).
@@ -34,7 +34,9 @@ sealed interface UnreadNames {
                              document.tableArrayNames()
                                      .stream()
                                      .sorted()
-                                     .flatMap(name -> inArray(document.tableArrays().get(name), name, reads)))
+                                     .flatMap(name -> inArray(document.tableArrays().get(name),
+                                                              name,
+                                                              reads)))
                      .toList();
     }
 
@@ -74,7 +76,8 @@ sealed interface UnreadNames {
     }
 
     private static Stream<Unread> inTables(List<?> tables, String name, Set<Read> reads) {
-        return IntStream.range(0, tables.size())
+        return IntStream.range(0,
+                               tables.size())
                         .boxed()
                         .flatMap(index -> ((Map<?, ?>) tables.get(index)).keySet()
                                                                          .stream()
@@ -89,9 +92,7 @@ sealed interface UnreadNames {
     private static Unread inTable(String name, int index, String key, Set<Read> reads) {
         var prefix = "[[" + name + "]][" + index + "] ";
 
-        return unread(name,
-                      prefix + quoted(key),
-                      closest(key, keysAsked(reads, name)).map(nearest -> prefix + nearest));
+        return unread(name, prefix + quoted(key), closest(key, keysAsked(reads, name)).map(nearest -> prefix + nearest));
     }
 
     private static Unread unread(String table, String name, Option<String> nearest) {
@@ -140,7 +141,8 @@ sealed interface UnreadNames {
     }
 
     private static Set<String> allTables(Set<Read> reads) {
-        return Stream.concat(tables(reads, Read.SECTION).stream(), tables(reads, Read.ARRAY).stream())
+        return Stream.concat(tables(reads, Read.SECTION).stream(),
+                             tables(reads, Read.ARRAY).stream())
                      .filter(table -> !table.isEmpty())
                      .collect(Collectors.toSet());
     }
@@ -162,7 +164,6 @@ sealed interface UnreadNames {
                                                                                                     ? 1
                                                                                                     : 2))
                                      .min(Comparator.comparingInt((String candidate) -> EditDistance.between(name,
-                                                                                                             candidate))
-                                                    .thenComparing(Comparator.naturalOrder())));
+                                                                                                             candidate)).thenComparing(Comparator.naturalOrder())));
     }
 }

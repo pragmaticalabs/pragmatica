@@ -351,8 +351,7 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     public Option<List<Map<String, Object>>> getTableArray(String name) {
         typeMismatchLedger.read(name, Read.ARRAY, "");
 
-        return Option.option(tableArrays.get(name))
-                     .map(tables -> recorded(name, tables));
+        return Option.option(tableArrays.get(name)).map(tables -> recorded(name, tables));
     }
 
     /// `section.key` written as a list of inline tables, the other spelling of an array of tables. Empty when the
@@ -360,12 +359,14 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
     @SuppressWarnings("unchecked")
     public Option<List<Map<String, Object>>> getInlineTableArray(String section, String key) {
         return getValue(section, key).filter(value -> value instanceof List<?> list && list.stream()
-                                                                                        .allMatch(Map.class::isInstance))
-                       .map(value -> recorded(UnreadNames.path(section, key), (List<Map<String, Object>>) value));
+                                                                                           .allMatch(Map.class::isInstance))
+                       .map(value -> recorded(UnreadNames.path(section, key),
+                                              (List<Map<String, Object>>) value));
     }
 
     private List<Map<String, Object>> recorded(String name, List<Map<String, Object>> tables) {
-        return IntStream.range(0, tables.size())
+        return IntStream.range(0,
+                               tables.size())
                         .<Map<String, Object>> mapToObj(index -> new RecordedTable(tables.get(index),
                                                                                    key -> typeMismatchLedger.read(name,
                                                                                                                   index,
