@@ -576,8 +576,11 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
         return Option.from(events.stream()
                                  .filter(ClusterEvent.OperatorWarning.class::isInstance)
                                  .filter(event -> subject.equals(event.details().get("subject")))
-                                 .map(event -> event.details().get("code"))
-                                 .filter(code -> condition.code().equals(code) || closer.code().equals(code))
+                                 .map(event -> event.details()
+                                                    .get("code"))
+                                 .filter(code -> condition.code()
+                                                          .equals(code) || closer.code()
+                                                                                 .equals(code))
                                  .reduce((_, later) -> later));
     }
 
@@ -587,7 +590,8 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                               String subject) {
         last.filter(closer.code()::equals).onPresent(_ -> forgetClosed(throttleKey(condition, subject)));
 
-        return last.filter(condition.code()::equals).isPresent();
+        return last.filter(condition.code()::equals)
+                   .isPresent();
     }
 
     @Contract

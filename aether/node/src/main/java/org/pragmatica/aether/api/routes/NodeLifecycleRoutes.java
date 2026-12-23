@@ -112,6 +112,7 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// takes the target's entry, chains on it and leaves its own in one atomic put, so transitions of one target run one at a time
     /// in the order they were asked for, also while one of them is still reading the cluster event log.
     private final Map<String, Remembered> floorRefusals = new ConcurrentHashMap<>();
+
     /// How long a read of the cluster event log may take before the target counts as unknown (#2015). No request waits for it.
     private static final TimeSpan REFUSAL_READ_BOUND = TimeSpan.timeSpan(5).seconds();
 
