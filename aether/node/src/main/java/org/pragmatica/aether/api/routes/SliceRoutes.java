@@ -717,10 +717,26 @@ public final class SliceRoutes implements RouteSource {
         var created = SliceTargetValue.sliceTargetValue(artifact.version(),
                                                         instances,
                                                         SliceTargetValue.defaultMinInstances(instances),
-                                                        placement.or("CORE_ONLY"));
+                                                        ownerAmong(declarers))
+                                      .withPlacement(placement.or("CORE_ONLY"));
 
         return Result.success(new TargetWrite(new Mutation<>(key, Option.none(), Option.some(created)),
                                               declarers));
+    }
+
+    /// #4395: the declaring blueprint owns the slice. Records of several blueprints (a store written before a publish was refused for it) name
+    /// no owner, and versions of one blueprint are the same owner.
+    private static Option<BlueprintId> ownerAmong(List<ReadWitness<AetherKey>> declarers) {
+        var ids = declarers.stream()
+                           .map(ReadWitness::key)
+                           .filter(AppBlueprintKey.class::isInstance)
+                           .map(AppBlueprintKey.class::cast)
+                           .map(AppBlueprintKey::blueprintId)
+                           .toList();
+
+        return Option.from(ids.stream().findFirst()).filter(first -> ids.stream()
+                                                                        .map(BlueprintId::base)
+                                                                        .allMatch(first.base()::equals));
     }
 
     private static List<ReadWitness<AetherKey>> declaringBlueprints(KVStore<AetherKey, AetherValue> store,

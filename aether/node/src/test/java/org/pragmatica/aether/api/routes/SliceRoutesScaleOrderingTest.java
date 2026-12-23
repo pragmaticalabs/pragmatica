@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -144,9 +145,24 @@ class SliceRoutesScaleOrderingTest {
         assertThat(status(response)).isEqualTo(HttpStatus.OK);
     }
 
-    /// Control of the creation: with nothing racing, the slice's first target is created, unowned, as before.
+    /// With nothing racing, the slice's first target is created and names the blueprint that declares the slice. Red when: it names no owner,
+    /// so another blueprint may take the slice (#4395).
     @Test
-    void scaleCreate_nothingRaces_createsTheUnownedTarget() {
+    void scaleCreate_nothingRaces_createsTheTargetOwnedByItsBlueprint() {
+        var response = scaleTo(4);
+
+        commitAllAsTheyArrive();
+
+        assertThat(status(response)).isEqualTo(HttpStatus.OK);
+        assertThat(committedTarget().map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(Option.some(BLUEPRINT_ID)));
+    }
+
+    /// Two blueprints declare the slice and no target says which one owns it. Red when: the scale picks one of them by read order.
+    @Test
+    void scaleCreate_twoBlueprintsDeclareTheSlice_namesNoOwner() {
+        var other = BlueprintId.blueprintId("org.example:other-app:1.0.0").unwrap();
+
+        commit(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(other), blueprintOf(other, SLICE)));
         var response = scaleTo(4);
 
         commitAllAsTheyArrive();
@@ -213,8 +229,12 @@ class SliceRoutesScaleOrderingTest {
     }
 
     private static AppBlueprintValue blueprintOf(Artifact slice) {
+        return blueprintOf(BLUEPRINT_ID, slice);
+    }
+
+    private static AppBlueprintValue blueprintOf(BlueprintId id, Artifact slice) {
         var resolved = ResolvedSlice.resolvedSlice(slice, 3, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BLUEPRINT_ID, List.of(resolved)));
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved)));
     }
 }
