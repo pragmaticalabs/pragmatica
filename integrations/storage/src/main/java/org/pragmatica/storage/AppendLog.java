@@ -193,6 +193,8 @@ public final class AppendLog implements AutoCloseable {
     private static final int CRC_HEADER_BYTES = 8 + 8;
     /// File-size watermark past which a `truncate` triggers a compaction rewrite (else O(1) lazy).
     private static final long COMPACTION_THRESHOLD_BYTES = 8L * 1024 * 1024;
+    /// The one instance of the capability this log's own rewrites -- compaction's temp file, the epoch sidecar -- are admitted with.
+    private static final AhseDiskGuard.WriteClass LOG_REWRITE = new AhseDiskGuard.LogRewrite();
     /// The floor of a log opened without one ([#withSealedFloor]): nothing sealed, so only `lastOffset + 1` follows a record.
     private static final LongSupplier NO_SEALED_FLOOR = () -> - 1L;
 
@@ -706,7 +708,8 @@ public final class AppendLog implements AutoCloseable {
     /// Discard all records with `offset <= min(uptoOffset, sealedThrough())`; later records remain
     /// replayable. The seal bound is not the caller's to lift (see the class doc): a `uptoOffset` past
     /// it discards only up to it, and before any seal nothing is discarded. Threshold-lazy: O(1) watermark bump until the file grows past the compaction
-    /// threshold, then a single survivors-rewrite reclaims disk. Refused once fail-stopped:
+    /// threshold, then a single survivors-rewrite reclaims disk. A rewrite the disk guard refuses is skipped, not failed (#4212):
+    /// the truncate stays the watermark bump and a later one tries again. Refused once fail-stopped:
     /// compaction re-reads the file through a page cache the failed fsync may have desynchronized
     /// from disk, and its `syncedSeq = writtenSeq` publication would un-freeze the fail-stop for an
     /// in-flight append (the silent-hole ack the fail-stop exists to prevent).
@@ -1782,7 +1785,32 @@ public final class AppendLog implements AutoCloseable {
     private Result<Unit> rewriteSurvivors(long uptoOffset) {
         var layout = new ArrayList<TailIndex.Entry>();
 
-        return survivorBytes(uptoOffset, layout).flatMap(survivors -> fencedSwapIn(survivors, layout, uptoOffset));
+        return survivorBytes(uptoOffset, layout).flatMap(survivors -> swapInAdmitted(survivors, layout, uptoOffset));
+    }
+
+    /// The disk guard admits the survivors, the bytes the temp file will hold, before the file exists (#4212); they are given
+    /// back when the swap fails. FER on a refusal: the compaction is skipped and the truncate succeeds as the lazy watermark it is
+    /// below the threshold. Nothing was written, the log stays usable, and `lastCompactedUpto` has not moved, so the next
+    /// truncate tries again.
+    private Result<Unit> swapInAdmitted(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
+        return diskGuard.admit(LOG_REWRITE, survivors.length)
+                        .fold(this::skipCompaction,
+                              reservation -> reservation.settle(fencedSwapIn(survivors, layout, uptoOffset)));
+    }
+
+    /// A temp file a crash left behind holds room the next attempt needs, so it goes here too.
+    private Result<Unit> skipCompaction(Cause refusal) {
+        log.debug("Compaction of {} skipped, a later truncate retries it: {}", file, refusal.message());
+
+        return success(discardTemp());
+    }
+
+    /// FER: a temp file that cannot be deleted costs its room until the next compaction overwrites it, and is reported.
+    private Unit discardTemp() {
+        return FileOps.deleteIfExists(tempPath())
+                      .onFailure(cause -> log.warn("Compaction temp file {} could not be deleted: {}", tempPath(), cause.message()))
+                      .mapToUnit()
+                      .or(unit());
     }
 
     private Result<byte[]> survivorBytes(long uptoOffset, List<TailIndex.Entry> layout) {
@@ -1795,7 +1823,8 @@ public final class AppendLog implements AutoCloseable {
     private Result<Unit> fencedSwapIn(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
         bumpCutGeneration();
 
-        return swapIn(survivors, layout, uptoOffset).onResultRun(this::bumpCutGeneration);
+        return swapIn(survivors, layout, uptoOffset).onFailure(_ -> discardTemp())
+                     .onResultRun(this::bumpCutGeneration);
     }
 
     /// C-A2-1 enforcer 3: the sidecar becomes the index of the compacted file once that file is synced and BEFORE the rename makes
