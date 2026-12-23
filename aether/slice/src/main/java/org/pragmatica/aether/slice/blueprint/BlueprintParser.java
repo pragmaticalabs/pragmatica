@@ -51,7 +51,8 @@ public interface BlueprintParser {
                          .flatMap(BlueprintParser::parse);
     }
 
-    private static Result<Blueprint> parseDocument(TomlDocument doc) {
+    private static Result<Blueprint> parseDocument(TomlDocument written) {
+        var doc = expandDeploymentInlineTables(written);
         var idOpt = doc.getString("", "id");
 
         if (idOpt.isEmpty()) {
@@ -68,6 +69,41 @@ public interface BlueprintParser {
                                                                                                 securityOverrides)))
                           .flatMap(blueprint -> doc.requireNoTypeMismatches()
                                                    .map(_ -> blueprint));
+    }
+
+    /// #4397: rewrites the inline spellings of the deployment table and of its `canary` table into the sections the
+    /// header and dotted-key spellings produce, so one set of reads covers them all. Runs before any typed read: the
+    /// rewritten document records its own type mismatches.
+    private static TomlDocument expandDeploymentInlineTables(TomlDocument doc) {
+        return expandInlineTable(expandInlineTable(doc, "", "deployment", "deployment"),
+                                 "deployment",
+                                 "canary",
+                                 "deployment.canary");
+    }
+
+    private static TomlDocument expandInlineTable(TomlDocument doc, String section, String key, String target) {
+        return doc.getInlineTable(section, key)
+                  .map(table -> withEntries(doc, target, table))
+                  .or(doc);
+    }
+
+    private static TomlDocument withEntries(TomlDocument doc, String section, Map<String, Object> table) {
+        var result = doc;
+
+        for (var entry : table.entrySet()) {
+            result = withEntry(result, section, entry.getKey(), entry.getValue());
+        }
+
+        return result;
+    }
+
+    /// A dotted key inside an inline table (`canary.stages`) names a sub-section.
+    private static TomlDocument withEntry(TomlDocument doc, String section, String key, Object value) {
+        var dot = key.lastIndexOf('.');
+
+        return dot < 0
+               ? doc.with(section, key, value)
+               : doc.with(section + "." + key.substring(0, dot), key.substring(dot + 1), value);
     }
 
     private static Option<DeploymentConfig> parseDeploymentConfig(TomlDocument doc) {
@@ -107,8 +143,17 @@ public interface BlueprintParser {
 
     private static List<CanaryStageConfig> parseCanaryStages(TomlDocument doc) {
         return doc.getTableArray("deployment.canary.stages")
+                  .orElse(() -> inlineCanaryStages(doc))
                   .map(BlueprintParser::toCanaryStageConfigs)
                   .or(DeploymentConfig.defaultCanaryStages());
+    }
+
+    /// `stages = [{...}, {...}]`, the inline spelling of `[[deployment.canary.stages]]`.
+    @SuppressWarnings("unchecked")
+    private static Option<List<Map<String, Object>>> inlineCanaryStages(TomlDocument doc) {
+        return doc.rawValue("deployment.canary", "stages")
+                  .filter(value -> value instanceof List<?>)
+                  .map(value -> (List<Map<String, Object>>) value);
     }
 
     private static List<CanaryStageConfig> toCanaryStageConfigs(List<Map<String, Object>> entries) {
@@ -211,9 +256,10 @@ public interface BlueprintParser {
     }
 
     private static boolean hasDeploymentTable(TomlDocument doc) {
-        return Stream.concat(doc.sectionNames().stream(),
-                             doc.tableArrayNames().stream())
-                     .anyMatch(name -> name.equals("deployment") || name.startsWith("deployment."));
+        return doc.getInlineTable("", "deployment")
+                  .isPresent() || Stream.concat(doc.sectionNames().stream(),
+                                                doc.tableArrayNames().stream())
+                                        .anyMatch(name -> name.equals("deployment") || name.startsWith("deployment."));
     }
 
     static List<String> detectUnrecognizedSections(String dsl) {
