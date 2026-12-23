@@ -1393,14 +1393,14 @@ public final class EmberCluster {
     /// its own `jvmExit` ([#handleSelfDrain]) finds nothing to remove and stops nothing — a node whose
     /// SWIM could not bind kept running SWIM-less, with its QUIC and management ports bound. The
     /// failure is made to reach the node here: stop it (bounded, recovered — the failure it is
-    /// stopped for is the one propagated), then fail the held-back start with the original cause.
+    /// stopped for is the one propagated), then fail the held-back start with the original cause. FER: a stop that
+    /// outlives its bound stays in [#inFlightStops], so the next [#stop] awaits it and fails naming the node (#3923).
     private Promise<Unit> stopFailedHeldBackNode(String nodeIdStr, AetherNode node, Cause cause) {
         log.error("Held-back node {} failed to start: {}", nodeIdStr, cause.message());
 
-        return stopped(node).timeout(nodeTimeout)
-                      .recover(_ -> Unit.unit())
-                      .map(_ -> releasedFromHold(nodeIdStr, node))
-                      .flatMap(_ -> cause.promise());
+        return submitStop(node).recover(_ -> Unit.unit())
+                         .map(_ -> releasedFromHold(nodeIdStr, node))
+                         .flatMap(_ -> cause.promise());
     }
 
     private static Promise<Unit> allHeldBackStartedOrFail(List<Result<Unit>> results) {
@@ -1460,13 +1460,10 @@ public final class EmberCluster {
 
     /// The stop of every node this cluster constructed, the failed ones included: a failed start does not stop its node, and the clear
     /// that follows forgets it (#3923). FER: a stop that fails or outlives [#nodeTimeout] does not replace the start failure the caller
-    /// is about to see, so the record of the late ones is only logged here.
+    /// is about to see, so the record of the late ones is only logged here; one that outlives it stays in [#inFlightStops] for the next [#stop].
     private Promise<Unit> everyNodeStopped() {
         var registered = registeredNow();
-        var stopPromises = registered.stream()
-                                     .map(node -> stopped(node).timeout(nodeTimeout)
-                                                         .recover(_ -> Unit.unit()))
-                                     .toList();
+        var stopPromises = registered.stream().map(node -> submitStop(node).recover(_ -> Unit.unit())).toList();
 
         return settledWithLateArrivals(stopPromises, registered, new ConcurrentLinkedQueue<>());
     }
