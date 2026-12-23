@@ -4,9 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -43,6 +43,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
+import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -114,14 +115,14 @@ class RolloutScheduleAndTopicVersionTest {
 
     @ParameterizedTest
     @EnumSource(Stage.class)
-    void scheduledTask_firesOnlyOnTheSelectedVersion_whileBothVersionsRun(Stage stage) throws InterruptedException {
+    void scheduledTask_firesOnlyOnTheSelectedVersion_whileBothVersionsRun(Stage stage) {
         runSchedule(stage, List.of(OLD, NEW));
         assertThat(ticks).as("versions the scheduled task fired on, stage %s", stage).containsOnly(stage.selected);
     }
 
     @ParameterizedTest
     @EnumSource(Stage.class)
-    void control_scheduledTaskFires_whenOnlyTheSelectedVersionRuns(Stage stage) throws InterruptedException {
+    void control_scheduledTaskFires_whenOnlyTheSelectedVersionRuns(Stage stage) {
         runSchedule(stage, List.of(stage.selected));
         assertThat(ticks).hasSizeGreaterThanOrEqualTo(2).containsOnly(stage.selected);
     }
@@ -149,7 +150,7 @@ class RolloutScheduleAndTopicVersionTest {
 
     /// Runs a one-second SINGLE task declared by every given version until the stage's selected version has
     /// fired twice, so every other armed timer of the same period has had its turn too.
-    private void runSchedule(Stage stage, List<Artifact> versions) throws InterruptedException {
+    private void runSchedule(Stage stage, List<Artifact> versions) {
         var running = startInvoker(stage);
         var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
         var leaderManager = mock(LeaderManager.class);
@@ -169,12 +170,11 @@ class RolloutScheduleAndTopicVersionTest {
         versions.forEach(version -> declareTask(registry, version));
         manager.onLeaderChange(LeaderNotification.leaderChange(Option.some(SELF), true));
         manager.onQuorumStateChange(ClusterStateNotification.active());
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-
-        while (ticks.stream().filter(stage.selected::equals).count() < 2 && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
-
+        PollUntil.pollUntil(() -> ticks.stream()
+                                       .filter(stage.selected::equals)
+                                       .count(),
+                            count -> count >= 2,
+                            Duration.ofSeconds(10));
         manager.stop();
         assertThat(ticks).as("the selected version fired at least twice (setup)")
                   .filteredOn(stage.selected::equals)
