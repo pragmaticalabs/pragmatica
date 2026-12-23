@@ -23,12 +23,12 @@ import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Result.success;
 
 
-/// The term of the owner epochs of one cluster incarnation (#2981), the [OwnerEpoch#term] every owner of that incarnation appends under:
+/// The term of the owner epochs of one cluster incarnation (#2981), the [OwnerEpoch#term]:
 ///
 /// `term = incarnation * 2^32 + (the first 32 bits of SHA-256 of incarnationId, unsigned)`
 ///
 /// The id is hashed as its UTF-8 bytes, and digest bytes 0 to 3 are read big-endian. Two incarnations with different numbers never share a term.
-/// Two with one number and different ids (two clusters restored from one backup) share one with a chance of 1 in 2^32 per pair, not never; the
+/// Two with one number and different ids share one with a chance of 1 in 2^32 per pair, not never; the
 /// order between their terms has no meaning.
 public sealed interface PresentTerm {
     /// The first incarnation number that does not fit: from here on the product leaves the positive range of a `long`.
@@ -47,8 +47,8 @@ public sealed interface PresentTerm {
         }
     }
 
-    /// The term of the committed incarnation. None while no incarnation is committed (the caller waits); a failure when the committed one has no
-    /// term (waiting does not help).
+    /// The term of the committed incarnation. None while no incarnation is committed; a failure when the committed one has no
+    /// term.
     static Result<Option<Long>> presentTerm(KVStore<AetherKey, AetherValue> kvStore) {
         return kvStore.peekTyped(ClusterIncarnationKey.clusterIncarnationKey(),
                                  ClusterIncarnationValue.class)
@@ -60,7 +60,7 @@ public sealed interface PresentTerm {
         return termOf(committed).map(Option::some);
     }
 
-    /// The term of one incarnation, for a caller that holds the value it must judge by, such as the one a backup document carries.
+    /// The term of one incarnation, computed from its value.
     static Result<Long> termOf(ClusterIncarnationValue incarnation) {
         return checkedNumber(incarnation.incarnation()).mapWith(_ -> idBits(incarnation.incarnationId()),
                                                                 PresentTerm::combined);

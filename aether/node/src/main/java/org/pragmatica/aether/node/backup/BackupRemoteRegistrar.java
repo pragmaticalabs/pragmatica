@@ -53,7 +53,7 @@ public final class BackupRemoteRegistrar {
     static final TimeSpan INITIAL_BACKOFF = TimeSpan.timeSpan(500L).millis();
     static final TimeSpan MAX_BACKOFF = TimeSpan.timeSpan(30L).seconds();
 
-    private static final Cause NOT_THE_COMMITTED_LEADER = Causes.cause("The remote backup setting waits for this node to be the committed leader");
+    private static final Cause NOT_THE_COMMITTED_LEADER = Causes.cause("Not the committed leader: the remote backup setting is not written");
 
     private static final Cause NOT_YET_COMMITTED = Causes.cause("The remote backup setting is not yet committed");
 
@@ -271,9 +271,9 @@ public final class BackupRemoteRegistrar {
     private static String detail(RemoteBackup committed) {
         return committed == RemoteBackup.REMOTE
                ? "the cluster is recorded as having a remote backup (REMOTE), but [backup] of this node names no remote (NO_REMOTE). The recorded "
-                + "setting stays. While this node leads, nothing reaches the remote and what waits for a backup goes on waiting. Configure "
+                + "setting stays. While this node leads, nothing reaches the remote. Configure "
                 + "[backup] with the remote of the cluster on this node"
-               : "the cluster is recorded as having no remote backup (NO_REMOTE), but [backup] of this node names a remote (REMOTE). Until a node "
-                + "with a remote leads, nothing waits for a backup. Configure [backup] with the same remote on every node";
+               : "the cluster is recorded as having no remote backup (NO_REMOTE), but [backup] of this node names a remote (REMOTE). The recorded "
+                + "setting is replaced when a node with a remote leads. Configure [backup] with the same remote on every node";
     }
 }

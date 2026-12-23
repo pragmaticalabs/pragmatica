@@ -20,8 +20,8 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// The one reader of the committed fact "a remote backup is configured" (#2981). The invariant: what cannot be read as a known state reads as
-/// absent, never as "no remote", because "no remote" ends every wait for a backup.
+/// The reading of the committed fact "a remote backup is configured" (#2981). The invariant: what cannot be read as a known state reads as
+/// absent, never as "no remote".
 ///
 /// The committed state is installed as a snapshot, the one path by which a value the applier would refuse can reach a store.
 class RemoteBackupTest {

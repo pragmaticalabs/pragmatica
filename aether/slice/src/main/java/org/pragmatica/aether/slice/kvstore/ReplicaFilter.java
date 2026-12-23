@@ -37,7 +37,7 @@ import org.pragmatica.cluster.state.kvstore.StructuredKey;
 /// `EncryptionMarkerKey`, `EncryptionMarkerCoveredKey` (O-1219-ENC-B) and `ArtifactPointerKey` (DHT Wave 1 D3) are INCLUDED: the marker, its
 /// remote-backup attestation and the pointer are cluster-wide facts a worker's storage reads.
 /// `Streams.CursorKey` (streams Wave 1, lane K) is EXCLUDED, as the legacy `StreamCursorCheckpointKey` is: declarative consumers are core-only. The other seven `Streams` keys (`LandingMarkKey`, `StreamNameIndexKey`, `StreamDefKey`, `PartitionMetaKey`, `ConsumerGroupKey`, `EntityCheckpointKey`, `StreamHolderKey`) are INCLUDED: the documented default.
-/// `BackupRemoteKey` and `Streams.LandingMarkKey` (#2981) are INCLUDED, as `PartitionMetaKey` is: a worker can own a partition, and its owner reads both.
+/// `BackupRemoteKey` and `Streams.LandingMarkKey` (#2981) are INCLUDED, as `PartitionMetaKey` is.
 /// `QuorumHeartbeatKey` is EXCLUDED: the one cluster-wide quorum heartbeat row is core-only (seams S4).
 /// `RingStateKey` (membership Wave 1, lane L5b1, A-6) is EXCLUDED: a core row the leader reads at activation (one core KV key per ring);
 /// no worker reads it.

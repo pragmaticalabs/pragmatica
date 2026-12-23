@@ -101,7 +101,7 @@ class PresentTermTest {
         assertThat(presentTermWith(incarnation(3L, ID))).isEqualTo(Result.success(Option.some(15_278_560_179L)));
     }
 
-    /// Refused is not none: a caller that waits for an incarnation must not wait for this one.
+    /// Refused is not none.
     @Test
     void presentTerm_isRefused_whenTheCommittedNumberDoesNotFit() {
         assertThat(presentTermWith(incarnation(2_147_483_648L, ID))).isEqualTo(IncarnationOutOfRange.incarnationOutOfRange(2_147_483_648L).result());

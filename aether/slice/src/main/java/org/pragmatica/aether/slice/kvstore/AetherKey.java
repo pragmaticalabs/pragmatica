@@ -1214,7 +1214,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
     /// #2981: the key of the ONE committed fact "a remote backup is configured" of the cluster, whose value is [AetherValue.BackupRemoteValue].
     /// Runtime state: a cold start writes it again from the configuration, so it is not backed up and a write of it does not make a backup due.
-    /// Replicated to workers, because every node that holds a wait back for a backup reads this key and not its own configuration. A
+    /// Replicated to workers. A
     /// [LeaderAuthorizedKey]: only a leader transaction writes it.
     record BackupRemoteKey() implements RuntimeKey, LeaderAuthorizedKey {
         public static final BackupRemoteKey INSTANCE = new BackupRemoteKey();

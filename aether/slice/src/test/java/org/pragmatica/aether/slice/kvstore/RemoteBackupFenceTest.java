@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// whose expected value is the committed one, so a refusal comes from the fence and not from a stale witness.
 ///
 /// Invariant 1, "the committed fact that a remote backup is configured is never lost by a plain write or a removal". Enforcer: `TransitionFenced` on
-/// `BackupRemoteValue`. A lost fact ends every wait for a backup with nothing backed up.
+/// `BackupRemoteValue`.
 ///
 /// Invariant 2, "a landing mark never lowers in the order (term, revision)". Enforcer: `ScopedMonotonic` on `LandingMarkValue`.
 ///
@@ -179,7 +179,7 @@ class RemoteBackupFenceTest {
         committed(REMOTE_KEY, REMOTE);
     }
 
-    /// The restore path asks this instead of the step rule, so it must not let in the one state that hides the fact.
+    /// Of the three states, only the codec sentinel is refused.
     @Test
     void restoreRefusal_namesOnlyTheUnknownState() {
         assertThat(UNKNOWN.restoreRefusal().isPresent()).isTrue();

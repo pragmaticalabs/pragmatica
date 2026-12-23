@@ -302,7 +302,7 @@ public sealed interface ClusterBootstrapAssembly {
         var kvBackupService = createKvBackupService(config, kvStore, nodeCodec, backupWarnings, clusterCommandApplier);
 
         kvBackupService.onPresent(service -> routeKvBackup(allEntries, service));
-        // #2981: on EVERY node, so a leader without [backup] still commits "no remote" and what waits for a backup stops waiting.
+        // #2981: on EVERY node, so a leader without [backup] still commits "no remote".
         routeBackupRemote(allEntries,
                           BackupRemoteRegistrar.backupRemoteRegistrar(config.self(),
                                                                       kvStore,

@@ -5453,9 +5453,8 @@ public sealed interface AetherValue {
     }
 
     /// The committed fact "a remote backup is configured", under [AetherKey.BackupRemoteKey] (#2981). [LeaderAuthorized]: every write is a
-    /// `LeaderTransaction` mutation. [TransitionFenced]: once REMOTE is committed, NO_REMOTE is refused and so is the removal of the key, because
-    /// either would end every wait for a backup with nothing backed up. A leader whose own configuration has no remote therefore cannot turn it off.
-    /// Giving the remote up is an operator's decision: it needs a state of its own, which this table then admits from REMOTE; NO_REMOTE stays refused.
+    /// `LeaderTransaction` mutation. [TransitionFenced]: once REMOTE is committed, NO_REMOTE is refused and so is the removal of the key.
+    /// A leader whose own configuration has no remote therefore cannot turn it off.
     record BackupRemoteValue(BackupRemoteState state) implements AetherValue, LeaderAuthorized, TransitionFenced {
         private static final Cause UNKNOWN_STATE = Causes.cause("The state of the remote backup setting is unknown");
 
@@ -5479,7 +5478,7 @@ public sealed interface AetherValue {
             return false;
         }
 
-        /// The key is not backed up, so no restore writes it; only the codec sentinel is no legal state.
+        /// Only the codec sentinel is no legal state.
         @Override
         public Option<Cause> restoreRefusal() {
             return state == BackupRemoteState.UNKNOWN
@@ -5949,10 +5948,10 @@ public sealed interface AetherValue {
         /// How far the committed metadata of one partition has landed in the remote backup (#2981, `LandingMarkKey`): the term of the incarnation
         /// whose backup carried it and the [PartitionMetaValue#revision] that backup held. [LeaderAuthorized]: only a leader transaction writes it.
         /// [ScopedMonotonic] in the order `(term, revision)`: a mark of an older term, or of the same term at a lower revision, is refused; a newer
-        /// term may carry a lower revision, because a restore can bring back older metadata.
+        /// term may carry a lower revision.
         ///
         /// A removal followed by a first write cannot lower it either: the mark is removed only when the metadata of its partition is gone or goes in
-        /// the same transaction (`PresenceGuarded` on `LandingMarkKey`). No production code removes a partition's metadata yet. A future remover must
+        /// the same transaction (`PresenceGuarded` on `LandingMarkKey`). No production code removes a partition's metadata. A removal of it must
         /// remove this value in the same transaction, or a mark stays behind for a partition that is gone.
         record LandingMarkValue(long term, long revision) implements AetherValue, LeaderAuthorized, ScopedMonotonic<Long> {
             public static LandingMarkValue landingMarkValue(long term, long revision) {
