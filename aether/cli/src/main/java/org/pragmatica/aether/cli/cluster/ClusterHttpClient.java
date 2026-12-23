@@ -36,7 +36,6 @@ public sealed interface ClusterHttpClient {
 
     AtomicReference<HttpOperations> HTTP_OPS_REF = new AtomicReference<>(JdkHttpOperations.jdkHttpOperations());
 
-    long DRAIN_POLL_INTERVAL_MS = 2000;
     /// A leader-side write refused by the conditional-commit fence answers 409 with this hint in its detail (#2944): nothing was written
     /// and the same request succeeds once the leader's view settles. A 409 without the hint (a floor breach, an already-applied
     /// state) is a real conflict and is never retried.
@@ -176,12 +175,6 @@ public sealed interface ClusterHttpClient {
         } finally {
             before.reinstate();
         }
-    }
-
-    /// Fails exactly when a request sent now would fail for the saved key file. For an operation that goes on past a
-    /// failed request (rollback terminates a node it could not drain), which therefore has to ask before it starts (#2745).
-    static Result<Unit> requireUsableApiKey() {
-        return resolveApiKey().mapToUnit();
     }
 
     @Contract
@@ -434,100 +427,10 @@ public sealed interface ClusterHttpClient {
                : "http";
     }
 
-    static Result<Unit> drainNode(String address, int managementPort, String nodeId) {
-        return drainNode(registryScheme(), address, managementPort, nodeId);
-    }
-
-    /// #209: scheme-aware variant — operational commands against a TLS-on cluster must use `https`.
-    static Result<Unit> drainNode(String scheme, String address, int managementPort, String nodeId) {
-        var url = scheme + "://" + address + ":" + managementPort + "/api/v1/nodes/drain/" + nodeId;
-
-        return postDirect(url, "{}").mapToUnit();
-    }
-
-    static Result<Unit> waitForNodeReady(String address, int managementPort, long timeoutMs) {
-        return waitForNodeReady(registryScheme(), address, managementPort, timeoutMs);
-    }
-
-    static Result<Unit> waitForNodeReady(String scheme, String address, int managementPort, long timeoutMs) {
-        var url = scheme + "://" + address + ":" + managementPort + "/health/ready";
-        var deadline = System.currentTimeMillis() + timeoutMs;
-
-        while (System.currentTimeMillis() < deadline) {
-            if (getDirect(url).isSuccess()) {
-                return Result.unitResult();
-            }
-
-            ClusterBootstrapOrchestrator.sleepQuietly(2000);
-        }
-
-        return new HttpError.NodeNotReady(address, timeoutMs).result();
-    }
-
-    static Result<String> checkClusterHealth(String address, int managementPort) {
-        return checkClusterHealth(registryScheme(), address, managementPort);
-    }
-
-    static Result<String> checkClusterHealth(String scheme, String address, int managementPort) {
-        var url = scheme + "://" + address + ":" + managementPort + "/api/v1/health";
-
-        return getDirect(url);
-    }
-
-    /// Drain `nodeId` and wait for the drain to complete. The two are one operation so that completion
-    /// is only ever judged for a drain the server ACCEPTED — see [DrainCompletion] for why that matters.
-    static Result<Unit> drainNodeAndAwait(String address, int managementPort, String nodeId, long timeoutMs) {
-        return drainNodeAndAwait(registryScheme(), address, managementPort, nodeId, timeoutMs);
-    }
-
-    static Result<Unit> drainNodeAndAwait(String scheme,
-                                          String address,
-                                          int managementPort,
-                                          String nodeId,
-                                          long timeoutMs) {
-        return drainNodeWhenFloorAllows(scheme, address, managementPort, nodeId, timeoutMs, DRAIN_POLL_INTERVAL_MS).flatMap(_ -> awaitDrainComplete(scheme,
-                                                                                                                                                    address,
-                                                                                                                                                    managementPort,
-                                                                                                                                                    nodeId,
-                                                                                                                                                    timeoutMs,
-                                                                                                                                                    DRAIN_POLL_INTERVAL_MS));
-    }
-
-    /// #1720: a drain refused by a slice's `minAvailable` floor (409) is TRANSIENT inside a rolling operation — the
-    /// instance the previous drain displaced is not ACTIVE on its new node yet, and `waitForNodeReady` does not wait
-    /// for slices — so the drain is re-requested until admitted or the bound passes, instead of ending the wave on
-    /// the first refusal. Any other answer, success or failure, returns at once. The last refusal is what a caller
-    /// sees on expiry, so it still names the slice.
-    static Result<Unit> drainNodeWhenFloorAllows(String scheme,
-                                                 String address,
-                                                 int managementPort,
-                                                 String nodeId,
-                                                 long timeoutMs,
-                                                 long pollIntervalMs) {
-        var deadline = System.currentTimeMillis() + timeoutMs;
-        var result = drainNode(scheme, address, managementPort, nodeId);
-
-        while (isSliceFloorRefusal(result) && System.currentTimeMillis() < deadline) {
-            System.out.printf("  drain of %s waits for the slice floor to recover...%n", nodeId);
-            ClusterBootstrapOrchestrator.sleepQuietly(pollIntervalMs);
-            result = drainNode(scheme, address, managementPort, nodeId);
-        }
-
-        return result;
-    }
-
-    private static boolean isSliceFloorRefusal(Result<Unit> result) {
-        return result.fold(cause -> cause instanceof HttpError.ApiError error
-                                    && error.statusCode() == 409
-                                    && error.body()
-                                            .contains("minAvailable"),
-                           _ -> false);
-    }
-
     /// Polls the DRAINING node itself. After an accepted drain the node halts (`DrainProcedure`), so
     /// the terminal signal is its port refusing the connection; any answer it serves, 404 included, means
-    /// it is still alive — see [DrainCompletion]. Callers must have had the drain accepted first — use
-    /// [#drainNodeAndAwait].
+    /// it is still alive — see [DrainCompletion]. Completion is only meaningful for a drain the server
+    /// ACCEPTED, so callers post the drain first and poll here only on success.
     static Result<Unit> awaitDrainComplete(String scheme,
                                            String address,
                                            int managementPort,
@@ -557,13 +460,6 @@ public sealed interface ClusterHttpClient {
             @Override
             public String message() {
                 return "HTTP " + statusCode + ": " + body;
-            }
-        }
-
-        record NodeNotReady(String address, long timeoutMs) implements HttpError {
-            @Override
-            public String message() {
-                return "Node " + address + " did not become ready within " + timeoutMs + "ms";
             }
         }
 

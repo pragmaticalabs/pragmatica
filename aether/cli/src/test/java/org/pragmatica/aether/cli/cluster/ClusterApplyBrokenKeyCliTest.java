@@ -14,7 +14,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import org.pragmatica.aether.cli.AetherCli;
-import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.portbind.HeldPort;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -22,24 +21,18 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
 
-/// #2745 — the `cluster apply` paths and `destroy` behind a broken saved API-key file, through the real entrypoint on the
-/// active context. Requests are what the listener received; compute actions are what a stand-in `docker` executable on the
-/// child's `PATH` was asked to do. `rollback_savedKey_drainsAndTerminates` is the control: it shows both recorders see a
-/// rollback, so their silence in the refusals means something.
+/// #2745 — `cluster apply` and `destroy` behind a broken saved API-key file, through the real entrypoint on the active
+/// context. Requests are what the listener received; compute actions are what a stand-in `docker` executable on the
+/// child's `PATH` was asked to do. `apply_savedKey_theRequestCarriesIt` is the control for the request recorder: it shows
+/// that an apply reaches the listener, so its silence in the refusals means something.
 class ClusterApplyBrokenKeyCliTest {
-    private static final ClusterName CLUSTER = ClusterName.clusterName("fresh").unwrap();
-    private static final String SERVER = "srv-1";
     private static final String SAVED_KEY = "saved-key-2745";
-
-    @RegisterExtension
-    final LedgerDirExtension ledger = new LedgerDirExtension();
 
     @TempDir
     Path home;
@@ -48,7 +41,7 @@ class ClusterApplyBrokenKeyCliTest {
     private final List<String> requests = new CopyOnWriteArrayList<>();
 
     @BeforeEach
-    void bootstrappedClusterWithAHaltedApply() throws IOException {
+    void registeredCluster() throws IOException {
         cluster = HeldPort.httpServer();
         cluster.createContext("/", this::recordAndRefuse);
         cluster.start();
@@ -58,11 +51,9 @@ class ClusterApplyBrokenKeyCliTest {
                           "[current]\ncontext = \"fresh\"\n\n[clusters.fresh]\nendpoint = \"http://127.0.0.1:" + cluster.getAddress()
                                                                                                                         .getPort()
                          + "\"\napi_key_env = \"AETHER_FRESH_API_KEY\"\n");
-        writeLedgerWithAJoinedNode();
         writeStandInDocker();
     }
 
-    /// A refused drain is noted and the terminate goes on (ruling Q10), so no drain is waited out.
     private void recordAndRefuse(HttpExchange exchange) throws IOException {
         requests.add(exchange.getRequestMethod()
                     + " " + exchange.getRequestURI().getPath()
@@ -77,20 +68,6 @@ class ClusterApplyBrokenKeyCliTest {
     @AfterEach
     void stop() {
         cluster.stop(0);
-    }
-
-    private void writeLedgerWithAJoinedNode() {
-        var recorder = ledger.recorder(CLUSTER, List.of(ApplyScenario.ACTION));
-
-        ApplyState.stateDirResolver = name -> home.resolve(".aether")
-                                                  .resolve("clusters")
-                                                  .resolve(name.value());
-        ApplyState.save(recorder.snapshot()
-                                .withNode(ApplyResource.applyResource(ApplyScenario.ACTION,
-                                                                      "n-1",
-                                                                      "docker",
-                                                                      ApplyScenario.some(SERVER),
-                                                                      ApplyResource.State.JOINED))).unwrap();
     }
 
     private void writeStandInDocker() throws IOException {
@@ -117,10 +94,6 @@ class ClusterApplyBrokenKeyCliTest {
                    .resolve("clusters")
                    .resolve("fresh")
                    .resolve("api-key");
-    }
-
-    private Path ledgerFile() {
-        return savedKeyFile().resolveSibling("apply-state.json");
     }
 
     private Path config() throws IOException {
@@ -169,12 +142,10 @@ class ClusterApplyBrokenKeyCliTest {
 
     private void assertRefusedBeforeAnyRequestOrComputeCall(String... args) throws Exception {
         Files.writeString(savedKeyFile(), "");
-        var ledgerBefore = Files.readString(ledgerFile());
         var run = runCli(args);
 
         assertThat(requests).as("no request leaves; output:\n%s", run.output()).isEmpty();
         assertThat(dockerLog()).as("nothing is asked of the compute provider; output:\n%s", run.output()).doesNotExist();
-        assertThat(ledgerFile()).as("the ledger is left as it was").hasContent(ledgerBefore);
         assertThat(run.output()).as("the error names the file and the reason")
                   .contains(savedKeyFile().toString())
                   .contains("is empty")
@@ -182,43 +153,26 @@ class ClusterApplyBrokenKeyCliTest {
         assertThat(run.exit()).as("output:\n%s", run.output()).isNotZero();
     }
 
-    private void assertRolledBackWithKey(CliRun run, String key) throws IOException {
-        assertThat(requests).as("output:\n%s", run.output()).containsExactly("POST /api/v1/nodes/drain/n-1 key=" + key);
-        assertThat(Files.readString(dockerLog())).contains("stop " + SERVER).contains("rm " + SERVER);
-        assertThat(run.exit()).as("output:\n%s", run.output()).isZero();
+    private void assertAskedWithKey(CliRun run, String key) {
+        assertThat(requests).as("output:\n%s", run.output()).containsExactly("GET /api/v1/cluster/config key=" + key);
     }
 
     @Test
-    void rollback_emptyKeyFile_nothingIsRequestedAndNothingTerminated() throws Exception {
-        assertRefusedBeforeAnyRequestOrComputeCall("cluster", "apply", "--rollback", config().toString());
+    void apply_savedKey_theRequestCarriesIt() throws Exception {
+        assertAskedWithKey(runCli("cluster", "apply", config().toString()), SAVED_KEY);
     }
 
     @Test
-    void rollback_savedKey_drainsAndTerminates() throws Exception {
-        assertRolledBackWithKey(runCli("cluster", "apply", "--rollback", config().toString()), SAVED_KEY);
-    }
-
-    @Test
-    void rollback_explicitKeyAndEmptyKeyFile_theExplicitKeyTravels() throws Exception {
+    void apply_explicitKeyAndEmptyKeyFile_theExplicitKeyTravels() throws Exception {
         Files.writeString(savedKeyFile(), "");
-        assertRolledBackWithKey(runCli("--api-key",
-                                       "explicit-key",
-                                       "cluster",
-                                       "apply",
-                                       "--rollback",
-                                       config().toString()),
-                                "explicit-key");
+        assertAskedWithKey(runCli("--api-key", "explicit-key", "cluster", "apply", config().toString()),
+                           "explicit-key");
     }
 
     @Test
-    void rollback_absentKeyFile_theRecordedEnvKeyTravels() throws Exception {
+    void apply_absentKeyFile_theRecordedEnvKeyTravels() throws Exception {
         Files.delete(savedKeyFile());
-        assertRolledBackWithKey(runCli("cluster", "apply", "--rollback", config().toString()), "stale-exported-key");
-    }
-
-    @Test
-    void resume_emptyKeyFile_nothingIsRequestedAndNothingProvisioned() throws Exception {
-        assertRefusedBeforeAnyRequestOrComputeCall("cluster", "apply", "--resume", config().toString());
+        assertAskedWithKey(runCli("cluster", "apply", config().toString()), "stale-exported-key");
     }
 
     @Test

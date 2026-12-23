@@ -1081,7 +1081,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     /// The serving node is the cluster endpoint itself, so its own address is the target's own address: the
-    /// process halting is observed as that address refusing connections, exactly as for a WaveExecutor poll.
+    /// process halting is observed as that address refusing connections.
     private static boolean waitForServingNodeToHalt(String nodeId) {
         return ClusterHttpClient.resolveEndpoint()
                                 .option()
