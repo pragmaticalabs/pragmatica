@@ -4,18 +4,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+
+import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Test;
 
@@ -36,8 +34,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// which leaves `id` optional and free-form, does not require a dotted group id in an `artifact` and has no instance
 /// floor, so those three are brought to what Aether requires before its names are checked. Nothing else is altered, apart from `${VERSION}` in shell text.
 class RepositoryBlueprintsTest {
-    private static final Set<String> SKIPPED_DIRECTORIES = Set.of("target", "node_modules");
-
     private static final Set<String> FRAGMENT_TABLES = Set.of("deployment",
                                                               "deployment.canary",
                                                               "deployment.canary.stages",
@@ -245,43 +241,23 @@ class RepositoryBlueprintsTest {
     }
 
     private static List<Path> files() {
-        var files = new ArrayList<Path>();
-
         try {
-            Files.walkFileTree(ROOT, new Collector(files));
+            return SourceWalk.files(ROOT)
+                             .stream()
+                             .filter(RepositoryBlueprintsTest::mayHoldBlueprint)
+                             .toList();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-
-        return files;
     }
 
-    private static final class Collector extends SimpleFileVisitor<Path> {
-        private final List<Path> files;
+    private static boolean mayHoldBlueprint(Path file) {
+        var relative = ROOT.relativize(file);
+        var name = file.getFileName().toString();
 
-        private Collector(List<Path> files) {
-            this.files = files;
-        }
-
-        @Override
-        public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
-            var name = directory.getFileName().toString();
-
-            return ! directory.equals(ROOT) && (name.startsWith(".") || SKIPPED_DIRECTORIES.contains(name))
-                   ? FileVisitResult.SKIP_SUBTREE
-                   : FileVisitResult.CONTINUE;
-        }
-
-        @Override
-        public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-            var name = file.getFileName().toString();
-
-            if (name.endsWith(".toml") || name.endsWith(".md") || name.endsWith(".sh")) {
-                files.add(file);
-            }
-
-            return FileVisitResult.CONTINUE;
-        }
+        return Stream.iterate(relative, path -> path != null, Path::getParent).noneMatch(path -> path.getFileName()
+                                                                                                     .toString()
+                                                                                                     .startsWith(".")) && (name.endsWith(".toml") || name.endsWith(".md") || name.endsWith(".sh"));
     }
 
     private static Path repositoryRoot(Path start) {
