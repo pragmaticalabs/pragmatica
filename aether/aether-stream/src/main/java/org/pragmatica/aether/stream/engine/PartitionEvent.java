@@ -17,6 +17,8 @@ import org.pragmatica.lang.Option;
 
 
 /// Everything that can happen to a partition replica (streams spec 5.1). Each event carries `nowMs`, because a pure step reads no clock.
+/// `nowMs` is read when the step runs, never when the event is queued, and it never goes back: a time stamped at
+/// enqueue would let an owner publish past its lease for as long as the event waits.
 ///
 /// There is deliberately no event for "the node of this replica is unknown": see the storage identity rule on [PartitionState].
 public sealed interface PartitionEvent {
