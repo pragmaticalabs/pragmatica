@@ -513,7 +513,7 @@ private Promise<BlueprintResolution> resolveBlueprint(BlueprintId newBlueprintId
 ### 6.3 First Deployment vs. Upgrade
 
 - **First deployment** (`oldVersion` is absent): Strategy must be `IMMEDIATE`. The deployment writes `SliceTargetKey` entries for all slices and transitions directly to `APPLIED`.
-- **Upgrade** (`oldVersion` is present): Any strategy is valid. The old `SliceTargetKey` entries already exist; the deployment creates routing entries and updates targets.
+- **Upgrade** (`oldVersion` is present): Any strategy is valid. The old `SliceTargetKey` entries already exist; the deployment creates routing entries and updates targets. Both go in one transaction, the routing entries ahead of the targets: the leader applies the changes in that order, and a target change for a slice without a routing entry unloads its other versions.
 
 ---
 
