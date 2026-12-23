@@ -45,38 +45,9 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
 
     /// Parks the append at `offset`. The caller must pass an offset above every offset already parked; this is not checked.
     ///
-    /// This is the `pend` part of the step. The log append, the replication messages and the admission guard (role, fence, lease,
-    /// `|isr| >= cf`) are PENDING-CODE Wave 2.
+    /// This is the `pend` part of the model's `OwnerAppend`, which is in the package skeleton. The log append, the replication messages and the
+    /// admission guard (role, fence, lease, `|isr| >= cf`) are PENDING-CODE Wave 2.
     ///
-    /// ```tla StreamPartition:OwnerAppend
-    /// OwnerAppend(o, v) ==
-    ///   /\ up[o]
-    ///   /\ role[o] = "Owner"
-    ///   /\ localEp[o] >= fencedAt[o] \* fenced owner stops admitting new appends
-    ///   /\ HolderLeaseOk(o)
-    ///   /\ Cardinality(View(o).isr) >= CF
-    ///   /\ Len(log[o]) < MaxLog
-    ///   /\ LET u       == localUid[o]
-    ///          ep      == localEp[o]
-    ///          prevOff == Len(log[o])
-    ///          prevEp  == LastEpOf(log[o])
-    ///          off     == prevOff + 1
-    ///          rec     == [uid |-> u, v |-> v, ep |-> ep]
-    ///          req     == ReqPeers(o, View(o).isr, pendingIsr[o])
-    ///          targets == (View(o).isr \cup pendingIsr[o]) \ {o}
-    ///      IN /\ log' = [log EXCEPT ![o] = Append(@, rec)]
-    ///         /\ pend' = pend \cup { [uid |-> u, owner |-> o, ep |-> ep, off |-> off,
-    ///                                 v |-> v, reqPeers |-> req, checked |-> FALSE,
-    ///                                 validAtCheck |-> FALSE, cfAtCheck |-> FALSE] }
-    ///         /\ msgs' = msgs \cup { [type |-> "ReplicateAppend", uid |-> u, ep |-> ep,
-    ///                                 from |-> o, to |-> q, prevOff |-> prevOff,
-    ///                                 prevEp |-> prevEp, off |-> off, rec |-> rec,
-    ///                                 leaderHw |-> hw[o], prefix |-> log'[o]] : q \in targets }
-    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, durable,
-    ///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
-    ///                  nodeFloor, acked, readSnap, servedReads, servedAfterCut,
-    ///                  crashes>>
-    /// ```
     public AckTracker register(long offset, long deadlineMs, OwnerView view) {
         return withWaiters(Stream.concat(waiters.stream(), Stream.of(ackWaiter(offset, deadlineMs, requiredPeers(view)))));
     }
@@ -109,7 +80,7 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     ///   /\ pend' = { IF p.owner = o /\ p.uid = msg.uid /\ p.ep = msg.ep /\ p.off <= msg.off
     ///                THEN [p EXCEPT !.reqPeers = @ \ {msg.from}]
     ///                ELSE p : p \in pend }
-    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
     ///                  durable, hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt,
     ///                  leaseAnc, floor, nodeFloor, msgs, acked, readSnap, servedReads,
     ///                  servedAfterCut, crashes>>
@@ -130,14 +101,15 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     /// \* pendingFrom[o][cand] = Len(log[o]) so records appended before Begin must reach cand before Finish.
     /// BeginIsrExpand(o, cand) ==
     ///   /\ AllowIsrChange
-    ///   /\ up[o] /\ up[cand]
-    ///   /\ role[o] = "Owner" /\ role[cand] \in {"FollowerCatchup", "FollowerInSync"}
-    ///   /\ localUid[o] = localUid[cand] /\ localEp[o] = localEp[cand]
+    ///   /\ up[o] /\ role[o] = "Owner"
     ///   /\ cand \notin View(o).isr /\ cand \notin pendingIsr[o]
-    ///   /\ durable[cand] >= hw[o]
+    ///   /\ IF OwnHistory THEN AckKnown(o, cand, hw[o])
+    ///      ELSE /\ up[cand] /\ role[cand] \in {"FollowerCatchup", "FollowerInSync"}
+    ///           /\ localUid[o] = localUid[cand] /\ localEp[o] = localEp[cand]
+    ///           /\ Counted(o, cand) >= hw[o]
     ///   /\ pendingIsr' = [pendingIsr EXCEPT ![o] = @ \cup {cand}]
     ///   /\ pendingFrom' = [pendingFrom EXCEPT ![o][cand] = Len(log[o])]
-    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
     ///                  durable, hw, cutGen, promoStart, fencedAt, leaseAnc, floor,
     ///                  nodeFloor, pend, msgs, acked, readSnap, servedReads,
     ///                  servedAfterCut, crashes>>
@@ -163,19 +135,20 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     /// \* Phase 2 commits cand into PartitionMeta.isr once durable >= Max2(hw, pendingFrom)
     /// \* and immediately advances owner's applied index so subsequent appends see cand in View(o).isr.
     /// FinishIsrExpand(o, cand) ==
-    ///   /\ AllowIsrChange
+    ///   /\ AllowIsrChange /\ ~AsyncExpand
     ///   /\ Len(hist) < MaxHist - 1
     ///   /\ up[o] /\ role[o] = "Owner"
     ///   /\ applied[o] = Len(hist)
     ///   /\ cand \in Nodes /\ cand # o /\ cand \notin LastMeta.isr
     ///   /\ (Mut = "expand_no_pending" \/
-    ///         (cand \in pendingIsr[o] /\ durable[cand] >= Max2(hw[o], pendingFrom[o][cand])))
+    ///         (cand \in pendingIsr[o] /\ LET need == Max2(hw[o], pendingFrom[o][cand])
+    ///                                     IN IF OwnHistory THEN AckKnown(o, cand, need) ELSE Counted(o, cand) >= need))
     ///   /\ LastMeta.uid = localUid[o] /\ LastMeta.ep = localEp[o]
     ///   /\ hist' = Append(hist, [LastMeta EXCEPT !.isr = @ \cup {cand}])
     ///   /\ applied' = [applied EXCEPT ![o] = Len(hist) + 1]
     ///   /\ pendingIsr' = [pendingIsr EXCEPT ![o] = @ \ {cand}]
     ///   /\ pendingFrom' = [pendingFrom EXCEPT ![o][cand] = 0]
-    ///   /\ UNCHANGED <<damaged, damages, streamUid, up, role, localUid, localEp, log, durable,
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, up, role, localUid, localEp, log, durable,
     ///                  hw, cutGen, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
     ///                  pend, msgs, acked, readSnap, servedReads, servedAfterCut,
     ///                  crashes>>
@@ -207,7 +180,7 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     /// PENDING-CODE Wave 2.
     ///
     /// ```tla StreamPartition:CheckLeaseForAck
-    /// \* Advances hw[owner], enforces fence floor, captures ground-truth LeaseValid
+    /// \* advances hw[owner], enforces fence floor, captures ground-truth LeaseValid
     /// CheckLeaseForAck(p) ==
     ///   /\ p \in pend /\ ~p.checked
     ///   /\ up[p.owner]
@@ -219,12 +192,13 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     ///   /\ durable[p.owner] >= p.off
     ///   /\ p.reqPeers = {}
     ///   \* Published only while the owner's applied ISR still has >= CF members
-    ///   /\ (Mut = "resolve_below_cf" \/ Cardinality(View(p.owner).isr) >= CF)
+    ///   /\ (Mut = "resolve_below_cf" \/ Cardinality(View(p.owner).isr) >= View(p.owner).cf)
     ///   /\ pend' = (pend \ {p}) \cup { [p EXCEPT !.checked = TRUE,
     ///                                            !.validAtCheck = LeaseValid(p.owner),
-    ///                                            !.cfAtCheck = (Cardinality(View(p.owner).isr) >= CF)] }
+    ///                                            !.cfAtCheck = (Cardinality(View(p.owner).isr) >= View(p.owner).cf),
+    ///                                            !.copiesAtCheck = (damages > 0 \/ p.uid # streamUid \/ Cardinality(HoldersOf(p)) >= View(p.owner).cf)] }
     ///   /\ hw' = [hw EXCEPT ![p.owner] = Max2(@, p.off)]
-    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
     ///                  durable, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc,
     ///                  floor, nodeFloor, msgs, acked, readSnap, servedReads,
     ///                  servedAfterCut, crashes>>
