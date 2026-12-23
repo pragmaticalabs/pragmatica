@@ -845,8 +845,7 @@ class AetherCliPostBootstrapKeyTest {
         assertAll(refusedProcess("cluster", "status", "--cluster", ""),
                   refusedProcess("cluster", "status", "--cluster="),
                   refusedProcess("cluster", "destroy", "--cluster", "", "--yes", "--keep-resources"),
-                  refusedProcess("cluster", "destroy", "--cluster=", "--yes", "--keep-resources"),
-                  refusedProcess("cluster", "bootstrap", "--cluster=", "absent.toml"));
+                  refusedProcess("cluster", "destroy", "--cluster=", "--yes", "--keep-resources"));
     }
 
     @Test

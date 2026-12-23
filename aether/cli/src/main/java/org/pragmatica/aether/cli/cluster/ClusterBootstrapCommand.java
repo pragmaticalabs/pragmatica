@@ -11,7 +11,6 @@ import java.util.concurrent.Callable;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
-import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
@@ -69,7 +68,7 @@ class ClusterBootstrapCommand implements Callable<Integer> {
 
     /// Raw picocli-bound text, deliberately NOT a [ClusterName]: picocli assigns it before any Aether
     /// code runs, and `ClusterBootstrapConfig.withClusterName` re-parses it through `ClusterIdentity`.
-    @CommandLine.Option(names = "--cluster", converter = NonBlankTarget.class, description = "Override [cluster].name from the TOML (CLI > TOML > default)")
+    @CommandLine.Option(names = "--cluster", description = "Override [cluster].name from the TOML (CLI > TOML > default)")
     private String clusterNameOverride;
 
     @CommandLine.Option(names = "--ssh-public-key", description = "Path to operator SSH public key (e.g. ~/.ssh/id_ed25519.pub). "
