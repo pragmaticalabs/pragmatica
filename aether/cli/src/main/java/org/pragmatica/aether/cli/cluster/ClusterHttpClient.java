@@ -37,8 +37,8 @@ public sealed interface ClusterHttpClient {
     record unused() implements ClusterHttpClient {}
 
     AtomicReference<HttpOperations> HTTP_OPS_REF = new AtomicReference<>(JdkHttpOperations.jdkHttpOperations());
-    AtomicReference<Boolean> TLS_SKIP_VERIFY = new AtomicReference<>(false);
 
+    AtomicReference<Boolean> TLS_SKIP_VERIFY = new AtomicReference<>(false);
     /// A leader-side write refused by the conditional-commit fence answers 409 with this hint in its detail (#2944): nothing was written
     /// and the same request succeeds once the leader's view settles. A 409 without the hint (a floor breach, an already-applied
     /// state) is a real conflict and is never retried.
