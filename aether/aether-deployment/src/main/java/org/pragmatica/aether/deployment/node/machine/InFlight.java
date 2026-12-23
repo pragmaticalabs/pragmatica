@@ -111,7 +111,7 @@ public record InFlight(long correlation,
 
         /// The last submission, when `correlation` names the probe that sent it.
         private Option<Submission> lastSentBy(long correlation) {
-            return last.filter(_ -> !resubmissions.isEmpty() && resubmissions.getLast() == correlation);
+            return last.filter(_ -> !resubmissions.isEmpty() && resubmissions.indexOf(correlation) == resubmissions.size() - 1);
         }
     }
 
