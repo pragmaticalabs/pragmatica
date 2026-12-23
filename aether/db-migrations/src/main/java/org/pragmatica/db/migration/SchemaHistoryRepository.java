@@ -330,11 +330,11 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     }
 
     private Promise<Unit> refuseLongName(List<String> scripts) {
-        return Option.from(scripts.stream().filter(SchemaHistoryRepository::isOverKeyLimit).findFirst()).fold(Promise::unitPromise,
-                                                                                                              script -> recordedScriptNameTooLong(SchemaHistoryEvolution.qualified(schema,
-                                                                                                                                                                                   SchemaHistoryEvolution.HISTORY_TABLE),
-                                                                                                                                                  script,
-                                                                                                                                                  ParsedMigration.MAX_SCRIPT_NAME_BYTES).promise());
+        return Option.from(scripts.stream().filter(DefaultSchemaHistoryRepository::isOverKeyLimit).findFirst()).fold(Promise::unitPromise,
+                                                                                                                     script -> recordedScriptNameTooLong(SchemaHistoryEvolution.qualified(schema,
+                                                                                                                                                                                          SchemaHistoryEvolution.HISTORY_TABLE),
+                                                                                                                                                         script,
+                                                                                                                                                         ParsedMigration.MAX_SCRIPT_NAME_BYTES).promise());
     }
 
     private static boolean isOverKeyLimit(String script) {
