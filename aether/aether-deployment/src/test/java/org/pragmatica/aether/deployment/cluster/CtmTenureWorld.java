@@ -1488,9 +1488,12 @@ final class CtmTenureWorld implements AutoCloseable {
         await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
     }
 
-    /// Raises the node while the store refuses every write, runs `lateAnswer`, and lets the re-checks run.
+    /// Raises the node while the store refuses every write, runs `lateAnswer`, and lets the re-checks run. What is counted begins at this raise: an earlier
+    /// tenure's own re-check may have warned about the entry it raised.
     private RaisedRefusedAfterAnEarlierMark raisedRefusedThen(NodeId node, Runnable lateAnswer) {
         var refusals = new AtomicLong();
+        var warnedBefore = operatorOnlyWarningsOf(node);
+        var confirmedBefore = confirmationsOf(node);
 
         ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> noAuthority(refusals),
                                                                               key -> Option.option(committedValues.get(key)),
@@ -1505,7 +1508,10 @@ final class CtmTenureWorld implements AutoCloseable {
         recheckReleased.set(true);
         Pause.pause(Duration.ofMillis(2500));
 
-        return new RaisedRefusedAfterAnEarlierMark(markInTheStore, refusedWrites, operatorOnlyWarningsOf(node), confirmationsOf(node));
+        return new RaisedRefusedAfterAnEarlierMark(markInTheStore,
+                                                   refusedWrites,
+                                                   operatorOnlyWarningsOf(node) - warnedBefore,
+                                                   confirmationsOf(node) - confirmedBefore);
     }
 
     private long confirmationsOf(NodeId node) {
