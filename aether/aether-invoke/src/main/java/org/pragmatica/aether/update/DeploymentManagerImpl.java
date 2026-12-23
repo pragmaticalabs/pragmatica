@@ -121,6 +121,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
                             .flatMap(_ -> checkNoActiveDeployment(blueprintId))
                             .flatMap(_ -> resolveBlueprint(blueprintId))
                             .flatMap(this::checkNoSliceBeingDeployed)
+                            .flatMap(this::checkNoSliceHeldUnreadably)
                             .flatMap(blueprint -> resolveSlices(blueprint, newVersion))
                             .flatMap(context -> createDeployment(context,
                                                                  blueprintId,
@@ -264,6 +265,42 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                             .filter(deployment -> sharesSlice(deployment, blueprint))
                                             .findFirst()).fold(() -> Result.success(blueprint),
                                                                holder -> deploymentAlreadyExists(holder.blueprintId()).result());
+    }
+
+    /// A rollout whose record cannot be read is not among the deployments this leader holds, but it can still be rolled back, and that
+    /// would undo a second rollout of the same slice. The refusal names it and says why it cannot be read.
+    private Result<ExpandedBlueprint> checkNoSliceHeldUnreadably(ExpandedBlueprint blueprint) {
+        return Option.from(committedRecords().stream()
+                                           .filter(stored -> holdsSlice(stored, blueprint))
+                                           .map(this::reconstructDeployment)
+                                           .filter(Result::isFailure)
+                                           .findFirst()).fold(() -> Result.success(blueprint),
+                                                              unreadable -> unreadable.map(_ -> blueprint));
+    }
+
+    private static boolean holdsSlice(DeploymentValue stored, ExpandedBlueprint blueprint) {
+        return parseIdentity(stored).option()
+                            .filter(identity -> identity.state()
+                                                        .isActive())
+                            .filter(identity -> namesAnyOf(blueprint,
+                                                           identity.artifacts()))
+                            .isPresent();
+    }
+
+    private static boolean namesAnyOf(ExpandedBlueprint blueprint, List<ArtifactBase> bases) {
+        return blueprint.loadOrder()
+                        .stream()
+                        .map(ResolvedSlice::artifact)
+                        .map(Artifact::base)
+                        .anyMatch(bases::contains);
+    }
+
+    private List<DeploymentValue> committedRecords() {
+        var records = new ArrayList<DeploymentValue>();
+
+        kvStore.forEach(DeploymentKey.class, DeploymentValue.class, (_, value) -> records.add(value));
+
+        return records;
     }
 
     private boolean sharesSlice(Deployment deployment, ExpandedBlueprint blueprint) {
