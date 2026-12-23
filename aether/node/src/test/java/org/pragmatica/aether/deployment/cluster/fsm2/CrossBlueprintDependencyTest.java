@@ -17,6 +17,7 @@ import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 import java.util.zip.ZipEntry;
 
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
@@ -317,6 +318,45 @@ class CrossBlueprintDependencyTest {
         changeLeader(() -> {});
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
         assertThat(dependenciesOf(ORDERS)).as("after a leader change").containsExactly(BILLING);
+    }
+
+    /// The target of the shop commits while the first targets of the payments blueprint are in flight, so the store refuses them and hands back
+    /// both values. Red when: the mirror takes the blueprint back with its slices, or reads it before the target that names the owner.
+    @Test
+    void refusedTargets_ofASliceAnotherBlueprintOwnsByNow_takeTheClaimsBack() throws IOException {
+        emptyCluster();
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        LcSupport.publish(h, payments("attempt-p"));
+        assertThat(dependenciesOf(BILLING)).as("control: the payments blueprint is admitted").containsExactly(ORDERS);
+        var targets = List.copyOf(h.held.values());
+
+        assertThat(targets).as("control: its targets are in flight").hasSize(1);
+        h.seedQuietly(new SliceTargetKey(ORDERS.base()),
+                      SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 2, Option.some(blueprintId(SHOP))));
+        h.seedQuietly(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p2"));
+        var refused = h.applyHeld(targets.getFirst().correlationId());
+
+        assertThat(refused).as("control: the targets are refused").isInstanceOf(Settlement.Refused.class);
+        h.settle(targets.getFirst(), refused);
+        h.drain();
+
+        assertThat(h.model().blueprints.get(blueprintId(PAYMENTS)).map(AppBlueprintValue::attemptId)).as("control: the mirror is indexed again")
+                                                                                                     .isEqualTo(Option.some("attempt-p2"));
+        assertThat(dependenciesOf(BILLING)).isEmpty();
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
+    }
+
+    /// Before the rule both blueprints deployed, so a target can name the refused one. Red when: the cluster does not keep the record of a
+    /// blueprint it refuses, so it removes that target as an orphan and unloads a running slice.
+    @Test
+    void refusedBlueprint_theTargetThatNamesIt_isNotRemovedAsAnOrphan() {
+        h.seed(new SliceTargetKey(BILLING.base()),
+               SliceTargetValue.sliceTargetValue(BILLING.version(), 3, 2, Option.some(blueprintId(PAYMENTS))));
+        storePaymentsAsBeforeTheRule();
+        h.advanceBySeconds(120);
+
+        assertThat(dependenciesOf(BILLING)).as("control: the payments blueprint is refused").isEmpty();
+        assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
     }
 
     /// Red when: removing a refused blueprint erases what the cluster knows about the slice of its owner.
