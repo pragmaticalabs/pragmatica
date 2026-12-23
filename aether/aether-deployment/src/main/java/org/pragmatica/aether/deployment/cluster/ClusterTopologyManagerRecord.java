@@ -3785,11 +3785,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     @Contract
-    void afterConfirmedListing(NodeId nodeId,
-                               long epoch,
-                               Attempt carried,
-                               int retriesLeft,
-                               List<InstanceInfo> listed) {
+    void afterConfirmedListing(NodeId nodeId, long epoch, Attempt carried, int retriesLeft, List<InstanceInfo> listed) {
         if (!tenure.holds(epoch)) {
             return;
         }
@@ -5026,6 +5022,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                               nodeId.id());
     }
 
+    @Contract
     void reapConfirmed(NodeId nodeId, Attempt carried) {
         reapClosed(nodeId, carried, Option.some(this::retireConfirmedReap));
     }
@@ -5136,6 +5133,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         SharedScheduler.schedule(() -> retryConfirmedReap(nodeId, epoch, carried, retriesLeft - 1), failedReapInterval());
     }
 
+    @Contract
     void retryConfirmedReap(NodeId nodeId, long epoch, Attempt carried, int retriesLeft) {
         if (marks.answered(nodeId, carried, held -> held.withRetryDue(false)).filter(MarkRecord::retryDue).isEmpty()) {
             marks.askedAfterClear(nodeId,
