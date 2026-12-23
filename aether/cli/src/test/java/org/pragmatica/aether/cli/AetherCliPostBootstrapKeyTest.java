@@ -4,7 +4,9 @@
 package org.pragmatica.aether.cli;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -445,7 +447,8 @@ class AetherCliPostBootstrapKeyTest {
     }
 
     /// Every spelling picocli accepts for the endpoint option; `%s` is the address. `-kc%s` is the clustered form.
-    private static final String CONNECT_SPELLINGS = "-c %s|-c=%s|-c%s|-kc%s|--connect %s|--connect=%s|--endpoint %s|--endpoint=%s";
+    /// `-kc` is not here: `-k` asks for https, which these plaintext servers cannot answer; the TLS test below runs it.
+    private static final String CONNECT_SPELLINGS = "-c %s|-c=%s|-c%s|--connect %s|--connect=%s|--endpoint %s|--endpoint=%s";
 
     /// A listener no context names: what an endpoint typed on the command line points at.
     private String startUnregisteredCluster() throws IOException {
@@ -556,6 +559,55 @@ class AetherCliPostBootstrapKeyTest {
         var run = runCliWithInput(input.toFile(), null, "--api-key", "process-key");
 
         assertThat(keysOf(requests)).as("output:\n%s", run.output()).isNotEmpty().containsOnly("process-key");
+    }
+
+    private static final int TLS_HANDSHAKE_RECORD = 22;
+
+    /// The first byte of each connection tells TLS (a handshake record) from a plaintext request (its verb).
+    private static void recordFirstBytes(ServerSocket listener, List<Integer> received) {
+        while (!listener.isClosed()) {
+            try (var connection = listener.accept()) {
+                received.add(connection.getInputStream().read());
+            } catch (IOException _) {
+            // closing the listener ends the loop
+            }
+        }
+    }
+
+    private static List<Integer> takeAll(List<Integer> received) {
+        var taken = List.copyOf(received);
+
+        received.clear();
+
+        return taken;
+    }
+
+    /// `-k` asks for TLS without certificate verification. Plain http instead would carry the key in the clear.
+    @Test
+    void tlsSkipVerify_commandsAndReplLines_openOnlyTlsToTheNamedAddress() throws Exception {
+        var received = new CopyOnWriteArrayList<Integer>();
+        var input = Files.write(home.resolve("repl.in"), List.of("status", "cluster status", "exit"));
+
+        try (var listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> recordFirstBytes(listener, received));
+            var address = "127.0.0.1:" + listener.getLocalPort();
+
+            runCli("-k", "--connect", address, "--api-key", "typed-key", "status");
+            var command = takeAll(received);
+
+            runCli("-kc", address, "--api-key", "typed-key", "cluster", "status");
+            var clusterCommand = takeAll(received);
+
+            runCliWithInput(input.toFile(), null, "-k", "--connect", address, "--api-key", "typed-key");
+            var replLines = takeAll(received);
+
+            assertAll(() -> assertThat(command).as("top-level command")
+                                      .containsOnly(TLS_HANDSHAKE_RECORD),
+                      () -> assertThat(clusterCommand).as("cluster command")
+                                      .containsOnly(TLS_HANDSHAKE_RECORD),
+                      () -> assertThat(replLines).as("REPL lines")
+                                      .containsOnly(TLS_HANDSHAKE_RECORD));
+        }
     }
 
     @Test
