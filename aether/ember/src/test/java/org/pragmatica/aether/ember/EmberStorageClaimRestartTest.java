@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -103,7 +104,7 @@ class EmberStorageClaimRestartTest {
 
     @Test
     @Timeout(400)
-    void addNode_refusedItsVolume_failsThroughItsPromise_andLeavesNoPeerAndNoLostSlot() throws ReflectiveOperationException {
+    void addNode_refusedItsVolume_failsThroughItsPromise_andLeavesNoPeerAndNoLostSlot() {
         startThreeNodes();
         var freeSlots = freeSlots();
         var other = heldByAnother(node(4));
@@ -122,7 +123,7 @@ class EmberStorageClaimRestartTest {
     /// relaunch that gave it back too would put it into the pool twice. The slot of a running node stands in for the one not back yet.
     @Test
     @Timeout(400)
-    void relaunchNode_refusedItsVolume_givesBackOnlyASlotItTookFromThePool() throws ReflectiveOperationException {
+    void relaunchNode_refusedItsVolume_givesBackOnlyASlotItTookFromThePool() {
         startThreeNodes();
         var freeSlots = freeSlots();
         var other = heldByAnother(node(4));
@@ -143,7 +144,7 @@ class EmberStorageClaimRestartTest {
                                                 START_BOUND);
     }
 
-    private void assertNothingLeftOf(String nodeId) throws ReflectiveOperationException {
+    private void assertNothingLeftOf(String nodeId) {
         assertThat(cluster.getNodeInfos().stream().map(NodeInfo::id).map(NodeId::id)).as("the peers a later node is given")
                   .containsExactlyInAnyOrder(node(1),
                                              node(2),
@@ -153,12 +154,12 @@ class EmberStorageClaimRestartTest {
     }
 
     @SuppressWarnings("unchecked")
-    private List<Integer> freeSlots() throws ReflectiveOperationException {
+    private List<Integer> freeSlots() {
         return List.copyOf((Queue<Integer>) registry("availableSlots"));
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Integer> lastSlots() throws ReflectiveOperationException {
+    private Map<String, Integer> lastSlots() {
         return (Map<String, Integer>) registry("lastSlotByNodeId");
     }
 
@@ -191,12 +192,15 @@ class EmberStorageClaimRestartTest {
     }
 
     /// One of the cluster's private registries, read as `EmberSelfDrainSlotReleaseTest` does.
-    private Object registry(String name) throws ReflectiveOperationException {
-        var field = EmberCluster.class.getDeclaredField(name);
+    private Object registry(String name) {
+        return Result.lift(() -> EmberCluster.class.getDeclaredField(name))
+                     .onSuccess(field -> field.setAccessible(true))
+                     .flatMap(this::valueOf)
+                     .unwrap();
+    }
 
-        field.setAccessible(true);
-
-        return field.get(cluster);
+    private Result<Object> valueOf(Field field) {
+        return Result.lift(() -> field.get(cluster));
     }
 
     private static <T> String outcomeOf(Promise<T> promise, TimeSpan bound) {
