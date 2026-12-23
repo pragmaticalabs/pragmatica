@@ -29,6 +29,12 @@ public class ClusterCommand implements Runnable {
         return TargetConflict.requireOneTarget(parent.connectAddress(), AetherCli.endpointVariable(), cluster);
     }
 
+    /// For the command that sends to the session's endpoint when no cluster is named and files what it gets back under a
+    /// registered one (`rotate-key`): a `--config` address must agree with `--cluster`, and alone it is refused.
+    Result<Unit> requireConfigAgrees(Option<String> cluster) {
+        return TargetConflict.requireConfigAgrees(parent.configAddress(), cluster);
+    }
+
     @Contract
     @Override
     public void run() {

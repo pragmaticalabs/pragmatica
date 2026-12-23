@@ -446,6 +446,11 @@ public class AetherCli implements Runnable {
         return option(nodeAddress).filter(_ -> endpointSource == EndpointSource.FLAG);
     }
 
+    /// The address a `--config` file gave this session, if the address came from one.
+    public Option<String> configAddress() {
+        return option(nodeAddress).filter(_ -> endpointSource == EndpointSource.CONFIG);
+    }
+
     /// `AETHER_ENDPOINT` when set, whether or not a source above it won. A blank value counts as unset.
     public static Option<String> endpointVariable() {
         return option(System.getenv(ENDPOINT_VARIABLE)).filter(Verify.Is::present)

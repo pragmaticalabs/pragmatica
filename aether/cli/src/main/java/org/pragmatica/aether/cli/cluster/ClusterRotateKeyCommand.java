@@ -61,7 +61,10 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
 
     @Override
     public Integer call() {
-        return parent.requireOneTarget(option(clusterTarget.clusterName()))
+        var cluster = option(clusterTarget.clusterName());
+
+        return parent.requireOneTarget(cluster)
+                     .flatMap(_ -> parent.requireConfigAgrees(cluster))
                      .flatMap(_ -> clusterTarget.applyOverrides())
                      .flatMap(_ -> findKeyToRetire())
                      .flatMap(this::rotateFrom)
