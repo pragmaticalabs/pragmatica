@@ -780,14 +780,16 @@ public final class DeploymentWiring {
 
     /// The node is stopping: the FSM2 interpreters close (`Close` only, design 7), and under LEGACY the legacy node FSM is stopped (#3754: its
     /// `Shutdown` ends the scheduling lifetime of its remediation, park-escalation and FAILED-retry timers and closes its consensus door).
-    /// Idempotent.
-    @Contract
-    public void stop() {
+    /// Idempotent. `bound` covers the interpreters' close ([Fsm2System#stop]); the failure names those that had not closed by then.
+    public Result<Unit> stop(TimeSpan bound) {
         nodeReady.onPresent(NodeReadySender::stop);
         quorumTicks.onPresent(ticks -> ticks.cancel(false));
-        system.onPresent(Fsm2System::stop);
+        var closed = system.map(fsm2 -> fsm2.stop(bound)).or(Result.unitResult());
+
         legacyNodeStop.onPresent(Runnable::run);
         log.info("Deployment wiring stopped");
+
+        return closed;
     }
 
     /// #3754: ends the schema orchestrator's lifetime, from the node's component stops (after the quiesce and the FSM2 close). The orchestrator
@@ -854,9 +856,9 @@ public final class DeploymentWiring {
     }
 
     private Promise<Unit> fsm2Deactivation() {
-        system.onPresent(Fsm2System::deactivateCluster);
-
-        return Promise.unitPromise();
+        return system.map(Fsm2System::deactivateCluster)
+                     .or(Result.unitResult())
+                     .async();
     }
 
     // -- the record --------------------------------------------------------------------------------------------------

@@ -189,11 +189,14 @@ class StopSequencePinTest {
 
         assertThat(fsm2Close(source)).as("the close runs off the stop's thread and is cut at its own bound (#4232)")
                                      .isEqualTo(FSM2_CLOSE
+                                                + " var deadline = System.nanoTime() + DEPLOYMENT_WIRING_STOP_BOUND.nanos();"
                                                 + " return NodeStopSequence.settledWithin(\"deployment wiring\", DEPLOYMENT_WIRING_STOP_BOUND,"
-                                                + " Promise.promise(this::closeDeploymentWiring)); }"
-                                                + " @Contract private void closeDeploymentWiring(Promise<Unit> closed) {"
+                                                + " Promise.promise(closed -> closeDeploymentWiring(closed, deadline))); }"
+                                                + " @Contract private void closeDeploymentWiring(Promise<Unit> closed, long deadline) {"
                                                 + " awaitStopHold(StopStage.DEPLOYMENT_WIRING);"
-                                                + " components.deploymentWiring().stoppedNow(deploymentWiring::stop).onResult(closed::resolve); }");
+                                                + " components.deploymentWiring().stopped(() -> deploymentWiringStopped(deadline)).onResult(closed::resolve); }"
+                                                + " private Promise<Unit> deploymentWiringStopped(long deadline) {"
+                                                + " return deploymentWiring.stop(TimeSpan.timeSpan(NodeFsmInterpreter.millisLeft(deadline)).millis()) .async(); }");
     }
 
     /// b06 (#3776 review): `deploymentWiring.stop()` ends the FSM2 interpreters and runs the legacy node FSM's stop, and the ruled order puts it AFTER `leaveQuorum` (R-3776-1):
@@ -204,7 +207,7 @@ class StopSequencePinTest {
     @Test
     void theWiringsStop_isCalledOnce_andOnlyByTheFsm2Close() {
         var source = read(NODE_SOURCE);
-        var calls = Pattern.compile("deploymentWiring(?:\\.stop\\(\\)|::stop)\\b");
+        var calls = Pattern.compile("deploymentWiring(?:\\.stop\\(|::stop\\b)");
 
         assertThat(count(calls, source)).as("the node names the wiring's stop twice: the FSM2 close and the start's teardown (#4273)").isEqualTo(2L);
         assertThat(count(calls, fsm2Close(source))).as("one is the FSM2 close, which the stop sequence runs after leaveQuorum").isEqualTo(1L);

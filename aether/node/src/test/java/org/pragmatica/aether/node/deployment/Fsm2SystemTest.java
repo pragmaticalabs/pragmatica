@@ -744,6 +744,30 @@ class Fsm2SystemTest {
 
     @Nested
     class Stop {
+        private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(200).millis();
+
+        /// #4259: the bound given to the stop covers both closes, whatever wait the interpreters have of their own (here the default 10 s), and the
+        /// failure names the stalled one. The deactivation that follows on the stop path waits for nothing.
+        @Test
+        void stop_withANodeConsumerStuckInAnInput_endsWithinTheGivenBound_andNamesTheInterpreter() throws InterruptedException {
+            var release = new CountDownLatch(1);
+
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.selfReadyHook = () -> awaitRelease(release);
+                harness.router.route(ClusterStateNotification.active());
+                harness.awaitThat(() -> harness.selfReady.get() >= 1);
+                var system = harness.system.unwrap();
+                var started = System.nanoTime();
+                var stopped = system.stop(STOP_BOUND);
+
+                assertThat(Duration.ofNanos(System.nanoTime() - started)).as("bounded by the stop's bound").isLessThan(Duration.ofSeconds(5));
+                assertThat(stopped.fold(cause -> cause.message(), _ -> "closed")).contains("deploy-fsm-node").doesNotContain("deploy-fsm-cluster");
+                assertThat(system.deactivateCluster().isSuccess()).as("the healthy cluster interpreter had closed").isTrue();
+            } finally {
+                release.countDown();
+            }
+        }
+
         @Test
         void stop_closesBothInterpreters_andTheClusterDeactivationIsTheFirstStep() {
             var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled();
@@ -772,7 +796,7 @@ class Fsm2SystemTest {
 
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).withClock(clock).assembled()) {
                 harness.awaitThat(() -> harness.samples.get() >= 1);
-                harness.system.onPresent(Fsm2System::stop);
+                harness.system.unwrap().stop(STOP_BOUND);
                 var before = harness.samples.get();
 
                 clock.advance(SeamPoller.INTERVAL_MS * 3);
@@ -788,7 +812,7 @@ class Fsm2SystemTest {
                 var system = harness.system.unwrap();
                 var settled = new CopyOnWriteArrayList<NodeFsmInput.LocalOpSettled>();
 
-                system.stop();
+                system.stop(STOP_BOUND);
                 system.localOps().run(new NodeFsmEffect.LocalOp(1L, 10L, Option.some(ORDERS), LocalStep.LOAD, 5_000L, Option.none()), () -> 1L, settled::add);
                 Thread.sleep(400);
 
@@ -1212,7 +1236,7 @@ class Fsm2SystemTest {
                 var system = harness.system.unwrap();
 
                 fillAboveTheRaiseThreshold(system);
-                system.stop();
+                system.stop(TimeSpan.timeSpan(200).millis());
                 clock.advance(BacklogSampler.INTERVAL_MS * 3);
 
                 await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5)).until(() -> !has(harness, OperatorWarningCode.DEPLOYMENT_FSM_BACKLOG));

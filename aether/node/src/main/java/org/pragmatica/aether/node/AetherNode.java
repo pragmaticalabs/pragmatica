@@ -100,6 +100,7 @@ import org.pragmatica.aether.resource.db.DatasourceConnectionProvider;
 import org.pragmatica.aether.slice.delegation.TaskGroup;
 import org.pragmatica.aether.deployment.loadbalancer.LoadBalancerManager;
 import org.pragmatica.aether.deployment.node.NodeDeploymentManager;
+import org.pragmatica.aether.deployment.wiring.NodeFsmInterpreter;
 import org.pragmatica.aether.dht.HighWaterOwnerEpochGate;
 import org.pragmatica.aether.endpoint.EndpointRegistry;
 import org.pragmatica.aether.endpoint.TopicSubscriptionRegistry;
@@ -1197,8 +1198,8 @@ public interface AetherNode extends ManageableNode {
     /// goes on, the kill past it running to its own end. Paid for by [#CLUSTER_NODE_STOP_BOUND]. [guess: 1 s, nothing measured it]
     TimeSpan BACKUP_STOP_REAP_BOUND = TimeSpan.timeSpan(1).seconds();
     /// #4232 (C-4232-STOP, M-1): how long a stop waits for the deployment wiring's close (the FSM2 interpreters: the cluster interpreter's, then the node
-    /// interpreter's, each waits up to `FsmRuntime.STOP_WAIT_MS` = 10 s for a consumer stalled inside an input). The close is synchronous, so it runs off
-    /// the stop's thread and is cut here; the stop goes on, the close running to its own end. It sits in the branch beside the backup stop (quorum
+    /// interpreter's). The close is synchronous, so it runs off the stop's thread and is cut here; it gets what is left of this bound for both
+    /// interpreters, so a consumer stalled inside an input holds it no longer than the stop waits (#4259). It sits in the branch beside the backup stop (quorum
     /// leave, this, then the sealer flush), where it costs no budget while that branch stays within the backup's. [guess: 3 s, nothing measured it]
     TimeSpan DEPLOYMENT_WIRING_STOP_BOUND = TimeSpan.timeSpan(3).seconds();
     /// Know 73fd8d9759: how long a graceful stop waits for the stream segment sealer to seal what it holds before it reports
@@ -1238,9 +1239,9 @@ public interface AetherNode extends ManageableNode {
     /// close and the sealer flush, itself beside the components' teardowns (started one after the other, `stopNodeComponents`): the longer
     /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
     /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. Only the synchronous
-    /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits up to
-    /// 10 s per interpreter for a stalled consumer, and is bounded by [#DEPLOYMENT_WIRING_STOP_BOUND]. A wait cut by its bound may keep running
-    /// past the end of `stop()` (the FSM2 close's own waits, the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
+    /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits for
+    /// a stalled consumer, for what is left of [#DEPLOYMENT_WIRING_STOP_BOUND] (#4259). A wait cut by its bound may keep running
+    /// past the end of `stop()` (the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
     /// per-node bound derive from this plus a margin, and `StopBudgetTest` pins both and that this fits `Main`'s 30 s envelope.
     TimeSpan STOP_BUDGET = StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(StopBudget.oneAfterAnother(List.of(BACKUP_STOP_FLUSH_BOUND,
                                                                                                                                     BACKUP_STOP_REAP_BOUND)),
@@ -2149,7 +2150,9 @@ public interface AetherNode extends ManageableNode {
                 periodicTasks.arm();
 
                 return components.deploymentWiring()
-                                 .startedNow(this::startDeploymentWiring, deploymentWiring::stop);
+                                 .startedOnCall(this::deploymentWiringStarted,
+                                                () -> deploymentWiring.stop(DEPLOYMENT_WIRING_STOP_BOUND)
+                                                                      .async());
             }
 
             /// #4273: the snapshot collector's start, the component's starting window ([StartStage#SNAPSHOT_COLLECTOR] holds it open).
@@ -2168,9 +2171,11 @@ public interface AetherNode extends ManageableNode {
 
             /// #4273: the deployment wiring's start, the component's starting window ([StartStage#DEPLOYMENT_WIRING] holds it open).
             @Contract
-            private void startDeploymentWiring() {
+            private Promise<Unit> deploymentWiringStarted() {
                 deploymentWiring.start();
                 awaitStartHold(StartStage.DEPLOYMENT_WIRING);
+
+                return Promise.unitPromise();
             }
 
             @Contract
@@ -2260,19 +2265,26 @@ public interface AetherNode extends ManageableNode {
 
             /// B13: the FSM2 interpreters close, after the quiesce that follows the delivery of the passive notification's `LeaderChange` reaction (#2688).
             ///
-            /// #4232 (C-4232-STOP, M-1): the close is synchronous (it blocks its caller up to `FsmRuntime.STOP_WAIT_MS` per interpreter), so it runs
-            /// off the stop's thread and the wait for it is cut at [#DEPLOYMENT_WIRING_STOP_BOUND]. The cut is reported as this step's failure and the
-            /// stop goes on; the close keeps running to its own end.
+            /// #4232 (C-4232-STOP, M-1): the close is synchronous, so it runs off the stop's thread and the wait for it is cut at
+            /// [#DEPLOYMENT_WIRING_STOP_BOUND]. #4259: the close itself gets what is left of that bound, so its thread ends with the wait. A cut, or an
+            /// interpreter that had not closed, is this step's failure and the stop goes on.
             private Promise<Unit> stopDeploymentWiring() {
+                var deadline = System.nanoTime() + DEPLOYMENT_WIRING_STOP_BOUND.nanos();
+
                 return NodeStopSequence.settledWithin("deployment wiring",
                                                       DEPLOYMENT_WIRING_STOP_BOUND,
-                                                      Promise.promise(this::closeDeploymentWiring));
+                                                      Promise.promise(closed -> closeDeploymentWiring(closed, deadline)));
             }
 
             @Contract
-            private void closeDeploymentWiring(Promise<Unit> closed) {
+            private void closeDeploymentWiring(Promise<Unit> closed, long deadline) {
                 awaitStopHold(StopStage.DEPLOYMENT_WIRING);
-                components.deploymentWiring().stoppedNow(deploymentWiring::stop).onResult(closed::resolve);
+                components.deploymentWiring().stopped(() -> deploymentWiringStopped(deadline)).onResult(closed::resolve);
+            }
+
+            private Promise<Unit> deploymentWiringStopped(long deadline) {
+                return deploymentWiring.stop(TimeSpan.timeSpan(NodeFsmInterpreter.millisLeft(deadline)).millis())
+                                       .async();
             }
 
             /// The components' stops, after the quiesce and the FSM2 close (rc5's order, restored by #2688). Returns the backup's

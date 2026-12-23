@@ -443,6 +443,26 @@ class CloseAndOverrunProbeTest {
         }
     }
 
+    /// #4259: the caller's bound ends the close, not the interpreter's own 30 s; the failure names the interpreter and the wait it was given.
+    @Test
+    void closeWithin_ofAConsumerStuckInAnInput_endsAtTheCallersBound_andFailsNamingTheInterpreter() throws Exception {
+        var probe = new Probe(new ManualTimerService(), 30_000L);
+
+        probe.start();
+        probe.deliver("block");
+        assertThat(probe.blocking.await(5, TimeUnit.SECONDS)).isTrue();
+
+        var started = System.nanoTime();
+        var closed = probe.closeWithin(300L);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isBetween(Duration.ofMillis(200), Duration.ofSeconds(5));
+        assertThat(closed.fold(cause -> cause.message(), _ -> "closed")).contains("deploy-fsm-probe").contains("300 ms");
+        assertThat(probe.closeWithin(0L).isFailure()).as("0 waits for nothing").isTrue();
+        probe.release.countDown();
+        await().atMost(Duration.ofSeconds(5)).until(() -> probe.closingRan);
+        assertThat(probe.closeWithin(0L).isSuccess()).as("closed by then").isTrue();
+    }
+
     /// `close()` returns only after the consumer has exited: `shutdown()` releases the waiter before the loop ends, so without the join a caller
     /// gets back while the consumer thread still runs. Over 3,000 start/close cycles none may be alive when `close()` returns.
     @Test

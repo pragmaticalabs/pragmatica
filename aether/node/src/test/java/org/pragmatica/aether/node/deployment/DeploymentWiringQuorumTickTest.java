@@ -22,6 +22,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.Test;
 
@@ -72,7 +73,7 @@ class DeploymentWiringQuorumTickTest {
             var ticks = harness.wiring.quorumTicks();
 
             assertThat(ticks.isPresent()).as("start() under an FSM2 core arms the quorum tick").isTrue();
-            harness.wiring.stop();
+            harness.wiring.stop(TimeSpan.timeSpan(5).seconds());
             assertThat(ticks.unwrap().isCancelled()).as("stop() cancels the quorum tick").isTrue();
         }
     }

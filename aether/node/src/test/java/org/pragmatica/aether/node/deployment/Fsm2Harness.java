@@ -410,6 +410,6 @@ final class Fsm2Harness implements AutoCloseable {
 
     @Override
     public void close() {
-        wiring.stop();
+        wiring.stop(TimeSpan.timeSpan(stopWaitMs).millis());
     }
 }
