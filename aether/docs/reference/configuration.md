@@ -1039,7 +1039,7 @@ The deployment policy table in the blueprint itself (not `resources.toml`). It e
 | `strategy` | string | none (table ignored) | `rolling`, `canary` or `blue-green` |
 | `max_error_rate` | double | `0.01` | Error-rate ceiling. Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
 | `max_latency_ms` | long | `500` | Latency ceiling (ms). Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
-| `drain_timeout_ms` | long | `300000` | Drain timeout (ms). Parsed and stored on `DeploymentConfig`; **read by no production code** today. The drain timeout in effect comes from `aether deploy` (`blueGreen.drainTimeoutMs`) |
+| `drain_timeout_ms` | long | `300000` | Drain timeout (ms). Parsed and stored on `DeploymentConfig`; **read by no production code** today. The value given to `aether deploy` (`blueGreen.drainTimeoutMs`) is accepted, and nothing acts on it either |
 | `schema_required` | boolean | `true` | Whether the deployment requires its schema migrations |
 
 Canary stages are an array of tables, `[[deployment.canary.stages]]`, used with `strategy = "canary"`. When the array is absent the defaults are `(traffic_percent, observation_minutes)` = (1,5), (5,5), (25,10), (50,10), (100,0).

@@ -1,6 +1,6 @@
 # What is Pragmatica Aether?
 
-Pragmatica Aether is a distributed application platform for Java. It takes your business logic — packaged as **slices** — and runs it across a cluster of nodes with automatic scaling, zero-downtime updates, built-in resilience, and full operational visibility. No service mesh. No sidecar proxies. No YAML mountains. Just your code and the runtime.
+Pragmatica Aether is a distributed application platform for Java. It takes your business logic — packaged as **slices** — and runs it across a cluster of nodes with automatic scaling, built-in resilience, and full operational visibility. No service mesh. No sidecar proxies. No YAML mountains. Just your code and the runtime.
 
 Aether occupies the space between a monolith and microservices. You write code as if it's a monolith — simple interfaces, direct method calls, no network boilerplate. The runtime handles distribution, replication, routing, and failure recovery transparently. When a node goes down, requests are retried on healthy nodes. When load increases, new instances are spun up automatically. When you deploy a new version, traffic shifts gradually with health-based rollback.
 

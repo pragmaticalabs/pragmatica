@@ -49,16 +49,16 @@ public class DeployCommand implements Callable<Integer> {
     @CommandLine.Option(names = {"-n", "--instances"}, description = "Number of instances (at least 3)", defaultValue = "3")
     private int instances;
 
-    @CommandLine.Option(names = "--error-rate", description = "Max error rate threshold (0.0-1.0)", defaultValue = "0.01")
+    @CommandLine.Option(names = "--error-rate", description = "Max error rate threshold (0.0-1.0); stored, not evaluated", defaultValue = "0.01")
     private double errorRate;
 
-    @CommandLine.Option(names = "--latency", description = "Max latency threshold in ms", defaultValue = "500")
+    @CommandLine.Option(names = "--latency", description = "Max latency threshold in ms; stored, not evaluated", defaultValue = "500")
     private long latencyMs;
 
-    @CommandLine.Option(names = "--drain-timeout", description = "Blue-green drain timeout in ms", defaultValue = "30000")
+    @CommandLine.Option(names = "--drain-timeout", description = "Blue-green drain timeout in ms; accepted, nothing acts on it", defaultValue = "30000")
     private long drainTimeoutMs;
 
-    @CommandLine.Option(names = "--manual-approval", description = "Require manual approval for routing changes")
+    @CommandLine.Option(names = "--manual-approval", description = "No effect: every promote is manual")
     private boolean manualApproval;
 
     @CommandLine.Option(names = "--wait", description = "Wait for deployment to complete")
