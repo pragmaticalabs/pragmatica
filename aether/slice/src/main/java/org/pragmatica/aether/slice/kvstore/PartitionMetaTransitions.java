@@ -33,16 +33,16 @@ import org.pragmatica.lang.Option;
 /// |---|---|
 /// | first write | `activeOwner == owner`, `owner` in `isr`, `isr` within `replicas`, `\|isr\| >= cf >= 1`, no `pendingFence`, no `epochStarts` |
 /// | Planned/Failover move | epoch rises; owner changes to one of the committed `replicas`; `pendingFence` = the old `activeOwner`, none when the new owner is that node |
-/// | RestartEpochBump | epoch rises; same owner; the current epoch already has a committed start, or the new epoch is of a later term; `pendingFence` as for a move |
+/// | RestartEpochBump | epoch rises; same owner; the current epoch is started, or the new epoch is of a later term; `pendingFence` as for a move |
 /// | CommitFirstStartOfTerm | same owner and epoch; term not started; committed `isr` not empty; adds newer starts of older terms, then `(epoch, offset)`; `activeOwner := owner`; `isr` is replaced by a set with `owner`, within `replicas`, of at least `min(cf, \|isr\|)` |
 /// | CommitEpochStart | same owner and epoch; term started, epoch not; adds the start `(epoch, offset)`; `activeOwner := owner`; `isr` gains `owner` |
 /// | IsrShrink | same owner and epoch; term started; `isr` minus one non-owner; refused when `\|isr\| <= cf` |
-/// | FinishIsrExpand | same owner and epoch; term started; `isr` plus one, within the committed `replicas` |
+/// | FinishIsrExpand | same owner and epoch; epoch started; `isr` plus one, within the committed `replicas` |
 /// | CfRaise | term started; same everything but `cf`, which rises; admitted only when the committed `\|isr\| >= newCf` |
 ///
-/// A term is *started* when `epochStarts` holds a start of the committed epoch's term. A restored value, and one under a new cluster incarnation,
-/// has an epoch whose term is not, and so has a new partition: nothing here tells them apart. Until CommitFirstStartOfTerm the in-sync set stays
-/// as committed, because it names the copies that must answer first.
+/// An epoch is *started* when `epochStarts` holds its own start, a term when `epochStarts` holds a start of any of its epochs. A restored value,
+/// and one under a new cluster incarnation, has an epoch whose term is not started, and so has a new partition: nothing here tells them apart.
+/// Until CommitFirstStartOfTerm the in-sync set stays as committed, because it names the copies that must answer first.
 ///
 /// **Adding a start** at offset `s` first removes the committed starts above `s`, then appends the new one, in one step. A start may lie below the
 /// last one: it is where the best log among enough answers ends, so what it gives up was never acknowledged.
@@ -162,11 +162,19 @@ final class PartitionMetaTransitions {
     }
 
     private static boolean isStep(PartitionMetaValue from, PartitionMetaValue to) {
-        return isOwnerMove(from, to) || isRestartEpochBump(from, to) || isCommitFirstStartOfTerm(from, to) || isCommitEpochStart(from,
-                                                                                                                                 to) || isIsrShrink(from,
-                                                                                                                                                    to) || isFinishIsrExpand(from,
-                                                                                                                                                                             to) || isCfRaise(from,
-                                                                                                                                                                                              to);
+        return isBump(from, to) || isStart(from, to) || isCopiesChange(from, to);
+    }
+
+    private static boolean isBump(PartitionMetaValue from, PartitionMetaValue to) {
+        return isOwnerMove(from, to) || isRestartEpochBump(from, to);
+    }
+
+    private static boolean isStart(PartitionMetaValue from, PartitionMetaValue to) {
+        return isCommitFirstStartOfTerm(from, to) || isCommitEpochStart(from, to);
+    }
+
+    private static boolean isCopiesChange(PartitionMetaValue from, PartitionMetaValue to) {
+        return isIsrShrink(from, to) || isFinishIsrExpand(from, to) || isCfRaise(from, to);
     }
 
     private static boolean isOwnerMove(PartitionMetaValue from, PartitionMetaValue to) {
@@ -205,9 +213,11 @@ final class PartitionMetaTransitions {
                && dropsOneNonOwner(from, to);
     }
 
+    /// Stricter than the other two changes of the copies: a joining copy is measured against the start of this epoch, so a start of the term is not
+    /// enough.
     private static boolean isFinishIsrExpand(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
-               && isTermStarted(from)
+               && hasStartForCurrentEpoch(from)
                && keepsAllButIsr(from, to)
                && to.isr()
                     .size() == from.isr()
