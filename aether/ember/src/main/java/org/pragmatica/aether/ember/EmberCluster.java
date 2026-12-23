@@ -1377,7 +1377,7 @@ public final class EmberCluster {
         register(nodes, nodeIdStr, node);
         if (!releasedFromHold(nodeIdStr, node)) {
             // Only [#forget] takes a held-back node away, so its stop is recorded.
-            forget(Set.of(node));
+            forget(only(node));
 
             return Causes.cause("Held-back node " + nodeIdStr + " was stopped while it was starting").promise();
         }
@@ -1405,7 +1405,7 @@ public final class EmberCluster {
         log.error("Held-back node {} failed to start: {}", nodeIdStr, cause.message());
 
         return submitStop(node).recover(_ -> Unit.unit())
-                         .map(_ -> forget(Set.of(node)))
+                         .map(_ -> forget(only(node)))
                          .flatMap(_ -> cause.promise());
     }
 
@@ -1556,6 +1556,14 @@ public final class EmberCluster {
 
     private static Set<AetherNode> noNodes() {
         return Collections.newSetFromMap(new IdentityHashMap<>());
+    }
+
+    private static Set<AetherNode> only(AetherNode node) {
+        var single = noNodes();
+
+        single.add(node);
+
+        return single;
     }
 
     /// Run one node's stop OFF the caller's thread so [`#NODE_TIMEOUT`] can actually see it (#929).
@@ -2011,7 +2019,7 @@ public final class EmberCluster {
     private Promise<Unit> removeAndStop(String nodeIdStr, AetherNode node, boolean graceful) {
         var stop = trackedStop(node);
 
-        if (!forget(Set.of(node))) {
+        if (!forget(only(node))) {
             return stop;
         }
 
