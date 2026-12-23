@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node.storage;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -36,7 +37,11 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.MountClaim;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -504,6 +509,61 @@ class StorageIdentityLockTest {
             .contains("mkdir \"" + wal.toAbsolutePath() + "/$id\" && sync \"" + wal.toAbsolutePath() + "\"")
             .contains("> \"" + volume.toAbsolutePath().resolve(ID_FILE) + "\"")
             .endsWith("sync \"" + volume.toAbsolutePath() + "\"'");
+    }
+
+    // The printed commands are run by `sh`, as an operator pasting them would, then the lock boots on the volume they repaired.
+    @ParameterizedTest
+    @ValueSource(strings = {"plain", "with space", "double\"quote", "dollar$HOME", "single'quote"})
+    @EnabledOnOs(OS.LINUX)
+    void printedMintCommand_runsOnAnyPath_andTheVolumeBoots(String name) throws Exception {
+        mintsByRunningThePrintedCommand(oddVolume(name), Option.none());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"plain", "with space", "double\"quote", "dollar$HOME", "single'quote"})
+    @EnabledOnOs(OS.LINUX)
+    void printedMintCommand_withWalPath_runsOnAnyPath_andTheVolumeBoots(String name) throws Exception {
+        var volume = oddVolume(name);
+
+        mintsByRunningThePrintedCommand(volume, Option.some(Files.createDirectories(volume.resolveSibling("wal disk " + name))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"plain", "with space", "double\"quote", "dollar$HOME", "single'quote"})
+    @EnabledOnOs(OS.LINUX)
+    void printedMkdirCommand_runsOnAnyPath_andTheVolumeBoots(String name) throws Exception {
+        var volume = oddVolume(name);
+        var wal = Files.createDirectories(volume.resolveSibling("wal disk " + name));
+        StorageIdentityLock.acquire(volume, "node-1").unwrap().release();
+        var request = Request.request(volume, "node-1", Option.none(), Option.some(wal), Option.none(), Mode.BEST_EFFORT, false, NO_WAIT);
+        var message = failureOf(StorageIdentityLock.acquire(request)).message();
+
+        runInShell(message.substring(message.indexOf("mkdir "), message.indexOf(" ; unsealed")));
+
+        assertThat(StorageIdentityLock.acquire(request).isSuccess()).as("boots after: %s", message).isTrue();
+    }
+
+    private Path oddVolume(String name) throws IOException {
+        return Files.createDirectories(root.resolve(name).resolve("stream-segments"));
+    }
+
+    private void mintsByRunningThePrintedCommand(Path volume, Option<Path> wal) throws Exception {
+        Files.writeString(volume.resolve("records"), "payload");
+        var request = Request.request(volume, "node-1", Option.none(), wal, Option.none(), Mode.REQUIRED, false, NO_WAIT);
+        var message = failureOf(StorageIdentityLock.acquire(request)).message();
+
+        runInShell(message.substring(message.indexOf("sh -c")));
+
+        var lock = StorageIdentityLock.acquire(request).unwrap().lock().unwrap();
+        assertThat(lock.storageId().value()).isEqualTo(idOn(volume));
+        lock.release();
+    }
+
+    private static void runInShell(String command) throws Exception {
+        var process = new ProcessBuilder("sh", "-c", command).redirectErrorStream(true).start();
+        var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+
+        assertThat(process.waitFor()).as("%s -> %s", command, output).isZero();
     }
 
     private Path rootVolume() {
