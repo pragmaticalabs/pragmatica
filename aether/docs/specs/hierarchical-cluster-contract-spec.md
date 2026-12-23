@@ -113,7 +113,7 @@ community's committed governor, approximately `K + G`; a worker retains it for c
 members of its own committed community, approximately `K + M`. No node's retained membership, and
 no per-edge work done to maintain it, grows with the total worker count `N`. A worker's
 community scope follows its first committed assignment (H11). Cores challenge governors every
-ping interval; governor replacement waits the community-absence window (§8) and goes through the
+ping interval; replacing a rostered governor waits the community-absence window (§8) and goes through the
 guarded successor claim and generation fence (§7). A community that stops answering is handled
 as §8 states, without declaring individual workers dead (resource envelope below).
 
@@ -215,7 +215,10 @@ placement policy exists; only one retirement per community is admitted at a time
 Read committed incumbent; derive eligible local candidates; request a guarded successor claim;
 activate only on accepted committed ownership. Two equal-generation different-owner claims
 cannot both succeed. A new process reads the existing generation rather than restarting at 1.
-An incumbent is sticky only while still authoritative and eligible, not merely locally alive.
+An incumbent that is in the roster and not dissolved is kept against every nomination, whatever
+the core knows about its health: none, stale or not READY. A nomination only names a first
+governor, replaces one that has left the roster, or refreshes the incumbent. Replacing a rostered
+incumbent for absence is the recovery path's decision alone (§8).
 
 Announcement refreshes are owner-fenced updates, not fresh acquisitions. Reordered completions
 cannot regress local knowledge. Lost authority stops owned mutations and clears local governor
@@ -236,10 +239,23 @@ work and from shared durable writes.
 
 Core absence uses identified-core evidence. Assigned workers without accepted governor history are
 immediately unavailable for placement. Installed cores challenge governors every ping interval
-(default 1 second); governor replacement requires the separate community-absence window (default
-20 seconds). Leadership-age grace applies only to unassigned nodes. Fresh observations may
+(default 1 second); replacing a rostered governor requires the separate community-absence window
+(default 20 seconds). Leadership-age grace applies only to unassigned nodes. Fresh observations may
 restore availability but cannot undo terminal fencing or revive an evicted instance identity.
 On reconnection reconcile current authority and assignment before accepting new work.
+
+From when the window counts, and the resulting time to a new governor (default timeouts; measured
+with #4408 on one 3-core, 3-worker Ember cluster per run, 3 runs per measured case):
+
+| Case | Window counts from | Time to the new governor |
+|---|---|---|
+| Governor dead | No window: its DEAD edge (at most the split timeout, 15 s) removes its directive, and the next nomination of a peer replaces it. A nomination sent before that edge is refused; the next one comes with a SWIM change or the 30-second re-announce, and the silent case below stays the upper limit | measured 3.5 s, 15.1 s and 23.0 s after the kill |
+| Governor alive, its reports do not arrive | The moment its last report expires, which is one community-absence after that report | about 40 s after the last report; measured 40.0 s, 40.0 s and 41.0 s |
+| Governor alive and reporting, but not READY | Its last report in which it was READY | about 20 s after that report (state test, not measured on a cluster) |
+| New leader without a report from the governor | The start of its leadership | about 20 s after that start |
+
+The grant also needs a peer with direct READY proof, so these are times at which a replacement
+becomes possible, not a promise that one exists.
 
 The inequality core_absence < community_absence is an operational margin, not an exclusive
 ownership proof. Asymmetric loss, scheduling pauses and delayed packets must be covered by
@@ -274,7 +290,7 @@ The acceptance matrix must drive the live production path, not only invoke consu
 | H-T03 | Worker joins below core target; core joins above target | Roles unchanged |
 | H-T04 | Two governor candidates, restart, delayed refresh, partition/heal | One accepted authority; stale effects rejected |
 | H-T05 | Repeated activation; a directive naming another community | One active runtime; the other community refused at commit, directive unchanged |
-| H-T06 | New leader has no governor history for an isolated community | Assigned workers immediately unavailable; recovery waits the community-absence window |
+| H-T06 | New leader has no governor history for an isolated community | Assigned workers immediately unavailable; a peer's nomination does not replace the rostered governor; recovery waits the community-absence window |
 | H-T07 | Worker and follower pings with lower/higher terms | Pong returned; no unauthorized control effects |
 | H-T08 | Repeated/forwarded metrics and overlapping summaries | No freshness renewal or double counting |
 | H-T09 | Multi-source, multi-zone policy and unavailable preferred capacity | Hard constraints preserved; deterministic fallback |
