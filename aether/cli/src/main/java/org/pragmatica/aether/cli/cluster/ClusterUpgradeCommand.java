@@ -30,6 +30,8 @@ import static org.pragmatica.aether.management.route.ManagementRoute.UPGRADE_STA
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01", "JBCT-SEQ-01"})
 class ClusterUpgradeCommand implements Callable<Integer> {
     private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
+    private static final String ATTACHED = "ATTACHED";
+    private static final String ATTACHED_PAUSED = "ATTACHED_PAUSED";
 
     @Option(names = "--version", required = true, description = "Target version (e.g., 0.26.0)")
     private String targetVersion;
@@ -104,11 +106,30 @@ class ClusterUpgradeCommand implements Callable<Integer> {
     }
 
     private int onInitiated(String json) {
-        var printed = OutputFormatter.printAction(json, parent.outputOptions(), "Upgrade initiated.");
+        var status = answeredStatus(json);
+        var printed = OutputFormatter.printAction(json, parent.outputOptions(), actionMessage(status));
+
+        if (!wait && ATTACHED_PAUSED.equals(status)) {
+            System.err.println("The upgrade run is paused and this command did not resume it: see `aether cluster upgrade-status` for the reason, then `aether cluster upgrade-resume` (or `upgrade-abort`).");
+        }
 
         return wait && printed == ExitCode.SUCCESS
                ? awaitRun()
                : printed;
+    }
+
+    /// `ATTACHED` and `ATTACHED_PAUSED` are the server's words for a run that was already live; `ClusterConfigRoutesUpgradeRunTest` pins them.
+    private static String answeredStatus(String json) {
+        return MAPPER.readTree(json)
+                     .map(answer -> answer.path("status")
+                                          .asText(""))
+                     .or("");
+    }
+
+    private String actionMessage(String status) {
+        return ATTACHED.equals(status) || ATTACHED_PAUSED.equals(status)
+               ? "Attached to the upgrade run to " + targetVersion + " that is already live."
+               : "Upgrade initiated.";
     }
 
     private int awaitRun() {

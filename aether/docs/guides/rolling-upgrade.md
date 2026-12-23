@@ -48,9 +48,13 @@ What happens:
    node's seat is swapped to it, a canary confirms it, then the old node drains and retires.
 3. With `--wait` the command blocks until the run ends.
 
-A re-issued `aether cluster upgrade --version <same version>` is idempotent: it starts the run again
-only if a node still does not report the version, and otherwise answers `already at version`. An
-upgrade to a different version while a run is live is refused (HTTP 409).
+A re-issued `aether cluster upgrade --version <same version>` is idempotent. While a run to that version is live
+(`RUNNING` or `PAUSED`) the command attaches to it: it starts nothing, and with `--wait` it follows that run to its end.
+With no live run it starts one if a node still does not report the version, and otherwise answers `already at version`.
+An upgrade to a different version while a run is live is refused (HTTP 409).
+
+Attaching to a `PAUSED` run does not resume it. The command says that the run is paused and exits `0`; with `--wait` it
+prints the pause reason and exits `1`. Fix the cause, then `aether cluster upgrade-resume`.
 
 ### Options
 
