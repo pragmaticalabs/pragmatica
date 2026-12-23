@@ -893,10 +893,9 @@ class CrossBlueprintDependencyTest {
     /// and goes with it. Red when: the completion gives it to a blueprint that does not declare it, or the delete leaves it behind.
     @Test
     void rolloutCompleted_aSliceTheNewVersionDoesNotDeclare_goesWithTheReplacedVersion() {
-        h.seed(new AppBlueprintKey(blueprintId(SHOP)),
-               blueprint(SHOP, false, "attempt-1b", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of())));
-        h.drain();
+        LcSupport.publish(h, blueprint(SHOP, false, "attempt-1b", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of())));
         finish(startOfTheNextShop());
+        assertThat(targetOf(ORDERS)).as("control: the rollout moved the orders").isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(ownerOf(BILLING)).as("the owner after the completion").isEqualTo(Option.some(blueprintId(SHOP)));
         delete(SHOP);
 
@@ -904,7 +903,8 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
-    /// A direct publish moves the slice on while the rollout is active. Red when: the rollback writes the version from before the rollout
+    /// A direct publish moves the slice on while the rollout is active. The target is read before the engine sees the rollback: the open apply
+    /// of the publish declares it again and would hide a wrong write. Red when: the rollback writes the version from before the rollout
     /// into the target the newer blueprint owns.
     @Test
     void rolloutRolledBack_afterAPublishMovedTheSliceOn_theSliceStaysWithTheNewerVersion() {
@@ -914,6 +914,7 @@ class CrossBlueprintDependencyTest {
         publish(SHOP_V3, ORDERS_V3);
         assertThat(targetOf(ORDERS)).as("control: the publish moved the slice").isEqualTo(Option.some(ORDERS_V3.version()));
         manager().rollback(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message()));
+        assertThat(targetOf(ORDERS)).as("as the rollback committed it").isEqualTo(Option.some(ORDERS_V3.version()));
         h.drain();
         nodesFollowTheirGoals();
 
