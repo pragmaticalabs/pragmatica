@@ -73,8 +73,8 @@ becomes a gate; see the `MODE` line in that test.
 
 ## Dependencies
 
-`serialization-codec-processor` was not published for 1.0.0-rc4; 1.0.0-rc3 is the latest release on Maven Central
-that has both artifacts.
+`serialization-codec-processor`: Last published with 1.0.0-rc3. Not tested together with a newer core.
+1.0.0-rc3 is the latest release that has both it and `serialization-api`.
 
 ```xml
 <dependency>

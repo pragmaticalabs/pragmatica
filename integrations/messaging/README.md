@@ -52,7 +52,7 @@ router.route(new DomainEvent.UserCreated("user-123"));
 
 ## Dependencies
 
-`messaging` was not published for 1.0.0-rc4; 1.0.0-rc3 is its latest release on Maven Central.
+Last published with 1.0.0-rc3; newer versions are not on Maven Central (#1989). Not tested together with a newer core.
 
 ```xml
 <dependency>

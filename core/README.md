@@ -247,8 +247,9 @@ mapper.readString(json, new TypeToken<List<User>>() {})
 
 ### Micrometer Metrics
 
-Monitor Result, Option, and Promise operations. `micrometer` was not published for 1.0.0-rc4; 1.0.0-rc3 is its
-latest release on Maven Central:
+Monitor Result, Option, and Promise operations.
+
+Last published with 1.0.0-rc3. Not tested together with a newer core.
 
 ```xml
 <dependency>
