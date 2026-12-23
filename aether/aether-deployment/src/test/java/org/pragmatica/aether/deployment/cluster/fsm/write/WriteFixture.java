@@ -196,13 +196,13 @@ final class WriteFixture {
         };
     }
 
-    private static Serializer stubSerializer() {
+    static Serializer stubSerializer() {
         return new Serializer() {
             @Override public <T> void write(ByteBuf byteBuf, T object) {}
         };
     }
 
-    private static Deserializer stubDeserializer() {
+    static Deserializer stubDeserializer() {
         return new Deserializer() {
             @Override public <T> T read(ByteBuf byteBuf) {return null;}
         };

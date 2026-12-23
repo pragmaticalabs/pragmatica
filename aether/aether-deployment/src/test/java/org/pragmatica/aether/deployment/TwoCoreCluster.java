@@ -5,13 +5,16 @@
 package org.pragmatica.aether.deployment;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CommittedOutcome;
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -22,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntUnaryOperator;
+import java.util.function.Predicate;
 
 import org.junit.jupiter.api.Assertions;
 
@@ -30,6 +34,7 @@ import org.junit.jupiter.api.Assertions;
 /// already committed is answered `AlreadyCommitted`. A repeat with another id or other commands is another submission.
 /// The engine's own tests prove that behaviour on the real engine; this double states it so that a loop can be driven through it.
 /// The twin of the double in aether-invoke's `HttpRoutePublisher` tests, plus [#onEachAttempt] for writes that carry the clock.
+/// With [#oneCore(NodeId, KVStore)] a committed submission is applied by that store, the real applier, under its own batch id.
 public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
     /// What one attempt meets. Attempts after the script are [#COMMITS].
     public enum Fate {
@@ -56,26 +61,42 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
     private final List<Attempt> attempts = new ArrayList<>();
     private final List<Attempt> pending = new ArrayList<>();
     private final List<Attempt> slots = new ArrayList<>();
-    private final Map<AetherKey, Object> store = new HashMap<>();
+    private final Applier applier;
     private Runnable eachAttempt = () -> {};
+    private Option<Predicate<KVCommand<AetherKey>>> held = Option.none();
 
-    private TwoCoreCluster(NodeId self, IntUnaryOperator coreOfAttempt) {
+    private TwoCoreCluster(NodeId self, IntUnaryOperator coreOfAttempt, Applier applier) {
         this.self = self;
         this.coreOfAttempt = coreOfAttempt;
+        this.applier = applier;
     }
 
     /// Every attempt reaches the same core, as on a node that is a core itself.
     public static TwoCoreCluster oneCore(NodeId self) {
-        return new TwoCoreCluster(self, _ -> 0);
+        return new TwoCoreCluster(self, _ -> 0, new LastWriteWins(new HashMap<>()));
+    }
+
+    /// As [#oneCore(NodeId)], with `store` applying what commits: its rules decide, and it notifies its router.
+    public static TwoCoreCluster oneCore(NodeId self, KVStore<AetherKey, AetherValue> store) {
+        return new TwoCoreCluster(self, _ -> 0, new StoreApplier(store));
     }
 
     /// Each attempt reaches the other core than the one before, as on a worker.
     public static TwoCoreCluster alternatingCores(NodeId self) {
-        return new TwoCoreCluster(self, attempt -> attempt % 2);
+        return new TwoCoreCluster(self, attempt -> attempt % 2, new LastWriteWins(new HashMap<>()));
     }
 
     public synchronized void script(Fate... fates) {
         script.addAll(List.of(fates));
+    }
+
+    /// The next attempt carrying a command that matches `write` is [Fate#STAYS_PENDING]; the script is not consulted for it.
+    public synchronized void holdNext(Predicate<KVCommand<AetherKey>> write) {
+        held = Option.some(write);
+    }
+
+    public synchronized int pendingCount() {
+        return pending.size();
     }
 
     /// Runs `action` at every attempt, before its answer: a test advances its clock here, so commands built per attempt differ.
@@ -92,7 +113,7 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
     }
 
     public synchronized Object stored(AetherKey key) {
-        return store.get(key);
+        return applier.stored(key);
     }
 
     public synchronized void deliverPending() {
@@ -132,14 +153,12 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
         attempts.add(attempt);
         eachAttempt.run();
 
-        return switch (script.isEmpty() ? Fate.COMMITS : script.poll()) {
+        return switch (fateOf(attempt)) {
             case STAYS_PENDING -> {
                 pending.add(attempt);
                 yield new ConsensusError.ApplyTimeout(1).promise();
             }
-            case COMMITS -> commit(attempt)
-                            ? Promise.success(List.of())
-                            : alreadyCommitted(CommittedOutcome.APPLIED);
+            case COMMITS -> commit(attempt).fold(() -> alreadyCommitted(CommittedOutcome.APPLIED), TwoCoreCluster::answer);
             case COMMITS_UNANSWERED -> {
                 commit(attempt);
                 yield new ConsensusError.ApplyTimeout(1).promise();
@@ -153,22 +172,69 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
         return new ConsensusError.AlreadyCommitted(self, "batch", outcome).promise();
     }
 
-    private boolean commit(Attempt attempt) {
+    private Fate fateOf(Attempt attempt) {
+        if (held.filter(write -> attempt.commands().stream().anyMatch(write)).isPresent()) {
+            held = Option.none();
+
+            return Fate.STAYS_PENDING;
+        }
+
+        return script.isEmpty() ? Fate.COMMITS : script.poll();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <R> Promise<List<R>> answer(List<Object> results) {
+        return Promise.success((List<R>) results);
+    }
+
+    /// The applier's results; empty when the submission already has a slot.
+    private Option<List<Object>> commit(Attempt attempt) {
         if (slots.stream().anyMatch(attempt::sameSubmission)) {
-            return false;
+            return Option.none();
         }
 
         slots.add(attempt);
-        attempt.commands().forEach(this::applyCommand);
 
-        return true;
+        return Option.some(applier.apply(attempt));
     }
 
-    private void applyCommand(KVCommand<AetherKey> command) {
-        switch (command) {
-            case KVCommand.Put<AetherKey, ?> put -> store.put(put.key(), put.value());
-            case KVCommand.Remove<AetherKey> remove -> store.remove(remove.key());
-            default -> Assertions.fail("not a command of the retry loops under test: " + command);
+    private interface Applier {
+        List<Object> apply(Attempt attempt);
+
+        Object stored(AetherKey key);
+    }
+
+    private record LastWriteWins(Map<AetherKey, Object> store) implements Applier {
+        @Override
+        public List<Object> apply(Attempt attempt) {
+            attempt.commands().forEach(this::applyCommand);
+
+            return List.of();
+        }
+
+        @Override
+        public Object stored(AetherKey key) {
+            return store.get(key);
+        }
+
+        private void applyCommand(KVCommand<AetherKey> command) {
+            switch (command) {
+                case KVCommand.Put<AetherKey, ?> put -> store.put(put.key(), put.value());
+                case KVCommand.Remove<AetherKey> remove -> store.remove(remove.key());
+                default -> Assertions.fail("not a command of the retry loops under test: " + command);
+            }
+        }
+    }
+
+    private record StoreApplier(KVStore<AetherKey, AetherValue> store) implements Applier {
+        @Override
+        public List<Object> apply(Attempt attempt) {
+            return store.process(store.createBatch(attempt.submissionId(), attempt.commands()));
+        }
+
+        @Override
+        public Object stored(AetherKey key) {
+            return store.snapshot().get(key);
         }
     }
 }
