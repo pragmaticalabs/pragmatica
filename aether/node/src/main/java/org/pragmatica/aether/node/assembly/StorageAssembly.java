@@ -12,6 +12,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StorageEncryptionConfig;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.PromotionStallWatch;
@@ -93,7 +94,8 @@ public sealed interface StorageAssembly {
                                                                                                  streamsKeyring,
                                                                                                  config.streaming()
                                                                                                        .segmentDiskMaxBytes(),
-                                                                                                 resolveStreamWalDir(config)),
+                                                                                                 resolveStreamWalDir(config),
+                                                                                                 StorageConfig.DERIVE_STREAMS_MEMORY_MAX_BYTES),
                                                            backupWithRemote);
 
         return storageSetupsResult;

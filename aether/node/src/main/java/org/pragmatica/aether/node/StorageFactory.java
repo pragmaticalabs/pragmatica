@@ -406,7 +406,7 @@ public final class StorageFactory {
     /// yet written — [#createAll] commits every instance's marker only after every instance's guard
     /// has passed, so a boot refused by one instance stamps no sibling's directory. #249: `sharedMarker`
     /// is the same for an encrypted S3 shared tier's `{prefix}.encryption-enabled` object.
-    private record TierBuild(List<StorageTier> tiers,
+    record TierBuild(List<StorageTier> tiers,
                              Option<EncryptionMarkerCheck> dhtMarkerCheck,
                              Option<EncryptingStorageTier.ArmedLocalDisk> armedDisk,
                              Option<S3SharedTier.PendingMarker> sharedMarker) {
@@ -1236,6 +1236,7 @@ public final class StorageFactory {
         var segmentsDir = streamDataDir.resolve("segments");
         var build = buildStreamTiers(dhtClient,
                                      segmentsDir,
+                                     STREAM_MEMORY_BYTES,
                                      streamDiskMaxBytes(diskMaxBytes, segmentsDir, degrade),
                                      degrade);
 
@@ -1310,6 +1311,7 @@ public final class StorageFactory {
                             ring -> armEncryptedStreamTiers(request.dhtClient(),
                                                             segmentsDir,
                                                             ring,
+                                                            STREAM_MEMORY_BYTES,
                                                             streamDiskMaxBytes(request.diskMaxBytes(),
                                                                                segmentsDir,
                                                                                degrade),
@@ -1331,12 +1333,32 @@ public final class StorageFactory {
     ///
     /// `diskMaxBytes` is `[streaming] segment_disk_max_bytes`; [StreamingConfig#DERIVE_SEGMENT_DISK_MAX_BYTES]
     /// derives the cap from the filesystem ([#streamDiskMaxBytes], #1604).
+    ///
+    /// `memoryMaxBytes` is `[storage.streams] memory_max_bytes` as written (#4381);
+    /// [StorageConfig#DERIVE_STREAMS_MEMORY_MAX_BYTES] derives the size from the heap. Only this package may leave it out:
+    /// the node's own assembly has to state it.
     public record StreamSetupRequest(Option<DHTClient> dhtClient,
                                      Path streamDataDir,
                                      String nodeId,
                                      Option<EncryptionKeyring> keyring,
                                      long diskMaxBytes,
-                                     Option<Path> logRoot) {
+                                     Option<Path> logRoot,
+                                     long memoryMaxBytes) {
+        StreamSetupRequest(Option<DHTClient> dhtClient,
+                           Path streamDataDir,
+                           String nodeId,
+                           Option<EncryptionKeyring> keyring,
+                           long diskMaxBytes,
+                           Option<Path> logRoot) {
+            this(dhtClient,
+                 streamDataDir,
+                 nodeId,
+                 keyring,
+                 diskMaxBytes,
+                 logRoot,
+                 StorageConfig.DERIVE_STREAMS_MEMORY_MAX_BYTES);
+        }
+
         StreamSetupRequest(Option<DHTClient> dhtClient,
                            Path streamDataDir,
                            String nodeId,
@@ -1458,12 +1480,13 @@ public final class StorageFactory {
     /// read, instead of admitting the boot and failing every segment read on the content-address
     /// check. Before #849 both builders used the ungated two-arg `DhtStorageTier` and no marker was
     /// ever written for `stream-segments`.
-    private static Result<TierBuild> armEncryptedStreamTiers(Option<DHTClient> dhtClient,
-                                                             Path segmentsDir,
-                                                             EncryptionKeyring keyring,
-                                                             long diskMaxBytes,
-                                                             DegradeReporter degrade) {
-        var memoryTier = MemoryTier.memoryTier(STREAM_MEMORY_BYTES);
+    static Result<TierBuild> armEncryptedStreamTiers(Option<DHTClient> dhtClient,
+                                                     Path segmentsDir,
+                                                     EncryptionKeyring keyring,
+                                                     long memoryBytes,
+                                                     long diskMaxBytes,
+                                                     DegradeReporter degrade) {
+        var memoryTier = MemoryTier.memoryTier(memoryBytes);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME,
                                        dhtClient,
                                        STREAM_SEGMENTS_DHT_PREFIX,
@@ -1486,11 +1509,12 @@ public final class StorageFactory {
 
     /// The disk tier is constructed read-only and then OPENED (#1569 A3): this node owns its stream data
     /// directory, and opening is the step that creates it and sweeps stale partial blocks.
-    private static TierBuild buildStreamTiers(Option<DHTClient> dhtClient,
-                                              Path segmentsDir,
-                                              long diskMaxBytes,
-                                              DegradeReporter degrade) {
-        var memoryTier = MemoryTier.memoryTier(STREAM_MEMORY_BYTES);
+    static TierBuild buildStreamTiers(Option<DHTClient> dhtClient,
+                                      Path segmentsDir,
+                                      long memoryBytes,
+                                      long diskMaxBytes,
+                                      DegradeReporter degrade) {
+        var memoryTier = MemoryTier.memoryTier(memoryBytes);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME, dhtClient, STREAM_SEGMENTS_DHT_PREFIX, Option.empty(), degrade);
 
         return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes)

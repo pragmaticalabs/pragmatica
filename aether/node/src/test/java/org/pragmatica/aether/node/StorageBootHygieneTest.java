@@ -207,7 +207,8 @@ class StorageBootHygieneTest {
         assertThat(streams.degrade().isDegraded(OperatorWarningCode.STORAGE_SNAPSHOT_WRITE_FAILED)).isTrue();
     }
 
-    /// Both builders hand the instance's reporter to the demotion manager; the manager's own transition is tested in the
+    /// Both builders hand the instance's reporter to the demotion manager (streams without its evicting memory tier, #4381); the
+    /// manager's own transition is tested in the
     /// storage module with a tier that is full, which a built instance cannot be put in without 10 GiB of writes.
     @Test
     void factory_handsTheInstancesReporterToEveryDemotionManager() throws Exception {
@@ -215,7 +216,9 @@ class StorageBootHygieneTest {
                                          .replaceAll("\\s+", "");
 
         assertThat(source.split(java.util.regex.Pattern.quote("DemotionManager.demotionManager(tiers,metadataStore,DemotionConfig.demotionConfig(),degrade)"), -1))
-            .as("one per instance builder (configured instances, streams)").hasSize(3);
+            .as("the builder of the configured instances").hasSize(2);
+        assertThat(source.split(java.util.regex.Pattern.quote("DemotionManager.demotionManager(withoutEvictingTiers(tiers),metadataStore,DemotionConfig.demotionConfig(),degrade)"), -1))
+            .as("the streams builder").hasSize(2);
     }
 
     // --- item 7 remainder: tier full, maintenance activation, torn WAL tail ---
@@ -551,11 +554,11 @@ class StorageBootHygieneTest {
 
     // --- item 8: memory tier clamp ---
     /// The literal bytes, through the production boot decision (the `StreamSetupRequest` overload, with this heap and test-rooted
-    /// defaults supplied): a quarter of 256 MiB is 64 MiB; the streams ring keeps its fixed 16 MiB of it and the two default
-    /// instances share the other 48 MiB, 24 MiB each. Pinning the bytes rather than the constant is what makes a changed fraction or a
-    /// dropped ring reservation fail.
+    /// defaults supplied): a quarter of 256 MiB is 64 MiB; the streams tier takes its derived 32 MiB (#4381) of it and the two
+    /// default instances share the other 32 MiB, 16 MiB each. Pinning the bytes rather than the constant is what makes a changed
+    /// fraction or a dropped streams reservation fail.
     @Test
-    void memoryTiers_underA256MibHeap_shareExactly48MibBesideTheStreamsRing() throws Exception {
+    void memoryTiers_underA256MibHeap_shareExactly32MibBesideTheStreamsTier() throws Exception {
         var setups = bootUnderHeap(256 * MIB);
 
         setups.get("artifacts").degrade().bind(sink);
@@ -563,9 +566,9 @@ class StorageBootHygieneTest {
         awaitRaisedOf(OperatorWarningCode.STORAGE_MEMORY_TIER_CLAMPED, "artifacts", 1);
         awaitRaisedOf(OperatorWarningCode.STORAGE_MEMORY_TIER_CLAMPED, "content", 1);
 
-        assertThat(memoryBytes(setups.get("artifacts"))).isEqualTo(24 * MIB);
-        assertThat(memoryBytes(setups.get("content"))).isEqualTo(24 * MIB);
-        assertThat(memoryBytes(setups.get("streams"))).as("the streams ring is fixed, never clamped").isEqualTo(16 * MIB);
+        assertThat(memoryBytes(setups.get("artifacts"))).isEqualTo(16 * MIB);
+        assertThat(memoryBytes(setups.get("content"))).isEqualTo(16 * MIB);
+        assertThat(memoryBytes(setups.get("streams"))).as("a derived streams size is never clamped").isEqualTo(32 * MIB);
         assertThat(raisedOf(OperatorWarningCode.STORAGE_MEMORY_TIER_CLAMPED, "streams")).isZero();
     }
 
