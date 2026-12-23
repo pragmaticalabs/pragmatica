@@ -211,16 +211,75 @@ class NodeFsmSubmissionRetryTest {
             assertThat(returned).as("B, C, B").extracting(NodeFsmEffect.Submit::submissionId).doesNotHaveDuplicates();
         }
 
-        /// The probes of the first attempt; before each one the stored count is set to the next of `counts`.
-        private static List<NodeFsmEffect.Submit> probesAsTheMirrorMoves(int... counts) {
+        /// Attempt A, probe B, probe A. Under A's first id consensus could answer the last A from the first one, although B went between.
+        @Test
+        void aProbeReturningToTheAttemptsListAfterAnother_isANewSubmission() {
+            var h = activeLostWithACountedLeg();
+
+            probeWithStoredCount(h, 0, 1);
+            probeWithStoredCount(h, 1, 0);
+
+            var submits = submits(h, submit -> writes(submit, SliceObservedState.ACTIVE));
+
+            assertThat(submits).extracting(NodeFsmEffect.Submit::isProbe).containsExactly(false, true, true);
+            assertThat(submits.get(2).commands()).as("A, B, A").isEqualTo(submits.get(0).commands()).isNotEqualTo(submits.get(1).commands());
+            assertThat(submits).extracting(NodeFsmEffect.Submit::submissionId).doesNotHaveDuplicates();
+        }
+
+        /// Attempt A, probe B, attempt A: the next attempt resends its own list, but B was submitted last.
+        @Test
+        void theNextAttemptAfterAProbeSentAnotherList_isANewSubmission() {
+            var h = activeLostWithACountedLeg();
+
+            h.applyBatch(List.of(acquire(1).command()));
+            h.advance(h.timings.writeAttemptMs());
+
+            var submits = submits(h, submit -> writes(submit, SliceObservedState.ACTIVE));
+            var attempts = attempts(submits);
+            var probe = probes(submits).getFirst();
+
+            assertThat(attempts).extracting(NodeFsmEffect.Submit::attempt).containsExactly(1, 2);
+            assertThat(attempts.get(1).commands()).as("A, B, A").isEqualTo(attempts.get(0).commands()).isNotEqualTo(probe.commands());
+            assertThat(List.of(attempts.get(0), probe, attempts.get(1))).extracting(NodeFsmEffect.Submit::submissionId).doesNotHaveDuplicates();
+        }
+
+        /// Attempt A, probe B, probe A, attempt A: the last probe sent the attempt's own list, so the next attempt repeats that probe.
+        @Test
+        void theNextAttemptAfterAProbeReturnedToItsList_repeatsThatProbe() {
+            var h = activeLostWithACountedLeg();
+
+            probeWithStoredCount(h, 0, 1);
+            h.applyBatch(List.of(acquire(0).command()));
+            h.advance(h.timings.writeAttemptMs() - h.timings.probeDelayAfter(0).unwrap());
+
+            var submits = submits(h, submit -> writes(submit, SliceObservedState.ACTIVE));
+            var second = attempts(submits).get(1);
+            var lastProbe = submits.get(submits.indexOf(second) - 1);
+
+            assertThat(lastProbe.isProbe()).isTrue();
+            assertThat(second.commands()).isEqualTo(lastProbe.commands());
+            assertThat(second.submissionId()).isEqualTo(lastProbe.submissionId()).isNotEqualTo(submits.getFirst().submissionId());
+        }
+
+        private static NodeHarness activeLostWithACountedLeg() {
             var h = losing(new NodeHarness(), submit -> writes(submit, SliceObservedState.ACTIVE));
 
             h.scriptWith(LocalStep.DESCRIBE_ACTIVE, () -> LocalOutcome.described(List.of("handle"), List.of(acquire(refCount(h) + 1))));
-            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.ACTIVE, G1);
+
+            return h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.ACTIVE, G1);
+        }
+
+        private static void probeWithStoredCount(NodeHarness h, int fired, int count) {
+            h.applyBatch(List.of(acquire(count).command()));
+            h.advance(h.timings.probeDelayAfter(fired).unwrap());
+        }
+
+        /// The probes of the first attempt; before each one the stored count is set to the next of `counts`.
+        private static List<NodeFsmEffect.Submit> probesAsTheMirrorMoves(int... counts) {
+            var h = activeLostWithACountedLeg();
 
             for (int fired = 0; fired < counts.length; fired++) {
-                h.applyBatch(List.of(acquire(counts[fired]).command()));
-                h.advance(h.timings.probeDelayAfter(fired).unwrap());
+                probeWithStoredCount(h, fired, counts[fired]);
             }
 
             var submits = submits(h, submit -> writes(submit, SliceObservedState.ACTIVE));
