@@ -318,8 +318,12 @@ class WorkerForwardIncarnationTest {
     }
 
     private static KVStore<AetherKey, AetherValue> store(MessageRouter router) {
+        var serializer = mock(Serializer.class);
+
+        when(serializer.encode(any())).thenReturn(new byte[0]);
+
         return new KVStore<>(router,
-                             mock(Serializer.class),
+                             serializer,
                              mock(Deserializer.class),
                              ReplicaFilter.replicaFilter(),
                              ReplicaIncarnationSource.replicaIncarnationSource(),
