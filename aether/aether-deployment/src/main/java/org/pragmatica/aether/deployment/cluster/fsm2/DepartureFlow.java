@@ -755,15 +755,51 @@ public sealed interface DepartureFlow {
                          .filter(node -> isStaleTopicRowNode(m, node))
                          .sorted()
                          .flatMap(node -> topicRowRemovals(m, node).stream())
-                         .filter(mutation -> !Outcomes.inFlight(m,
-                                                                SubmitKind.STALE_TOPIC_ROW,
-                                                                mutation.key()))
-                         .forEach(mutation -> Outbox.direct(m,
-                                                            TxDraft.draft(SubmitKind.STALE_TOPIC_ROW,
-                                                                          mutation.key(),
-                                                                          List.of(mutation))));
+                         .forEach(mutation -> removeStaleRow(m, SubmitKind.STALE_TOPIC_ROW, mutation));
 
         return m;
+    }
+
+    private static ClusterModel removeStaleRow(ClusterModel m,
+                                               SubmitKind kind,
+                                               KVCommand.Mutation<AetherKey, AetherValue> mutation) {
+        return Outcomes.inFlight(m, kind, mutation.key())
+               ? m
+               : Outbox.direct(m,
+                               TxDraft.draft(kind, mutation.key(), List.of(mutation)));
+    }
+
+    // -- step 10: stale instance rows (#3771) ----------------------------------------------------------------------
+    /// The observed and route rows a node's last write commits after its record is retired with its C17b. The node is then neither departed nor
+    /// departing, so C17b never reaches them; the traffic feed shows them again, since the record it hides them by is gone; and the absence
+    /// backstop reaches them only after its bound, and never while no roster is known. A node is swept only when nothing speaks for it: it is no
+    /// placement node, holds no goal (such a node is judged by the backstop), is not joined and is in no roster or alive view. Each removal
+    /// expects the row's committed value; a refused or lost one is derived again by the next pass (`Outbox.rederive`).
+    static ClusterModel sweepStaleInstanceRows(ClusterModel m) {
+        return m.seams.coreView()
+                      .isEmpty()
+               ? m
+               : removeStaleInstanceRows(m);
+    }
+
+    private static ClusterModel removeStaleInstanceRows(ClusterModel m) {
+        Stream.concat(m.observedByNode.keys().stream(),
+                      m.routesByNode.keys().stream())
+              .distinct()
+              .filter(node -> isStaleInstanceRowNode(m, node))
+              .sorted()
+              .flatMap(node -> Stream.concat(observedRemovals(m, node).stream(),
+                                             routeRemovals(m, node).stream()))
+              .forEach(mutation -> removeStaleRow(m, SubmitKind.STALE_INSTANCE_ROW, mutation));
+
+        return m;
+    }
+
+    private static boolean isStaleInstanceRowNode(ClusterModel m, NodeId node) {
+        return isStaleTopicRowNode(m, node)
+               && !m.desiredByNode.containsKey(node)
+               && !m.joined.contains(node)
+               && !Rows.presentInAnySignal(m, node);
     }
 
     private static boolean isStaleTopicRowNode(ClusterModel m, NodeId node) {

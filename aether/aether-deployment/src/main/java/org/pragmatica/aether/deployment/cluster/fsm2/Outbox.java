@@ -882,6 +882,8 @@ public sealed interface Outbox {
             case STALE_MARK -> m;
             // #1337 parity: a refused stale topic-row removal is derived again by the next pass's sweep (`DepartureFlow.sweepStaleTopicRows`).
             case STALE_TOPIC_ROW -> m;
+            // #3771: likewise for a stale instance-row removal (`DepartureFlow.sweepStaleInstanceRows`).
+            case STALE_INSTANCE_ROW -> m;
             // #3389: a refused routes batch is not resubmitted; the reconcile's `Routes.sweep` derives the difference between the blueprint and the
             // mirror the refusal corrected, so a draft lost with a leader term or dropped by a suspension is covered by the same step.
             case ROUTES -> m;

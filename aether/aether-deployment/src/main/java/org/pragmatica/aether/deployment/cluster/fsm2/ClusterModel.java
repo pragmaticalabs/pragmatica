@@ -625,6 +625,7 @@ public final class ClusterModel {
         ORPHAN_TARGET,
         STALE_MARK,
         STALE_TOPIC_ROW,
+        STALE_INSTANCE_ROW,
         DIVERGENCE,
         WARNINGS,
         /// Lane L5a: the one transaction of a membership step (see [MembershipSlice]).
