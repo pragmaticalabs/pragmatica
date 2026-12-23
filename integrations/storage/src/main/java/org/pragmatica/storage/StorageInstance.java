@@ -898,10 +898,11 @@ final class DefaultStorageInstance implements StorageInstance {
     /// BER (compensate by inverse): a delete of this block landed while the warm was fetching it, so what the warm
     /// just stored is the deleted block coming back. The cache copies and the cache marker (the warm's own, or the
     /// one the read made) are taken out again. The delete's own pass may have run before they existed, so it cannot be
-    /// relied on to remove them. Guarantee: a cancelled warm leaves this node holding nothing of the block; the
-    /// mechanism is the ticket [#delete] cancels, checked after the store.
+    /// relied on to remove them. Only the cache tiers are cleared, all a warm writes: a copy on a required tier belongs to a
+    /// store that came after the delete, and that store was confirmed (#4427). Guarantee: a cancelled warm leaves on this
+    /// node nothing that it stored; the mechanism is the ticket [#delete] cancels, checked after the store.
     private Promise<Boolean> takeBackCancelledWarm(BlockId id) {
-        return deleteFromPrivateTiers(id, 0).map(_ -> forgetCancelledMarker(id));
+        return deleteFromPrivateTiers(cacheTiers, id, 0).map(_ -> forgetCancelledMarker(id));
     }
 
     /// Test observation: prefetches that have not finished yet.
@@ -1072,7 +1073,7 @@ final class DefaultStorageInstance implements StorageInstance {
             return Promise.success(false);
         }
 
-        return deleteFromPrivateTiers(id, 0).fold(result -> collected(orphan, done, result));
+        return deleteFromPrivateTiers(tiers, id, 0).fold(result -> collected(orphan, done, result));
     }
 
     /// #2258: [#deleteFromPrivateTiers]'s claim, then the SHARED tier first and the private tiers after, for an orphan whose
@@ -1103,8 +1104,8 @@ final class DefaultStorageInstance implements StorageInstance {
 
     private Promise<Unit> deleteAuthorised(BlockId id, boolean shared) {
         return shared
-               ? deleteFromSharedTiers(id, 0).flatMap(_ -> deleteFromPrivateTiers(id, 0))
-               : deleteFromPrivateTiers(id, 0);
+               ? deleteFromSharedTiers(id, 0).flatMap(_ -> deleteFromPrivateTiers(tiers, id, 0))
+               : deleteFromPrivateTiers(tiers, id, 0);
     }
 
     private Promise<Boolean> identifiedForSharedDelete(BlockLifecycle orphan) {
@@ -2373,16 +2374,17 @@ final class DefaultStorageInstance implements StorageInstance {
                     .flatMap(_ -> deleteFromAllTiers(id, tierIndex + 1));
     }
 
-    private Promise<Unit> deleteFromPrivateTiers(BlockId id, int tierIndex) {
-        if (tierIndex >= tiers.size()) {
+    /// The tiers of `from` that are not shared, in order, fail-fast.
+    private static Promise<Unit> deleteFromPrivateTiers(List<StorageTier> from, BlockId id, int tierIndex) {
+        if (tierIndex >= from.size()) {
             return Promise.success(unit());
         }
 
-        var tier = tiers.get(tierIndex);
+        var tier = from.get(tierIndex);
 
         return (tier.isShared()
                 ? Promise.<Unit> success(unit())
-                : tier.delete(id)).flatMap(_ -> deleteFromPrivateTiers(id, tierIndex + 1));
+                : tier.delete(id)).flatMap(_ -> deleteFromPrivateTiers(from, id, tierIndex + 1));
     }
 
     /// #2258: only the shared tiers, in tier order, fail-fast: the first half of [#deleteEverywhere].
