@@ -62,6 +62,7 @@ import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.dht.DHTClient;
@@ -1513,6 +1514,14 @@ class BlueprintServiceTest {
         @Override
         public Option<AetherValue> get(AetherKey key) {
             return Option.option(storage.get(key));
+        }
+
+        // The real store reads typed rows from its own map, which this double never fills.
+        @Override
+        public <VV> Option<VV> getTyped(StructuredKey key, Class<VV> valueClass) {
+            return Option.option((Object) storage.get(key))
+                         .filter(valueClass::isInstance)
+                         .map(valueClass::cast);
         }
 
         @Override
