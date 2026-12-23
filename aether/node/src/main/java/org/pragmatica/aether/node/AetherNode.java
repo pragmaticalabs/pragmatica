@@ -460,8 +460,8 @@ public interface AetherNode extends ManageableNode {
     /// Process exit code when this node restored (or adopted) consensus state but could not persist it, and stayed
     /// fenced in `JOINING` for the whole bound (#1516, [OwnRestoreWatchdog]). 75 is `EX_TEMPFAIL` in sysexits(3).
     /// Rabia is in memory, so the failure is `KVStore.makeSnapshot` (an encode error or an out-of-memory), not a
-    /// disk; a restart re-syncs from peers. Kept by ruling C-RHa-2 (a) on #4115 and deleted with the re-persist
-    /// fence in RHc.
+    /// disk. Replace the node under a fresh NodeId: a restart draws a new boot token, which the peers refuse, and exits
+    /// with [#EXIT_IDENTITY_REFUSED]. Kept by ruling C-RHa-2 (a) on #4115 and deleted with the re-persist fence in RHc.
     int EXIT_CONSENSUS_STATE_PERSIST_FAILED = 75;
     /// Process exit code when the SWIM gossip-key divergence gate refuses the boot (#683): gossip arrives
     /// under a key epoch this node does not hold and none has ever decrypted. Production reaches it through
@@ -471,8 +471,9 @@ public interface AetherNode extends ManageableNode {
     /// Process exit code when this node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner
     /// ruling 1): a handler or the delivery loop threw an `Error`, or a replay was refused. The node holds committed state
     /// it can no longer deliver to its own components, so it stops instead of serving it. 70 is `EX_SOFTWARE` in
-    /// sysexits(3): an internal software failure; a restart re-syncs the node, and the FATAL line and thread dump name
-    /// the handler. An in-JVM host records it and stops only that node.
+    /// sysexits(3): an internal software failure; the FATAL line and thread dump name the handler. Replace the node under
+    /// a fresh NodeId: a restart draws a new boot token, which the peers refuse, and exits with [#EXIT_IDENTITY_REFUSED].
+    /// An in-JVM host records it and stops only that node.
     int EXIT_KV_DISPATCHER_FAILED = 70;
 
     /// A production boot whose dispatcher failure halts after a FATAL line, without a log flush of its own: [Main] boots
