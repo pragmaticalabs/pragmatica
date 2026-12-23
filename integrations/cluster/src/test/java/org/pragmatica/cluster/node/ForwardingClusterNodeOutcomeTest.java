@@ -17,6 +17,7 @@ import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.WriteOutcome;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -195,6 +196,7 @@ class ForwardingClusterNodeOutcomeTest {
         when(underlying.self()).thenReturn(SELF);
         when(underlying.start()).thenReturn(Promise.unitPromise());
         when(underlying.stop()).thenReturn(Promise.unitPromise());
+        when(underlying.submissionIds()).thenReturn(SubmissionIds.submissionIds());
         return underlying;
     }
 }

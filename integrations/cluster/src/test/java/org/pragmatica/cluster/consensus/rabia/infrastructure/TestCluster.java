@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.serialization.FrameworkCodecs.frameworkCodecs;
@@ -78,6 +79,11 @@ public class TestCluster {
     }
 
     public TestCluster(int size) {
+        this(size, _ -> SubmissionIds.submissionIds());
+    }
+
+    /// Node `i` (0-based, the order of [#ids]) mints its submission ids from `submissionIds.apply(i)`.
+    public TestCluster(int size, IntFunction<SubmissionIds> submissionIds) {
         this.size = size;
         var topologyManager = new TestTopologyManager(size, NodeInfo.nodeInfo(randomNodeId(), nodeAddress("localhost", 8090).unwrap()));
         network = new LocalNetwork(topologyManager, routers, new FaultInjector());
@@ -86,7 +92,7 @@ public class TestCluster {
         for (int i = 1; i <= size; i++) {
             var id = NodeId.nodeId("node-" + i).unwrap();
             ids.add(id);
-            addNewNode(id);
+            addNewNode(id, submissionIds.apply(i - 1));
         }
         network.start();
     }

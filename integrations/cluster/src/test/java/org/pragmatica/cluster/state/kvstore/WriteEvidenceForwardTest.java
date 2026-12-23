@@ -21,6 +21,7 @@ import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.net.WriteOutcome;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -55,6 +56,7 @@ class WriteEvidenceForwardTest {
         when(underlying.self()).thenReturn(SELF);
         when(underlying.start()).thenReturn(Promise.unitPromise());
         when(underlying.stop()).thenReturn(Promise.unitPromise());
+        when(underlying.submissionIds()).thenReturn(SubmissionIds.submissionIds());
 
         return ForwardingClusterNode.forwardingClusterNode(underlying, recording(), Set.of(CORE));
     }

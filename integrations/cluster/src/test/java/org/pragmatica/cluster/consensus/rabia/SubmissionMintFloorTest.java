@@ -29,17 +29,17 @@ class SubmissionMintFloorTest {
     private static final long HOUR_MILLIS = 3_600_000L;
     private static final StringKey KEY = StringKey.key("k");
 
-    private final NodeId onTime = NodeId.randomNodeId();
-    private final NodeId behind = NodeId.randomNodeId();
-    private final NodeId third = NodeId.randomNodeId();
+    private static final int BEHIND = 1;
+
+    private NodeId onTime;
+    private NodeId behind;
     private TestCluster cluster;
 
     @BeforeEach
     void setUp() {
-        cluster = new TestCluster(3);
-        cluster.addNewNode(onTime);
-        cluster.addNewNode(behind, SubmissionIds.submissionIds(() -> System.currentTimeMillis() - HOUR_MILLIS));
-        cluster.addNewNode(third);
+        cluster = new TestCluster(3, SubmissionMintFloorTest::submissionIds);
+        onTime = cluster.ids().getFirst();
+        behind = cluster.ids().get(BEHIND);
         cluster.awaitStart();
     }
 
@@ -66,6 +66,12 @@ class SubmissionMintFloorTest {
 
     private Result<List<Object>> submit(String value) {
         return cluster.engines().get(behind).<Object>apply(List.of(put(value))).await(timeSpan(10).seconds());
+    }
+
+    private static SubmissionIds submissionIds(int node) {
+        return node == BEHIND
+               ? SubmissionIds.submissionIds(() -> System.currentTimeMillis() - HOUR_MILLIS)
+               : SubmissionIds.submissionIds();
     }
 
     private static KVCommand<StringKey> put(String value) {

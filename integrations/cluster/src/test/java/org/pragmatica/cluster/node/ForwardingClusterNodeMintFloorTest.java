@@ -11,8 +11,9 @@ import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
+import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.rabia.SubmissionIds;
-import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.utility.ULID;
 
 import java.util.List;
@@ -22,7 +23,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -63,7 +63,10 @@ class ForwardingClusterNodeMintFloorTest {
 
         when(underlying.self()).thenReturn(SELF);
         when(underlying.submissionIds()).thenReturn(SubmissionIds.submissionIds(() -> BEHIND));
-        doAnswer(call -> sent.add(call.getArgument(1))).when(network).send(any(NodeId.class), any(), any(TimeSpan.class));
+        when(network.send(any(), any(), any())).thenAnswer(call -> {
+            sent.add(call.getArgument(1));
+            return Promise.success(new WriteOutcome.Sent(call.getArgument(0)));
+        });
 
         return ForwardingClusterNode.forwardingClusterNode(underlying, network, Set.of(CORE), timeSpan(30).seconds());
     }

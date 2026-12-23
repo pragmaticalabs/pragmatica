@@ -15,6 +15,7 @@ import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.ClusterNetwork;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -45,6 +46,7 @@ class ForwardingClusterNodeOfflineTtlTest {
         var plain = new CopyOnWriteArrayList<ProtocolMessage>();
         var underlying = mock(ClusterNode.class);
         when(underlying.self()).thenReturn(SELF);
+        when(underlying.submissionIds()).thenReturn(SubmissionIds.submissionIds());
         @SuppressWarnings("unchecked")
         var node = ForwardingClusterNode.<Cmd>forwardingClusterNode(underlying, recording(bounded, plain), Set.of(CORE));
 
@@ -64,6 +66,7 @@ class ForwardingClusterNodeOfflineTtlTest {
         var bounded = new CopyOnWriteArrayList<Sent>();
         var underlying = mock(ClusterNode.class);
         when(underlying.self()).thenReturn(SELF);
+        when(underlying.submissionIds()).thenReturn(SubmissionIds.submissionIds());
         @SuppressWarnings("unchecked")
         var node = ForwardingClusterNode.<Cmd>forwardingClusterNode(underlying, recording(bounded, new CopyOnWriteArrayList<>()), Set.of(CORE));
 
