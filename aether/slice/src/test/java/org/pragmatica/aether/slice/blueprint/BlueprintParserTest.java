@@ -12,6 +12,8 @@ import org.pragmatica.lang.Option;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import org.pragmatica.aether.slice.blueprint.DeploymentConfig.CanaryStageConfig;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -627,6 +629,85 @@ class BlueprintParserTest {
                                assertThat(blueprint.deploymentConfig().isPresent()).isTrue();
                                assertThat(blueprint.deploymentConfig().unwrap().schemaRequired()).isTrue();
                            });
+        }
+    }
+
+    /// #4397: every TOML spelling of the deployment table reaches the deployment.
+    @Nested
+    class DeploymentSpellings {
+        private static final String HEAD = "id = \"org.example:spelling:1.0.0\"\n";
+        private static final String SLICES = "\n[[slices]]\nartifact = \"org.example:slice:1.0.0\"\n";
+        private static final List<CanaryStageConfig> STAGES = List.of(CanaryStageConfig.canaryStageConfig(7, 3),
+                                                                      CanaryStageConfig.canaryStageConfig(60, 9));
+        private static final String INLINE_STAGES =
+            "[{traffic_percent = 7, observation_minutes = 3}, {traffic_percent = 60, observation_minutes = 9}]";
+
+        @Test
+        void parse_readsDeployment_whenWrittenAsInlineTable() {
+            assertSchemaNotRequired(HEAD + "deployment = { schema_required = false }\n" + SLICES);
+        }
+
+        @Test
+        void parse_readsDeployment_whenWrittenAsInlineTableUnderQuotedKey() {
+            assertSchemaNotRequired(HEAD + "\"deployment\" = { schema_required = false }\n" + SLICES);
+        }
+
+        @Test
+        void parse_readsDeployment_whenWrittenAsDottedKey() {
+            assertSchemaNotRequired(HEAD + "deployment.schema_required = false\n" + SLICES);
+        }
+
+        @Test
+        void parse_readsDeployment_whenWrittenUnderQuotedHeader() {
+            assertSchemaNotRequired(HEAD + SLICES + "[\"deployment\"]\nschema_required = false\n");
+        }
+
+        @Test
+        void parse_readsStages_whenWholeDeploymentIsInline() {
+            assertStages(HEAD + "deployment = { strategy = \"canary\", canary = { stages = " + INLINE_STAGES + " } }\n" + SLICES);
+        }
+
+        @Test
+        void parse_readsStages_whenInlineTableUsesDottedKey() {
+            assertStages(HEAD + "deployment = { strategy = \"canary\", canary.stages = " + INLINE_STAGES + " }\n" + SLICES);
+        }
+
+        @Test
+        void parse_readsStages_whenCanaryIsAnInlineTableUnderTheHeader() {
+            assertStages(HEAD + SLICES + "[deployment]\nstrategy = \"canary\"\ncanary = { stages = " + INLINE_STAGES + " }\n");
+        }
+
+        @Test
+        void parse_readsStages_whenWrittenAsInlineArrayUnderSubTableHeader() {
+            assertStages(HEAD + SLICES + "[deployment]\nstrategy = \"canary\"\n[deployment.canary]\nstages = " + INLINE_STAGES + "\n");
+        }
+
+        @Test
+        void parse_refuses_whenInlineTableValueHasTheWrongType() {
+            BlueprintParser.parse(HEAD + "deployment = { schema_required = \"no\" }\n" + SLICES)
+                           .onSuccessRun(Assertions::fail);
+        }
+
+        @Test
+        void declaresDeploymentTable_isTrue_forEveryInlineSpelling() {
+            assertThat(BlueprintParser.declaresDeploymentTable("deployment = { schema_required = false }\n")).isTrue();
+            assertThat(BlueprintParser.declaresDeploymentTable("deployment = {}\n")).isTrue();
+        }
+
+        private static void assertSchemaNotRequired(String dsl) {
+            BlueprintParser.parse(dsl)
+                           .onFailure(cause -> Assertions.fail(cause.message()))
+                           .onSuccess(blueprint -> assertThat(blueprint.deploymentConfig()
+                                                                       .map(DeploymentConfig::schemaRequired))
+                               .isEqualTo(Option.some(false)));
+        }
+
+        private static void assertStages(String dsl) {
+            BlueprintParser.parse(dsl)
+                           .onFailure(cause -> Assertions.fail(cause.message()))
+                           .onSuccess(blueprint -> assertThat(blueprint.deploymentConfig()
+                                                                       .map(DeploymentConfig::canaryStages))
+                               .isEqualTo(Option.some(STAGES)));
         }
     }
 }
