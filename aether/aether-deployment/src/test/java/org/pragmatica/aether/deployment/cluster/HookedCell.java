@@ -68,6 +68,7 @@ final class HookedCell implements ActivationTenure.TenureCell {
 
     /// Runs `hook` before EVERY read made inside any of `methods`, by any thread, until something else is armed. A hold needs this: a one-shot hook that re-arms
     /// itself leaves a gap in which a second reader passes unheld (#4363). The hook must not read this cell inside one of `methods`.
+    @Contract
     void hold(Runnable hook, String... methods) {
         fired.set(false);
         firedBy.set(null);

@@ -1163,13 +1163,17 @@ final class CtmTenureWorld implements AutoCloseable {
         var storeEmpty = ctm.persistedMarks().get().get().isEmpty();
         var readsBefore = markReads.get();
         var endsBefore = tickEnds.get();
+        // A tick of the set-up tenure may have listed the node before the hold was set: only the listings after this point are the held ticks'.
+        var listingsBefore = countOf(listings, node);
 
         recheckReleased.set(true);
         await("the re-check read the marks and ran to its last act").atMost(Duration.ofSeconds(10))
                                                                       .until(() -> markReads.get() > readsBefore && tickEnds.get() > endsBefore);
         // A listing the tick issued is answered at once; its effect (the event, the mark write) follows. No listing: nothing follows.
         await("a listing of the node, if any, has had its effect").atMost(Duration.ofSeconds(10))
-                                                                  .until(() -> countOf(listings, node) == 0 || unconfirmedEventsOf(node) > 0 || acceptedWritesOf(mark) > 0);
+                                                                  .until(() -> countOf(listings, node) == listingsBefore
+                                                                               || unconfirmedEventsOf(node) > 0
+                                                                               || acceptedWritesOf(mark) > 0);
 
         return new UndeliveredMarkDelete(adopted, storeEmpty, tickEnds.get() - endsBefore, acceptedWritesOf(mark), unconfirmedEventsOf(node));
     }
