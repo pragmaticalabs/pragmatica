@@ -85,7 +85,9 @@ class ThresholdRemovalAlertTest {
         manager.checkThreshold(METRIC, NODE_A, 0.95);
         manager.checkThreshold(METRIC, NODE_B, 0.95);
         manager.onNodeDeparted(NODE_A);
+        manager.checkThreshold(METRIC, NODE_A, 0.95);
         assertThat(manager.activeAlertCount()).isEqualTo(1);
+        assertThat(events).filteredOn(ClusterEvent.ThresholdBreached.class::isInstance).hasSize(2);
         assertThat(clears()).hasSize(1)
                   .allSatisfy(event -> assertThat(event.details()).containsEntry("nodeId",
                                                                                  NODE_A.id())
