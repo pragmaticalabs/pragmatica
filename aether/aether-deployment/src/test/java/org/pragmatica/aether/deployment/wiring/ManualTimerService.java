@@ -4,12 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
-import org.pragmatica.lang.Contract;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+
+import org.pragmatica.lang.Contract;
 
 /// A timer service driven by the test: nothing runs until `advance` or `run`, and a cancelled body is skipped by `advance` but can still
 /// be run by hand with `run`, which is how a body that was already executing when its timer was replaced is simulated.
