@@ -40,9 +40,12 @@ sealed interface UnreadNames {
                      .toList();
     }
 
-    /// A section nothing asked about is reported once, as a whole; otherwise each of its keys is judged.
+    /// A section nothing asked about is reported once, as a whole, unless it only heads a table that was asked about;
+    /// otherwise each of its keys is judged.
     private static Stream<Unread> inSection(TomlDocument document, String section, Set<Read> reads) {
-        if (!section.isEmpty() && !tables(reads, Read.SECTION).contains(section)) {
+        if (!section.isEmpty() && !tables(reads, Read.SECTION).contains(section) && !headsReadTable(document,
+                                                                                                    section,
+                                                                                                    reads)) {
             return Stream.of(unread(section, "[" + section + "]", nearestTable(section, reads)));
         }
 
@@ -50,6 +53,17 @@ sealed interface UnreadNames {
                        .stream()
                        .sorted()
                        .flatMap(key -> inKey(document, section, key, reads));
+    }
+
+    /// A header without keys of its own, written above a table or table array that was asked about.
+    private static boolean headsReadTable(TomlDocument document, String section, Set<Read> reads) {
+        var asked = allTables(reads);
+
+        return document.keys(section)
+                       .isEmpty()
+               && Stream.concat(document.sectionNames().stream(),
+                                document.tableArrayNames().stream())
+                        .anyMatch(name -> name.startsWith(section + ".") && asked.contains(name));
     }
 
     /// A read key is judged further only when it was read as a list of inline tables.
