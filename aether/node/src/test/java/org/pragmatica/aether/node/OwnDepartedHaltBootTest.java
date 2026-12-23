@@ -148,9 +148,23 @@ class OwnDepartedHaltBootTest {
         KvDelivery.awaitDelivered(store);
     }
 
+    /// Plants until the store holds the record: the store skips an entry whose slot is below its revision and still answers success, and the
+    /// booted node's own engine may move the revision between the read and the apply.
+    private void plantDepartedRecord() {
+        await().atMost(BOUND)
+               .untilAsserted(this::assertPlanted);
+        KvDelivery.awaitDelivered(node.kvStore());
+    }
+
+    private void assertPlanted() {
+        applyDepartedRecord();
+        assertThat(ownCommittedPhase()).as("the store holds this node's departed record")
+                                       .isEqualTo(Option.some(NodePhase.DEPARTED));
+    }
+
     /// This node's departed record as the leader's effect reaches the store: the key is leader-authorized, so a plain put of it is refused.
     @SuppressWarnings({"rawtypes", "unchecked"})
-    private void plantDepartedRecord() {
+    private void applyDepartedRecord() {
         var raw = (KVStore) node.kvStore();
         var revision = raw.committedRevision();
 
@@ -159,7 +173,12 @@ class OwnDepartedHaltBootTest {
                                           revision,
                                           "plant",
                                           List.of(new KVCommand.Put(NodeRecordKey.nodeRecordKey(node.self()), departedRecord()))));
-        KvDelivery.awaitDelivered(node.kvStore());
+    }
+
+    private Option<NodePhase> ownCommittedPhase() {
+        return node.kvStore()
+                   .getTyped(NodeRecordKey.nodeRecordKey(node.self()), NodeRecordValue.class)
+                   .map(NodeRecordValue::phase);
     }
 
     private NodeRecordValue departedRecord() {
