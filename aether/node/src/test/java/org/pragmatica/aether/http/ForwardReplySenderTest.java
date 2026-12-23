@@ -11,21 +11,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.DoubleSupplier;
 
+import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardRequest;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardResponse;
+import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.Pipeline;
 import org.pragmatica.aether.stream.forward.RefusalBackoff;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
+import org.pragmatica.consensus.net.OutboundMessageLimit;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.net.tcp.Server;
+import org.pragmatica.serialization.Serializer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.NodeId.nodeId;
@@ -45,7 +51,9 @@ class ForwardReplySenderTest {
     private final List<WriteOutcome> script = new ArrayList<>();
     private final List<HttpForwardResponse> writes = new ArrayList<>();
     private final AtomicInteger jitterDraws = new AtomicInteger();
+    private final List<HttpResponseData> encoded = new ArrayList<>();
     private Runnable duringSend = () -> {};
+    private int maxPayloadBytes = Integer.MAX_VALUE;
 
     @Test
     void send_writtenFirstTime_isNeverResent() {
@@ -261,6 +269,35 @@ class ForwardReplySenderTest {
         assertThat(seam.enqueued()).isEqualTo(1);
     }
 
+    /// #4063: a failure answer is size-checked like any other: an oversized one is replaced by the 502 problem, sent as an
+    /// ordinary answer, and the oversized frame never reaches the transport.
+    @Test
+    void sendFailure_overTheFrameLimit_answers502Instead() {
+        maxPayloadBytes = 64;
+        script.add(sent());
+        var request = new HttpForwardRequest(ENTRY, "corr-big", "req-big", new byte[0], Pipeline.MANAGEMENT, 10_000);
+
+        resender(() -> 0.5).sendFailure(network, request, problemSerializer(), "x".repeat(4096));
+
+        assertThat(writes).hasSize(1);
+        assertThat(writes.getFirst().success()).isTrue();
+        assertThat(writes.getFirst().correlationId()).isEqualTo("corr-big");
+        assertThat(encoded).extracting(HttpResponseData::statusCode).containsExactly(502);
+    }
+
+    /// Encodes every problem answer to one byte and remembers it.
+    private Serializer problemSerializer() {
+        return new Serializer() {
+            @Override public <T> void write(ByteBuf byteBuf, T object) {}
+
+            @Override public <T> byte[] encode(T value) {
+                encoded.add((HttpResponseData) value);
+
+                return new byte[] {1};
+            }
+        };
+    }
+
     private double countedHalf() {
         jitterDraws.incrementAndGet();
 
@@ -283,6 +320,13 @@ class ForwardReplySenderTest {
 
     /// Records every reply and answers each send with the next scripted outcome.
     private final ClusterNetwork network = new ClusterNetwork() {
+        @Override
+        public Result<Unit> validateOutboundMessage(ProtocolMessage message) {
+            return message instanceof HttpForwardResponse response && response.payload().length > maxPayloadBytes
+                   ? OutboundMessageLimit.TooLarge.FACTORY.apply(response.payload().length).result()
+                   : Result.unitResult();
+        }
+
         @Override
         public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
             writes.add((HttpForwardResponse) message);

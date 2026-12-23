@@ -216,6 +216,26 @@ class AppHttpServerForwardBudgetTest {
         assertThat(network.delivered()).hasSize(1);
     }
 
+    /// #4063: every send is refused, so a re-send stays armed; after the stop none runs. 1.5 s covers the holds that would
+    /// otherwise follow (at most 300, 600 ms).
+    @Test
+    void stop_withARefusedReplyPending_sendsNothingFurther() throws InterruptedException {
+        network.refusalsLeft = Integer.MAX_VALUE;
+        server.onHttpForwardRequest(forwardRequest("corr-stopped", 30_000));
+        var deadline = System.nanoTime() + 5_000_000_000L;
+
+        while (network.sentMessages().isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertThat(network.sentMessages()).as("control: the reply was sent and refused").isNotEmpty();
+
+        server.stop().await();
+        var sentAtStop = network.sentMessages().size();
+        Thread.sleep(1_500);
+
+        assertThat(network.sentMessages()).hasSize(sentAtStop);
+    }
+
     /// Waits for the first delivery (5 s at most), then past the longest second hold (600 ms), so a duplicate would show.
     private void awaitDelivery() throws InterruptedException {
         var deadline = System.nanoTime() + 5_000_000_000L;
