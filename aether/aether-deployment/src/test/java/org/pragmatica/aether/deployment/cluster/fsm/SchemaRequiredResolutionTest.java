@@ -82,26 +82,18 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// module `aether-control`) built a *fresh* `SliceTargetValue` with `Option.none()` for the owner,
 /// so a real autoscale event reached `handleSliceTargetChange` with no owner and fell through to
 /// the unowned-slice default (`true`) — i.e. `schemaRequired` still reverted on a genuine
-/// autoscale, and identically on an `AbTestManager.targetPreservingOverrides` write (module
-/// `aether-invoke`). Both producers now carry the owner: the autoscaler threads it through
-/// `ClusterController.Blueprint.owningBlueprint`, and `AbTestManager` reads it from the current
-/// value alongside the override fields it already re-read
+/// autoscale. The producer now carries the owner: the autoscaler threads it through
+/// `ClusterController.Blueprint.owningBlueprint`
 /// `[verified: aether-control ControlLoopOwnerPreservationTest — nested ProducerPreservesOwner for
 /// the producer half, and OwnerSurvivesLeaderRestore for the restore half, which feeds the value the
-/// autoscaler actually emits into a real ClusterDeploymentContext; aether-invoke
-/// SliceTargetOverridePreservationTest — nested AbTestPromotePreservesOverrides]`.
+/// autoscaler actually emits into a real ClusterDeploymentContext]`.
 ///
-/// Both halves name their nested class deliberately. `SliceTargetOverridePreservationTest`'s other
-/// nested class, `DeploymentUpdatePreservesOverrides`, exercises `DeploymentManagerImpl` rather than
-/// `AbTestManager`, so a reader checking "does this cover the A/B producer?" could otherwise land on
-/// the half that does not support the sentence. There is likewise no separate test in `aether/node`;
+/// Both halves name their nested class deliberately. There is no separate test in `aether/node`;
 /// the restore coverage lives in the nested class named above.
 ///
-/// Each of the three nested classes named here was mutation-probed rather than merely resolved: the
-/// producer and restore halves redden when `owningBlueprint()` is replaced by `none()` in
-/// `ControlLoopContext.applyScaling` or at the `ControlLoop.onSliceTargetPut` feeder, and
-/// `AbTestPromotePreservesOverrides` reddens when it is replaced in
-/// `AbTestManager.targetPreservingOverrides`.
+/// Both nested classes named here were mutation-probed rather than merely resolved: they redden when
+/// `owningBlueprint()` is replaced by `none()` in `ControlLoopContext.applyScaling` or at the
+/// `ControlLoop.onSliceTargetPut` feeder.
 ///
 /// The consumer-side resolution this class pins is therefore **not** obsoleted by #698 and must
 /// not be removed as a redundant workaround: `SliceTargetValue` carries no `schemaRequired` field,

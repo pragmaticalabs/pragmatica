@@ -61,8 +61,8 @@ public sealed interface StreamRpc extends ProtocolMessage {
         }
     }
 
-    /// The replica on volume `from` reports its durable offset. `mismatch` is present when it refused the append because
-    /// its log does not continue from the append's previous record.
+    /// The replica on volume `from` reports the aligned durable offset acked in the current epoch after alignment. `mismatch` is present when
+    /// it refused the append because its log does not continue from the append's previous record.
     record ReplicateAck(NodeId sender,
                         StreamUid streamUid,
                         int partition,

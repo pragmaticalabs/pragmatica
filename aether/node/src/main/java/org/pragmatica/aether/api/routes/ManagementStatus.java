@@ -186,7 +186,7 @@ public final class ManagementStatus {
             case HttpStatusAware aware -> some(aware.httpStatus());
             case ParameterError _ -> some(HttpStatus.BAD_REQUEST);
             case StreamError error -> some(StreamErrorStatus.statusOf(error));
-            // #2944: a fenced slice-target write refused (ab-test, rolling update, scale) is a state the request lost to (409), or an election (503).
+            // #2944: a fenced slice-target write refused (rolling update, scale) is a state the request lost to (409), or an election (503).
             case SliceTargetFenceError.NoCommittedLeader _ -> some(HttpStatus.SERVICE_UNAVAILABLE);
             case SliceTargetFenceError _ -> some(HttpStatus.CONFLICT);
             case Causes.CompositeCause composite -> compositeStatus(composite);
