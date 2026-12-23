@@ -13,14 +13,15 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.FenceTarget;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 
 
 /// The ONE table of legal steps of a stream partition's committed metadata (streams spec 3.2, A-STR-1 Q8; the history-append actions of
-/// `StreamPartition.tla`), the decision `PartitionMetaValue.admitsFrom` takes inside the applier. It enforces I-6 (`epochStarts` never
-/// decreases), the P-1 CommitEpochStart compare-and-set, a strictly increasing `OwnerEpoch`, `|isr| >= cf` and an effective `cf` that only
-/// rises. A step is a pure function of the committed value and the incoming one, so every replica refuses identically.
+/// `StreamPartition.tla`), the decision `PartitionMetaValue.admitsFrom` takes inside the applier. It enforces I-6 (`epochStarts` rise
+/// in epoch and never fall in offset), the P-1 CommitEpochStart compare-and-set, a strictly increasing `OwnerEpoch`, `|isr| >= cf` and an effective
+/// `cf` that only rises. A step is a pure function of the committed value and the incoming one, so every replica refuses identically.
 ///
 /// Every row names the components it changes; every other component must be equal to the committed one. A write that matches no row is
 /// refused, including a write equal to the committed value: a no-op is not a step of the model.
@@ -30,13 +31,24 @@ import org.pragmatica.lang.Option;
 ///
 /// | Step | Legal when |
 /// |---|---|
-/// | first write | `activeOwner == owner`, `owner` in `isr`, `isr` within `replicas`, `\|isr\| >= cf >= 1`, no `pendingFence`, `epochStarts` empty or the one start `(epoch, 0)` |
+/// | first write | `activeOwner == owner`, `owner` in `isr`, `isr` within `replicas`, `\|isr\| >= cf >= 1`, no `pendingFence`, no `epochStarts` |
 /// | Planned/Failover move | epoch rises; owner changes to one of the committed `replicas`; `pendingFence` = the old `activeOwner`, none when the new owner is that node |
-/// | RestartEpochBump | epoch rises; same owner; the current epoch already has a committed start; `pendingFence` as for a move |
-/// | IsrShrink | same owner and epoch; `isr` minus one non-owner; refused when `\|isr\| <= cf` |
-/// | FinishIsrExpand | same owner and epoch; `isr` plus one, within the committed `replicas` |
-/// | CommitEpochStart | same owner and epoch; no committed start for the epoch; the appended start is `(epoch, offset)` with `offset` at least the last one; `activeOwner := owner`; `isr` becomes `{owner}` at `cf == 1`, else gains `owner` |
-/// | CfRaise | same everything but `cf`, which rises; admitted only when the committed `\|isr\| >= newCf` |
+/// | RestartEpochBump | epoch rises; same owner; the current epoch already has a committed start, or the new epoch is of a later term; `pendingFence` as for a move |
+/// | CommitFirstStartOfTerm | same owner and epoch; term not started; committed `isr` not empty; adds newer starts of older terms, then `(epoch, offset)`; `activeOwner := owner`; `isr` is replaced by a set with `owner`, within `replicas`, of at least `min(cf, \|isr\|)` |
+/// | CommitEpochStart | same owner and epoch; term started, epoch not; adds the start `(epoch, offset)`; `activeOwner := owner`; `isr` gains `owner` |
+/// | IsrShrink | same owner and epoch; term started; `isr` minus one non-owner; refused when `\|isr\| <= cf` |
+/// | FinishIsrExpand | same owner and epoch; term started; `isr` plus one, within the committed `replicas` |
+/// | CfRaise | term started; same everything but `cf`, which rises; admitted only when the committed `\|isr\| >= newCf` |
+///
+/// A term is *started* when `epochStarts` holds a start of the committed epoch's term. A restored value, and one under a new cluster incarnation,
+/// has an epoch whose term is not, and so has a new partition: nothing here tells them apart. Until CommitFirstStartOfTerm the in-sync set stays
+/// as committed, because it names the copies that must answer first.
+///
+/// **Adding a start** at offset `s` first removes the committed starts above `s`, then appends the new one, in one step. A start may lie below the
+/// last one: it is where the best log among enough answers ends, so what it gives up was never acknowledged.
+///
+/// The table compares terms with each other only. Which term is the present one, who answered, and that the in-sync set of a first start holds
+/// the winner's log are the proposer's to check.
 ///
 /// **A restore** installs a backed-up value without the table: its history is not there to step from. [#restoreRefusal] judges that value alone, by what
 /// every value the rows reach has in common, so a value the table produced is never refused. It is weaker than the table: it cannot tell that
@@ -145,21 +157,16 @@ final class PartitionMetaTransitions {
                           .containsAll(incoming.isr())
                && incoming.pendingFence()
                           .isEmpty()
-               && isInitialLineage(incoming);
-    }
-
-    private static boolean isInitialLineage(PartitionMetaValue incoming) {
-        return incoming.epochStarts()
-                       .isEmpty() || incoming.epochStarts()
-                                             .equals(List.of(PartitionEpochStart.partitionEpochStart(incoming.epoch(),
-                                                                                                     0L)));
+               && incoming.epochStarts()
+                          .isEmpty();
     }
 
     private static boolean isStep(PartitionMetaValue from, PartitionMetaValue to) {
-        return isOwnerMove(from, to) || isRestartEpochBump(from, to) || isIsrShrink(from, to) || isFinishIsrExpand(from,
-                                                                                                                   to) || isCommitEpochStart(from,
-                                                                                                                                             to) || isCfRaise(from,
-                                                                                                                                                              to);
+        return isOwnerMove(from, to) || isRestartEpochBump(from, to) || isCommitFirstStartOfTerm(from, to) || isCommitEpochStart(from,
+                                                                                                                                 to) || isIsrShrink(from,
+                                                                                                                                                    to) || isFinishIsrExpand(from,
+                                                                                                                                                                             to) || isCfRaise(from,
+                                                                                                                                                                                              to);
     }
 
     private static boolean isOwnerMove(PartitionMetaValue from, PartitionMetaValue to) {
@@ -174,7 +181,9 @@ final class PartitionMetaTransitions {
         return isEpochBump(from, to)
                && to.owner()
                     .equals(from.owner())
-               && hasStartForCurrentEpoch(from);
+               && (hasStartForCurrentEpoch(from) || to.epoch()
+                                                      .term() > from.epoch()
+                                                                    .term());
     }
 
     /// Both bumps: the epoch rises, the body (lineage, ISR, placement, cf) is untouched, and the fence target is the committed `activeOwner`.
@@ -189,6 +198,7 @@ final class PartitionMetaTransitions {
 
     private static boolean isIsrShrink(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
+               && isTermStarted(from)
                && keepsAllButIsr(from, to)
                && from.isr()
                       .size() > from.cf()
@@ -197,6 +207,7 @@ final class PartitionMetaTransitions {
 
     private static boolean isFinishIsrExpand(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
+               && isTermStarted(from)
                && keepsAllButIsr(from, to)
                && to.isr()
                     .size() == from.isr()
@@ -207,8 +218,33 @@ final class PartitionMetaTransitions {
                       .containsAll(to.isr());
     }
 
+    /// The first start of the epoch's term. The in-sync set is replaced, not grown: it becomes the copies that hold the winner's log, and a member
+    /// that did not answer is not among them. An empty committed set is refused, because then no copy can vouch for the acknowledged records.
+    private static boolean isCommitFirstStartOfTerm(PartitionMetaValue from, PartitionMetaValue to) {
+        return sameTenure(from, to)
+               && !isTermStarted(from)
+               && activatesOwner(from, to)
+               && isFirstIsrOfTerm(from, to)
+               && addsStarts(from, to);
+    }
+
+    private static boolean isFirstIsrOfTerm(PartitionMetaValue from, PartitionMetaValue to) {
+        return ! from.isr()
+                     .isEmpty()
+               && to.isr()
+                    .contains(from.owner())
+               && from.replicas()
+                      .containsAll(to.isr())
+               && to.isr()
+                    .size() >= Math.min(from.cf(),
+                                        from.isr().size());
+    }
+
     /// The compare-and-set of the model's `CommitEpochStart`, evaluated where the value is applied (`PartitionMetaValue.admitsFrom`). The proposal by
     /// the promoting candidate, with its role and applied-revision guards, and its durable promise (`prom`) are PENDING-CODE Wave 2.
+    ///
+    /// The code differs from the fragment below in two places. A lower start is legal and removes the starts above it, where the fragment refuses it;
+    /// and at `cf = 1` the owner joins the in-sync set, where the fragment replaces the set: the old owner leaves by an IsrShrink.
     ///
     /// ```tla StreamPartition:CommitEpochStart
     /// \* CAS checks (LastMeta.owner = cand, LastMeta.ep = targetEp, no EpochStart for targetEp yet).
@@ -240,17 +276,22 @@ final class PartitionMetaTransitions {
     /// ```
     private static boolean isCommitEpochStart(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
-               && !hasStartForCurrentEpoch(from)
-               && to.activeOwner()
-                    .equals(from.owner())
+               && isTermStarted(from)
+               && activatesOwner(from, to)
+               && to.isr()
+                    .equals(withOwner(from))
+               && addsStarts(from, to);
+    }
+
+    /// Both starts: the owner becomes the active one; placement, cf and the fence target stay as committed.
+    private static boolean activatesOwner(PartitionMetaValue from, PartitionMetaValue to) {
+        return to.activeOwner()
+                 .equals(from.owner())
                && to.replicas()
                     .equals(from.replicas())
                && to.cf() == from.cf()
                && to.pendingFence()
-                    .equals(from.pendingFence())
-               && to.isr()
-                    .equals(isrAfterCommit(from))
-               && appendsOneStart(from, to);
+                    .equals(from.pendingFence());
     }
 
     /// The admission of the model's `CfRaise`, evaluated where the value is applied. The model raises `cf` by one per step; a record that raises
@@ -270,6 +311,7 @@ final class PartitionMetaTransitions {
     /// ```
     private static boolean isCfRaise(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
+               && isTermStarted(from)
                && keepsAllButIsrAndCf(from, to)
                && to.isr()
                     .equals(from.isr())
@@ -319,6 +361,14 @@ final class PartitionMetaTransitions {
                                             .equals(value.epoch()));
     }
 
+    private static boolean isTermStarted(PartitionMetaValue value) {
+        return value.epochStarts()
+                    .stream()
+                    .anyMatch(start -> start.epoch()
+                                            .term() == value.epoch()
+                                                            .term());
+    }
+
     private static Option<FenceTarget> fenceFor(PartitionMetaValue from, StorageId newOwner) {
         return newOwner.equals(from.activeOwner())
                ? Option.none()
@@ -336,12 +386,6 @@ final class PartitionMetaTransitions {
                && !dropped.contains(from.owner());
     }
 
-    private static Set<StorageId> isrAfterCommit(PartitionMetaValue from) {
-        return from.cf() == 1
-               ? Set.of(from.owner())
-               : withOwner(from);
-    }
-
     private static Set<StorageId> withOwner(PartitionMetaValue from) {
         var grown = new HashSet<>(from.isr());
 
@@ -350,22 +394,48 @@ final class PartitionMetaTransitions {
         return grown;
     }
 
-    private static boolean appendsOneStart(PartitionMetaValue from, PartitionMetaValue to) {
-        return to.epochStarts()
-                 .size() == from.epochStarts()
-                                .size() + 1
+    /// I-6: `to` holds what adding its new starts one by one leaves of the committed ones. The new starts end with the one of the committed epoch,
+    /// and every other is of an older term; once the term is started no such other can be newer than the last committed start, so CommitEpochStart
+    /// adds exactly one, and none for an epoch that has its start.
+    private static boolean addsStarts(PartitionMetaValue from, PartitionMetaValue to) {
+        var added = startsAfter(from.epochStarts(), to.epochStarts());
+
+        return endsWithEpochStart(from.epoch(), added)
+               && startEpochsRise(to.epochStarts())
+               && startOffsetsHold(to.epochStarts())
                && to.epochStarts()
-                    .subList(0,
-                             from.epochStarts().size())
-                    .equals(from.epochStarts())
-               && isNextStart(from,
-                              to.epochStarts().getLast());
+                    .equals(withStarts(from.epochStarts(),
+                                       added));
     }
 
-    /// I-6: the new start belongs to the committed epoch and begins at or after the last committed start (0 when there is none).
-    private static boolean isNextStart(PartitionMetaValue from, PartitionEpochStart appended) {
-        return appended.epoch()
-                       .equals(from.epoch()) && appended.startOffset() >= lastStartOffset(from.epochStarts());
+    /// The starts of `lineage` with an epoch above the last committed one.
+    private static List<PartitionEpochStart> startsAfter(List<PartitionEpochStart> committed,
+                                                         List<PartitionEpochStart> lineage) {
+        return lineage.stream()
+                      .filter(start -> committed.isEmpty() || start.epoch()
+                                                                   .compareTo(committed.getLast().epoch()) > 0)
+                      .toList();
+    }
+
+    private static boolean endsWithEpochStart(OwnerEpoch epoch, List<PartitionEpochStart> added) {
+        return ! added.isEmpty()
+               && added.getLast()
+                       .epoch()
+                       .equals(epoch)
+               && added.subList(0,
+                                added.size() - 1)
+                       .stream()
+                       .allMatch(start -> start.epoch()
+                                               .term() < epoch.term());
+    }
+
+    /// `added` is not empty and its offsets do not fall, so its first start is the lowest, and that one decides which committed starts go.
+    private static List<PartitionEpochStart> withStarts(List<PartitionEpochStart> committed,
+                                                        List<PartitionEpochStart> added) {
+        return Stream.concat(committed.stream().filter(start -> start.startOffset() <= added.getFirst()
+                                                                                            .startOffset()),
+                             added.stream())
+                     .toList();
     }
 
     private static long lastStartOffset(List<PartitionEpochStart> starts) {
