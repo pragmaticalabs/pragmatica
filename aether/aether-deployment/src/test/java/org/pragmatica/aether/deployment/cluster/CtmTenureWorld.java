@@ -391,12 +391,12 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     /// Chain C2 (G21): the tenure is replaced right after the periodic re-check's fence (`recheckUnconfirmed`'s `holds(epoch)`) and before the act
-    /// (`recheckMarked`, which reaps through `reapRetiredIn`). The mark is lent ONCE, to the re-check that has passed its fence: the new tenure
-    /// adopts and re-checks marks of its own and is not the subject, so it finds none. Returns the lifecycle calls recorded for `node`: 0 when the act
+    /// (`recheckMarked`, which reaps through `reapRetiredIn`). The mark is lent to the re-check that has passed its fence, until its act is dropped: the
+    /// new tenure adopts and re-checks marks of its own and is not the subject, so it finds none. Returns the lifecycle calls recorded for `node`: 0 when the act
     /// stayed on the tenure the fence checked.
     long actsAfterReplacementAtMarkRecheck(NodeId node) {
         swimAlive.set(Set.of());
-        ctm.setUnconfirmedMarks(() -> markLoan.getAndSet(Map.of()));
+        ctm.setUnconfirmedMarks(Map::of);
         var recorded = actsAfterReplacement(node,
                                             LISTING_DROP,
                                             () -> reactivateLendingMark(node),
@@ -2584,10 +2584,17 @@ final class CtmTenureWorld implements AutoCloseable {
         reactivate();
     }
 
+    /// Replaces the tenure on the thread of the re-check under test and lends that tick the mark of `node`, for each of its reads (a node only the store knows
+    /// is read again once its record is open, #4363). The loan ends with the drop line of the tick's act, so a later tick on the same thread finds none.
     @Contract
     private void reactivateLendingMark(NodeId node) {
         reactivate();
-        markLoan.set(Map.of(node, mark()));
+        var tick = Thread.currentThread();
+        var dropsBefore = dropLines(LISTING_DROP, node);
+
+        ctm.setUnconfirmedMarks(() -> Thread.currentThread() == tick && dropLines(LISTING_DROP, node) == dropsBefore
+                                      ? Map.of(node, mark())
+                                      : Map.of());
     }
 
     /// A mark whose instance was neither seen nor listed absent: the re-check of its node is the first to learn either.
