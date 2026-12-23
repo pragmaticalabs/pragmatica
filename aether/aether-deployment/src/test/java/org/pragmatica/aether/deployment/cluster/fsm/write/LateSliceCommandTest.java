@@ -59,6 +59,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import org.assertj.core.api.SoftAssertions;
@@ -110,8 +111,11 @@ class LateSliceCommandTest {
                                                                                                                       Option.none()))),
                           new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(SLICE.base()),
                                               SliceTargetValue.sliceTargetValue(SLICE.version(), 1, Option.some(OWNER))));
-        node = FsmTestHarness.harness("late-command-node", this::dormantNode);
-        leader = FsmTestHarness.harness("late-command-leader", this::dormantLeader);
+        Function<Fsm<NodeDeploymentState, ClusterFsmEvent>, NodeDeploymentState> nodeFactory = this::dormantNode;
+        Function<Fsm<ClusterDeploymentState, ClusterFsmEvent>, ClusterDeploymentState> leaderFactory = this::dormantLeader;
+
+        node = FsmTestHarness.harness("late-command-node", nodeFactory);
+        leader = FsmTestHarness.harness("late-command-leader", leaderFactory);
         node.dispatch(new QuorumEstablished());
     }
 
