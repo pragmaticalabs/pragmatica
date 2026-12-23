@@ -74,6 +74,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     private final Object appendLock = new Object();
 
+    private volatile Supplier<Result<Unit>> tailWindowProbe = Result::unitResult;  // test seam: runs between a read's look at the extent and its scan of the log tail
+
     private AhsePartitionStorage(StorageInstance storage,
                                  AppendLog log,
                                  StreamUid streamUid,
@@ -173,12 +175,18 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     private Result<ReadSlice> readTail(Limits limits) {
-        return log.readRange(limits.fromOffset(),
-                             limits.maxRecords(),
-                             0L,
-                             AppendLog.NO_HELD_BOUND)
-                  .flatMap(page -> storedRecords(page.records()))
-                  .flatMap(records -> sliceOf(limits, records));
+        return tailWindowProbe.get()
+                              .flatMap(_ -> log.readRange(limits.fromOffset(),
+                                                          limits.maxRecords(),
+                                                          0L,
+                                                          AppendLog.NO_HELD_BOUND))
+                              .flatMap(page -> storedRecords(page.records()))
+                              .flatMap(records -> sliceOf(limits, records));
+    }
+
+    @Contract
+    void tailWindowProbe(Supplier<Result<Unit>> probe) {
+        tailWindowProbe = probe;
     }
 
     private Promise<ReadSlice> readSealed(SealedExtent current, Limits limits) {
