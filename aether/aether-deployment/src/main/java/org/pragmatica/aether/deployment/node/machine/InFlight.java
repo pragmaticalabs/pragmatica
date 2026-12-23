@@ -26,6 +26,8 @@ import static org.pragmatica.lang.Option.some;
 /// two consecutive submissions share an id if and only if their lists are equal: a retry keeps the id unless a probe sent another
 /// list last, and then it takes a new one. Under the old id consensus could answer the retry from the attempt before that list.
 /// The one exception is a refused submission (#4334): its id is refused every time, so the next submission takes a new id for any list.
+/// `refused`: the state machine refused a submission of this write. From then on `commands` is not sent again: later attempts send
+/// nothing themselves, and only their probes submit, each a batch built from the current mirror.
 /// `correlation` names one attempt, for its settlement and its timers.
 public record InFlight(long correlation,
                        CorrelationId submissionId,
@@ -35,6 +37,7 @@ public record InFlight(long correlation,
                        int attempt,
                        Purpose purpose,
                        int cycle,
+                       boolean refused,
                        Probing probing) {
     /// The write probe's state for one attempt (spec R-3.4.4, O1).
     ///
@@ -87,8 +90,8 @@ public record InFlight(long correlation,
             return new Probing(builders, submittedAtMs, fired, all, none(), some(submission));
         }
 
-        public Probing restarted(Submission next) {
-            return new Probing(builders, 0L, 0, List.of(), none(), some(next));
+        public Probing restarted(Option<Submission> next) {
+            return new Probing(builders, 0L, 0, List.of(), none(), next);
         }
 
         /// The submission to send `commands` under: see [Submission#followedBy]; a new one when the last was refused.
@@ -202,36 +205,63 @@ public record InFlight(long correlation,
                             1,
                             purpose,
                             cycle,
+                            false,
                             Probing.probing(builders, Submission.submission(submissionId, commands)));
     }
 
-    /// The next attempt: the same `commands`, under the same id only if they were also submitted last.
+    /// The next attempt: the same `commands`, under the same id only if they were also submitted last. After a refusal (#4334) it
+    /// submits nothing, so the id and the last submission stay as they are.
     public InFlight retried(long newCorrelation, Supplier<CorrelationId> newId) {
-        var submission = probing.next(commands, newId);
+        return refused
+               ? nextAttempt(newCorrelation, submissionId, probing.last())
+               : resending(newCorrelation, probing.next(commands, newId));
+    }
 
+    private InFlight resending(long newCorrelation, Submission submission) {
+        return nextAttempt(newCorrelation, submission.submissionId(), some(submission));
+    }
+
+    private InFlight nextAttempt(long newCorrelation, CorrelationId id, Option<Submission> last) {
         return new InFlight(newCorrelation,
-                            submission.submissionId(),
+                            id,
                             version,
                             state,
                             commands,
                             attempt + 1,
                             purpose,
                             cycle,
-                            probing.restarted(submission));
+                            refused,
+                            probing.restarted(last));
     }
 
     /// The submission that `settled` names, an attempt's or a probe's, was refused by the state machine (#4334).
-    public InFlight refused(long settled) {
+    public InFlight withRefused(long settled) {
+        return settled == correlation || probing.resubmissions()
+                                                .contains(settled)
+               ? new InFlight(correlation,
+                              submissionId,
+                              version,
+                              state,
+                              commands,
+                              attempt,
+                              purpose,
+                              cycle,
+                              true,
+                              withoutRefused(settled))
+               : this;
+    }
+
+    private Probing withoutRefused(long settled) {
         var refusedId = settled == correlation
                         ? some(submissionId)
                         : probing.lastSentBy(settled).map(Submission::submissionId);
 
-        return refusedId.map(id -> withProbing(probing.withoutRefused(id)))
-                        .or(this);
+        return refusedId.map(probing::withoutRefused)
+                        .or(probing);
     }
 
     public InFlight withProbing(Probing next) {
-        return new InFlight(correlation, submissionId, version, state, commands, attempt, purpose, cycle, next);
+        return new InFlight(correlation, submissionId, version, state, commands, attempt, purpose, cycle, refused, next);
     }
 
     /// The observed command of the batch: the fenced Put, or the witnessed Remove of a tombstone. It is always first.

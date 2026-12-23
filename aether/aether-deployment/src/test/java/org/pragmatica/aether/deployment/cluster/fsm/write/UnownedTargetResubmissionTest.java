@@ -121,6 +121,19 @@ class UnownedTargetResubmissionTest {
         assertThat(cluster.stored(TARGET_KEY)).as("the new put landed").isEqualTo(valueOf(cluster.attempts().get(3)));
     }
 
+    /// #4334: the same submission is refused every time, so the refused one is forgotten and the next bound decides again.
+    @Test
+    void refusedPut_isForgotten_andTheNextBoundIsANewSubmission() {
+        cluster.script(Fate.REFUSED);
+
+        nextBound(1);
+        awaitForgotten();
+        nextBound(2);
+
+        assertNewSubmission(cluster.attempts().get(0), cluster.attempts().get(1));
+        assertThat(cluster.stored(TARGET_KEY)).as("the new put landed").isEqualTo(valueOf(cluster.attempts().get(1)));
+    }
+
     @Test
     void outcomeUnknown_isNotSuccess() {
         assertKeepsTheSubmission(Fate.OUTCOME_UNKNOWN);

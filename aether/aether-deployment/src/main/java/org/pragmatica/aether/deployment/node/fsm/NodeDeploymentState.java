@@ -2512,8 +2512,13 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
             return writeState(write).onFailure(writeCause -> handleFailedTransitionRetry(write, writeCause, attempt));
         }
 
+        /// A [SubmissionRefusal] ends the rounds (#4334): the same submission is refused every time, and a newer write of the row exists.
         void handleFailedTransitionRetry(StateWrite write, Cause writeCause, int attempt) {
-            if (attempt < MAX_TRANSITION_RETRIES) {
+            if (writeCause instanceof SubmissionRefusal) {
+                log.warn("FAILED state for {} was refused and is not written again: {}",
+                         write.sliceKey().artifact(),
+                         writeCause.message());
+            } else if (attempt < MAX_TRANSITION_RETRIES) {
                 log.warn("Failed to write FAILED state for {} (attempt {}/{}), retrying in {}ms: {}",
                          write.sliceKey().artifact(),
                          attempt + 1,

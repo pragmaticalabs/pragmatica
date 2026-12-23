@@ -193,7 +193,8 @@ sealed interface Writes {
 
     /// One attempt did not confirm: its timer ran out or consensus reported a failure. A late apply the notification path
     /// missed counts as confirmation; otherwise the same version-fenced write is resubmitted, up to the attempt bound, under
-    /// the same submission id unless a probe sent another list last (#4333).
+    /// the same submission id unless a probe sent another list last (#4333). After a refusal (#4334) the next attempt sends nothing:
+    /// it arms its probes, and the first one submits a batch built from the current mirror.
     static Transition attemptFailed(NodeFsm fsm, Transition t, Artifact artifact) {
         var rec = t.instance(artifact);
 
@@ -244,20 +245,22 @@ sealed interface Writes {
         var stamped = stamped(fsm, write);
 
         return Probes.arm(fsm,
-                          t.update(artifact,
-                                   rec -> rec.withWrite(some(stamped)))
-                           .emit(new NodeFsmEffect.Submit(t.incarnation(),
-                                                          artifact,
-                                                          stamped.correlation(),
-                                                          stamped.submissionId(),
-                                                          stamped.attempt(),
-                                                          stamped.commands()))
-                           .emit(confirmTimer(fsm,
-                                              t,
-                                              artifact,
-                                              stamped.correlation())),
+                          resent(t.update(artifact, rec -> rec.withWrite(some(stamped))),
+                                 artifact,
+                                 stamped).emit(confirmTimer(fsm, t, artifact, stamped.correlation())),
                           artifact,
                           stamped);
+    }
+
+    private static Transition resent(Transition t, Artifact artifact, InFlight write) {
+        return write.refused()
+               ? t
+               : t.emit(new NodeFsmEffect.Submit(t.incarnation(),
+                                                 artifact,
+                                                 write.correlation(),
+                                                 write.submissionId(),
+                                                 write.attempt(),
+                                                 write.commands()));
     }
 
     private static Transition exhausted(NodeFsm fsm, Transition t, Artifact artifact, InFlight write) {

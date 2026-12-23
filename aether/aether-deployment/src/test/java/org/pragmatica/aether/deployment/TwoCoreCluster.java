@@ -9,6 +9,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CommittedOutcome;
@@ -17,6 +18,7 @@ import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.utility.ULID;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -46,7 +48,9 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
         /// Answered with an outcome this node cannot name; nothing says that it was applied.
         OUTCOME_UNKNOWN,
         /// Answered `AlreadyCommitted` with an outcome other than applied.
-        COMMITTED_NOT_APPLIED
+        COMMITTED_NOT_APPLIED,
+        /// The state machine refused the submission: nothing of it is applied (#4334).
+        REFUSED
     }
 
     public record Attempt(int core, CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
@@ -54,6 +58,8 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
             return submissionId.equals(other.submissionId) && commands.equals(other.commands);
         }
     }
+
+    private static final ULID REFUSING_STAMP = ULID.ulid();
 
     private final NodeId self;
     private final IntUnaryOperator coreOfAttempt;
@@ -165,7 +171,12 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
             }
             case OUTCOME_UNKNOWN -> new ConsensusError.CommittedOutcomeUnknown(self, "batch").promise();
             case COMMITTED_NOT_APPLIED -> alreadyCommitted(CommittedOutcome.UNKNOWN);
+            case REFUSED -> refusal(commands.getFirst().key()).promise();
         };
+    }
+
+    static StaleSubmission refusal(AetherKey key) {
+        return StaleSubmission.staleSubmission(key, REFUSING_STAMP);
     }
 
     private <R> Promise<List<R>> alreadyCommitted(CommittedOutcome outcome) {

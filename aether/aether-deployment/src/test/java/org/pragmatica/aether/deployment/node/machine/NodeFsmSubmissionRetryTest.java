@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.node.machine;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -21,6 +22,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.StreamRegistryValue;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.StreamRegistryEntry;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -304,6 +306,96 @@ class NodeFsmSubmissionRetryTest {
                     .filter(StreamRegistryValue.class::isInstance)
                     .map(value -> ((StreamRegistryValue) value).entry().refCount())
                     .or(0);
+        }
+    }
+
+    /// #4334: the state machine refused a submission. Its list is not sent again by an attempt; only probes submit, each a batch built
+    /// from the mirror as it is then, under an id that was not refused.
+    @Nested
+    class Refused {
+        @Test
+        void aRefusedAttempt_isNotSentAgain_andAProbeRebuildsTheBatchFromTheMirror() {
+            var h = scripted(submit -> submit.isProbe() ? NodeHarness.WriteMode.LOST : NodeHarness.WriteMode.REFUSE);
+
+            h.applyBatch(List.of(Probe.acquire(1).command()));
+            h.advance(2 * h.timings.writeAttemptMs() - 1L);
+
+            assertOnlyProbesFollow(activeSubmits(h));
+        }
+
+        /// The probes of the attempt are spent before the refusal arrives: the next attempt arms a new series.
+        @Test
+        void anAttemptRefusedAfterItsLastProbe_isFollowedByAProbeStill() {
+            var h = scripted(_ -> NodeHarness.WriteMode.LOST);
+            var first = activeSubmits(h).getFirst();
+
+            h.applyBatch(List.of(Probe.acquire(1).command()));
+            h.advance(h.timings.writeAttemptMs() - 1L);
+
+            var before = activeSubmits(h).size();
+
+            h.feed(NodeHarness.refusalOf(first));
+            assertThat(activeSubmits(h)).as("the refusal itself sends nothing").hasSize(before);
+            h.advance(h.timings.probeDelayAfter(0).unwrap());
+
+            assertThat(activeSubmits(h)).as("a probe follows").hasSize(before + 1);
+            assertOnlyProbesFollow(activeSubmits(h));
+        }
+
+        @Test
+        void aRefusedProbe_isFollowedByANewSubmission_andTheAttemptsListIsNotSentAgain() {
+            var h = scripted(submit -> isFirstProbe(submit) ? NodeHarness.WriteMode.REFUSE : NodeHarness.WriteMode.LOST);
+
+            h.applyBatch(List.of(Probe.acquire(1).command()));
+            allAttempts(h);
+
+            var submits = activeSubmits(h);
+            var probes = probes(submits);
+
+            assertOnlyProbesFollow(submits);
+            assertThat(probes.get(1).commands()).as("control: the mirror did not move between the probes").isEqualTo(probes.get(0).commands());
+            assertThat(probes.subList(1, probes.size())).extracting(NodeFsmEffect.Submit::submissionId)
+                                                        .as("the refused id is not used again")
+                                                        .doesNotContain(probes.getFirst().submissionId());
+        }
+
+        /// A refused write that lands through a probe confirms, and the chain goes on.
+        @Test
+        void aProbeAcceptedAfterARefusal_confirmsTheWrite() {
+            var h = scripted(submit -> submit.isProbe() ? NodeHarness.WriteMode.APPLY : NodeHarness.WriteMode.REFUSE);
+
+            assertThat(h.state(ARTIFACT)).as("control: a refusal is not read as applied").isNotEqualTo(Option.some(SliceObservedState.ACTIVE));
+            h.advance(h.timings.probeDelayAfter(0).unwrap());
+
+            assertThat(h.state(ARTIFACT)).isEqualTo(Option.some(SliceObservedState.ACTIVE));
+            assertThat(activeSubmits(h)).as("one refused attempt, one probe").hasSize(2);
+        }
+
+        private static NodeHarness scripted(Function<NodeFsmEffect.Submit, NodeHarness.WriteMode> ofActive) {
+            var h = new NodeHarness();
+
+            h.writeScript = submitted -> writes(submitted.submit(), SliceObservedState.ACTIVE) ? ofActive.apply(submitted.submit()) : null;
+            h.scriptWith(LocalStep.DESCRIBE_ACTIVE, () -> LocalOutcome.described(List.of("handle"), List.of(Probe.acquire(Probe.refCount(h) + 1))));
+
+            return h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.ACTIVE, G1);
+        }
+
+        private static boolean isFirstProbe(NodeFsmEffect.Submit submit) {
+            return submit.attempt() == 1 && submit.probe() == 1;
+        }
+
+        private static List<NodeFsmEffect.Submit> activeSubmits(NodeHarness h) {
+            return submits(h, submit -> writes(submit, SliceObservedState.ACTIVE));
+        }
+
+        private static void assertOnlyProbesFollow(List<NodeFsmEffect.Submit> submits) {
+            var first = submits.getFirst();
+            var later = submits.subList(1, submits.size());
+
+            assertThat(first.isProbe()).as("control: the first submission is the attempt's").isFalse();
+            assertThat(later).as("a probe follows").isNotEmpty().allMatch(NodeFsmEffect.Submit::isProbe);
+            assertThat(later).extracting(NodeFsmEffect.Submit::commands).as("the first list is not sent again").doesNotContain(first.commands());
+            assertThat(later).extracting(NodeFsmEffect.Submit::submissionId).doesNotContain(first.submissionId());
         }
     }
 }

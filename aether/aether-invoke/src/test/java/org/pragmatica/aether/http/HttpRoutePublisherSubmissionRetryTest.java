@@ -11,6 +11,7 @@ import org.pragmatica.aether.slice.MethodHandle;
 import org.pragmatica.aether.slice.SliceInvokerFacade;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -89,6 +90,19 @@ class HttpRoutePublisherSubmissionRetryTest {
     @Test
     void publishRoutes_committedButNotReportedApplied_isNotSuccess() {
         assertIsNotSuccess(Fate.COMMITTED_NOT_APPLIED);
+    }
+
+    /// #4334: the same submission is refused every time, so the refusal goes to the caller and nothing is sent again.
+    @Test
+    void publishRoutes_refused_isTheOutcome_andIsNotSentAgain() {
+        var cluster = TwoCoreCluster.oneCore(SELF);
+        cluster.script(Fate.REFUSED);
+
+        publish(publisher(cluster)).await(timeSpan(10).seconds())
+                                   .onSuccess(_ -> Assertions.fail("a refused publication must not succeed"))
+                                   .onFailure(cause -> assertThat(cause).isInstanceOf(SubmissionRefusal.class));
+        assertThat(cluster.attempts()).as("the refused submission is not sent again").hasSize(1);
+        assertThat(cluster.stored(KEY)).as("nothing was applied").isNull();
     }
 
     private static void assertIsNotSuccess(Fate fate) {

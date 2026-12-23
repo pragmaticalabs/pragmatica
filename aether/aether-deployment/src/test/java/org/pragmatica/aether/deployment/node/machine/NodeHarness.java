@@ -27,11 +27,13 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.utility.ULID;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
@@ -65,7 +67,9 @@ final class NodeHarness {
         /// The submission is lost: nothing applied, nothing settled.
         LOST,
         /// Consensus reports a failure at once.
-        FAIL
+        FAIL,
+        /// The state machine refuses the submission at once: nothing applied, settled with a [StaleSubmission] (#4334).
+        REFUSE
     }
 
     final BootTokens tokens;
@@ -189,6 +193,12 @@ final class NodeHarness {
             return;
         }
 
+        if (mode == WriteMode.REFUSE) {
+            submitted.add(new Submitted(submit, mode, false));
+            mailbox.add(refusalOf(submit));
+            return;
+        }
+
         var before = observed(submit.artifact());
 
         applyBatch(submit.commands());
@@ -207,6 +217,13 @@ final class NodeHarness {
         if (mode != WriteMode.APPLY_NO_NOTIFY) {
             notifyChange(submit.artifact(), before, after);
         }
+    }
+
+    static NodeFsmInput.WriteSettled refusalOf(NodeFsmEffect.Submit submit) {
+        return new NodeFsmInput.WriteSettled(submit.incarnation(),
+                                             submit.artifact(),
+                                             submit.correlation(),
+                                             NodeFsmInput.WriteOutcome.failed(StaleSubmission.staleSubmission(submit.commands().getFirst().key(), ULID.ulid())));
     }
 
     /// A submission the harness held back reaches the applier now: the batch is applied against the real store, the own
