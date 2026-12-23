@@ -28,7 +28,10 @@ final class ResourceQualifierScan {
     /// A key no node section registers.
     static final String PROBE_KEY = "resource_probe_key";
 
-    private static final Pattern ANNOTATION = Pattern.compile("(?m)^\\s*@ResourceQualifier\\s*\\(([^)]*)\\)");
+    /// String literals, character literals and trailing comments match first and leave group 1 empty, so an annotation
+    /// is found anywhere on its line but never inside one of them.
+    private static final Pattern ANNOTATION = Pattern.compile("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])+'|//[^\\n]*"
+                                                              + "|@ResourceQualifier\\s*\\(([^)]*)\\)");
     private static final Pattern TYPE = Pattern.compile("\\btype\\s*=\\s*([\\w.]+)\\.class");
     private static final Pattern CONFIG = Pattern.compile("\\bconfig\\s*=\\s*\"([^\"]*)\"");
     private static final Pattern CONSTANT = Pattern.compile("[A-Z][A-Za-z0-9_]*");
@@ -47,23 +50,60 @@ final class ResourceQualifierScan {
         }
     }
 
+    /// The qualifiers, the number of annotations they were read from (one without a section counts too), and the
+    /// top-level directories under the scan root that bind at least one section.
+    record Report(List<Qualifier> qualifiers, int annotations, Set<String> sectionRoots) {
+        static Report report(List<Qualifier> qualifiers, int annotations, Set<String> sectionRoots) {
+            return new Report(qualifiers, annotations, sectionRoots);
+        }
+    }
+
+    /// One annotation: the source that writes it and its attributes.
+    private record Annotation(Path source, String attributes) {
+        static Annotation annotation(Path source, String attributes) {
+            return new Annotation(source, attributes);
+        }
+    }
+
     private final Map<Path, String> sources;
 
     private ResourceQualifierScan(Map<Path, String> sources) {
         this.sources = sources;
     }
 
-    static List<Qualifier> qualifiers(Path root) {
-        return new ResourceQualifierScan(mainSources(root)).scan();
+    static Report report(Path root) {
+        return new ResourceQualifierScan(mainSources(root)).scan(root);
     }
 
-    private List<Qualifier> scan() {
-        return sources.values()
-                      .stream()
-                      .flatMap(source -> ANNOTATION.matcher(withoutComments(source)).results())
-                      .flatMap(annotation -> boundSections(annotation.group(1)))
-                      .distinct()
-                      .toList();
+    private Report scan(Path root) {
+        var annotations = sources.entrySet()
+                                 .stream()
+                                 .flatMap(source -> annotations(source.getKey(), source.getValue()))
+                                 .toList();
+        var qualifiers = annotations.stream()
+                                    .flatMap(annotation -> boundSections(annotation.attributes()))
+                                    .distinct()
+                                    .toList();
+        var sectionRoots = annotations.stream()
+                                      .filter(annotation -> boundSections(annotation.attributes()).findAny()
+                                                                                                  .isPresent())
+                                      .map(annotation -> topDirectory(root, annotation.source()))
+                                      .collect(Collectors.toCollection(LinkedHashSet::new));
+
+        return Report.report(qualifiers, annotations.size(), sectionRoots);
+    }
+
+    private static Stream<Annotation> annotations(Path file, String source) {
+        return ANNOTATION.matcher(withoutComments(source))
+                         .results()
+                         .filter(match -> match.group(1) != null)
+                         .map(match -> Annotation.annotation(file, match.group(1)));
+    }
+
+    private static String topDirectory(Path root, Path source) {
+        return root.relativize(source)
+                   .getName(0)
+                   .toString();
     }
 
     private Stream<Qualifier> boundSections(String attributes) {
