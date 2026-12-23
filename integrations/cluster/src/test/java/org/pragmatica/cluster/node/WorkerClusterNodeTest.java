@@ -28,6 +28,7 @@ import org.pragmatica.consensus.rabia.RabiaEngine;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage;
 import org.pragmatica.consensus.rabia.ReconfigurationError;
 import org.pragmatica.consensus.rabia.ClusterConfig;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
@@ -333,6 +334,17 @@ class WorkerClusterNodeTest {
             pending.await(timeSpan(10).seconds())
                    .onFailure(cause -> fail(cause.message()))
                    .onSuccess(results -> assertThat(results).containsExactly("ok"));
+        }
+
+        /// Red when: the node leaves the submission id to the interface's default, which refuses every such write, or mints one of its own (#4333).
+        @Test
+        void apply_withASubmissionId_isForwardedUnderTheCallersId() {
+            var submission = CorrelationId.randomCorrelationId();
+
+            node.<String> apply(submission, commands());
+            assertThat(sent).hasSize(1);
+            assertThat(sent.getFirst().submissionId()).isEqualTo(submission);
+            assertThat(sent.getFirst().commands()).isEqualTo(commands());
         }
 
         @Test
