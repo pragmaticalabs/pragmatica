@@ -52,12 +52,16 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
         return withWaiters(Stream.concat(waiters.stream(), Stream.of(ackWaiter(offset, deadlineMs, requiredPeers(view)))));
     }
 
-    /// The replicas a new append waits for: every other in-sync member and every replica being added. With `cf == 1` the owner's own durable
-    /// copy is the only one required.
+    /// The replicas a new append waits for: every other in-sync member and every replica being added, whatever `cf` is. A member of the in-sync
+    /// set holds every published record, so a later raise of `cf` finds the copies already there. Empty only while the owner is alone in the
+    /// in-sync set and nothing is being added.
     Set<StorageId> requiredPeers(OwnerView view) {
-        return view.cf() == 1
-               ? Set.of()
-               : others(view);
+        var peers = new HashSet<>(view.isr());
+
+        peers.addAll(pendingFrom.keySet());
+        peers.remove(view.self());
+
+        return peers;
     }
 
     /// Replica `peer` holds every record of the owner's log up to `alignedOffset`. The caller has matched the ack to this owner's stream life
@@ -243,14 +247,5 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
 
     private AckTracker withWaiters(Stream<AckWaiter> next) {
         return ackTracker(next.toList(), pendingFrom);
-    }
-
-    private Set<StorageId> others(OwnerView view) {
-        var peers = new HashSet<>(view.isr());
-
-        peers.addAll(pendingFrom.keySet());
-        peers.remove(view.self());
-
-        return peers;
     }
 }
