@@ -112,10 +112,21 @@ class NodeHealthAlertForwardingTest {
         assertThat(alertManager.getActiveNodeHealthAlerts()).hasSize(1);
     }
 
-    private void bindWebhook() {
-        var url = "http://127.0.0.1:" + server.getAddress().getPort() + "/hook";
+    /// The unparsable URL is first: a failure that escaped its own delivery would stop the one after it.
+    @Test
+    void unparsableWebhookUrlBesideAGoodOne_stillDeliversToTheGoodOne() throws InterruptedException {
+        alertManager.withAlertForwarder(AlertConfig.alertConfig(List.of("http://bad host/hook", goodUrl())));
+        alertManager.onNodeFailed(FAILED, OBSERVER);
+        assertThat(nextRequest()).contains(ALERT_ID);
+    }
 
-        alertManager.withAlertForwarder(AlertConfig.alertConfig(List.of(url)));
+    private void bindWebhook() {
+        alertManager.withAlertForwarder(AlertConfig.alertConfig(List.of(goodUrl())));
+    }
+
+    private String goodUrl() {
+        return "http://127.0.0.1:" + server.getAddress()
+                                           .getPort() + "/hook";
     }
 
     private String nextRequest() throws InterruptedException {
