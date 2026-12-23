@@ -1779,7 +1779,8 @@ class NodeReplacementRealRegistryReapTest {
     }
 
     /// #4284, I-T: a join of the node learned after the reap was decided, however late, means no provider terminate of it. Red when: the ticket is minted, or
-    /// the incarnation read, at any step after the decision (M-P1-2), or no step after the listing reads it.
+    /// the incarnation read, after the witness (M-P1-2b), or no step after the listing reads it. A mint between the listing's incarnation check and the
+    /// witness (M-P1-2, in `terminateThenConfirm`) is not seen here: that ticket is still older than the join, and the gate refuses it.
     @ParameterizedTest
     @MethodSource("triggersAndJoins")
     void aJoinWhileTheReapIsHeldAtItsWitness_meansNoProviderTerminate(ReapTrigger trigger, JoinRoute join) {
