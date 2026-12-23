@@ -406,8 +406,8 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         disableAutoHeal();
         record.directedReaps().add(LOST);
-        record.seenInstances().add(LOST);
-        record.unconfirmedReaps().add(LOST);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::asSeen);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::raised);
 
         await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).isFalse();
@@ -502,8 +502,8 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         var record = (ClusterTopologyManagerRecord) ctm;
 
         disableAutoHeal();
-        record.seenInstances().add(LOST);
-        record.unconfirmedReaps().add(LOST);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::asSeen);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::raised);
 
         await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
         settle();
@@ -515,8 +515,8 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void recheckOfAnUnconfirmedTermination_autoHealEnabled_terminates() {
         var record = (ClusterTopologyManagerRecord) ctm;
 
-        record.seenInstances().add(LOST);
-        record.unconfirmedReaps().add(LOST);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::asSeen);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::raised);
 
         await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).isFalse();
@@ -838,7 +838,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         listing.set(List.of(instance("i-lost-1")));
         var record = (ClusterTopologyManagerRecord) ctm;
         var before = listings.get();
-        onNextListing.set(() -> record.confirmedReaps().remove(LOST));
+        onNextListing.set(() -> record.marks().asked(LOST, record.tenure().current(), held -> held.renewedBy(record.marks().next(record.tenure().current()), false)));
 
         lost();
         await().atMost(Duration.ofSeconds(5)).until(() -> listings.get() > before);

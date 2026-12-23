@@ -2172,7 +2172,9 @@ class ClusterTopologyManagerActuatorTest {
             sweeper.activate();
             await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.listCalls.get() >= 1);
             lifecycleManager.addInstance(DEAD, CLUSTER, "core");
-            ((ClusterTopologyManagerRecord) sweeper).unconfirmedReaps().add(DEAD);
+            var record = (ClusterTopologyManagerRecord) sweeper;
+
+            record.marks().asked(DEAD, record.tenure().current(), MarkRecord::raised);
             ((ClusterTopologyManagerRecord) sweeper).startWorkerTopologyPolling(timeSpan(20).millis());
             clock.addAndGet(2_000);
 

@@ -1070,7 +1070,7 @@ final class CtmTenureWorld implements AutoCloseable {
                         .fold(cause -> cause,
                               _ -> Causes.cause("the clear answered with success"));
         var deletes = acceptedWritesOf(mark);
-        var unconfirmed = ctm.unconfirmedReaps().contains(node);
+        var unconfirmed = ctm.marks().read(node).marked();
         var returnsAfterFailure = countOf(capacityReturns, node);
 
         providerShowsNoInstance(node);
@@ -1100,14 +1100,14 @@ final class CtmTenureWorld implements AutoCloseable {
         // reads a drop of a real adopted entry, not one that was never there.
         reactivate();
         await().atMost(Duration.ofSeconds(10)).until(recheckParked::get);
-        var adoptedBefore = ctm.adoptedMarks().contains(adopted);
+        var adoptedBefore = ctm.marks().read(adopted).adopted();
 
         scriptPendingCommit();
         ctm.markUnconfirmed(raised, "listing failed");
         ctm.onUnconfirmedMarkRemove(committedDeleteOf(adopted));
         ctm.onUnconfirmedMarkRemove(committedDeleteOf(raised));
 
-        var outcome = new CommittedMarkDelete(adoptedBefore, !ctm.unconfirmedReaps().contains(adopted), ctm.unconfirmedReaps().contains(raised));
+        var outcome = new CommittedMarkDelete(adoptedBefore, !ctm.marks().read(adopted).marked(), ctm.marks().read(raised).marked());
 
         recheckReleased.set(true);
 
@@ -1154,7 +1154,7 @@ final class CtmTenureWorld implements AutoCloseable {
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
         adoption.run();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
-        var adopted = ctm.adoptedMarks().contains(node);
+        var adopted = ctm.marks().read(node).adopted();
 
         providerShowsNoInstance(node);
         deleted.set(true);
@@ -1188,7 +1188,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         reactivate();
         await("the re-check issued its listing").atMost(Duration.ofSeconds(10)).until(() -> countOf(listings, node) >= 1);
-        var unconfirmed = ctm.unconfirmedReaps().contains(node);
+        var unconfirmed = ctm.marks().read(node).marked();
 
         committedValues.remove(mark);
         listing.succeed(List.of());
@@ -1210,7 +1210,7 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setDrainLedgerReader(() -> tickEnded(tickEnds));
         ctm.setUnconfirmedMarks(() -> markReadThenDeleted(deleteOnRead, node));
         cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
-        ctm.unconfirmedReaps().add(node);
+        ctm.marks().asked(node, ctm.tenure().current(), MarkRecord::raised);
         deleteOnRead.set(true);
         ctm.activate();
         var unconfirmed = !deleteOnRead.get();
@@ -1353,7 +1353,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var clear = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true);
 
         await("the delete committed").atMost(Duration.ofSeconds(10)).until(() -> acceptedWritesOf(mark) >= 2);
-        var raisedNotAdopted = storedMarkOf(node).isEmpty() && ctm.unconfirmedReaps().contains(node) && !ctm.adoptedMarks().contains(node);
+        var raisedNotAdopted = storedMarkOf(node).isEmpty() && ctm.marks().read(node).marked() && !ctm.marks().read(node).adopted();
         var endsBefore = tickEnds.get();
 
         recheckReleased.set(true);
@@ -1383,8 +1383,8 @@ final class CtmTenureWorld implements AutoCloseable {
         await("the re-check issued its listing").atMost(Duration.ofSeconds(10)).until(() -> countOf(listings, node) >= 1);
         applied.set(true);
         write.succeed(Unit.unit());
-        await("the raise's write was answered").atMost(Duration.ofSeconds(10)).until(() -> ctm.storedMarks().contains(node));
-        var raisedNotAdopted = ctm.unconfirmedReaps().contains(node) && !ctm.adoptedMarks().contains(node);
+        await("the raise's write was answered").atMost(Duration.ofSeconds(10)).until(() -> ctm.marks().read(node).stored());
+        var raisedNotAdopted = ctm.marks().read(node).marked() && !ctm.marks().read(node).adopted();
 
         if (cleared) {
             committedValues.remove(mark);
@@ -1437,15 +1437,15 @@ final class CtmTenureWorld implements AutoCloseable {
         reactivate();
         await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
         ctm.markUnconfirmed(node, "listing failed");
-        await("the first mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.storedMarks().contains(node));
+        await("the first mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.marks().read(node).stored());
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(node, List.of(SELF, node)));
         await("the rejoin deleted the first mark").atMost(Duration.ofSeconds(10)).until(() -> storedMarkOf(node).isEmpty());
         ctm.markUnconfirmed(node, "listing failed");
-        await("the second mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.storedMarks().contains(node));
-        var secondStored = !storedMarkOf(node).isEmpty() && !ctm.adoptedMarks().contains(node);
+        await("the second mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.marks().read(node).stored());
+        var secondStored = !storedMarkOf(node).isEmpty() && !ctm.marks().read(node).adopted();
 
         ctm.onUnconfirmedMarkRemove(committedDeleteOf(node));
-        var entryKept = ctm.unconfirmedReaps().contains(node);
+        var entryKept = ctm.marks().read(node).marked();
 
         recheckReleased.set(true);
         Pause.pause(Duration.ofMillis(2500));
@@ -1473,7 +1473,7 @@ final class CtmTenureWorld implements AutoCloseable {
         reactivate();
         await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
         ctm.markUnconfirmed(node, "listing failed");
-        await("the raise's write was answered").atMost(Duration.ofSeconds(10)).until(() -> ctm.storedMarks().contains(node));
+        await("the raise's write was answered").atMost(Duration.ofSeconds(10)).until(() -> ctm.marks().read(node).stored());
         providerShowsNoInstance(node);
         var delete = scriptPendingCommit();
         var clear = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true);
@@ -1481,7 +1481,7 @@ final class CtmTenureWorld implements AutoCloseable {
         await("the delete committed").atMost(Duration.ofSeconds(10)).until(() -> acceptedWritesOf(mark) >= 2);
         delete.fail(Causes.cause("the answer was lost"));
         assertThat(clear.await().isFailure()).as("precondition: the clear whose answer was lost failed").isTrue();
-        var entryLingers = storedMarkOf(node).isEmpty() && ctm.unconfirmedReaps().contains(node);
+        var entryLingers = storedMarkOf(node).isEmpty() && ctm.marks().read(node).marked();
         var reportedMarked = ctm.unconfirmedMarks().containsKey(node);
         var callsBefore = countOf(listings, node) + countOf(terminations, node);
 
@@ -1491,7 +1491,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var operatorOnly = operatorOnlyWarningsOf(node);
         var providerCalls = countOf(listings, node) + countOf(terminations, node) - callsBefore;
         var retry = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
-        var entryAfterTheRetry = ctm.unconfirmedReaps().contains(node);
+        var entryAfterTheRetry = ctm.marks().read(node).marked();
 
         return new ClearedWithALostAnswer(entryLingers,
                                           reportedMarked,
@@ -1516,7 +1516,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         reactivate();
         await("the confirming write committed").atMost(Duration.ofSeconds(10)).until(() -> acceptedWritesOf(mark) == 1);
-        var unconfirmed = ctm.unconfirmedReaps().contains(node);
+        var unconfirmed = ctm.marks().read(node).marked();
 
         committedValues.remove(mark);
         if (delivered) {
@@ -1660,7 +1660,7 @@ final class CtmTenureWorld implements AutoCloseable {
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
         reactivate();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
-        var adopted = ctm.adoptedMarks().contains(node);
+        var adopted = ctm.marks().read(node).adopted();
 
         providerShowsNoInstance(node);
         var readsBefore = markReads.get();
@@ -1677,7 +1677,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         return new DroppedMidTick(adopted,
                                   handlerRanInTheTick.get(),
-                                  !ctm.unconfirmedReaps().contains(node),
+                                  !ctm.marks().read(node).marked(),
                                   tickEnds.get() - endsBefore,
                                   countOf(listings, node) - listingsBefore,
                                   countOf(terminations, node) - terminationsBefore);
@@ -1715,7 +1715,7 @@ final class CtmTenureWorld implements AutoCloseable {
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
         reactivate();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
-        var adopted = ctm.adoptedMarks().contains(node);
+        var adopted = ctm.marks().read(node).adopted();
 
         providerShowsNoInstance(node);
         replaceOnRead.set(true);
@@ -1767,7 +1767,7 @@ final class CtmTenureWorld implements AutoCloseable {
                                       ? Map.of()
                                       : Map.of(node, neverSeen));
         var answer = clearIssuedAndTenureReplaced(node, () -> acceptedWritesOf(mark) >= 1);
-        var adopted = ctm.unconfirmedReaps().contains(node);
+        var adopted = ctm.marks().read(node).marked();
 
         answered.set(true);
         // The committed apply notifies the node's ValueRemove route (C-4186-R3.am1) before the commit's answer reaches the clear.
@@ -1791,7 +1791,7 @@ final class CtmTenureWorld implements AutoCloseable {
                                                                   .until(() -> countOf(listings, node) == listingsBefore
                                                                                || unconfirmedEventsOf(node) > eventsBefore || acceptedWritesOf(mark) >= 2);
 
-        return new AdoptionRace(acceptedWritesOf(mark), unconfirmedEventsOf(node) - eventsBefore, ctm.unconfirmedReaps().contains(node), adopted);
+        return new AdoptionRace(acceptedWritesOf(mark), unconfirmedEventsOf(node) - eventsBefore, ctm.marks().read(node).marked(), adopted);
     }
 
     /// What the same failed clear and its retry left when the held background re-check then confirmed the node gone (am4 schedule 2).
@@ -1826,7 +1826,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
         var failed = forcedClearFailingOnCapacityWithTheRecheckHeld(node);
         var deletes = acceptedWritesOf(mark);
-        var unconfirmed = ctm.unconfirmedReaps().contains(node);
+        var unconfirmed = ctm.marks().read(node).marked();
 
         providerShowsNoInstance(node);
 
@@ -1853,7 +1853,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         return ClosedByTheRecheck.closedByTheRecheck(failed,
                                                      acceptedWritesOf(mark),
-                                                     ctm.unconfirmedReaps().contains(node),
+                                                     ctm.marks().read(node).marked(),
                                                      confirmedEventsOf(node),
                                                      retried,
                                                      countOf(capacityReturns, node),
@@ -1879,7 +1879,7 @@ final class CtmTenureWorld implements AutoCloseable {
         cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         ctm.activate();
         await().atMost(Duration.ofSeconds(10)).until(recheckParked::get);
-        ctm.unconfirmedReaps().add(node);
+        ctm.marks().asked(node, ctm.tenure().current(), MarkRecord::raised);
         providerShowsNoInstance(node);
         ctm.setUnconfirmedMarks(() -> acceptedWritesOf(mark) == 0
                                       ? Map.of(node, mark())
@@ -1963,7 +1963,7 @@ final class CtmTenureWorld implements AutoCloseable {
     private void markedForAForcedClear(NodeId node) {
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.activate();
-        ctm.unconfirmedReaps().add(node);
+        ctm.marks().asked(node, ctm.tenure().current(), MarkRecord::raised);
         providerShowsNoInstance(node);
         lendMark(node);
     }
@@ -1979,7 +1979,7 @@ final class CtmTenureWorld implements AutoCloseable {
         return ClearOutcome.clearOutcome(countOf(capacityReturns, node),
                                          countOf(forcedRetirements, node),
                                          clearedEventsOf(node),
-                                         ctm.unconfirmedReaps().contains(node));
+                                         ctm.marks().read(node).marked());
     }
 
     /// What the new tenure says about a placement provision whose write was pending when the tenure was replaced: the provisioned-replacement warnings
