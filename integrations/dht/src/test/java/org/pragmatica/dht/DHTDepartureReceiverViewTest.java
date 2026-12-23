@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -9,6 +10,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testlogging.LogCapture;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -16,12 +18,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
@@ -42,6 +47,8 @@ class DHTDepartureReceiverViewTest {
     /// Fails only on a hang: an arm is read once every push has classified its keys, however long that takes.
     private static final TimeSpan RUN_CEILING = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan ATTEMPTS_WINDOW = TimeSpan.timeSpan(50).millis();
+    /// The operator-visible line that names every key a push still owes when it closes (the observer's sample is bounded).
+    private static final String OWED_LINE = "Departure push incomplete: ";
 
     /// #4027: the attempts window starts before enumeration (DHTRebalancer.pushOnDeparture takes t0 first), so an enumeration that
     /// outlasts it resolves NOT_ENUMERATED with nothing pushed. That is a CLASSIFIED outcome (at-risk, reported), and an arm
@@ -63,12 +70,44 @@ class DHTDepartureReceiverViewTest {
             trials++;
 
             var slow = topology.drainers().iterator().next();
-            var outcome = losses(topology.names(), topology.drainers(), topology.drainers(), topology.drainers(), slow);
+            var outcome = losses(topology.names(), topology.drainers(), topology.drainers(), topology.drainers(), slow, null);
 
             assertThat(outcome.reports().get(slow)).as("report of the drainer whose enumeration completes only after the attempts deadline")
                                                    .isEqualTo(DeparturePushReport.NOT_ENUMERATED);
             assertThat(outcome.reports().get(slow).dataAtRisk()).isTrue();
         }
+    }
+
+    /// #4426: a push that listed its keys and whose window ends before all of them are confirmed. One survivor never answers (its pages
+    /// are accepted and never arrive), so every key owed only to it is still owed at the deadline, on any host and without a delay.
+    /// Such a key may die with the drainers; what the push owes the operator is its name.
+    @Test
+    void windowEndsBeforeAllKeysAreConfirmed_everyLostKeyIsReported() {
+        var rnd = new Random(1820);
+        int trials = 0;
+        int lost = 0;
+
+        while (trials < 3) {
+            var topology = topology(rnd);
+
+            if (topology == null) {
+                continue;
+            }
+
+            trials++;
+
+            var drainers = topology.drainers();
+            var silent = topology.names().stream().map(NodeId::new).filter(id -> !drainers.contains(id)).findFirst().orElseThrow();
+            var outcome = losses(topology.names(), drainers, drainers, drainers, null, silent);
+
+            lost += outcome.lost().size();
+            assertThat(outcome.enumerated()).as("every push listed its keys: %s", outcome).isTrue();
+            assertThat(outcome.owedKeys()).as("the named keys are the keys the reports count: %s", outcome)
+                                          .hasSize(outcome.reports().values().stream().mapToInt(DeparturePushReport::owed).sum());
+            assertThat(outcome.broken()).as("keys lost against the push's promise: %s", outcome).isEmpty();
+        }
+
+        assertThat(lost).as("the forced case: keys no survivor holds").isPositive();
     }
 
     @Test
@@ -88,22 +127,28 @@ class DHTDepartureReceiverViewTest {
         assertThat(arms.counted).as("zero-loss arms whose pushes all enumerated (an arm with a NOT_ENUMERATED push is not counted)").isPositive();
 
         assertThat(arms.control).as("positive control: the pre-#1818 push loses keys in this harness").isPositive();
-        assertThat(arms.exactKnown).as("receivers know the exact drain set").isZero();
-        assertThat(arms.noneKnown).as("receivers have not yet heard of any co-drainer").isZero();
-        assertThat(arms.firstOnlyKnown).as("staggered: receivers know only the first drainer").isZero();
-        assertThat(arms.staleAtPusher).as("a stale entry in the pusher's set only").isZero();
-        assertThat(arms.staleKnownByAll).as("a stale entry everyone has seen").isZero();
+        assertThat(arms.exactKnown).as("receivers know the exact drain set: %s", arms.evidence).isZero();
+        assertThat(arms.noneKnown).as("receivers have not yet heard of any co-drainer: %s", arms.evidence).isZero();
+        assertThat(arms.firstOnlyKnown).as("staggered: receivers know only the first drainer: %s", arms.evidence).isZero();
+        assertThat(arms.staleAtPusher).as("a stale entry in the pusher's set only: %s", arms.evidence).isZero();
+        assertThat(arms.staleKnownByAll).as("a stale entry everyone has seen: %s", arms.evidence).isZero();
     }
 
     private static final class Arms {
         int trials, exactKnown, noneKnown, firstOnlyKnown, staleAtPusher, staleKnownByAll, control, counted, notEnumerated;
+        /// Every outcome that broke the promise, with the reports of all its drainers.
+        final List<String> evidence = new ArrayList<>();
 
-        /// The loss count of a zero-loss arm, read only when every push classified its keys (enumerated); else 0 and noted.
-        int zeroLossArm(Outcome outcome) {
+        /// The broken-promise count of a zero-loss arm, read only when every push classified its keys (enumerated); else 0 and noted.
+        int zeroLossArm(String arm, Outcome outcome) {
             if (outcome.enumerated()) {
                 counted++;
 
-                return outcome.lost();
+                if (!outcome.broken().isEmpty()) {
+                    evidence.add(arm + " trial " + trials + ": " + outcome);
+                }
+
+                return outcome.broken().size();
             }
 
             notEnumerated++;
@@ -112,7 +157,19 @@ class DHTDepartureReceiverViewTest {
         }
     }
 
-    private record Outcome(int lost, Map<NodeId, DeparturePushReport> reports) {
+    /// `lost`: keys no survivor holds. `owedKeys`: every key a drainer named as owed at its close, once per drainer. `refused`: keys of a
+    /// page a survivor nacked.
+    private record Outcome(List<String> lost, List<String> owedKeys, Set<String> refused, Map<NodeId, DeparturePushReport> reports) {
+        List<String> broken() {
+            return lost;
+        }
+
+        @Override
+        public String toString() {
+            return "lost=" + lost.size() + " unreported=" + lost.stream().filter(key -> !owedKeys.contains(key)).toList()
+                   + " refused=" + lost.stream().filter(refused::contains).toList() + " reports=" + reports;
+        }
+
         boolean enumerated() {
             return reports.values().stream().allMatch(DeparturePushReport::enumerated);
         }
@@ -163,29 +220,41 @@ class DHTDepartureReceiverViewTest {
         stale.add(shuffled.get(drainCount));
 
         arms.trials++;
-        arms.exactKnown += arms.zeroLossArm(losses(names, drainers, drainers, drainers));
-        arms.noneKnown += arms.zeroLossArm(losses(names, drainers, drainers, Set.of()));
-        arms.firstOnlyKnown += arms.zeroLossArm(losses(names, drainers, drainers, first));
-        arms.staleAtPusher += arms.zeroLossArm(losses(names, drainers, Set.copyOf(stale), drainers));
-        arms.staleKnownByAll += arms.zeroLossArm(losses(names, drainers, Set.copyOf(stale), Set.copyOf(stale)));
-        arms.control += losses(names, drainers, Set.of(), Set.of()).lost();
+        arms.exactKnown += arms.zeroLossArm("exactKnown", losses(names, drainers, drainers, drainers));
+        arms.noneKnown += arms.zeroLossArm("noneKnown", losses(names, drainers, drainers, Set.of()));
+        arms.firstOnlyKnown += arms.zeroLossArm("firstOnlyKnown", losses(names, drainers, drainers, first));
+        arms.staleAtPusher += arms.zeroLossArm("staleAtPusher", losses(names, drainers, Set.copyOf(stale), drainers));
+        arms.staleKnownByAll += arms.zeroLossArm("staleKnownByAll", losses(names, drainers, Set.copyOf(stale), Set.copyOf(stale)));
+        arms.control += losses(names, drainers, Set.of(), Set.of()).broken().size();
     }
 
     /// Concurrent drain: every drainer pushes from its own pre-drain storage with `coDeparting` as the drain
     /// set it saw, while every receiver knows only `receiversKnow`. Pushes landing on a drainer die with it.
     /// Returns the keys no surviving node holds.
     private static Outcome losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, Set<NodeId> receiversKnow) {
-        return losses(names, drainers, coDeparting, receiversKnow, null);
+        return losses(names, drainers, coDeparting, receiversKnow, null, null);
     }
 
     /// `slowEnumerator`'s storage answers `stamps()` only after the caller's attempts deadline has fired (the test-side seam of #4027,
-    /// ordered by the promise's own resolution since #4088, never by a wall-clock delay racing the deadline timer).
+    /// ordered by the promise's own resolution since #4088, never by a wall-clock delay racing the deadline timer). Nothing sent to
+    /// `silentSurvivor` arrives (#4426).
     private static Outcome losses(List<String> names,
                                   Set<NodeId> drainers,
                                   Set<NodeId> coDeparting,
                                   Set<NodeId> receiversKnow,
-                                  NodeId slowEnumerator) {
-        var cluster = new Cluster(names, slowEnumerator);
+                                  NodeId slowEnumerator,
+                                  NodeId silentSurvivor) {
+        try (var owedLines = LogCapture.capture(DeparturePushRun.class, Level.WARN, false)) {
+            return drain(new Cluster(names, slowEnumerator, silentSurvivor), names, drainers, coDeparting, receiversKnow, owedLines);
+        }
+    }
+
+    private static Outcome drain(Cluster cluster,
+                                 List<String> names,
+                                 Set<NodeId> drainers,
+                                 Set<NodeId> coDeparting,
+                                 Set<NodeId> receiversKnow,
+                                 LogCapture owedLines) {
         var rf = CONFIG.effectiveReplicationFactor(names.size());
         var keys = new ArrayList<byte[]>();
 
@@ -216,7 +285,14 @@ class DHTDepartureReceiverViewTest {
 
         pushes.forEach(e -> reports.put(e.getKey(), e.getValue().await(RUN_CEILING).fold(cause -> {throw new AssertionError("push did not resolve: " + cause.message());}, report -> report)));
 
-        return new Outcome((int) keys.stream().filter(key -> !cluster.survivorHolds(key, drainers)).count(), reports);
+        return new Outcome(keys.stream().filter(key -> !cluster.survivorHolds(key, drainers)).map(HexFormat.of()::formatHex).toList(),
+                           owedLines.messages().stream().filter(line -> line.startsWith(OWED_LINE)).flatMap(DHTDepartureReceiverViewTest::keysOf).toList(),
+                           cluster.refusedBySurvivors(drainers),
+                           reports);
+    }
+
+    private static Stream<String> keysOf(String owedLine) {
+        return Stream.of(owedLine.substring(owedLine.lastIndexOf(": ") + 2).split(","));
     }
 
     private record Member(NodeId id, DHTNode node, DHTRebalancer rebalancer, DHTAntiEntropy antiEntropy) {}
@@ -229,9 +305,14 @@ class DHTDepartureReceiverViewTest {
         volatile boolean queueing = false;
 
         private final NodeId slowEnumerator;
+        private final NodeId silentSurvivor;
+        /// The keys of each departure page that arrived, by its request id, and the nacks that answered them.
+        private final Map<String, List<String>> pageKeys = new ConcurrentHashMap<>();
+        private final List<DHTMessage.MigrationDataAck> nacks = new CopyOnWriteArrayList<>();
 
-        Cluster(List<String> names, NodeId slowEnumerator) {
+        Cluster(List<String> names, NodeId slowEnumerator, NodeId silentSurvivor) {
             this.slowEnumerator = slowEnumerator;
+            this.silentSurvivor = silentSurvivor;
 
             var ids = names.stream().map(NodeId::new).toList();
 
@@ -288,6 +369,26 @@ class DHTDepartureReceiverViewTest {
                           .anyMatch(m -> m.node().getLocal(key).await().or(Option.<byte[]>none()).isPresent());
         }
 
+        Set<String> refusedBySurvivors(Set<NodeId> drainers) {
+            var refused = new HashSet<String>();
+
+            nacks.stream()
+                 .filter(nack -> !drainers.contains(nack.sender()))
+                 .forEach(nack -> refused.addAll(pageKeys.getOrDefault(nack.requestId(), List.of())));
+
+            return refused;
+        }
+
+        private void notePage(DHTMessage.MigrationDataResponse page) {
+            pageKeys.put(page.requestId(), page.entries().stream().map(entry -> HexFormat.of().formatHex(entry.key())).toList());
+        }
+
+        private void noteAck(DHTMessage.MigrationDataAck ack) {
+            if (!ack.applied()) {
+                nacks.add(ack);
+            }
+        }
+
         void flush(Set<NodeId> dead) {
             var pending = new ArrayList<>(queue);
 
@@ -298,6 +399,10 @@ class DHTDepartureReceiverViewTest {
         }
 
         private void deliver(NodeId target, ProtocolMessage message) {
+            if (target.equals(silentSurvivor)) {
+                return;
+            }
+
             if (queueing) {
                 queue.add(Map.entry(target, message));
 
@@ -314,9 +419,15 @@ class DHTDepartureReceiverViewTest {
                 case DHTMessage.DigestResponse r -> m.antiEntropy().onDigestResponse(r);
                 case DHTMessage.MigrationDataRequest r -> m.node().handleMigrationDataRequest(r, resp -> deliver(r.sender(), resp));
                 case DHTMessage.MigrationPageRequest r -> m.node().handleMigrationPageRequest(r, resp -> deliver(r.sender(), resp));
-                case DHTMessage.MigrationDataResponse r -> m.antiEntropy().onMigrationDataResponse(r);
+                case DHTMessage.MigrationDataResponse r -> {
+                    notePage(r);
+                    m.antiEntropy().onMigrationDataResponse(r);
+                }
                 case DHTMessage.MigrationPageResponse r -> m.antiEntropy().onMigrationPageResponse(r);
-                case DHTMessage.MigrationDataAck a -> m.rebalancer().onMigrationDataAck(a);
+                case DHTMessage.MigrationDataAck a -> {
+                    noteAck(a);
+                    m.rebalancer().onMigrationDataAck(a);
+                }
                 default -> {}
             }
         }
