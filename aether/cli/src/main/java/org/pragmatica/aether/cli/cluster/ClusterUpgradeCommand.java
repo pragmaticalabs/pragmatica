@@ -154,7 +154,12 @@ class ClusterUpgradeCommand implements Callable<Integer> {
     static int exitFor(UpgradeRunWait outcome) {
         return switch (outcome) {
             case UpgradeRunWait.Completed completed -> {
-                System.out.println("Upgrade to " + completed.targetVersion() + " completed: every node reports it.");
+                if (completed.unseen().isEmpty()) {
+                    System.out.println("Upgrade to " + completed.targetVersion() + " completed: every node reports it.");
+                } else {
+                    System.err.println(UpgradeRunWait.unseenWarning(completed));
+                }
+
                 yield ExitCode.SUCCESS;
             }
             case UpgradeRunWait.Aborted aborted -> {

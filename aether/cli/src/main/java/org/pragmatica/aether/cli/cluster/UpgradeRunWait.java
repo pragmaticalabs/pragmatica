@@ -76,7 +76,8 @@ sealed interface UpgradeRunWait {
 
         return switch (node.path("state")
                            .asText("")) {
-            case "COMPLETED" -> Option.some(new Completed(node.path("targetVersion").asText(""), ""));
+            case "COMPLETED" -> Option.some(new Completed(node.path("targetVersion").asText(""),
+                                                          node.path("reason").asText("")));
             case "ABORTED" -> Option.some(new Aborted(node.path("reason").asText("")));
             case "PAUSED" -> Option.some(new Paused(node.path("reason").asText("")));
             default -> Option.none();
@@ -85,7 +86,17 @@ sealed interface UpgradeRunWait {
 
     /// The warning a status answer deserves: a COMPLETED run that names nodes it did not see upgraded.
     static Option<String> warning(JsonNode node) {
-        return Option.none();
+        return decide(node).filter(Completed.class::isInstance)
+                     .map(Completed.class::cast)
+                     .filter(completed -> !completed.unseen()
+                                                    .isEmpty())
+                     .map(UpgradeRunWait::unseenWarning);
+    }
+
+    static String unseenWarning(Completed completed) {
+        return "Warning: the upgrade to " + completed.targetVersion()
+             + " completed, but the run did not see every node upgraded; " + completed.unseen()
+             + ". Check the version each of them runs.";
     }
 
     static String describe(JsonNode node) {
