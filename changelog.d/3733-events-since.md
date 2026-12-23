@@ -1,0 +1,5 @@
+### Fixed (2026-12-23 — #3733: `aether events --since` did nothing, and the documented event cursor did not exist)
+- **`GET /api/events` now selects by `since`.** It takes an ISO-8601 instant and returns only the events strictly after it, at millisecond precision; a value that does not parse is a `400`. The CLI's `--since` already sent this parameter, which the node ignored, and now URL-encodes it so that an offset such as `+02:00` survives. [verified: `EventsFilterRouteTest`, `EventsFilterCommandTest`]
+- **Breaking:** `sinceEpoch` and `sinceSeq` are removed. `sinceEpoch` was unused and `sinceSeq` was read as epoch milliseconds; the `originEpoch`/`originSeq` cursor the management API reference described never existed. A request that still sends them is not filtered by them.
+- A caller that already sent `since` now gets a narrowed list instead of the whole feed. `since` is not a delivery cursor: overlap polling windows and drop repeats by `details.eventId`.
+- The management API reference shows the event time as the wire carries it, `at`, not `timestamp`.

@@ -428,23 +428,25 @@ Get cluster events from the event aggregator. Returns structured events includin
 **Staleness:** a read served from a replica reflects that replica's CAUGHT_UP watermark, which may trail the owner by the in-flight replication window (typically sub-second under steady load). This is acceptable for observability and is preferable to a 503 during re-election. Reads are not linearizable across the partition.
 
 **Query Parameters:**
-- `sinceEpoch` (optional) -- Rabia term epoch for cursor-based pagination (default: 0).
-- `sinceSeq` (optional) -- Sequence number for cursor-based pagination (default: -1, meaning from the beginning).
+- `since` (optional) -- an ISO-8601 instant with a zone, `2024-01-15T10:30:00Z` or `2024-01-15T12:30:00+02:00`: keep only the events **strictly after** it. An event exactly at the instant is not returned. Events are compared at millisecond precision, the precision of an event's `at`. Percent-encode the value in the URL: a bare `+` in a query string reads as a space. A value that does not parse (empty, a date alone, a time without a zone, epoch milliseconds) is refused with `400` and no events are read. An instant later than every event answers `200` with an empty list.
 
-Both parameters must be used together to form a cursor. Clients should persist the `originEpoch` and `originSeq` fields from the last received event and pass them on the next request.
+`since` selects by event time; it is not a delivery cursor. An event that reaches the log late can carry an `at` earlier than one a client has already read. A polling client should therefore ask for a window that overlaps its previous one and drop the events it already holds, by `details.eventId` (by `at` for an event without one).
 
 - `code` (optional) -- keep only the events whose `details.code` equals this value. The match is exact and case-sensitive: a code is the stable kebab-case identifier of an operator warning (for example `swim-kill-gate-held`, see `OPERATOR_WARNING` under Event Types below), and `OPERATOR_WARNING` events are the ones that carry one. A code no event carries answers `200` with an empty list, not an error.
 - `severity` (optional) -- a minimum level: keep the events at this severity or above, in the order `INFO` < `WARNING` < `CRITICAL`. `severity=WARNING` keeps `WARNING` and `CRITICAL` events. The value is case-insensitive; anything other than `INFO`, `WARNING` or `CRITICAL` (including `UNKNOWN`, which only marks a level the answering node cannot name) is refused with `400` and no events are read. An event whose own severity is `UNKNOWN` passes every `severity` filter, because the node cannot rank it below the minimum.
 
-`code` and `severity` combine with AND, and apply to the events the cursor selected. They filter the answering node's view of the feed; the staleness and de-duplication rules below are unchanged.
+`code` and `severity` combine with AND, and apply to the events `since` selected. They filter the answering node's view of the feed; the staleness and de-duplication rules below are unchanged.
 
 **Examples:**
 ```bash
 # All events
 curl http://localhost:8080/api/v1/events
 
-# Events after a known cursor position
-curl "http://localhost:8080/api/v1/events?sinceEpoch=3&sinceSeq=42"
+# Events strictly after an instant
+curl "http://localhost:8080/api/v1/events?since=2024-01-15T10:30:00Z"
+
+# The same instant written with an offset: '+' is sent as %2B
+curl "http://localhost:8080/api/v1/events?since=2024-01-15T12:30:00%2B02:00"
 
 # One warning class
 curl "http://localhost:8080/api/v1/events?code=swim-kill-gate-held"
@@ -457,15 +459,18 @@ curl "http://localhost:8080/api/v1/events?code=core-absence-fence&severity=CRITI
 
 # 400: not a severity
 curl "http://localhost:8080/api/v1/events?severity=loud"
+
+# 400: not an instant
+curl "http://localhost:8080/api/v1/events?since=yesterday"
 ```
 
-CLI: `aether events [--code <code>] [--severity <level>]`.
+CLI: `aether events [--since <instant>] [--code <code>] [--severity <level>]`.
 
 **Response:**
 ```json
 [
   {
-    "timestamp": "2024-01-15T10:30:00Z",
+    "at": {"packed": 111759497625600000, "nodeId": {"id": "node-1"}},
     "type": "NODE_JOINED",
     "severity": "INFO",
     "summary": "Node node-2 joined cluster (now 3 nodes)",
@@ -475,7 +480,7 @@ CLI: `aether events [--code <code>] [--severity <level>]`.
     }
   },
   {
-    "timestamp": "2024-01-15T10:30:01Z",
+    "at": {"packed": 111759497691136000, "nodeId": {"id": "node-1"}},
     "type": "LEADER_ELECTED",
     "severity": "INFO",
     "summary": "Node node-1 elected as leader",
@@ -485,6 +490,8 @@ CLI: `aether events [--code <code>] [--severity <level>]`.
   }
 ]
 ```
+
+`at` is the event's hybrid logical clock stamp: `at.packed / 65536`, rounded down, is its time in epoch milliseconds (the two events above are `2024-01-15T10:30:00Z` and `2024-01-15T10:30:01Z`), and `at.nodeId` is the node that stamped it.
 
 **Event Types** (the 36 closed-set `ClusterEvent` variants; the `type` discriminator is the SCREAMING_SNAKE_CASE of the record name):
 
