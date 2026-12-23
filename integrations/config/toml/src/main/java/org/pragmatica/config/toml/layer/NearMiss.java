@@ -30,7 +30,8 @@ sealed interface NearMiss {
     static Option<String> suggestion(ConfigLayer layer, String section) {
         return Option.from(layer.liveSectionNames()
                                 .filter(candidate -> isNearMiss(section, candidate))
-                                .min(Comparator.comparingInt((String candidate) -> EditDistance.between(section, candidate)).thenComparing(Comparator.naturalOrder())));
+                                .min(Comparator.comparingInt((String candidate) -> EditDistance.between(section,
+                                                                                                        candidate)).thenComparing(Comparator.naturalOrder())));
     }
 
     private static boolean isNearMiss(String section, String candidate) {
@@ -49,7 +50,8 @@ sealed interface NearMiss {
     }
 
     private static boolean isFirstSegmentNear(String segment, String registered) {
-        return ! SectionPattern.isWildcard(registered) && EditDistance.between(segment, registered) <= limit(segment, registered);
+        return ! SectionPattern.isWildcard(registered) && EditDistance.between(segment, registered) <= limit(segment,
+                                                                                                             registered);
     }
 
     /// One edit when the shorter name is short, else [#MAX_DISTANCE]: two edits turn `db` into `dht` and `sms`

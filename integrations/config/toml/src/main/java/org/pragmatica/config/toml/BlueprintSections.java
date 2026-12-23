@@ -11,12 +11,7 @@ import java.util.Set;
 ///
 /// Here rather than in either user: the plugin is built before the module of the parser, and both depend on this one.
 public interface BlueprintSections {
-    Set<String> SECTIONS = Set.of("",
-                                  "slices",
-                                  "security",
-                                  "security.overrides",
-                                  "deployment",
-                                  "deployment.canary");
+    Set<String> SECTIONS = Set.of("", "slices", "security", "security.overrides", "deployment", "deployment.canary");
 
     Set<String> TABLE_ARRAYS = Set.of("slices", "deployment.canary.stages");
 }
