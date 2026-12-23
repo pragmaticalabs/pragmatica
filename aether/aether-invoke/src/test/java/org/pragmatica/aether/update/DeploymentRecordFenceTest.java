@@ -61,10 +61,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DeploymentRecordFenceTest {
     private static final Version OLD = Version.version("1.0.0").unwrap();
     private static final Version NEW = Version.version("2.0.0").unwrap();
-    private static final Artifact SLICE = Artifact.artifact("org.test:first-slice:1.0.0").unwrap();
+    private static final Artifact SLICE = Artifact.artifact("org.test:first-slice:2.0.0").unwrap();
     private static final ArtifactBase BASE = SLICE.base();
     private static final Version NEXT = Version.version("3.0.0").unwrap();
-    private static final Artifact SECOND_SLICE = Artifact.artifact("org.test:second-slice:1.0.0").unwrap();
+    private static final Artifact SECOND_SLICE = Artifact.artifact("org.test:second-slice:2.0.0").unwrap();
     private static final String BLUEPRINT = "org.test:my-app:1.0.0";
     private static final NodeId SUCCESSOR = NodeId.nodeId("node-2").unwrap();
 
