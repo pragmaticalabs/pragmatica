@@ -6,7 +6,6 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -87,9 +86,10 @@ class StoreAgainAfterReleaseCrashTest {
     }
 
     private static void assertStillReadable(Node node, BlockId id) {
-        assertThat(node.storage().get(id).await().unwrap().map(String::new))
-            .as("content whose store returned success is readable after the crash and a collection")
-            .isEqualTo(Option.some(new String(CONTENT, StandardCharsets.UTF_8)));
+        var found = node.storage().get(id).await().unwrap();
+
+        assertThat(found.isPresent()).as("content whose store returned success is readable after the crash and a collection").isTrue();
+        assertThat(found.unwrap()).isEqualTo(CONTENT);
     }
 
     /// One life of a storage node over `dir`: the disk tier and the snapshots are durable, everything else is memory.
