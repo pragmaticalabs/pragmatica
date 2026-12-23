@@ -7,6 +7,7 @@ package org.pragmatica.aether.ember;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.artifact.Artifact;
@@ -27,11 +28,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// #2015: a slice-floor refusal and its admission reach the cluster event stream as one pair across a leader change.
 ///
-/// Three cores and two workers; a slice of three instances (floor two) is deployed on the workers only, so draining either worker is
-/// refused. The refusing leader is then killed, the same drain is refused again by the new leader, and a forced drain admits it.
+/// Three cores and three workers (the community viability floor); a slice of three instances with `minAvailable` three is deployed on
+/// the workers only, so draining any worker is refused. The refusing leader is then killed, the same drain is refused again by the
+/// new leader, and a forced drain admits it.
 @PortBudget
 class EmberSliceFloorEventsTest {
     private static final int CORES = 3;
+    private static final int WORKERS = 3;
     private static final int SLOTS = 10;
     private static final int MGMT_OFFSET = 40;
     private static final int APP_HTTP_OFFSET = 80;
@@ -68,10 +71,12 @@ class EmberSliceFloorEventsTest {
     @Timeout(900)
     void refusalThenLeaderChangeThenAdmission_givesOneRefusedAndOneAdmitted() throws IOException {
         start();
-        var workers = List.of(addWorker(), addWorker());
+        var workers = IntStream.range(0, WORKERS)
+                               .mapToObj(_ -> addWorker())
+                               .toList();
         var target = workers.getFirst();
 
-        slice.deployOnWorkers(cluster);
+        slice.deployOnWorkers(cluster, WORKERS);
         slice.awaitActiveOnEveryWorker(this::leader, workers, BUDGET_MS, () -> "");
         awaitDrainable(target);
         awaitRefusedDrain(target);
@@ -110,7 +115,7 @@ class EmberSliceFloorEventsTest {
         assertThat(added.isSuccess()).as("the worker process starts").isTrue();
         var worker = added.unwrap();
 
-        StreamTripwireSupport.awaitUntil(() -> "Member".equals(leader().membershipFsm().memberStates().get(worker)),
+        StreamTripwireSupport.awaitUntil(() -> leader().membershipFsm().workerCountedMembers().contains(worker),
                                          BUDGET_MS,
                                          "the leader counts the worker " + worker.id() + " as a member");
 
