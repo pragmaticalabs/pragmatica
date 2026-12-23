@@ -56,6 +56,8 @@ final class CodecOverrideGenerator {
     /// Past this many steps from a signature a type is taken to expand without end (`Node<List<T>>`).
     private static final int MAX_CLOSURE_DEPTH = 64;
 
+    private static final String PATCH = "org.pragmatica.lang.Patch";
+
     CodecOverrideGenerator(GeneratorContext context) {
         this.processingEnv = context.processingEnv();
         this.elements = context.elements();
@@ -509,6 +511,12 @@ final class CodecOverrideGenerator {
     private void followOtherType(Reach reach, TypeElement te, TypeRef name, Walk walk) {
         var fqn = te.getQualifiedName()
                     .toString();
+
+        // Known gap: `Patch<T>` has no codec anywhere and its `Value(T)` cannot be generated here. Refusing it would
+        // stop slices that only take it over HTTP, so it stays as before: a remote call carrying one fails.
+        if (PATCH.equals(fqn)) {
+            return;
+        }
 
         if (!te.getPermittedSubclasses().isEmpty() && !PlatformTypes.isPlatformClass(fqn)) {
             te.getPermittedSubclasses()
