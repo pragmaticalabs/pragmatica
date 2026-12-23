@@ -21,15 +21,23 @@ import org.pragmatica.jbct.shared.AnalysisCoverage;
 /// file it never read — `Measuring 2 Java file(s)` above a `1 files` header, with nothing
 /// reconciling the two. A ratio measured over a subset is not the project's ratio, so the size of
 /// the subset travels with it.
-public record SourceScan(List<Diagnostic> diagnostics, int linesOfCode, int filesAnalyzed, int filesUnanalyzed) {
+///
+/// `filesCrashed` is the part of [#filesUnanalyzed] that the tool itself failed on (#4392).
+public record SourceScan(List<Diagnostic> diagnostics,
+                         int linesOfCode,
+                         int filesAnalyzed,
+                         int filesUnanalyzed,
+                         int filesCrashed) {
     /// A scan that analysed everything it was given. Asserts complete coverage by construction —
     /// the run's scan carries the real count.
     public SourceScan(List<Diagnostic> diagnostics, int linesOfCode, int filesAnalyzed) {
-        this(diagnostics, linesOfCode, filesAnalyzed, 0);
+        this(diagnostics, linesOfCode, filesAnalyzed, 0, 0);
     }
 
     /// What this scan can and cannot speak for.
     public AnalysisCoverage coverage() {
-        return AnalysisCoverage.analysisCoverage(filesAnalyzed + filesUnanalyzed, filesUnanalyzed);
+        return AnalysisCoverage.analysisCoverage(filesAnalyzed + filesUnanalyzed,
+                                                 filesUnanalyzed - filesCrashed,
+                                                 filesCrashed);
     }
 }

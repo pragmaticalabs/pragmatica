@@ -6,6 +6,6 @@ package org.pragmatica.cluster.state.kvstore;
 import org.pragmatica.serialization.Codec;
 
 
-/// One `(slot, batchId)` pair of an effect-bearing entry. The batch id is content-derived (a hash of the batch's commands).
+/// One `(slot, batchId)` pair of an effect-bearing entry. The batch id names one submission and its commands (#4333).
 @Codec
 public record AnchorPair(long slot, String batchId) {}

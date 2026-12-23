@@ -102,14 +102,31 @@ class AckTrackerTest {
         }
 
         @Test
-        void requiredPeers_isEmpty_forCfOne() {
+        void requiredPeers_isEveryOtherIsrMemberAndEveryReplicaBeingAdded_forCfOne() {
             var tracker = AckTracker.ackTracker().beginExpand(ADDED, 0);
 
-            assertThat(tracker.requiredPeers(view(1, 0, SELF, B))).isEmpty();
+            assertThat(tracker.requiredPeers(view(1, 0, SELF, B))).containsExactlyInAnyOrder(B, ADDED);
         }
 
         @Test
-        void reevaluate_publishesOnTheOwnersDurableCopyAlone_forCfOne() {
+        void requiredPeers_isEmpty_whenTheOwnerIsAloneAndNothingIsBeingAdded() {
+            assertThat(AckTracker.ackTracker().requiredPeers(view(1, 0, SELF))).isEmpty();
+        }
+
+        /// The failing input of the rule: at a factor of one the append published without B, a member of the in-sync set, and a raise to two then
+        /// left a published record with one copy.
+        @Test
+        void reevaluate_neverPublishesWithoutAnIsrMember_whenCfIsRaisedFromOneToTwo() {
+            var tracker = parked(view(1, 0, SELF, B), 1);
+            var beforeTheRaise = tracker.reevaluate(view(1, 1, SELF, B));
+
+            assertThat(beforeTheRaise.resolutions()).isEmpty();
+            assertThat(beforeTheRaise.acks().reevaluate(view(2, 1, SELF, B)).resolutions()).isEmpty();
+            assertThat(beforeTheRaise.acks().acked(B, 1).reevaluate(view(2, 1, SELF, B)).resolutions()).containsExactly(published(1));
+        }
+
+        @Test
+        void reevaluate_publishesOnTheOwnersDurableCopyAlone_whenTheOwnerIsAlone() {
             var tracker = parked(view(1, 0, SELF), 1);
 
             assertThat(tracker.reevaluate(view(1, 0, SELF)).resolutions()).isEmpty();

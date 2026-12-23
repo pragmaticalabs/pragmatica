@@ -39,6 +39,7 @@ import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
 import org.pragmatica.consensus.net.quic.QuicClusterNetwork;
 import org.pragmatica.consensus.net.quic.QuicTlsProvider;
 import org.pragmatica.consensus.rabia.ConsensusMetrics;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.RabiaEngine;
 import org.pragmatica.consensus.rabia.RabiaPersistence;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous;
@@ -872,6 +873,11 @@ public interface RabiaNode<C extends Command> extends WorkerNode<C> {
             @Override
             public <R> Promise<List<R>> apply(List<C> commands) {
                 return consensus().apply(commands);
+            }
+
+            @Override
+            public <R> Promise<List<R>> apply(CorrelationId submissionId, List<C> commands) {
+                return consensus().apply(submissionId, commands);
             }
 
             @Override

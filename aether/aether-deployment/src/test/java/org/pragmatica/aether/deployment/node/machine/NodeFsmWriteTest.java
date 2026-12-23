@@ -15,6 +15,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -360,7 +361,7 @@ class NodeFsmWriteTest {
         void nt93_noRemoveWhileAWriteIsInFlight() {
             var h = tombstoned();
             var timer = h.timersOf(TimerId.TimerKind.TOMBSTONE_GRACE).getFirst();
-            var inFlight = InFlight.inFlight(99L, 7L, SliceObservedState.LOADING, List.of(), InFlight.Purpose.CHAIN, 0);
+            var inFlight = InFlight.inFlight(99L, CorrelationId.randomCorrelationId(), 7L, SliceObservedState.LOADING, List.of(), InFlight.Purpose.CHAIN, 0);
             var busy = h.model.withInstance(ARTIFACT, h.model.instance(ARTIFACT).withWrite(org.pragmatica.lang.Option.some(inFlight)));
             var step = h.fsm.step(busy, new NodeFsmInput.TimerFired(timer));
 

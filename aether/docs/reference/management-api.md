@@ -3044,12 +3044,13 @@ List all active deployments across all strategies.
   "deployments": [
     {
       "deploymentId": "2bKyJE8yxxxxxxxxxxx",
-      "strategy": "ROLLING",
-      "artifactBase": "org.example:my-slice",
+      "blueprintId": "org.example:my-service:2.0.0",
       "oldVersion": "1.0.0",
       "newVersion": "2.0.0",
-      "state": "ROUTING",
-      "newInstances": 3,
+      "state": "DEPLOYED",
+      "strategy": "ROLLING",
+      "routingNewWeight": 0,
+      "routingOldWeight": 1,
       "createdAt": 1704067200000,
       "updatedAt": 1704067200000
     }
@@ -3061,26 +3062,7 @@ List all active deployments across all strategies.
 
 Get a single deployment by ID. Use `current` as the ID to resolve to the first active deployment.
 
-**Response:**
-```json
-{
-  "deploymentId": "2bKyJE8yxxxxxxxxxxx",
-  "strategy": "ROLLING",
-  "artifactBase": "org.example:my-slice",
-  "oldVersion": "1.0.0",
-  "newVersion": "2.0.0",
-  "state": "ROUTING",
-  "routing": "1:3",
-  "newInstances": 3,
-  "createdAt": 1704067200000,
-  "updatedAt": 1704067200000
-}
-```
-
-Strategy-specific fields vary:
-- **ROLLING**: includes `routing` (traffic ratio)
-- **CANARY**: includes `currentStage`, `trafficPercent`, `stages`
-- **BLUE_GREEN**: includes `activeSlot` (`BLUE` or `GREEN`)
+**Response:** one element of the list above. `routingNewWeight` and `routingOldWeight` are the rollout's recorded routing value; no traffic is split according to them.
 
 ### POST /api/v1/deploy
 
@@ -3089,36 +3071,39 @@ Start a new deployment. Requires leader node.
 **Request:**
 ```json
 {
-  "artifactBase": "org.example:my-slice",
-  "version": "2.0.0",
-  "strategy": "ROLLING",
+  "blueprint": "org.example:my-service:2.0.0",
+  "strategy": "CANARY",
   "instances": 3,
-  "maxErrorRate": 0.01,
-  "maxLatencyMs": 500,
-  "requireManualApproval": false,
-  "cleanupPolicy": "GRACE_PERIOD"
+  "thresholds": {"maxErrorRate": 0.01, "maxLatencyMs": 500},
+  "cleanupPolicy": "GRACE_PERIOD",
+  "canary": {
+    "stages": [
+      {"trafficPercent": 5, "observationMinutes": 10},
+      {"trafficPercent": 50, "observationMinutes": 10}
+    ]
+  }
 }
 ```
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `artifactBase` | string | Yes | Artifact coordinates (group:artifact) |
-| `version` | string | Yes | Target version |
-| `strategy` | string | No | `IMMEDIATE` (default), `CANARY`, `BLUE_GREEN`, `ROLLING` |
-| `instances` | integer | No | Number of new version instances (default: 3). Values below 3 are refused with `400` — the rollout writes this count onto every slice of the blueprint, so it carries the blueprint floor (#1495) |
-| `maxErrorRate` | float | No | Max error rate threshold (default: 0.01) |
-| `maxLatencyMs` | integer | No | Max latency threshold in ms (default: 500) |
-| `requireManualApproval` | boolean | No | Require manual approval (default: false) |
-| `cleanupPolicy` | string | No | `IMMEDIATE`, `GRACE_PERIOD` (default), `MANUAL` |
+| `blueprint` | string | Yes | Blueprint coordinates (group:artifact:version) |
+| `strategy` | string | Yes | `CANARY`, `BLUE_GREEN`, `ROLLING` |
+| `instances` | integer | No | Number of new version instances (default: 3). Values below 3 are refused with `400` — the rollout writes this count onto every slice of the blueprint, so it carries the same floor as the blueprint's own `instances` (#1495) |
+| `thresholds` | object | No | `maxErrorRate` (default: 0.01), `maxLatencyMs` (default: 500). Stored, not evaluated |
+| `cleanupPolicy` | string | No | `IMMEDIATE`, `GRACE_PERIOD` (default), `MANUAL`. Stored, not acted on |
+| `canary` | object | For `CANARY` | `stages`, a non-empty list of `trafficPercent` and `observationMinutes`. No percentage of traffic is split off, and no observation period is enforced |
+| `blueGreen` | object | No | `drainTimeoutMs` (default: 30000). Nothing acts on it |
+| `rolling` | object | No | `requireManualApproval` (default: false). No effect: every promote is manual |
 
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
 ### POST /api/v1/deploy/promote/{id}
 
-Advance a deployment to its next stage. The behavior depends on the strategy:
-- **ROLLING**: Shifts traffic to the next routing ratio
-- **CANARY**: Promotes to the next traffic stage (e.g., 1% to 5%)
-- **BLUE_GREEN**: Switches all traffic to the new version
+Advance a deployment to its next stage. It changes the rollout's recorded routing value (`routingNewWeight`/`routingOldWeight`), and no request body field is read. **It does not split or switch traffic by percentage** (see [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)). The value depends on the strategy:
+- **ROLLING**: records 100 % new
+- **CANARY**: records the next stage's percentage; the first call records the second stage's, and after the last stage, 100 % new
+- **BLUE_GREEN**: records 100 % new
 
 Requires leader node.
 

@@ -227,12 +227,12 @@ class AhsePartitionStorageReadGapTest {
 
     // ---- steps
     private Result<Unit> sealThrough(long toOffset) {
-        return storage.seal(toOffset).await().mapToUnit();
+        return storage.seal(toOffset, toOffset).await().mapToUnit();
     }
 
     private Result<Unit> failedSeal(long toOffset) {
         fixture.anchorOverride = () -> Causes.cause("anchor tier down").promise();
-        assertThat(storage.seal(toOffset).await().isFailure()).isTrue();
+        assertThat(storage.seal(toOffset, toOffset).await().isFailure()).isTrue();
         return Result.unitResult();
     }
 

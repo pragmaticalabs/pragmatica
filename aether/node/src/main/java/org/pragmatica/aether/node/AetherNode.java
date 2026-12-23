@@ -195,6 +195,7 @@ import org.pragmatica.consensus.net.quic.PeerConnectivityReporter;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
 import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.RabiaPersistence;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.consensus.NodeId;
@@ -2936,6 +2937,11 @@ public interface AetherNode extends ManageableNode {
             @Override
             public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
                 return switchableCluster.apply(commands);
+            }
+
+            @Override
+            public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+                return switchableCluster.apply(submissionId, commands);
             }
 
             @Override

@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.SliceActionConfig;
 import org.pragmatica.aether.http.HttpRoutePublisher;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.SliceStore;
@@ -586,6 +587,11 @@ class NodeDeploymentManagerTest {
         @Override
         public Promise<Unit> stop() {
             return Promise.unitPromise();
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+            return apply(commands);
         }
 
         @Override
