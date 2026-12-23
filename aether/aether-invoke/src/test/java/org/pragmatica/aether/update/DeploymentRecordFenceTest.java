@@ -40,7 +40,6 @@ import org.pragmatica.messaging.MessageRouter;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -454,16 +453,8 @@ class DeploymentRecordFenceTest {
             assertLateStartRefusedFor(BLUEPRINT_NEXT, () -> resizeTarget(5));
         }
 
-        @Disabled("two versions of one blueprint without a common slice write no common key; see the test below")
-        @Test
-        void start_otherVersionWithOtherSlicesCommitsFirst_refusedNamingIt() {
-            commitTarget(SECOND_SLICE.base(), OLD);
-            publish(BLUEPRINT_NEXT, SECOND_SLICE);
-
-            assertLateStartRefusedFor(BLUEPRINT_NEXT, () -> {});
-        }
-
-        /// The known limit: nothing the late start wrote or witnessed has changed, so it is not rebuilt and not checked again.
+        /// The one overlap that is allowed: nothing the late start wrote or witnessed has changed, so it is not rebuilt and not checked
+        /// again. `DisjointRolloutsTest` (aether/node) shows that the two rollouts do each other no harm.
         @Test
         void start_otherVersionWithOtherSlicesCommitsFirst_bothCommit() {
             commitTarget(SECOND_SLICE.base(), OLD);
@@ -472,7 +463,7 @@ class DeploymentRecordFenceTest {
             start();
 
             assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
-                      .as("one active deployment now: enable start_otherVersionWithOtherSlicesCommitsFirst_refusedNamingIt and delete this test")
+                      .as("the exception in unified-deploy-spec.md 11.1 and management-api.md describes both committing; one active deployment here makes it stale")
                       .containsExactlyInAnyOrder(BLUEPRINT, BLUEPRINT_NEXT);
         }
 

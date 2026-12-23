@@ -3124,7 +3124,7 @@ Complete the deployment (finalize new version, decommission old).
 Each command is decided on the deployment record as read and is written by the leader as one all-or-nothing transaction conditioned on that record `[mechanism: the transaction applies only if the submitting leader is still the committed one and every value it was built from is unchanged]`. Consequently:
 
 - Of two commands decided on the same record, at most one is written. The other is refused. A command for which only a slice target or blueprint moved is rebuilt and submitted again.
-- Two concurrent starts of the same blueprint coordinates, or of any two blueprints that share a slice, leave one active deployment.
+- At most one of two concurrent starts of the same blueprint (`group:artifact`), or of any two blueprints that share a slice, becomes active, except two starts of different versions of one blueprint that share no slice, submitted at the same moment: both can become active. They do not change each other's slices, targets, routing or records; `GET /api/v1/deploy` lists both, and each is completed or rolled back by its own id.
 - A write submitted by a leader that has since been replaced is not applied.
 - A command on a `COMPLETED`, `ROLLED_BACK` or `FAILED` deployment answers `409` naming that state, also after a leader change.
 
