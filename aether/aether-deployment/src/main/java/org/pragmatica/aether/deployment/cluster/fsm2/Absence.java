@@ -18,7 +18,7 @@ import org.pragmatica.lang.Option;
 
 
 /// Absence, judged per node class (spec R-2.15, C9 to C11): the leader-local, monotonic measure `absentSince` for every
-/// node that holds a directive or observed rows.
+/// node that holds a directive, observed rows or route rows (#3771).
 ///
 /// - **Core**: absent iff the core view is wired and does not list the node.
 /// - **Assigned worker** (a WORKER directive naming community `c`): **exempt** when `c` is retiring (`targetSize == 0`) or
@@ -194,11 +194,13 @@ public sealed interface Absence {
     }
 
     // -- bookkeeping -----------------------------------------------------------------------------------------------
-    /// The nodes that hold a directive or observed rows (the scope of step 7).
+    /// The nodes that hold a directive, observed rows or route rows (the scope of step 7). A route row can stand alone: a retired
+    /// worker's last write may commit after its cleanup (#3771).
     static Set<NodeId> candidates(ClusterModel m) {
         var nodes = new HashSet<NodeId>(m.directives.keys());
 
         nodes.addAll(m.observedByNode.keys());
+        nodes.addAll(m.routesByNode.keys());
 
         return nodes;
     }
