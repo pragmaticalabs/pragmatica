@@ -1984,13 +1984,14 @@ class BlueprintPublishOwnershipTest {
                                                 .isFalse();
         }
 
-        /// Control: the same path and reader do return `false` once resources.toml is also a parsable blueprint.
+        /// Control: the same path and reader return `false` once resources.toml is also a whole blueprint (root id
+        /// and at least one slice).
         @Test
-        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenResourcesTomlAlsoCarriesARootId() {
-            publish(OWNER_COORDS, jarWith("", Option.some("id = \"" + OWNER_COORDS + "\"\n" + OPT_OUT)))
+        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenResourcesTomlIsAlsoAWholeBlueprint() {
+            publish(OWNER_COORDS, jarWith("", Option.some("id = \"" + OWNER_COORDS + "\"\n" + SLICE_STANZA + OPT_OUT)))
                 .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
 
-            assertThat(deployedSchemaRequired()).as("resources.toml with a root id and schema_required = false")
+            assertThat(deployedSchemaRequired()).as("resources.toml, a whole blueprint, says schema_required = false")
                                                 .isFalse();
         }
 
