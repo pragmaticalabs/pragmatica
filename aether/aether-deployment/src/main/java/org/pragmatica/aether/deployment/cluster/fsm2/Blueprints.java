@@ -480,14 +480,14 @@ public sealed interface Blueprints {
                                   5_000L);
     }
 
-    /// One slice of a removed blueprint: its in-flight target, its instances and its judgment go; its committed target is removed.
+    /// One slice of a removed blueprint: its instances and its judgment go; its committed target is removed. Its in-flight target is gone already
+    /// ([#dropPendingTargets]).
     private static ClusterModel removeSlice(ClusterModel m,
                                             Ctx ctx,
                                             ResolvedSlice slice,
                                             List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
         var base = slice.artifact().base();
 
-        m.pendingTargetPuts = m.pendingTargetPuts.remove(base);
         deallocateAll(m, ctx, base, "blueprint-removed");
         judgmentRemoval(m, slice.artifact()).onPresent(mutations::add);
         m.targets.get(base)
