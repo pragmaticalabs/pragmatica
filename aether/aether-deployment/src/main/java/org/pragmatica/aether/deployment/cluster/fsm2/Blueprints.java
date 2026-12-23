@@ -324,13 +324,11 @@ public sealed interface Blueprints {
 
     private static ClusterModel submitAll(ClusterModel m,
                                           SubmitKind kind,
+                                          AetherKey key,
                                           List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
         return mutations.isEmpty()
                ? m
-               : Outbox.direct(m,
-                               TxDraft.draft(kind,
-                                             mutations.getFirst().key(),
-                                             mutations));
+               : Outbox.direct(m, TxDraft.draft(kind, key, mutations));
     }
 
     /// The removal of the artifact's committed judgment, at its exact value.
@@ -475,7 +473,8 @@ public sealed interface Blueprints {
                  .onPresent(apply -> mutations.add(new KVCommand.Mutation<>(new DeploymentApplyKey(id),
                                                                             Option.some((AetherValue) apply),
                                                                             Option.none())));
-        submitAll(m, SubmitKind.BLUEPRINT_REMOVAL, mutations);
+        // The draft is keyed by the blueprint, so a refused removal still knows whose targets it may remove when it is derived again.
+        submitAll(m, SubmitKind.BLUEPRINT_REMOVAL, new AppBlueprintKey(id), mutations);
 
         return Lifecycle.schedule(m,
                                   ctx,
