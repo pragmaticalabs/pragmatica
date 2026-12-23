@@ -82,6 +82,14 @@ class NodeFsmFailedStepRecoveryTest {
 
     /// #4373: the recovery lands behind the write probe's chain. The consumer is held after the probe's echo is stepped, with the `LOAD` result already
     /// queued, so the recovery re-derives a `LOADED` row. The slice store reports that load, as the real one does: the chain is resumed, not condemned.
+    ///
+    /// Why the product cannot re-derive a `LOADED` or `ACTIVATING` row while its load is still invisible:
+    ///
+    /// - a load that has not answered leaves the row at `LOADING`: a chain step runs only after the committed echo of the write before it
+    ///   (`Writes.afterConfirm`), and `Plans.forActive` does not ask the store for `LOADING`;
+    /// - `SliceStore.loadSlice` answers only once its entry is resolved, which is what `loaded()` lists;
+    /// - `NodeFsmInterpreter.snapshotCut` reads `loaded` before the committed rows, but this FSM's thread writes `LOADED` only after the answer
+    ///   and runs `Rederive` itself, so a `LOADED` row in the cut was written after a load the earlier read already saw.
     @Test
     void recovery_landingBehindTheProbesChain_resumesTheLoadedSlice() {
         try (var rig = new NodeRig()) {
