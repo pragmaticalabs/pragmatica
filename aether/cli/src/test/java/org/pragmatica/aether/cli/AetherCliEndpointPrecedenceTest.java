@@ -135,7 +135,9 @@ class AetherCliEndpointPrecedenceTest {
 
     /// A REPL session: started without a subcommand, reading `lines` from stdin.
     private String runRepl(String lines, String... args) throws IOException, InterruptedException {
-        return runCliReading(Files.writeString(home.resolve("repl-input"), lines), Option.empty(), args);
+        return runCliReading(Files.writeString(home.resolve("repl-input"), lines),
+                             Option.empty(),
+                             args);
     }
 
     private String runCliReading(Path input, Option<String> endpointVariable, String... args) throws IOException, InterruptedException {
@@ -458,7 +460,11 @@ class AetherCliEndpointPrecedenceTest {
         var state = stateWithSavedKeys();
         var output = runCli("--config", config.toString(), "cluster", "rotate-key");
 
-        assertRefused(output, state, "--config (localhost:" + portOf(explicit) + ")", "active context 'fresh'", "--cluster <name>");
+        assertRefused(output,
+                      state,
+                      "--config (localhost:" + portOf(explicit) + ")",
+                      "active context 'fresh'",
+                      "--cluster <name>");
     }
 
     @Test
@@ -559,7 +565,8 @@ class AetherCliEndpointPrecedenceTest {
 
         try (var paths = Files.walk(root)) {
             for (var path : paths.filter(Files::isRegularFile).toList()) {
-                state.put(root.relativize(path).toString(), Files.readString(path));
+                state.put(root.relativize(path).toString(),
+                          Files.readString(path));
             }
         }
 
@@ -570,7 +577,7 @@ class AetherCliEndpointPrecedenceTest {
     private Path writeConfig(HttpServer server) throws IOException {
         return Files.writeString(home.resolve("local.toml"),
                                  "[cluster]\nenvironment = \"local\"\n\n[cluster.ports]\nmanagement = " + portOf(server)
-                                 + "\n");
+                                + "\n");
     }
 
     private static int portOf(HttpServer server) {
