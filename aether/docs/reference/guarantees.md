@@ -86,7 +86,7 @@ Source of truth for leader, blueprint, target, generation, governor, and ownersh
 
 ## 1a. KV key-type census & backup story (`AetherKey` audit — #616)
 
-There are **50** `AetherKey` record types (not ~40 as originally estimated), each a distinct KV keyspace under Store-A/Store-B. This section states, per type, what's classified as ephemeral vs. declared, what's dead, what's earned with a gap, and how the underlying persistence actually works — current behavior only, no judgment on whether the declared-state model is sufficient overall.
+There are **95** `AetherKey` record types (88 declared directly in `AetherKey`, 7 under `AetherKey.Streams`). This section does not describe each of them: it states the backup story, the rule that splits declared from derivable state, the dead types deleted, and the types with a checked use or a noted gap — current behavior only, no judgment on whether the declared-state model is sufficient overall.
 
 **Backup and restore — the change-triggered KV backup is the only persistence of cluster state (#1532, #1533).**
 Consensus runs in memory on every node; the old per-node consensus snapshot (`GitBackedPersistence`,
