@@ -32,6 +32,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
@@ -66,11 +67,13 @@ public final class JsonCodecGenerator {
     private final Elements elements;
     private final JsonTypeAnalyzer analyzer;
     private final List<TypeMirror> roots = new ArrayList<>();
-    private final List<JsonType.ListOf> containerRoots = new ArrayList<>();
+    private final List<JsonType> containerRoots = new ArrayList<>();
     // Every root that is not a bare record -- a List, Set, Option or Map, as a body or a response -- reaches its
-    // records as nested values, which must stay strict (#2963); containerRoots holds only the body ones, which also
-    // get a codec of their own.
+    // records as nested values, which must stay strict (#2963); containerRoots holds only the body and document
+    // ones, which also get a codec of their own.
     private final List<JsonType> nestingRoots = new ArrayList<>();
+    // Set by the first document root (#3969): every container this holder decodes is then unmodifiable.
+    private boolean unmodifiableContainers;
 
     private static final String NESTED_REASON = "the record is also a component of another type the slice decodes or answers, and a codec shared with response decoding must not drop required fields";
 
@@ -123,19 +126,30 @@ public final class JsonCodecGenerator {
         return addRoot(type, true, requestBound);
     }
 
+    /// Adds the root of a stored document (#3969); empty when supported, otherwise why it is not. A `List`, `Set` or
+    /// `Map` root gets a codec of its own in the holder (see [#source]), and every `List`, `Set` and `Map` this
+    /// generator's codecs decode, at any depth, is unmodifiable.
+    public Option<String> addDocumentRoot(TypeMirror type) {
+        unmodifiableContainers = true;
+
+        return addRoot(type, false, Set.of(), root -> root instanceof JsonType.ListOf || root instanceof JsonType.MapOf);
+    }
+
     private Option<String> addRoot(TypeMirror type, boolean body) {
         return addRoot(type, body, Set.of());
     }
 
     private Option<String> addRoot(TypeMirror type, boolean body, Set<String> bound) {
+        return addRoot(type, body, bound, root -> body && root instanceof JsonType.ListOf);
+    }
+
+    // `ownCodec` picks the roots listed in the holder's container map.
+    private Option<String> addRoot(TypeMirror type, boolean body, Set<String> bound, Predicate<JsonType> ownCodec) {
         var analyzed = analyzer.analyzeRoot(type);
 
         if (analyzed.isPresent()) {
             roots.add(type);
-            analyzed.filter(_ -> body)
-                    .filter(JsonType.ListOf.class::isInstance)
-                    .map(JsonType.ListOf.class::cast)
-                    .onPresent(containerRoots::add);
+            analyzed.filter(ownCodec::test).onPresent(containerRoots::add);
             analyzed.filter(_ -> body).onPresent(root -> bindRequest(root, bound));
             analyzed.filter(root -> !(root instanceof JsonType.RecordRef)).onPresent(nestingRoots::add);
 
@@ -160,11 +174,11 @@ public final class JsonCodecGenerator {
     /// component of that type.
     /// `generatedFor` names the source the holder is generated for (a slice), in its marker.
     public String source(String holderName, String generatedBy, String generatedFor) {
-        return new JsonCodecEmitter(analyzer, requestBoundComponents()).emit(packageName,
-                                                                             holderName,
-                                                                             generatedBy,
-                                                                             generatedFor,
-                                                                             containerRoots);
+        return new JsonCodecEmitter(analyzer, requestBoundComponents(), unmodifiableContainers).emit(packageName,
+                                                                                                     holderName,
+                                                                                                     generatedBy,
+                                                                                                     generatedFor,
+                                                                                                     containerRoots);
     }
 
     /// The components of the record body root `type` that its route binds from the request (`bound`) but whose codec
@@ -257,7 +271,10 @@ public final class JsonCodecGenerator {
 
     /// The entry point of `root` (the only root added), named `holderName`.
     public String entryPointSource(String holderName, TypeElement root, String generatedBy) {
-        return new JsonCodecEmitter(analyzer).emitEntryPoint(packageName, holderName, root, generatedBy);
+        return new JsonCodecEmitter(analyzer, Map.of(), unmodifiableContainers).emitEntryPoint(packageName,
+                                                                                               holderName,
+                                                                                               root,
+                                                                                               generatedBy);
     }
 
     /// Writes the holder `packageName.holderName` through the Filer, for `owner` (the type the holder is generated

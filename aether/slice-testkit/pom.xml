@@ -94,6 +94,13 @@
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
+        <!-- Test scope only: the @Jsonb round-trip fixture compiles real @PgSql repositories (#3969). -->
+        <dependency>
+            <groupId>org.pragmatica-lite.aether</groupId>
+            <artifactId>pg-codegen</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
         <!-- Test scope only: the real SliceClassLoader, so the slice-scoped resource SPI (#773) is
              exercised against the loader production actually uses rather than a stand-in. -->
         <dependency>
@@ -126,6 +133,11 @@
                         <path>
                             <groupId>org.pragmatica-lite</groupId>
                             <artifactId>jbct-async-check</artifactId>
+                            <version>${project.version}</version>
+                        </path>
+                        <path>
+                            <groupId>org.pragmatica-lite.aether</groupId>
+                            <artifactId>pg-codegen</artifactId>
                             <version>${project.version}</version>
                         </path>
                     </annotationProcessorPaths>

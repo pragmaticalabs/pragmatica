@@ -687,7 +687,7 @@ public final class AppendLog implements AutoCloseable {
     ///                           THEN servedReads \cup { [uid |-> s.uid, off |-> s.off, v |-> s.v] }
     ///                           ELSE servedReads
     ///         /\ servedAfterCut' = (servedAfterCut \/ (proceed /\ cutChanged))
-    ///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
     ///                  durable, hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt,
     ///                  leaseAnc, floor, nodeFloor, pend, msgs, acked, crashes>>
     /// ```
