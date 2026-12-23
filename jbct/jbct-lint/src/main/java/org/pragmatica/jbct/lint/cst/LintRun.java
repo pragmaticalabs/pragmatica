@@ -303,14 +303,17 @@ public final class LintRun {
         var wouldChange = activities.format() == FormatAction.CHECK
                           ? files.stream().filter(file -> file.format() instanceof WouldChange).count()
                           : 0;
+        var crashes = RunLines.crashLines(files);
 
         return files.isEmpty()
                ? Verdict.nothingCollected()
-               : incomplete > 0 || !refusals.isEmpty()
-                 ? Verdict.incomplete(incompleteFailure(invocation, files, roots, score, refusals, incomplete))
-                 : !failing && wouldChange == 0
-                   ? Verdict.clean()
-                   : Verdict.findings(RunLines.failureOf(invocation, files, roots, score));
+               : !crashes.isEmpty()
+                 ? Verdict.crashed(String.join("\n", crashes))
+                 : incomplete > 0 || !refusals.isEmpty()
+                   ? Verdict.incomplete(incompleteFailure(invocation, files, roots, score, refusals, incomplete))
+                   : !failing && wouldChange == 0
+                     ? Verdict.clean()
+                     : Verdict.findings(RunLines.failureOf(invocation, files, roots, score));
     }
 
     private static String incompleteFailure(Invocation invocation,

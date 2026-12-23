@@ -4,8 +4,10 @@
 package org.pragmatica.aether.cli.cluster;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
+import javax.net.ssl.X509ExtendedTrustManager;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -36,6 +38,7 @@ public sealed interface ClusterHttpClient {
 
     AtomicReference<HttpOperations> HTTP_OPS_REF = new AtomicReference<>(JdkHttpOperations.jdkHttpOperations());
 
+    AtomicReference<Boolean> TLS_SKIP_VERIFY = new AtomicReference<>(false);
     /// A leader-side write refused by the conditional-commit fence answers 409 with this hint in its detail (#2944): nothing was written
     /// and the same request succeeds once the leader's view settles. A 409 without the hint (a floor breach, an already-applied
     /// state) is a real conflict and is never retried.
@@ -45,9 +48,20 @@ public sealed interface ClusterHttpClient {
     /// The pause before retry N is N times this many milliseconds.
     long CONFLICT_RETRY_PAUSE_MS = 250;
 
+    /// `-k`: from here on no server certificate is verified, and [#enableClusterTrust] cannot bring verification back.
     @Contract
-    @SuppressWarnings({"JBCT-EX-01", "JBCT-PAT-01", "JBCT-RET-08"})
     static void enableTlsSkipVerify() {
+        TLS_SKIP_VERIFY.set(true);
+        HTTP_OPS_REF.set(trustAllOperations());
+    }
+
+    static boolean tlsSkipVerify() {
+        return TLS_SKIP_VERIFY.get();
+    }
+
+    /// The one transport that skips verification, for both of the CLI's request paths.
+    @SuppressWarnings({"JBCT-EX-01", "JBCT-PAT-01", "JBCT-RET-08"})
+    static HttpOperations trustAllOperations() {
         try {
             var trustAll = new TrustManager[]{new TrustAllManager()};
             var sslContext = SSLContext.getInstance("TLS");
@@ -55,9 +69,11 @@ public sealed interface ClusterHttpClient {
             sslContext.init(null, trustAll, new SecureRandom());
             var client = HttpClient.newBuilder().sslContext(sslContext).build();
 
-            HTTP_OPS_REF.set(JdkHttpOperations.jdkHttpOperations(client));
+            return JdkHttpOperations.jdkHttpOperations(client);
         } catch (NoSuchAlgorithmException | KeyManagementException e) {
-            System.err.println("Warning: failed to enable TLS skip-verify in ClusterHttpClient: " + e.getMessage());
+            System.err.println("Warning: failed to enable TLS skip-verify: " + e.getMessage());
+
+            return JdkHttpOperations.jdkHttpOperations();
         }
     }
 
@@ -65,9 +81,13 @@ public sealed interface ClusterHttpClient {
     /// client trusts the cluster's own auto-generated certificates and rejects everything else (MITM
     /// defense). Replaces the blind [#enableTlsSkipVerify] for the auto-generated-TLS bootstrap path.
     /// On derivation failure the client is left unchanged (caller logs); it does NOT silently fall back
-    /// to trust-all.
+    /// to trust-all. Under `-k` the operator asked for no verification, so nothing is installed.
     @Contract
     static void enableClusterTrust(String clusterSecret) {
+        if (tlsSkipVerify()) {
+            return;
+        }
+
         ClusterTrust.sslContextFor(clusterSecret)
                     .onSuccess(ClusterHttpClient::installSslContext)
                     .onFailure(cause -> System.err.println("Warning: failed to derive cluster CA trust: " + cause.message()));
@@ -80,7 +100,9 @@ public sealed interface ClusterHttpClient {
         HTTP_OPS_REF.set(JdkHttpOperations.jdkHttpOperations(client));
     }
 
-    final class TrustAllManager implements X509TrustManager {
+    /// Extended, because the JDK wraps a plain [javax.net.ssl.X509TrustManager] in one that still matches the certificate's
+    /// name against the address dialled.
+    final class TrustAllManager extends X509ExtendedTrustManager {
         @Contract
         @Override
         public void checkClientTrusted(X509Certificate[] chain, String authType) {}
@@ -88,6 +110,22 @@ public sealed interface ClusterHttpClient {
         @Contract
         @Override
         public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+
+        @Contract
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket) {}
+
+        @Contract
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket) {}
+
+        @Contract
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {}
+
+        @Contract
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {}
 
         @Override
         public X509Certificate[] getAcceptedIssuers() {
@@ -98,6 +136,9 @@ public sealed interface ClusterHttpClient {
     Duration DEFAULT_REQUEST_TIMEOUT = TimeSpan.timeSpan(130).seconds().duration();
     AtomicReference<String> ENDPOINT_OVERRIDE = new AtomicReference<>();
     AtomicReference<String> API_KEY_OVERRIDE = new AtomicReference<>();
+    /// The key the operator typed (`--api-key` / `AETHER_API_KEY`), kept apart from [#API_KEY_OVERRIDE], which
+    /// `--cluster` and `destroy` overwrite: it is what stands in for a broken saved key file (#2745).
+    AtomicReference<Option<String>> EXPLICIT_API_KEY = new AtomicReference<>(Option.empty());
     AtomicReference<Duration> REQUEST_TIMEOUT = new AtomicReference<>(DEFAULT_REQUEST_TIMEOUT);
     /// #584 — the credential follows the endpoint's SOURCE. `true` only while the endpoint in force
     /// was supplied by the registry's active context (set by `AetherCli.main` through
@@ -105,6 +146,36 @@ public sealed interface ClusterHttpClient {
     /// candidates — clears it, so the context's `api_key_env` never travels to a host the context
     /// did not name. A typo'd or hostile `--connect` used to receive the active cluster's key.
     AtomicReference<Boolean> ENDPOINT_FROM_CONTEXT = new AtomicReference<>(false);
+
+    /// What decides where a request goes, where that address came from, which key travels and which server
+    /// certificate is trusted, taken and put back as ONE value. A new static of that kind belongs here: left out,
+    /// a REPL line leaves it behind for the next line, which can send one cluster's key to
+    /// another (#2745). [#REQUEST_TIMEOUT] decides none of these.
+    record ConnectionState(HttpOperations transport,
+                           boolean tlsSkipVerify,
+                           String endpoint,
+                           boolean endpointFromContext,
+                           String apiKey,
+                           Option<String> explicitApiKey) {
+        static ConnectionState connectionState() {
+            return new ConnectionState(HTTP_OPS_REF.get(),
+                                       TLS_SKIP_VERIFY.get(),
+                                       ENDPOINT_OVERRIDE.get(),
+                                       ENDPOINT_FROM_CONTEXT.get(),
+                                       API_KEY_OVERRIDE.get(),
+                                       EXPLICIT_API_KEY.get());
+        }
+
+        @Contract
+        void reinstate() {
+            HTTP_OPS_REF.set(transport);
+            TLS_SKIP_VERIFY.set(tlsSkipVerify);
+            ENDPOINT_OVERRIDE.set(endpoint);
+            ENDPOINT_FROM_CONTEXT.set(endpointFromContext);
+            API_KEY_OVERRIDE.set(apiKey);
+            EXPLICIT_API_KEY.set(explicitApiKey);
+        }
+    }
 
     @Contract
     static void setEndpointOverride(String endpointUrl) {
@@ -122,6 +193,29 @@ public sealed interface ClusterHttpClient {
     @Contract
     static void setApiKeyOverride(String apiKey) {
         API_KEY_OVERRIDE.set(apiKey);
+    }
+
+    @Contract
+    static void setExplicitApiKey(String apiKey) {
+        EXPLICIT_API_KEY.set(option(apiKey).filter(key -> !key.isBlank()));
+        setApiKeyOverride(apiKey);
+    }
+
+    static Option<String> explicitApiKey() {
+        return EXPLICIT_API_KEY.get();
+    }
+
+    /// Runs `action`, then puts the whole [ConnectionState] back, whatever `action` changed in it and also when it
+    /// throws. The REPL runs every line in here: what one line installs for its cluster is not there for the next (#2745).
+    @Contract
+    static void restoringConnectionState(Runnable action) {
+        var before = ConnectionState.connectionState();
+
+        try {
+            action.run();
+        } finally {
+            before.reinstate();
+        }
     }
 
     @Contract
@@ -243,45 +337,39 @@ public sealed interface ClusterHttpClient {
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
     private static Result<String> doGet(String endpoint, String path) {
         var uri = URI.create(endpoint + path);
-        var apiKey = resolveApiKey();
         var builder = HttpRequest.newBuilder().uri(uri).GET();
 
-        apiKey.onPresent(key -> builder.header("X-API-Key", key));
-        applyTimeout(builder);
-
-        return HTTP_OPS_REF.get()
-                           .sendString(builder.build())
-                           .await()
-                           .flatMap(ClusterHttpClient::extractBody);
+        return sendAuthenticated(builder);
     }
 
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
     private static Result<String> doPost(String endpoint, String path, String jsonBody) {
         var uri = URI.create(endpoint + path);
-        var apiKey = resolveApiKey();
         var builder = HttpRequest.newBuilder()
                                  .uri(uri)
                                  .header("Content-Type", "application/json")
                                  .POST(HttpRequest.BodyPublishers.ofString(jsonBody));
 
-        apiKey.onPresent(key -> builder.header("X-API-Key", key));
-        applyTimeout(builder);
-
-        return HTTP_OPS_REF.get()
-                           .sendString(builder.build())
-                           .await()
-                           .flatMap(ClusterHttpClient::extractBody);
+        return sendAuthenticated(builder);
     }
 
     @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
     private static Result<String> doPut(String endpoint, String path, String jsonBody) {
         var uri = URI.create(endpoint + path);
-        var apiKey = resolveApiKey();
         var builder = HttpRequest.newBuilder()
                                  .uri(uri)
                                  .header("Content-Type", "application/json")
                                  .PUT(HttpRequest.BodyPublishers.ofString(jsonBody));
 
+        return sendAuthenticated(builder);
+    }
+
+    private static Result<String> sendAuthenticated(HttpRequest.Builder builder) {
+        return resolveApiKey().flatMap(apiKey -> send(builder, apiKey));
+    }
+
+    @SuppressWarnings({"JBCT-UTIL-01", "JBCT-SEQ-01"})
+    private static Result<String> send(HttpRequest.Builder builder, Option<String> apiKey) {
         apiKey.onPresent(key -> builder.header("X-API-Key", key));
         applyTimeout(builder);
 
@@ -297,19 +385,21 @@ public sealed interface ClusterHttpClient {
                : new HttpError.ApiError(response.statusCode(), response.body()).result();
     }
 
-    private static Option<String> resolveApiKey() {
+    /// Fails, so that nothing is sent, when the context's saved key file is broken ([ClusterTargetMixin#apiKeyOf]).
+    private static Result<Option<String>> resolveApiKey() {
         var override = API_KEY_OVERRIDE.get();
 
         if (override != null && !override.isBlank()) {
-            return option(override);
+            return Result.success(option(override));
         }
 
         return contextSuppliedTheEndpoint()
                ? ClusterRegistry.load()
                                 .option()
                                 .flatMap(ClusterRegistry::current)
-                                .flatMap(ClusterTargetMixin::apiKeyOf)
-               : Option.empty();
+                                .map(ClusterTargetMixin::apiKeyOf)
+                                .or(Result.success(Option.empty()))
+               : Result.success(Option.empty());
     }
 
     /// The context's key is legitimate only for the context's endpoint: either `main` installed

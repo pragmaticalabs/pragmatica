@@ -13,6 +13,7 @@ import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentEvents.NodeArtifactPutReceived;
 import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentEvents.SliceTargetPutReceived;
 import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentEvents.VersionRoutingPutReceived;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceNodeKey;
@@ -785,6 +786,11 @@ class NodeDeploymentStateRollbackOrphanTest {
         @Override public Promise<Unit> start() {return Promise.unitPromise();}
 
         @Override public Promise<Unit> stop() {return Promise.unitPromise();}
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
+        }
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
             commands.addAll(batch);

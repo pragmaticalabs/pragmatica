@@ -10,7 +10,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -104,7 +104,7 @@ class DynamicConfigManagerStaleContinuationTest {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private DynamicConfigManager managerApplying(Promise<List<Object>> apply) {
-        var node = (RabiaNode<KVCommand<AetherKey>>) mock(RabiaNode.class);
+        var node = (ClusterNode<KVCommand<AetherKey>>) mock(ClusterNode.class);
 
         when(node.apply(anyList())).thenReturn((Promise) apply);
 

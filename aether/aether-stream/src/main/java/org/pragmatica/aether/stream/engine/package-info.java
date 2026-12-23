@@ -2,7 +2,8 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-/// The per-partition stream engine: the state, events and effects of one partition on one node, and the owner's ack accounting ([AckTracker]).
+/// The per-partition stream engine: the state, events and effects of one partition on one node, the owner's ack
+/// accounting ([AckTracker]) and the transitions ([PartitionEngine]).
 /// It is model-checked as `StreamPartition`.
 ///
 /// The TLA+ model `StreamPartition` covers one partition over its replicas: owner moves, promotion (fence, probe, commit), replication, the
@@ -10,6 +11,7 @@
 /// a copy keeps of what it acknowledged. It lives in doc-comment fragments. This skeleton carries the state, the helpers, `Init`, the
 /// invariants, `Next`, the fairness and every action that has no code yet. The actions that have code sit on it:
 /// - `OwnerReceiveAck`, `BeginIsrExpand`, `FinishIsrExpand` and `CheckLeaseForAck` on [AckTracker];
+/// - `OwnerAppend`, `LocalAhseSync`, `SendAck`, `RenewLease`, `IsrShrink`, `ProposeFinish` and `AbandonExpand` on [PartitionEngine];
 /// - `CommitEpochStart` and `CfRaise` on `PartitionMetaTransitions.isCommitEpochStart` and `isCfRaise` (`aether/slice`);
 /// - `FinishRead` on `AppendLog.checkCutGeneration` (`integrations/storage`).
 ///
@@ -459,22 +461,6 @@
 ///       (role[n] = "Owner" \/ ~up[n] \/ LastMeta.owner # n \/ Len(hist) >= MaxHist - 1)
 /// ```
 ///
-/// RenewLease: PENDING-CODE Wave 2: the lease renewal of the owner.
-///
-/// ```tla StreamPartition:RenewLease
-/// RenewLease(n) ==
-///   /\ up[n]
-///   /\ role[n] = "Owner"
-///   /\ applied[n] = Len(hist)
-///   /\ IF AllowLeaseClock THEN leaseAnc[n] <= Len(hist)
-///      ELSE leaseAnc[n] < floor + HolderMargin
-///   /\ leaseAnc' = [leaseAnc EXCEPT ![n] = Len(hist) + 1]
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
-///                  durable, hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, floor,
-///                  nodeFloor, pend, msgs, acked, readSnap, servedReads,
-///                  servedAfterCut, crashes>>
-/// ```
-///
 /// AdvanceGlobalFloor: PENDING-CODE Wave 2: the clock is the environment; the code is the lease expiry a fencing candidate waits for.
 ///
 /// ```tla StreamPartition:AdvanceGlobalFloor
@@ -489,7 +475,9 @@
 ///                  servedAfterCut, crashes>>
 /// ```
 ///
-/// CatchUpNodeClock: PENDING-CODE Wave 2: the clock is the environment; the code is the tick that re-evaluates the parked appends.
+/// CatchUpNodeClock: PENDING-CODE Wave 2: the clock is the environment; the code is the tick that re-evaluates the parked appends. The model
+/// drops them once the lease lapsed. [PartitionEngine] keeps them parked: a renewal that follows every earlier metadata step may still publish
+/// them, and their deadline ends them otherwise.
 ///
 /// ```tla StreamPartition:CatchUpNodeClock
 /// CatchUpNodeClock(n) ==
@@ -551,24 +539,6 @@
 ///                  servedAfterCut, crashes>>
 /// ```
 ///
-/// IsrShrink: PENDING-CODE Wave 2: the leader step that proposes the removal. The committed step is admitted by the shrink row of `PartitionMetaTransitions`; [AckTracker#reevaluate] stops waiting for the removed replica once the owner applied it.
-///
-/// ```tla StreamPartition:IsrShrink
-/// IsrShrink(peer) ==
-///   /\ AllowIsrChange
-///   /\ Len(hist) < MaxHist - 1
-///   /\ peer \in LastMeta.isr \ {LastMeta.owner}
-///   /\ Cardinality(LastMeta.isr) > LastMeta.cf
-///   /\ LastMeta.uid = streamUid
-///   /\ LET rec == [LastMeta EXCEPT !.isr = @ \ {peer}]
-///      IN /\ hist' = Append(hist, rec)
-///         /\ pend' = { [p EXCEPT !.reqPeers = @ \ {peer}] : p \in pend }
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, applied, up, role, localUid, localEp, log, durable,
-///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
-///                  nodeFloor, msgs, acked, readSnap, servedReads, servedAfterCut,
-///                  crashes>>
-/// ```
-///
 /// FetchRange: PENDING-CODE Wave 2: the follower catch-up fetch and its alignment to the committed history.
 ///
 /// ```tla StreamPartition:FetchRange
@@ -627,7 +597,9 @@
 ///                  msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
-/// ApplyMeta: PENDING-CODE Wave 2: the transition function on applied partition metadata.
+/// ApplyMeta: PENDING-CODE Wave 2: the transition function on applied partition metadata. [PartitionEngine] has the part of an owner in the same
+/// stream life: a newer in-sync set or `cf`, and the end of its ownership, to `Unproven`. The roles a replica takes from there, the lost copy
+/// and the new stream life are not built.
 ///
 /// ```tla StreamPartition:ApplyMeta
 /// ApplyMeta(n) ==
@@ -740,23 +712,6 @@
 ///                  readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
-/// LocalAhseSync: PENDING-CODE Wave 2: the owner's local log sync.
-///
-/// ```tla StreamPartition:LocalAhseSync
-/// \* Only an active, unfenced Owner flushes its unsealed owner-append tail.
-/// \* A fenced or demoted ex-owner never makes an uncommitted tail durable for a fenced epoch.
-/// LocalAhseSync(n) ==
-///   /\ up[n]
-///   /\ role[n] = "Owner"
-///   /\ localEp[n] >= fencedAt[n]
-///   /\ durable[n] < Len(log[n])
-///   /\ durable' = [durable EXCEPT ![n] = Len(log[n])]
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log, hw,
-///                  cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
-///                  nodeFloor, pend, msgs, acked, readSnap, servedReads,
-///                  servedAfterCut, crashes>>
-/// ```
-///
 /// FollowerReceiveAppend: PENDING-CODE Wave 2: the follower side of a replicated append.
 ///
 /// ```tla StreamPartition:FollowerReceiveAppend
@@ -800,22 +755,6 @@
 ///   /\ UNCHANGED <<fins, damaged, damages, streamUid, hist, applied, up, localUid, localEp, pendingIsr, pendingFrom,
 ///                  promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend, acked,
 ///                  readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
-/// SendAck: PENDING-CODE Wave 2: the effect that completes a published append. The decision is [AckTracker#tryResolve].
-///
-/// ```tla StreamPartition:SendAck
-/// SendAck(p) ==
-///   /\ p \in pend /\ p.checked
-///   /\ up[p.owner]
-///   /\ acked' = acked \cup { [uid |-> p.uid, ep |-> p.ep, off |-> p.off, v |-> p.v,
-///                             validAtCheck |-> p.validAtCheck, cfAtCheck |-> p.cfAtCheck,
-///                             copiesAtCheck |-> p.copiesAtCheck] }
-///   /\ pend' = pend \ {p}
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
-///                  durable, hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt,
-///                  leaseAnc, floor, nodeFloor, msgs, readSnap, servedReads,
-///                  servedAfterCut, crashes>>
 /// ```
 ///
 /// StartRead: PENDING-CODE Wave 2: the bounded read that takes its snapshot.
@@ -988,38 +927,6 @@
 ///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
-/// OwnerAppend: PENDING-CODE Wave 2: the append step of the owner. [AckTracker#register] parks the append.
-///
-/// ```tla StreamPartition:OwnerAppend
-/// OwnerAppend(o, v) ==
-///   /\ up[o]
-///   /\ role[o] = "Owner"
-///   /\ localEp[o] >= fencedAt[o] \* fenced owner stops admitting new appends
-///   /\ HolderLeaseOk(o)
-///   /\ Cardinality(View(o).isr) >= View(o).cf
-///   /\ Len(log[o]) < MaxLog
-///   /\ LET u       == localUid[o]
-///          ep      == localEp[o]
-///          prevOff == Len(log[o])
-///          prevEp  == LastEpOf(log[o])
-///          off     == prevOff + 1
-///          rec     == [uid |-> u, v |-> v, ep |-> ep]
-///          req     == ReqPeers(o, View(o).isr, pendingIsr[o])
-///          targets == (View(o).isr \cup pendingIsr[o]) \ {o}
-///      IN /\ log' = [log EXCEPT ![o] = Append(@, rec)]
-///         /\ pend' = pend \cup { [uid |-> u, owner |-> o, ep |-> ep, off |-> off,
-///                                 v |-> v, reqPeers |-> req, checked |-> FALSE,
-///                                 validAtCheck |-> FALSE, cfAtCheck |-> FALSE, copiesAtCheck |-> FALSE] }
-///         /\ msgs' = msgs \cup { [type |-> "ReplicateAppend", uid |-> u, ep |-> ep,
-///                                 from |-> o, to |-> q, prevOff |-> prevOff,
-///                                 prevEp |-> prevEp, off |-> off, rec |-> rec,
-///                                 leaderHw |-> hw[o], prefix |-> log'[o]] : q \in targets }
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, durable,
-///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
-///                  nodeFloor, acked, readSnap, servedReads, servedAfterCut,
-///                  crashes>>
-/// ```
-///
 /// AlignAndAck: PENDING-CODE Wave 2: the follower cuts its log by its own applied epoch starts and acknowledges what is left. [AckTracker#acked] takes the offset it sends.
 ///
 /// ```tla StreamPartition:AlignAndAck
@@ -1044,30 +951,6 @@
 ///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
-/// ProposeFinish: PENDING-CODE Wave 2: the owner proposes the finish of an expand, built on its applied revision. [AckTracker#mayFinishExpand] is its offset guard.
-///
-/// ```tla StreamPartition:ProposeFinish
-/// \* the owner submits the finish built on its applied revision. Submitting again changes nothing.
-/// ProposeFinish(o, cand) ==
-///   /\ AllowIsrChange /\ AsyncExpand
-///   /\ up[o] /\ role[o] = "Owner"
-///   /\ cand \in pendingIsr[o] /\ cand \notin View(o).isr
-///   /\ LET need  == Max2(hw[o], pendingFrom[o][cand])
-///          \* it answers now, or an earlier acknowledgement of this epoch is enough
-///          fresh == /\ ~OwnHistory
-///                   /\ up[cand] /\ role[cand] \in {"FollowerCatchup", "FollowerInSync"}
-///                   /\ localUid[cand] = localUid[o] /\ localEp[cand] = localEp[o]
-///                   /\ Counted(o, cand) >= need
-///          known == \E m \in msgs : /\ m.type = "ReplicateAck" /\ m.from = cand /\ m.to = o
-///                                   /\ m.uid = localUid[o] /\ m.ep = localEp[o] /\ m.off >= need
-///      IN \/ fresh /\ prom' = Promised(cand, localEp[cand], Counted(o, cand), View(o).epochStarts)
-///         \/ known /\ prom' = prom
-///   /\ fins' = fins \cup { [o |-> o, cand |-> cand, base |-> applied[o]] }
-///   /\ UNCHANGED <<damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log, durable,
-///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
-///                  pend, msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
 /// CommitFinish: PENDING-CODE Wave 2: the commit of a proposed finish, only at the revision it was built on.
 ///
 /// ```tla StreamPartition:CommitFinish
@@ -1080,26 +963,6 @@
 ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, applied, up, role, localUid, localEp, log, durable,
 ///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
 ///                  pend, msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
-/// AbandonExpand: PENDING-CODE Wave 2: the owner gives up a replica it is adding. [AckTracker] has no operation for it yet.
-///
-/// ```tla StreamPartition:AbandonExpand
-/// \* The owner gives a candidate up: none of its finishes was built on the applied revision or a later one.
-/// \* The parked appends stop waiting for it.
-/// AbandonExpand(o, cand) ==
-///   /\ AsyncExpand
-///   /\ Mut # "no_abandon"
-///   /\ up[o] /\ role[o] = "Owner"
-///   /\ cand \in pendingIsr[o]
-///   /\ (Mut = "abandon_in_flight" \/
-///         \A f \in fins : (f.o = o /\ f.cand = cand) => applied[o] > f.base)
-///   /\ pendingIsr' = [pendingIsr EXCEPT ![o] = @ \ {cand}]
-///   /\ pendingFrom' = [pendingFrom EXCEPT ![o][cand] = 0]
-///   /\ pend' = { IF p.owner = o THEN [p EXCEPT !.reqPeers = @ \ {cand}] ELSE p : p \in pend }
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log, durable,
-///                  hw, cutGen, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
-///                  msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
 /// LosePromise: PENDING-CODE Wave 2: a fault of the environment; the code is the check of the stored promise at boot.

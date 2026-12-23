@@ -386,32 +386,11 @@ autoscale.threshold = 80
 
 ### Rolling Deployments
 
-When deploying a new version:
+A rollout runs the old and new versions side by side; traffic does not shift gradually from one to the other yet ([what a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)).
 
 1. New instances start
-2. Traffic gradually shifts
-3. Old instances drain
-4. Old instances terminate
-
-```mermaid
-gantt
-    title Rolling Update
-    dateFormat  X
-    section v1.0
-    Instance 1    :done, 0, 3
-    Instance 2    :done, 0, 4
-    section v1.1
-    Instance 3    :active, 2, 5
-    Instance 4    :active, 3, 5
-```
-
-Configure:
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.1.0"
-rolling_update.batch_size = 1
-rolling_update.delay_ms = 5000
-```
+2. `aether deploy promote <id>` records the new version as 100 %
+3. `aether deploy complete <id>` ends the rollout keeping the new version, or `rollback` restores the old one
 
 ## Debugging
 

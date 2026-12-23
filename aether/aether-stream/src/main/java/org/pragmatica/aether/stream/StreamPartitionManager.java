@@ -2193,8 +2193,9 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// #2627: per-name commit lane. Every `StreamConfigKey` submission for one name (create `Put`, publish-path
     /// auto-create `Put`, destroy `Remove`) starts only after the previous submission for that name has SETTLED
     /// (committed, or failed/timed out), so the order the callers issued is the order the engine receives. Rabia
-    /// commits pending batches in content-hash order, so two batches in flight at once commit in an order unrelated
-    /// to submission; the lane never has two of one name in flight. A settle is a promise resolution: a submission
+    /// prefers submission-time order for pending batches but does not guarantee it, so two batches in flight at once
+    /// can commit against submission order; the lane never has two of one name in flight. A settle is a promise
+    /// resolution: a submission
     /// the engine still holds after its apply timeout is not covered (that is the engine-side withdrawal, #2629).
     private <T> Promise<T> inLane(String streamName, Supplier<Promise<T>> submit) {
         var settled = Promise.<Unit> promise();

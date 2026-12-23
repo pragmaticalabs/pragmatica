@@ -192,7 +192,9 @@ import org.pragmatica.cluster.metrics.DeploymentMetricsMessage;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage;
 import org.pragmatica.consensus.net.quic.PeerConnectivityReporter;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.RabiaPersistence;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.consensus.NodeId;
@@ -2772,6 +2774,11 @@ public interface AetherNode extends ManageableNode {
             }
 
             @Override
+            public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+                return switchableCluster.apply(submissionId, commands);
+            }
+
+            @Override
             public int connectedNodeCount() {
                 return clusterNode.network()
                                   .connectedNodeCount();
@@ -4649,7 +4656,7 @@ public interface AetherNode extends ManageableNode {
                    .collect(Collectors.toUnmodifiableSet());
     }
 
-    static Set<NodeId> installedVoterIds(RabiaNode<KVCommand<AetherKey>> node) {
+    static Set<NodeId> installedVoterIds(WorkerNode<KVCommand<AetherKey>> node) {
         return node.voterConfiguration()
                    .map(configuration -> Set.copyOf(configuration.members()))
                    .or(Set.of());

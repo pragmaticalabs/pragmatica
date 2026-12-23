@@ -38,9 +38,8 @@ import org.pragmatica.lang.Option;
 /// The column resolves through the statement's own tables: the target (by name and alias), `FROM`/`USING`
 /// relations, `EXCLUDED` inside `ON CONFLICT`, and the relations of each enclosing `SELECT`. A `WITH` name shadows the
 /// schema table it is named like: its columns are unknown, so it blocks resolution as a derived relation does. An
-/// occurrence under `::type` or `CAST(.. AS type)` is cast (to json, or to another type, by the outermost cast), also
-/// when the `::` follows the operand of a JSON-path or containment operator (`profile @> :raw::jsonb`); every other
-/// occurrence is unplaced.
+/// occurrence under `::type` or `CAST(.. AS type)` is cast (to json, or to another type, by the outermost cast); the
+/// grammar binds `::` to its own operand, as PostgreSQL does. Every other occurrence is unplaced.
 @Contract
 public final class SqlParamPairing {
     private SqlParamPairing() {}
@@ -74,9 +73,9 @@ public final class SqlParamPairing {
     /// The parameters of `bindOrder` that may not be bound as one document: each has an occurrence outside the positions
     /// that take a whole value, or none the tree shows. Those positions are a `VALUES` item of an `INSERT`, a `SET`
     /// value, an operand of a comparison, of `BETWEEN`, of `@>` / `<@`, of `IS [NOT] DISTINCT FROM` and of
-    /// `IS [NOT] NULL`, bare, parenthesised or cast to `json`/`jsonb`. A `@>` / `<@` operand counts only when no other
-    /// operator or subscript encloses the containment. Read off the tree alone, so a column the schema does not pair
-    /// counts too.
+    /// `IS [NOT] NULL`, bare, parenthesised or cast to `json`/`jsonb`. A `@>` / `<@` operand counts only when it is the
+    /// whole operand of the containment and no other operator or subscript encloses the containment. Read off the tree
+    /// alone, so a column the schema does not pair counts too.
     public static Set<String> outsideWholeValue(CstNode root, List<String> bindOrder) {
         var whole = new HashSet<String>();
         var elsewhere = new HashSet<String>();
@@ -113,20 +112,19 @@ public final class SqlParamPairing {
         return switch (node.rule()) {
             case INSERT -> insertedValues(node);
             case "UpdateSetItem" -> node.child("ExprOrDefaultList").map(values -> values.allChildren("ExprOrDefault")).or(() -> node.allChildren("ExprOrDefault"));
-            case "CompareExpr" -> isComparison(node) || node.has("BetweenExpr")
-                                  ? node.allChildren("IsExpr")
-                                  : List.of();
-            case "BetweenExpr" -> node.allChildren("AddExpr");
+            case "CompareExpr" -> node.child("CompareTail").filter(SqlParamPairing::takesWholeLeft).map(_ -> node.allChildren("OtherExpr")).or(List.of());
+            case "CompareTail" -> node.allChildren("OtherExpr");
+            case "BetweenExpr" -> node.allChildren("OtherExpr");
             case "IsExpr" -> testedOperands(node);
-            case "AddExpr" -> wholeTypeCast(node).map(SqlParamPairing::containmentOperands).or(List.of());
+            case "OtherExpr" -> containmentOperands(node);
             default -> List.of();
         };
     }
 
-    /// Only `IsExpr CompareOp IsExpr` puts a second `IsExpr` there; the operator itself is an unnamed leaf.
-    private static boolean isComparison(CstNavigator compare) {
-        return compare.allChildren("IsExpr")
-                      .size() > 1;
+    /// A comparison or `BETWEEN`. Only `CompareOp OtherExpr` puts an `OtherExpr` there; the operator itself is an
+    /// unnamed leaf.
+    private static boolean takesWholeLeft(CstNavigator tail) {
+        return tail.has("OtherExpr") || tail.has("BetweenExpr");
     }
 
     private static List<CstNavigator> insertedValues(CstNavigator insert) {
@@ -140,14 +138,25 @@ public final class SqlParamPairing {
                      .or(List.of());
     }
 
-    /// The operands of `IS [NOT] DISTINCT FROM` (both) and of `IS [NOT] NULL` (the tested one).
+    /// The tested operand of an `IS [NOT] NULL` that opens a chain of `IS` forms, whatever follows it, and both
+    /// operands of an `IS [NOT] DISTINCT FROM` that stands alone. A later form of a chain tests a boolean.
     private static List<CstNavigator> testedOperands(CstNavigator is) {
-        return is.child("IsClause")
-                 .filter(clause -> clause.has("DistinctKW") || testsForNull(clause))
-                 .map(clause -> Stream.concat(is.allChildren("AddExpr").stream(),
-                                              clause.allChildren("AddExpr").stream())
-                                      .toList())
+        // every IsClause precedes IsDistinctFrom in the grammar, so the first IsClause opens the chain
+        if (is.child("IsClause").filter(SqlParamPairing::testsForNull).isPresent()) {
+            return is.allChildren("CompareExpr");
+        }
+
+        return is.child("IsDistinctFrom")
+                 .filter(_ -> hasSingleTest(is))
+                 .map(distinct -> Stream.concat(is.allChildren("CompareExpr").stream(),
+                                                distinct.allChildren("CompareExpr").stream())
+                                        .toList())
                  .or(List.of());
+    }
+
+    private static boolean hasSingleTest(CstNavigator is) {
+        return is.children()
+                 .size() == 2;
     }
 
     /// `IS [NOT] NULL`, `ISNULL` or `NOTNULL`. The `NULL` after `IS` may arrive under either of two rule names.
@@ -161,47 +170,25 @@ public final class SqlParamPairing {
         return "ISNULL".equalsIgnoreCase(word) || "NOTNULL".equalsIgnoreCase(word);
     }
 
-    /// The `TypeCastExpr` that is all of `node`, through single-child wrappers only. The grammar binds `@>` and `<@`
-    /// tighter than `||`, `^`, `*`, `+`, `-` and subscript, PostgreSQL does not: under any of them the tree's
-    /// containment operand is really an operand of that enclosing operator.
-    private static Option<CstNavigator> wholeTypeCast(CstNavigator node) {
-        return "TypeCastExpr".equals(node.rule())
-               ? Option.present(node)
-               : Walker.onlyRule(node).flatMap(SqlParamPairing::wholeTypeCast);
-    }
+    /// The operands of `@>` and `<@` that are whole values. Every operator of this level is left-associative and the
+    /// tree is flat, so only the last operator encloses nothing: its right operand is whole, and its left operand is
+    /// whole when it is the only operator. Any earlier one is itself an operand of a later operator.
+    private static List<CstNavigator> containmentOperands(CstNavigator operatorExpression) {
+        var operators = operatorExpression.operatorTexts("AddExpr");
 
-    /// Both operands of `@>` and `<@`. The grammar hangs those operators under the expression a `::` follows, so a cast
-    /// to anything but `json`/`jsonb` leaves no operand here (see `operatorOperand`).
-    private static List<CstNavigator> containmentOperands(CstNavigator typeCast) {
-        if (!typeCast.allChildren("DataType").stream().allMatch(Walker::isJsonDataType)) {
+        if (operators.isEmpty() || !isContainment(operators.getLast())) {
             return List.of();
         }
 
-        return typeCast.child("PostfixExpr")
-                       .map(SqlParamPairing::containmentSides)
-                       .or(List.of());
+        var operands = operatorExpression.allChildren("AddExpr");
+
+        return operands.size() == 2
+               ? operands
+               : List.of(operands.getLast());
     }
 
-    private static List<CstNavigator> containmentSides(CstNavigator postfix) {
-        var operators = postfix.allChildren("PostfixOp");
-        var sides = new ArrayList<CstNavigator>();
-
-        if (!operators.isEmpty() && isContainment(operators.getFirst())) {
-            postfix.child("PrimaryExpr").onPresent(sides::add);
-        }
-
-        operators.stream()
-                 .filter(SqlParamPairing::isContainment)
-                 .forEach(operator -> operator.child("PrimaryExpr")
-                                              .onPresent(sides::add));
-
-        return sides;
-    }
-
-    private static boolean isContainment(CstNavigator operator) {
-        return operator.firstLeafText()
-                       .filter(text -> "@>".equals(text) || "<@".equals(text))
-                       .isPresent();
+    private static boolean isContainment(String operator) {
+        return "@>".equals(operator) || "<@".equals(operator);
     }
 
     /// Whether the outermost statement of `root` is an `INSERT` that names its columns.
@@ -372,7 +359,6 @@ public final class SqlParamPairing {
                 }
                 case "TypeCastExpr", "CastExpr" -> {
                     paramOf(node).filter(hit -> hit.cast() != Cast.NONE).onPresent(hit -> claimed.add(hit.offset()));
-                    operatorOperand(node).onPresent(hit -> claimed.add(hit.offset()));
                     visitChildren(node, scope);
                 }
                 // Visited by the statement that owns it, with the scope its names are visible in (visitWith).
@@ -602,37 +588,28 @@ public final class SqlParamPairing {
         /// `column <op> operand` (either side for a binary operator), `column IN (..)`, `column LIKE ..` and
         /// `column BETWEEN .. AND ..`.
         private void pairComparison(CstNavigator compare, Scope scope) {
-            var parts = compare.children();
+            var left = compare.child("OtherExpr");
+            var tail = compare.child("CompareTail");
 
-            if (parts.isEmpty() || !(parts.getFirst() instanceof CstNode.NonTerminal first)) {
+            if (left.isEmpty() || tail.isEmpty()) {
                 return;
             }
 
-            var column = columnOf(CstNavigator.cstNavigator(first), scope);
-
-            for (var part : parts.subList(1, parts.size())) {
-                if (part instanceof CstNode.NonTerminal nt) {
-                    var operands = operands(CstNavigator.cstNavigator(nt));
-
-                    column.onPresent(known -> operands.forEach(operand -> paramOf(operand).onPresent(hit -> addPair(known.table(),
-                                                                                                                    known.name(),
-                                                                                                                    hit))));
-                    if ("IsExpr".equals(nt.ruleName())) {
-                        columnOf(CstNavigator.cstNavigator(nt), scope).onPresent(known -> paramOf(CstNavigator.cstNavigator(first)).onPresent(hit -> addPair(known.table(),
-                                                                                                                                                             known.name(),
-                                                                                                                                                             hit)));
-                    }
-                }
-            }
+            nonTerminals(tail.unwrap()).stream()
+                        .flatMap(part -> operands(part).stream())
+                        .forEach(operand -> pairOperand(left.unwrap(),
+                                                        operand,
+                                                        scope));
+            tail.unwrap().child("OtherExpr").onPresent(right -> pairOperand(right, left.unwrap(), scope));
         }
 
-        /// `left IS [NOT] DISTINCT FROM right`, which the grammar parses as an `IsClause` of the left operand; either
-        /// operand pairs with the other when that one is a column.
+        /// `left IS [NOT] DISTINCT FROM right`; either operand pairs with the other when that one is a column. After
+        /// another `IS` form the left side is a boolean, not the operand, so nothing pairs.
         private void pairDistinct(CstNavigator is, Scope scope) {
-            var left = is.child("AddExpr");
-            var right = is.child("IsClause").flatMap(clause -> clause.child("AddExpr"));
+            var left = is.child("CompareExpr");
+            var right = is.child("IsDistinctFrom").flatMap(distinct -> distinct.child("CompareExpr"));
 
-            if (left.isEmpty() || right.isEmpty()) {
+            if (!hasSingleTest(is) || left.isEmpty() || right.isEmpty()) {
                 return;
             }
 
@@ -648,7 +625,7 @@ public final class SqlParamPairing {
 
         private static List<CstNavigator> operands(CstNavigator part) {
             return switch (part.rule()) {
-                case "IsExpr" -> List.of(part);
+                case "OtherExpr" -> List.of(part);
                 case "InExpr" -> part.child("ExprList").map(list -> list.allChildren("Expr")).or(List.of());
                 case "LikeExpr" -> part.firstChild().map(operand -> List.of(operand)).or(List.of());
                 case "BetweenExpr" -> nonTerminals(part);
@@ -730,7 +707,7 @@ public final class SqlParamPairing {
                 if (next.isEmpty() && "TypeCastExpr".equals(current.rule()) && current.has("DataType")) {
                     cast = outermost(cast,
                                      current.allChildren("DataType").getLast());
-                    next = current.child("PostfixExpr");
+                    next = current.child("ArrayExpr");
                 } else if (next.isEmpty() && "CastExpr".equals(current.rule())) {
                     cast = outermost(cast,
                                      current.child("DataType").unwrap());
@@ -745,29 +722,6 @@ public final class SqlParamPairing {
 
                 current = next.unwrap();
             }
-        }
-
-        /// The parameter a cast reaches through a trailing `@>`, `<@`, `&&`, `->`, `->>`, `#>` or `#>>` operator. The
-        /// grammar hangs those operators under the expression the `::` follows, so `profile @> :raw::jsonb` parses as
-        /// `(profile @> :raw)::jsonb`; PostgreSQL binds `::` to its left operand, `:raw`, and so does this. Only those
-        /// operators put a `PrimaryExpr` in a `PostfixOp` (`.field` and `.*` do not).
-        private Option<Hit> operatorOperand(CstNavigator typeCast) {
-            if (!typeCast.has("DataType")) {
-                return Option.empty();
-            }
-
-            return typeCast.child("PostfixExpr")
-                           .flatMap(Walker::lastOperator)
-                           .flatMap(operator -> operator.child("PrimaryExpr"))
-                           .flatMap(this::paramOf);
-        }
-
-        private static Option<CstNavigator> lastOperator(CstNavigator postfix) {
-            var operators = postfix.allChildren("PostfixOp");
-
-            return operators.isEmpty()
-                   ? Option.empty()
-                   : Option.present(operators.getLast());
         }
 
         private static Cast outermost(Cast seen, CstNavigator dataType) {

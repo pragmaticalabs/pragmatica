@@ -96,6 +96,10 @@ class JsonbListOperandTest {
         SELECT id FROM loose_docs ORDER BY :doc
         SELECT id FROM loose_docs WHERE doc || :doc @> doc
         SELECT id FROM loose_docs WHERE doc @> :doc - 'a'
+        SELECT id FROM loose_docs WHERE doc - :doc @> doc
+        SELECT id FROM loose_docs WHERE doc @> :doc['a']
+        SELECT id FROM loose_docs WHERE doc @> :doc || doc
+        SELECT id FROM loose_docs WHERE doc::jsonb @> :doc - 'a'
         """)
     void queryMarkedContainer_onInOrLike_isRefused(String sql) throws Exception {
         assertRefused(queryMethod(sql, "@Jsonb "), MARKED_REFUSAL);
@@ -146,11 +150,16 @@ class JsonbListOperandTest {
         DELETE FROM loose_docs WHERE id = :id AND :doc IS NOT DISTINCT FROM doc
         DELETE FROM loose_docs WHERE id = :id AND (:doc IS NULL OR doc = :doc)
         DELETE FROM loose_docs WHERE id = :id AND :doc IS NOT NULL
+        DELETE FROM loose_docs WHERE id = :id AND :doc::jsonb IS NULL = (doc IS NULL)
+        DELETE FROM loose_docs WHERE id = :id AND :doc::jsonb IS NULL IS NOT DISTINCT FROM (doc IS NULL)
         DELETE FROM loose_docs WHERE id = :id AND (:doc ISNULL OR doc = :doc)
         DELETE FROM loose_docs WHERE id = :id AND (:doc NOTNULL AND doc = :doc)
         DELETE FROM loose_docs WHERE id = :id AND CASE WHEN doc = :doc THEN true ELSE false END
         DELETE FROM loose_docs WHERE id = :id AND NOT (doc @> :doc)
         DELETE FROM loose_docs WHERE id = :id AND doc -> 'a' @> :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc::jsonb @> :doc
+        DELETE FROM loose_docs WHERE id = :id AND doc::jsonb <@ :doc::jsonb
+        DELETE FROM loose_docs WHERE id = :id AND doc || doc @> :doc
         """)
     void queryMarkedContainer_asWholeDocument_compiles(String sql) throws Exception {
         assertCompiles("@Query(\"%s\") Promise<Unit> write(long id, @Jsonb List<String> doc)".formatted(sql));

@@ -22,6 +22,7 @@ import org.pragmatica.aether.deployment.schema.SchemaOrchestratorService;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
+import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -62,7 +63,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// #555 — `schemaRequired` was silently reverted to `true` at three of the four call sites of
 /// `ClusterDeploymentManager.Blueprint.blueprint(...)` in this class, because only the 4-arg
 /// overload (which hardcodes `schemaRequired=true`) was used instead of resolving it from the
-/// owning blueprint's `resources.toml` the way `handleAppBlueprintChange` already does.
+/// stored blueprint the way `handleAppBlueprintChange` already does.
 ///
 /// Two of the three sites are leader-restore paths (`restoreAppBlueprint`, `restoreSliceTarget`,
 /// both driven from `rebuildStateFromKVStore` on FSM activation). The third —
@@ -157,31 +158,21 @@ class SchemaRequiredResolutionTest {
         return Artifact.artifact("org.example:" + name + ":1.0.0").unwrap();
     }
 
-    /// A minimal but complete blueprint document. `id` is required for `BlueprintParser.parse` to
-    /// succeed at all; a non-empty `[[slices]]` is required because `Blueprint.blueprint(...)`
-    /// rejects an empty slice list (`EMPTY_SLICES`), which would otherwise make `parse(...).option()`
-    /// collapse to `none()` regardless of `schema_required`; and `[deployment].strategy` is required
-    /// for `schema_required` to be read at all (an absent `strategy` short-circuits
-    /// `parseDeploymentConfig` to `none()` before `schema_required` is ever consulted).
-    private static String resourcesToml(BlueprintId owner, boolean schemaRequired) {
-        return """
-               id = "%s"
-
-               [[slices]]
-               artifact = "org.example:seed-slice:1.0.0"
-
-               [deployment]
-               strategy = "rolling"
-               schema_required = %s
-               """.formatted(owner.asString(), schemaRequired);
+    /// The stored blueprint as a publish leaves it: `schemaRequired` is a field of the record (#4397).
+    private static ExpandedBlueprint published(BlueprintId owner, List<ResolvedSlice> loadOrder, boolean schemaRequired) {
+        return ExpandedBlueprint.expandedBlueprint(owner,
+                                                   loadOrder,
+                                                   Option.none(),
+                                                   SecurityOverrides.EMPTY,
+                                                   schemaRequired);
     }
 
     private void seedOwningBlueprint(BlueprintId owner, boolean schemaRequired) {
         // Empty loadOrder: this entry exists only so resolveSchemaRequired(owner) has a
-        // resources.toml to read via a direct KV lookup — it is not meant to drive
+        // stored blueprint to read via a direct KV lookup — it is not meant to drive
         // handleAppBlueprintChange (this harness never bridges KV Put notifications to FSM
         // events; see dispatchSliceTargetPut for why the live-path tests dispatch directly).
-        var expanded = ExpandedBlueprint.expandedBlueprint(owner, List.of(), Option.some(resourcesToml(owner, schemaRequired)));
+        var expanded = published(owner, List.of(), schemaRequired);
         kvStore.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
     }
 
@@ -255,7 +246,7 @@ class SchemaRequiredResolutionTest {
     @Nested
     class LeaderRestorePath {
         /// `restoreAppBlueprint` restores from `rebuildStateFromKVStore`, called on Active onEntry.
-        /// The blueprint's own resources.toml — the very entry being restored — is what
+        /// The stored blueprint — the very record being restored — is what
         /// `resolveSchemaRequired` re-reads, so restoring a schema_required=false blueprint must
         /// not upgrade it to true on leader failover.
         @Test
@@ -266,7 +257,7 @@ class SchemaRequiredResolutionTest {
             var sliceArtifact = artifact("orders-api");
             var slice = ResolvedSlice.resolvedSlice(sliceArtifact, 3, 2, false, Set.of())
                                      .unwrap();
-            var expanded = ExpandedBlueprint.expandedBlueprint(owner, List.of(slice), Option.some(resourcesToml(owner, false)));
+            var expanded = published(owner, List.of(slice), false);
             kvStore.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
 
             harness.dispatch(new Activate());
@@ -286,7 +277,7 @@ class SchemaRequiredResolutionTest {
             var sliceArtifact = artifact("billing-api");
             var slice = ResolvedSlice.resolvedSlice(sliceArtifact, 3, 2, false, Set.of())
                                      .unwrap();
-            var expanded = ExpandedBlueprint.expandedBlueprint(owner, List.of(slice), Option.some(resourcesToml(owner, true)));
+            var expanded = published(owner, List.of(slice), true);
             kvStore.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
 
             harness.dispatch(new Activate());
@@ -350,7 +341,7 @@ class SchemaRequiredResolutionTest {
 
     /// #760 review TEST GAP 4: `resolveSchemaRequired` (`ClusterDeploymentState.java:1215-1236`) logs
     /// at two different levels depending on whether it actually resolved a value or fell through to
-    /// the historical default — WARN when unresolved (missing blueprint entry, unparsable TOML, or
+    /// the historical default — WARN when unresolved (missing blueprint entry, or
     /// no declared `deploymentConfig`), DEBUG when a declared `schema_required` was found. Neither
     /// branch had a log-level test before this class; every existing `SchemaRequiredResolutionTest`
     /// case above asserts only the resolved boolean, not which level reported how it got there. An

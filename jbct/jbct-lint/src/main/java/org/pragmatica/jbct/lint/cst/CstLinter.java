@@ -2,6 +2,7 @@ package org.pragmatica.jbct.lint.cst;
 
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.config.JbctMode;
@@ -55,13 +56,24 @@ public class CstLinter {
     /// Lint a source file.
     public Result<List<Diagnostic>> lint(SourceFile source) {
         return parser.parse(source.content())
-                     .map(root -> analyzeWithRules(root, source));
+                     .map(root -> lintParsed(root, source));
     }
 
     /// Lint an already-parsed CST. Single-pass orchestrators (e.g. ProcessMojo) call
     /// this to avoid re-parsing when the parse tree is already in hand.
     public List<Diagnostic> lintParsed(Cursor root, SourceFile source) {
-        return analyzeWithRules(root, source);
+        // No code token (empty, blank, comments only): there is nothing for a rule to judge (#4392).
+        return hasCode(root)
+               ? analyzeWithRules(root, source)
+               : List.of();
+    }
+
+    private static boolean hasCode(Cursor root) {
+        var tokens = root.cst().tokens();
+
+        return IntStream.range(0,
+                               tokens.count())
+                        .anyMatch(index -> !tokens.isTrivia(index));
     }
 
     /// Check if source passes lint rules.
@@ -98,13 +110,44 @@ public class CstLinter {
                                                       SourceFile source,
                                                       LintContext ctx,
                                                       List<SuppressionExtractor.Suppression> suppressions) {
-        var diagnostics = rule.analyze(root, source.content(), ctx);
+        var diagnostics = analyzed(rule, root, source, ctx);
 
         return rule.usesScopedSuppression()
                ? diagnostics.filter(diagnostic -> !SuppressionExtractor.isSuppressed(suppressions,
                                                                                      diagnostic.ruleId(),
                                                                                      diagnostic.line()))
                : diagnostics;
+    }
+
+    /// The rule's findings, collected here so that a failure inside the lazy stream is still attributed to the rule.
+    @SuppressWarnings("JBCT-EX-03")
+    static Stream<Diagnostic> analyzed(CstLintRule rule, Cursor root, SourceFile source, LintContext ctx) {
+        // Third-party-style boundary: a rule is total by contract, and a broken one must still be named (#4392).
+        try {
+            return rule.analyze(root,
+                                source.content(),
+                                ctx)
+                       .toList()
+                       .stream();
+        } catch (RuntimeException | StackOverflowError failure) {
+            throw new RuleFailure(rule.ruleId(), failure);
+        }
+    }
+
+    /// Carries the id of a failing rule to the per-file guard.
+    static final class RuleFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        private final String ruleId;
+
+        RuleFailure(String ruleId, Throwable cause) {
+            super(cause);
+            this.ruleId = ruleId;
+        }
+
+        String ruleId() {
+            return ruleId;
+        }
     }
 
     /// The rules that run in a mode, in registration order: `business` runs every rule, `infrastructure` the rules whose
