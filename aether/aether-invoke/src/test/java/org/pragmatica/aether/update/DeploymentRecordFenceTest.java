@@ -480,6 +480,15 @@ class DeploymentRecordFenceTest {
             succeeded(start());
         }
 
+        /// The version overlap is checked before the blueprint is looked up: the answer names the active deployment, not a missing blueprint,
+        /// and does not wait for one to appear.
+        @Test
+        void start_unpublishedVersionWhileAnotherIsActive_refusedNamingTheActiveOne() {
+            succeeded(start());
+
+            assertRefusedFor(start(BLUEPRINT_NEXT, NEXT), BLUEPRINT);
+        }
+
         private void shareAnUnchangedSliceWith(String otherBlueprint) {
             commitTarget(SECOND_SLICE.base(), OLD);
             commitTarget(THIRD_SLICE.base(), NEW);
