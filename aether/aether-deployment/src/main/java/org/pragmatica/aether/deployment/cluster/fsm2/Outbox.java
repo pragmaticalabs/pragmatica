@@ -28,9 +28,11 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.Submitted;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.TxDraft;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
@@ -927,12 +929,9 @@ public sealed interface Outbox {
 
     /// A removal is sent again at the mirror's current values: a key that is gone needs no removal, one whose value moved is removed at
     /// its new value. Nothing else derives it, because the blueprint is already unindexed. A target that names another blueprint by now is
-    /// left alone, and a blueprint that is published again keeps everything: the values are those of its new deployment.
+    /// left alone, and a blueprint that is published again keeps what it declares now: those values are of its new deployment. Only what
+    /// the new deployment dropped still goes.
     private static Option<TxDraft> refreshedRemoval(ClusterModel m, TxDraft draft) {
-        if (publishedAgain(m, draft.key())) {
-            return Option.none();
-        }
-
         var current = draft.mutations()
                            .stream()
                            .flatMap(mutation -> mirrored(m,
@@ -942,6 +941,9 @@ public sealed interface Outbox {
                                                         .stream())
                            .filter(mutation -> stillRemovable(draft.key(),
                                                               mutation))
+                           .filter(mutation -> !declaredAgain(m,
+                                                              draft.key(),
+                                                              mutation.key()))
                            .toList();
 
         return current.isEmpty()
@@ -956,8 +958,22 @@ public sealed interface Outbox {
                                          List.of()));
     }
 
-    private static boolean publishedAgain(ClusterModel m, AetherKey draftKey) {
-        return draftKey instanceof AppBlueprintKey(var removed) && m.blueprints.containsKey(removed);
+    private static boolean declaredAgain(ClusterModel m, AetherKey draftKey, AetherKey key) {
+        return draftKey instanceof AppBlueprintKey(var removed) && m.blueprints.get(removed)
+                                                                               .map(published -> declares(published, key))
+                                                                               .or(false);
+    }
+
+    /// Whether the record belongs to the published blueprint: the target and the judgment of a slice it declares, and any record that is not of
+    /// one slice (its apply).
+    private static boolean declares(AppBlueprintValue published, AetherKey key) {
+        var slices = published.blueprint().loadOrder().stream().map(ResolvedSlice::artifact);
+
+        return switch (key) {
+            case SliceTargetKey(var base) -> slices.map(Artifact::base).anyMatch(base::equals);
+            case ArtifactJudgmentKey(var artifact) -> slices.anyMatch(artifact::equals);
+            default -> true;
+        };
     }
 
     private static boolean stillRemovable(AetherKey draftKey, KVCommand.Mutation<AetherKey, AetherValue> removal) {
