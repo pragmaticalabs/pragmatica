@@ -379,7 +379,9 @@ final class CodecOverrideGenerator {
     }
 
     private void followMethod(MethodModel method, Walk walk) {
-        method.wireParameters()
+        method.payloadParameters()
+              .stream()
+              .filter(method.wireParameters()::contains)
               .forEach(param -> follow(Reach.root(param.type(),
                                                   "method '" + method.name() + "' parameter '" + param.name() + "'"),
                                        walk));
@@ -390,7 +392,7 @@ final class CodecOverrideGenerator {
     private void followStreamEvent(MethodModel method, Walk walk) {
         var path = "stream subscription '" + method.name() + "'";
 
-        for (var param : method.parameters()) {
+        for (var param : method.payloadParameters()) {
             var type = param.type();
             var event = type instanceof DeclaredType dt && isList(dt)
                         ? dt.getTypeArguments().getFirst()
