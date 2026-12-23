@@ -16,7 +16,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
@@ -57,6 +56,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testing.Pause;
 import org.pragmatica.testlogging.LogCapture;
 
 import org.apache.logging.log4j.Level;
@@ -1609,7 +1609,7 @@ final class CtmTenureWorld implements AutoCloseable {
     @Contract
     private void parkTheRecheck() {
         recheckEntering.set(true);
-        LockSupport.parkNanos(Duration.ofMillis(holdEntryMillis.getAndSet(0)).toNanos());
+        Pause.pause(Duration.ofMillis(holdEntryMillis.getAndSet(0)));
         recheckParked.set(true);
         await().atMost(Duration.ofSeconds(60)).until(recheckReleased::get);
     }
