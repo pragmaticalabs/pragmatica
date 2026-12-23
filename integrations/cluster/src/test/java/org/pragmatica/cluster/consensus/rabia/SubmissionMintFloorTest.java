@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.awaitility.Awaitility.await;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 class SubmissionMintFloorTest {
     private static final long HOUR_MILLIS = 3_600_000L;
     private static final StringKey KEY = StringKey.key("k");
+    private static final StringKey OTHER = StringKey.key("other");
     private static final int BEHIND = 1;
 
     private NodeId onTime;
@@ -62,14 +64,42 @@ class SubmissionMintFloorTest {
     void apply_fromANodeBehindThatNeverReceivedTheStamp_isRefusedOnceAndTheNextSubmissionIsAdmitted() {
         cluster.submitAndWait(onTime, put("first"));
         restartBehindFromASnapshot();
-        var refused = submit("second");
-
-        refused.onSuccessRun(() -> fail("a stamp an hour behind was admitted"))
-               .onFailure(cause -> assertThat(cause).isInstanceOf(StaleSubmission.class));
-        var refusing = ULID.parse(refused.fold(cause -> ((StaleSubmission) cause).refusingStamp(), _ -> "")).unwrap();
+        var refusing = refusingStamp(submit("second"));
 
         assertThat(cluster.engines().get(behind).submissionIds().next().stamp().unwrap()).isGreaterThan(refusing);
         submit("third").onFailure(cause -> fail("refused again: " + cause.message()));
+    }
+
+    /// Two writes of different age in one snapshot: the refusal of the older key does not take the node past the newer stamp, so the newer
+    /// key refuses it too, and each write lands when it is repeated.
+    @Test
+    void apply_toTwoKeysFromANodeBehindASnapshot_isRefusedForEachAndTheRepeatsLand() {
+        cluster.submitAndWait(onTime, put("first"));
+        awaitTheNextMillisecond();
+        cluster.submitAndWait(onTime, put(OTHER, "first"));
+        cluster.awaitAppliedEverywhere(OTHER);
+        restartBehindFromASnapshot();
+        assertThat(cluster.stores().get(behind).snapshot()).containsEntry(OTHER, "first");
+        var older = refusingStamp(submit("second"));
+        var newer = refusingStamp(submit(OTHER, "second"));
+
+        assertThat(newer).isGreaterThan(older);
+        submit("second").onFailure(cause -> fail("repeat refused: " + cause.message()));
+        submit(OTHER, "second").onFailure(cause -> fail("repeat refused: " + cause.message()));
+        assertThat(cluster.stores().get(behind).snapshot()).containsEntry(KEY, "second").containsEntry(OTHER, "second");
+    }
+
+    private static void awaitTheNextMillisecond() {
+        var written = System.currentTimeMillis();
+
+        await().until(() -> System.currentTimeMillis() > written);
+    }
+
+    private static ULID refusingStamp(Result<List<Object>> refused) {
+        refused.onSuccessRun(() -> fail("a stamp an hour behind was admitted"))
+               .onFailure(cause -> assertThat(cause).isInstanceOf(StaleSubmission.class));
+
+        return ULID.parse(refused.fold(cause -> ((StaleSubmission) cause).refusingStamp(), _ -> "")).unwrap();
     }
 
     private void restartBehindFromASnapshot() {
@@ -83,9 +113,13 @@ class SubmissionMintFloorTest {
     }
 
     private Result<List<Object>> submit(String value) {
+        return submit(KEY, value);
+    }
+
+    private Result<List<Object>> submit(StringKey key, String value) {
         return cluster.engines()
                       .get(behind)
-                      .<Object> apply(List.of(put(value)))
+                      .<Object> apply(List.of(put(key, value)))
                       .await(timeSpan(10).seconds());
     }
 
@@ -96,6 +130,10 @@ class SubmissionMintFloorTest {
     }
 
     private static KVCommand<StringKey> put(String value) {
-        return new KVCommand.Put<>(KEY, value);
+        return put(KEY, value);
+    }
+
+    private static KVCommand<StringKey> put(StringKey key, String value) {
+        return new KVCommand.Put<>(key, value);
     }
 }
