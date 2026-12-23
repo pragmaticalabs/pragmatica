@@ -314,6 +314,20 @@ class DeploymentStartTargetsTest {
         assertThat(committedOwners(store)).containsExactly(PREVIOUS_BLUEPRINT, PREVIOUS_BLUEPRINT);
     }
 
+    /// Red when: the rollback writes the version from before the rollout into a target that a newer blueprint owns by now.
+    @Test
+    void rollback_leavesASliceThatAPublishMovedOnDuringTheRollout() {
+        var store = storeRunningThePreviousBlueprint();
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        moveTheFirstSliceOn(store);
+        manager.rollback(deployment.deploymentId()).onFailure(cause -> Assertions.fail("rollback refused: " + cause.message()));
+
+        assertThat(committedOwners(store)).containsExactly(NEXT_BLUEPRINT, PREVIOUS_BLUEPRINT);
+        assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly(NEXT_FIRST.asString(), "org.test:second-slice:3.3.0");
+    }
+
     private static void assertOverlappingStartRefused(KVStore<AetherKey, AetherValue> store,
                                                       DeploymentManager manager,
                                                       String blueprintId) {

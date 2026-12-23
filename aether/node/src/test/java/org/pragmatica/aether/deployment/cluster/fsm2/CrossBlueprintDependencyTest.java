@@ -86,6 +86,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CrossBlueprintDependencyTest {
     private static final String SHOP = "org.example:shop:1.0.0";
     private static final String SHOP_V2 = "org.example:shop:2.0.0";
+    private static final String SHOP_V3 = "org.example:shop:3.0.0";
+    private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
     private static final String PAYMENTS_BEFORE = "org.example:payments:0.9.0";
     private static final String PAYMENTS = "org.example:payments:1.0.0";
     private static final Set<NodeId> CORES = Set.of(CORE_1, CORE_2, CORE_3);
@@ -112,6 +114,7 @@ class CrossBlueprintDependencyTest {
     private void emptyCluster() throws IOException {
         var jars = new HashMap<Artifact, Path>(Map.of(ORDERS, jar(ORDERS, ""),
                                                       ORDERS_V2, jar(ORDERS_V2, ""),
+                                                      ORDERS_V3, jar(ORDERS_V3, ""),
                                                       BILLING, jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n"),
                                                       artifact(PAYMENTS), blueprintJar(PAYMENTS, BILLING)));
         Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jars.get(artifact).toUri().toURL())
@@ -899,6 +902,24 @@ class CrossBlueprintDependencyTest {
 
         assertThat(targetOf(BILLING)).isEqualTo(Option.none());
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    /// A direct publish moves the slice on while the rollout is active. Red when: the rollback writes the version from before the rollout
+    /// into the target the newer blueprint owns.
+    @Test
+    void rolloutRolledBack_afterAPublishMovedTheSliceOn_theSliceStaysWithTheNewerVersion() {
+        var started = startOfTheNextShop();
+
+        nodesFollowTheirGoals();
+        publish(SHOP_V3, ORDERS_V3);
+        assertThat(targetOf(ORDERS)).as("control: the publish moved the slice").isEqualTo(Option.some(ORDERS_V3.version()));
+        manager().rollback(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+        nodesFollowTheirGoals();
+
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V3.version()));
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V3)));
+        assertThat(running(ORDERS)).as("instances of the version from before the rollout").isEmpty();
     }
 
     /// Red when: deleting the version a rollback took back removes the version it went back to.

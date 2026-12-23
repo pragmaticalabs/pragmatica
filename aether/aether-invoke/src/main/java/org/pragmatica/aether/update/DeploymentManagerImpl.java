@@ -514,9 +514,10 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// value read and witnesses its owning blueprint; a target that is not committed is created as before, witnessed by the deployment's
     /// blueprint. A base whose committed target names an owner that is not committed, or whose target is absent while the deployment's
     /// blueprint is not committed, is not restored: writing it would keep alive (or re-create) the target of a deleted blueprint, and there
-    /// is nothing left to roll back. Each base goes back to its own old version; one whose versions are not known (its routing was not
-    /// committed when this node restored the deployment) is not restored either, never to another slice's version. The routing
-    /// removal and the deployment record still commit, so the deployment ends.
+    /// is nothing left to roll back. A base that a publish during the rollout moved to another version stays there: its target names the
+    /// publish's blueprint, which does not declare the old version. Each base goes back to its own old version; one whose versions are not
+    /// known (its routing was not committed when this node restored the deployment) is not restored either, never to another slice's
+    /// version. The routing removal and the deployment record still commit, so the deployment ends.
     private Result<Deployment> applyRollbackRouting(Deployment deployment) {
         return deployment.rolledBack()
                          .flatMap(finalized -> applyFenced("deployment-rollback " + finalized.deploymentId(),
@@ -547,14 +548,34 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private Option<TargetWrite> rollbackTargetWrite(ArtifactBase base, Deployment finalized) {
         return finalized.versionsOf(base)
                         .toResult(noCurrentVersion(base.asString()))
-                        .flatMap(versions -> targetWrite(SliceTargetKey.sliceTargetKey(base),
-                                                         finalized,
-                                                         versions.oldVersion()))
+                        .flatMap(versions -> restoringWrite(base,
+                                                            finalized,
+                                                            versions.oldVersion()))
                         .onFailure(cause -> log.info("Deployment {} rollback does not restore the target of {}: {}",
                                                      finalized.deploymentId(),
                                                      base,
                                                      cause.message()))
                         .option();
+    }
+
+    /// The write of the base's target at `oldVersion`. The check and the write use one read: a publish between two reads would be overwritten.
+    private Result<TargetWrite> restoringWrite(ArtifactBase base, Deployment finalized, Version oldVersion) {
+        var key = SliceTargetKey.sliceTargetKey(base);
+
+        return SliceTargetFence.committedTarget(kvStore, key).fold(() -> createTargetWrite(key, finalized, oldVersion),
+                                                                   read -> restoringUpdate(key,
+                                                                                           finalized,
+                                                                                           oldVersion,
+                                                                                           read));
+    }
+
+    private Result<TargetWrite> restoringUpdate(SliceTargetKey key,
+                                                Deployment finalized,
+                                                Version oldVersion,
+                                                SliceTargetValue read) {
+        return movedOn(key.artifactBase(), finalized, read)
+               ? Causes.cause("a publish during the rollout moved it to " + read.currentVersion().withQualifier()).result()
+               : updateTargetWrite(key, finalized, oldVersion, read);
     }
 
     /// The removal of the base's version routing over the value read; nothing when none is committed.
