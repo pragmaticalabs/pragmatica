@@ -19,7 +19,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 /// - `opened`: the number of the attempt that opened the record. A join removes the record, so an attempt older than this belongs to an earlier incarnation.
 /// - `closed`: the number of the last attempt ended by anything but an operator clear. An attempt after it that is no longer held was ended by a clear, and
 ///   the work it left is asked for again ([#clearedSince]).
-/// - `marked`: the operator warning is open. `adopted`: the mark came from the store at the activation. `stored`: the mark is known committed.
+/// - `marked`: the operator warning is open and its mark stands. `clearing`: the delete of that mark by an operator clear is in flight; the record is not
+///   `marked` meanwhile, and is again if the delete fails ([MarkRecords#clearAnswered]). `adopted`: the mark came from the store at the activation. `stored`: the mark is known committed.
 /// - `seen`: a listing has shown an instance. `absent`: a listing succeeded and showed none. `instances`: the ids last listed.
 /// - `attested`: an operator cleared the mark, so an empty listing is the end of the instance and not a doubt. A listing that shows one ends it.
 /// - `confirmed`: the instances listed are confirmed gone.
@@ -28,6 +29,7 @@ record MarkRecord(Attempt attempt,
                   long opened,
                   long closed,
                   boolean marked,
+                  boolean clearing,
                   boolean adopted,
                   boolean stored,
                   boolean seen,
@@ -57,12 +59,14 @@ record MarkRecord(Attempt attempt,
                                                   false,
                                                   false,
                                                   false,
+                                                  false,
                                                   Set.of());
 
     static MarkRecord markRecord(Attempt attempt) {
         return new MarkRecord(attempt,
                               attempt.number(),
                               attempt.number() - 1,
+                              false,
                               false,
                               false,
                               false,
@@ -87,9 +91,14 @@ record MarkRecord(Attempt attempt,
         return opened == 0 || carried.number() < opened;
     }
 
+    /// An operator warning is open: it stays so until the delete a clear asked for is known to have committed. Only a new raise asks for `marked` alone.
+    boolean warningOpen() {
+        return marked || clearing;
+    }
+
     /// An open warning whose instance no listing has ever shown, although one succeeded: only the operator can close it.
     boolean needsOperator() {
-        return marked
+        return warningOpen()
                && !seen
                && absent;
     }
@@ -103,21 +112,36 @@ record MarkRecord(Attempt attempt,
     MarkRecord raised() {
         return marked
                ? this
-               : flags(true, false, false, seen, absent);
+               : flags(true, false, false, false, seen, absent);
     }
 
     MarkRecord asStored() {
-        return marked
-               ? flags(true, adopted, true, seen, absent)
+        return warningOpen()
+               ? flags(marked, clearing, adopted, true, seen, absent)
                : this;
     }
 
+    /// The delete an operator clear asked for is issued. `adopted` and `stored` stay as they are, for a delete that fails.
+    MarkRecord withDeleteInFlight() {
+        return flags(false, true, adopted, stored, seen, absent);
+    }
+
+    /// The delete was refused, failed, or its answer was lost: the warning stays open.
+    MarkRecord withDeleteFailed() {
+        return flags(true, false, adopted, stored, seen, absent);
+    }
+
+    /// The delete committed after the attempt that asked for it was renewed: only the mark goes, the rest belongs to the attempt held now.
+    MarkRecord withDeleteCommitted() {
+        return flags(false, false, false, false, seen, absent);
+    }
+
     MarkRecord withoutAbsent() {
-        return flags(marked, adopted, stored, seen, false);
+        return flags(marked, clearing, adopted, stored, seen, false);
     }
 
     MarkRecord asSeen() {
-        return flags(marked, adopted, stored, true, absent);
+        return flags(marked, clearing, adopted, stored, true, absent);
     }
 
     MarkRecord withRetryDue(boolean due) {
@@ -131,19 +155,25 @@ record MarkRecord(Attempt attempt,
     /// A listing answered. `seenBefore` is what its caller knew of the instance.
     MarkRecord listed(List<InstanceInfo> listing, boolean seenBefore) {
         return listing.isEmpty()
-               ? flags(marked, adopted, stored, seen, absent || !(seen || seenBefore || attested))
-               : flags(marked, adopted, stored, true, false).copy(attempt,
-                                                                  closed,
-                                                                  false,
-                                                                  confirmed,
-                                                                  retryDue,
-                                                                  refusalPending,
-                                                                  instanceIds(listing));
+               ? flags(marked, clearing, adopted, stored, seen, absent || !(seen || seenBefore || attested))
+               : flags(marked, clearing, adopted, stored, true, false).copy(attempt,
+                                                                            closed,
+                                                                            false,
+                                                                            confirmed,
+                                                                            retryDue,
+                                                                            refusalPending,
+                                                                            instanceIds(listing));
     }
 
     /// The reap is confirmed: the warning is closed.
     MarkRecord confirmedBy(Attempt next) {
-        return flags(false, false, false, seen, false).copy(next, attempt.number(), false, true, false, false, instances);
+        return flags(false, false, false, false, seen, false).copy(next,
+                                                                   attempt.number(),
+                                                                   false,
+                                                                   true,
+                                                                   false,
+                                                                   false,
+                                                                   instances);
     }
 
     /// A listing showed an instance the confirmation did not cover, or the node was decommissioned: an open warning stays open.
@@ -153,34 +183,41 @@ record MarkRecord(Attempt attempt,
 
     /// The operator cleared the mark. What a chain still owes stays, under the new attempt.
     MarkRecord clearedBy(Attempt next) {
-        return flags(false, false, false, seen, false).copy(next,
-                                                            closed,
-                                                            true,
-                                                            confirmed,
-                                                            retryDue,
-                                                            refusalPending,
-                                                            instances);
+        return flags(false, false, false, false, seen, false).copy(next,
+                                                                   closed,
+                                                                   true,
+                                                                   confirmed,
+                                                                   retryDue,
+                                                                   refusalPending,
+                                                                   instances);
+    }
+
+    /// The delete the clear asked for committed. A warning raised while it was in flight has a mark of its own and stays, with the attempt that raised it.
+    MarkRecord clearedUnlessRaised(Attempt next) {
+        return marked
+               ? this
+               : clearedBy(next);
     }
 
     /// The delete of an adopted mark was delivered: a clear another node may have committed.
     MarkRecord deletedBy(Attempt next) {
-        return clearedBy(next).flags(false, false, false, false, false);
+        return clearedBy(next).flags(false, false, false, false, false, false);
     }
 
     /// The activation read the store and found no mark of the node.
     MarkRecord inheritedBy(Attempt next) {
-        return flags(false, false, false, seen, false).copy(next,
-                                                            attempt.number(),
-                                                            false,
-                                                            confirmed,
-                                                            false,
-                                                            false,
-                                                            instances);
+        return flags(false, false, false, false, seen, false).copy(next,
+                                                                   attempt.number(),
+                                                                   false,
+                                                                   confirmed,
+                                                                   false,
+                                                                   false,
+                                                                   instances);
     }
 
     /// The activation read `mark` from the store.
     MarkRecord adopting(AetherValue.UnconfirmedTerminationValue mark) {
-        return flags(true, true, true, seen || mark.seen(), mark.absent());
+        return flags(true, false, true, true, seen || mark.seen(), mark.absent());
     }
 
     static Set<String> instanceIds(List<InstanceInfo> listed) {
@@ -190,11 +227,17 @@ record MarkRecord(Attempt attempt,
                      .collect(Collectors.toUnmodifiableSet());
     }
 
-    private MarkRecord flags(boolean marked, boolean adopted, boolean stored, boolean seen, boolean absent) {
+    private MarkRecord flags(boolean marked,
+                             boolean clearing,
+                             boolean adopted,
+                             boolean stored,
+                             boolean seen,
+                             boolean absent) {
         return new MarkRecord(attempt,
                               opened,
                               closed,
                               marked,
+                              clearing,
                               adopted,
                               stored,
                               seen,
@@ -217,6 +260,7 @@ record MarkRecord(Attempt attempt,
                               opened,
                               closed,
                               marked,
+                              clearing,
                               adopted,
                               stored,
                               seen,

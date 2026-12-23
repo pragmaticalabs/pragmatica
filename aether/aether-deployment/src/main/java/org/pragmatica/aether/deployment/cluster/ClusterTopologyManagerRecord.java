@@ -3955,7 +3955,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // The attempt is read before the store; a node only the store knows opens its record, and the store is then read again.
         var tracked = marks.read(nodeId);
 
-        if (!tracked.marked() && persistedMark(nodeId).isEmpty()) {
+        if (!tracked.warningOpen() && persistedMark(nodeId).isEmpty()) {
             return new UnconfirmedClearRefusal.NotMarked(nodeId).promise();
         }
 
@@ -4486,15 +4486,25 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                        .toUpperCase(Locale.ROOT);
     }
 
-    /// The delete carries the exact value read, so a mark replaced since (a later incarnation's) fails the commit and survives.
+    /// The delete carries the exact value read, so a mark replaced since (a later incarnation's) fails the commit and survives. The record stops being marked
+    /// here and at no earlier step (#4363), so a clear that stops before its delete leaves it as it was. A mark that was never persisted has no delete to fail.
     private Promise<Unit> deleteExactMark(NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> persisted) {
+        marks.clearing(nodeId);
+
         return persisted.fold(Promise::unitPromise,
                               mark -> hierarchyWriter.get()
                                                      .commit(List.of(new KVCommand.Mutation<AetherKey, AetherValue>(new AetherKey.UnconfirmedTerminationKey(nodeId),
                                                                                                                     Option.some((AetherValue) mark),
                                                                                                                     Option.none())),
                                                              List.of())
-                                                     .mapError(cause -> markDeleteRefusal(nodeId, cause)));
+                                                     .mapError(cause -> markDeleteFailed(nodeId, cause)));
+    }
+
+    /// The mark is taken to stand after any failure, a lost answer included: the operator is not told that the clear succeeded, and the retry needs the entry.
+    private UnconfirmedClearRefusal markDeleteFailed(NodeId nodeId, Cause cause) {
+        marks.clearAnswered(nodeId, MarkRecord::withDeleteFailed);
+
+        return markDeleteRefusal(nodeId, cause);
     }
 
     /// A fence CONFLICT is reported as itself ([UnconfirmedClearRefusal.Conflicted]), not as [UnconfirmedClearRefusal.Changed]; any other failure of
@@ -4513,7 +4523,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                                                                                              cleared));
     }
 
-    /// The end of a clear drops the mark and ends the attempt; a chain that still has work asks again ([#reapAfterClear]). A clear whose delete committed but whose
+    /// The end of a clear drops the mark and ends the attempt; a chain that still has work asks again ([#reapAfterClear]). An attempt renewed meanwhile goes on,
+    /// without the mark. A clear whose delete committed but whose
     /// answer was lost does not get here: its entry stays, skipped by the re-check
     /// (#4363), until the operator's retry, a rejoin, a confirmation or the next adoption. It is not reported as unconfirmed: [#unconfirmedMarks] answers from
     /// the store, and no metric or status route reads the records. Its other readers are [#clearUnconfirmed], which needs the entry to let the retry
@@ -4522,7 +4533,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private Promise<Unit> forgotten(long epoch, NodeId nodeId, Attempt carried) {
         var next = marks.next(epoch);
 
-        marks.answered(nodeId, carried, held -> held.clearedBy(next));
+        marks.answered(nodeId,
+                       carried,
+                       held -> held.clearedUnlessRaised(next))
+             .onEmpty(() -> marks.clearAnswered(nodeId, MarkRecord::withDeleteCommitted));
 
         return Promise.unitPromise();
     }
@@ -4763,7 +4777,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                          Option.some(standing),
                          standing).onFailure(_ -> marks.answered(nodeId,
                                                                  carried,
-                                                                 held -> held.marked()
+                                                                 held -> held.warningOpen()
                                                                          ? held.withoutAbsent()
                                                                          : held))
                         .flatMap(_ -> whileCurrent(epoch,
@@ -4984,7 +4998,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // terminal effects, and nothing in this process is sequenced after the readmission.
         lifecycleManager.readmitExternal(nodeId).onFailure(cause -> rejoinNotReconciled(nodeId, cause));
         replacementSources.remove(nodeId);
-        var marked = marks.forget(nodeId).marked();
+        var marked = marks.forget(nodeId).warningOpen();
         var persisted = persistedMarks.get().get().containsKey(nodeId);
 
         if (persisted) {
@@ -5020,7 +5034,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                        carried,
                        held -> held.confirmedBy(next))
              .onPresent(before -> confirmationApplied(nodeId,
-                                                      before.marked(),
+                                                      before.warningOpen(),
                                                       retirement))
              .onEmpty(() -> confirmationRefused(nodeId, carried));
     }
@@ -5320,7 +5334,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// set too: [#adoptPersistedMarks] adds it at activation, before the first sweep.
     private boolean isUnmarked(NodeId nodeId) {
         return ! marks.read(nodeId)
-                      .marked();
+                      .warningOpen();
     }
 
     @Contract

@@ -25,7 +25,8 @@ import org.pragmatica.lang.Option;
 ///
 /// Guarantee: an asynchronous answer changes the record of a node only if the record still carries the attempt the asker read before it asked. Mechanism:
 /// [#answered] is the one method an answer goes through, and compares and replaces in one atomic step on the node's key. The other methods act on the
-/// present (a reap starts, a join, a decommission, an activation, a delivered delete) and are atomic on the same key.
+/// present (a reap starts, a clear issues its delete, a join, a decommission, an activation, a delivered delete) and are atomic on the same key. The one
+/// exception is [#clearAnswered]: the answer of a clear's delete is about the mark, not the attempt.
 record MarkRecords(ConcurrentHashMap<NodeId, MarkRecord> records, AtomicLong numbers) {
     /// The attempt an ask got, and the record as it was before the ask changed it.
     record Asked(Attempt attempt, MarkRecord before) {
@@ -47,11 +48,12 @@ record MarkRecords(ConcurrentHashMap<NodeId, MarkRecord> records, AtomicLong num
         return Attempt.attempt(tenure, numbers.incrementAndGet());
     }
 
+    /// The records with an open warning, one whose clear is in flight included.
     Map<NodeId, MarkRecord> marked() {
         return records.entrySet()
                       .stream()
                       .filter(entry -> entry.getValue()
-                                            .marked())
+                                            .warningOpen())
                       .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
@@ -77,6 +79,18 @@ record MarkRecords(ConcurrentHashMap<NodeId, MarkRecord> records, AtomicLong num
                        held -> held.attempt()
                                    .equals(carried),
                        change);
+    }
+
+    /// A clear issues the delete of the mark: the record is not marked from here on, whatever its attempt, so a reap that fails for good warns again.
+    Option<MarkRecord> clearing(NodeId node) {
+        return changed(node, MarkRecord::marked, MarkRecord::withDeleteInFlight);
+    }
+
+    /// The answer of the delete a clear issued, applied whatever the attempt is now: a renewal of the attempt leaves the warning open, so it leaves this answer
+    /// valid too. It applies only while the delete is in flight for the record held. A join, a confirmation, a raise, an adoption and a delivered delete of an
+    /// adopted mark end that, so a mark that is gone or was raised since is not touched.
+    Option<MarkRecord> clearAnswered(NodeId node, UnaryOperator<MarkRecord> change) {
+        return changed(node, MarkRecord::clearing, change);
     }
 
     /// The ask that goes on with the work of `carried`, an attempt an operator clear ended: "the instance is gone" is what the operator attests, it does not
