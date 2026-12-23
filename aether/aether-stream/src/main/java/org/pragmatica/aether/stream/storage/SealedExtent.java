@@ -35,6 +35,12 @@ record SealedExtent(AnchorBlockIndex index, long anchorVersion, long lowFloor) {
                       .endOffset();
     }
 
+    /// Whether this extent says something else about the data than `seen` did. A burned version alone does not: it moves the
+    /// anchor version and neither the index nor the floor.
+    boolean movedOnFrom(SealedExtent seen) {
+        return lowFloor != seen.lowFloor || !index.equals(seen.index);
+    }
+
     /// This extent with the anchor version consumed up to `version`: a failed anchor write may be visible on some tier at
     /// that version, so the next write must not reuse it with another value.
     SealedExtent burned(long version) {

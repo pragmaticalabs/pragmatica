@@ -34,6 +34,7 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.Nothing
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordUnattributed.recordUnattributed;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealRangeIncomplete.sealRangeIncomplete;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealedBlockMissing.sealedBlockMissing;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.TailGap.tailGap;
 
 
 /// [PartitionStorage] over one `streams` storage instance (streams spec 4.1, 4.2): the live tail is the partition's
@@ -49,8 +50,10 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealedB
 /// - The anchor never names a deleted block ([#reclaimBefore]): the anchor without the dropped blocks is durable before any
 ///   `deleteRef`. The in-memory mirror is published between the two, so a reader below the new low offset is refused and
 ///   never reaches a block about to be deleted.
-/// - No silent skip below the low offset (N-11) ([#read]): an offset below `lowOffset` fails with
-///   [PartitionStorageError.CursorExpired].
+/// - No silent skip ([#read]): an answer is one run of offsets from `fromOffset`. An offset below `lowOffset` fails with
+///   [PartitionStorageError.CursorExpired] (N-11). A read that a seal, compaction or reclaim overtook starts again from the live
+///   extent; a record missing from an extent that did not move on is damage, a typed failure. A read is empty only at the
+///   log's end.
 ///
 /// Seals and reclaims share ONE anchor, so they run one at a time ([#exclusive]). An anchor version whose write failed may be
 /// visible on some tier ("treat the version of a failed put as possibly visible"), so it is burned: the next write goes to a
@@ -161,26 +164,29 @@ public final class AhsePartitionStorage implements PartitionStorage {
                           Verify.ensure(maxBytes, Verify.Is::positive, LIMIT_NOT_POSITIVE))
                      .map(Limits::limits)
                      .async()
-                     .flatMap(limits -> readWith(extent.get(),
+                     .flatMap(limits -> readFrom(extent.get(),
                                                  limits));
     }
 
-    private Promise<ReadSlice> readWith(SealedExtent current, Limits limits) {
-        return limits.fromOffset() < current.lowOffset()
-               ? cursorExpired(limits.fromOffset(), current.lowOffset()).promise()
-               : limits.fromOffset() <= current.sealedEnd()
-                 ? readSealed(current, limits)
-                 : Promise.promise(() -> readTail(limits));
+    private Promise<ReadSlice> readFrom(SealedExtent seen, Limits limits) {
+        return limits.fromOffset() < seen.lowOffset()
+               ? cursorExpired(limits.fromOffset(), seen.lowOffset()).promise()
+               : candidates(seen, limits).flatMap(found -> answered(seen, limits, found));
     }
 
-    private Result<ReadSlice> readTail(Limits limits) {
+    private Promise<List<StoredRecord>> candidates(SealedExtent seen, Limits limits) {
+        return limits.fromOffset() <= seen.sealedEnd()
+               ? sealedRecords(seen, limits)
+               : Promise.promise(() -> tailRecords(limits));
+    }
+
+    private Result<List<StoredRecord>> tailRecords(Limits limits) {
         return tailWindowProbe.get()
                               .flatMap(_ -> log.readRange(limits.fromOffset(),
                                                           limits.maxRecords(),
                                                           0L,
                                                           AppendLog.NO_HELD_BOUND))
-                              .flatMap(page -> storedRecords(page.records()))
-                              .flatMap(records -> sliceOf(limits, records));
+                              .flatMap(page -> storedRecords(page.records()));
     }
 
     @Contract
@@ -188,43 +194,80 @@ public final class AhsePartitionStorage implements PartitionStorage {
         tailWindowProbe = probe;
     }
 
-    private Promise<ReadSlice> readSealed(SealedExtent current, Limits limits) {
-        return current.index()
-                      .blockFor(limits.fromOffset())
-                      .fold(() -> sealedBlockMissing(limits.fromOffset()).promise(),
-                            entry -> storage.get(entry.blockId())
-                                            .flatMap(found -> sealedSlice(found, limits)));
+    /// The records of the block that holds `fromOffset`, from there on; none when the index or the storage has no such block.
+    private Promise<List<StoredRecord>> sealedRecords(SealedExtent seen, Limits limits) {
+        return seen.index()
+                   .blockFor(limits.fromOffset())
+                   .fold(() -> Promise.success(List.of()),
+                         entry -> storage.get(entry.blockId())
+                                         .flatMap(found -> blockRecords(found, limits)));
     }
 
-    private Promise<ReadSlice> sealedSlice(Option<byte[]> found, Limits limits) {
-        return found.toResult(sealedBlockMissing(limits.fromOffset()))
-                    .flatMap(StreamBlockCodec::decode)
-                    .flatMap(block -> sliceOf(limits,
-                                              block.records()
-                                                   .stream()
-                                                   .filter(record -> record.offset() >= limits.fromOffset())
-                                                   .toList()))
+    private static Promise<List<StoredRecord>> blockRecords(Option<byte[]> found, Limits limits) {
+        return found.fold(() -> Result.success(List.<StoredRecord> of()),
+                          bytes -> decodedRecords(bytes, limits))
                     .async();
     }
 
-    private static Result<ReadSlice> sliceOf(Limits limits, List<StoredRecord> candidates) {
-        var taken = candidates.subList(0, countWithin(candidates, limits));
-
-        return ReadSlice.readSlice(limits.fromOffset(),
-                                   taken,
-                                   taken.isEmpty()
-                                   ? limits.fromOffset()
-                                   : taken.getLast().offset() + 1);
+    private static Result<List<StoredRecord>> decodedRecords(byte[] bytes, Limits limits) {
+        return StreamBlockCodec.decode(bytes).map(block -> recordsFrom(block, limits));
     }
 
-    /// At most `maxRecords`, and at most `maxBytes` of payload, but never none when one exists: a record larger than the byte
-    /// limit is still returned alone, or a reader could never pass it.
+    private static List<StoredRecord> recordsFrom(StreamBlock block, Limits limits) {
+        return block.records()
+                    .stream()
+                    .filter(record -> record.offset() >= limits.fromOffset())
+                    .toList();
+    }
+
+    /// The one check of every answer, sealed or tail: a run that starts at `fromOffset` is served, also when a reclaim has
+    /// dropped its block since; without one, the live extent decides.
+    private Promise<ReadSlice> answered(SealedExtent seen, Limits limits, List<StoredRecord> found) {
+        var run = found.subList(0, countWithin(found, limits));
+
+        return run.isEmpty()
+               ? withoutRun(seen, extent.get(), limits, found)
+               : ReadSlice.readSlice(limits.fromOffset(),
+                                     run,
+                                     run.getLast().offset() + 1)
+                          .async();
+    }
+
+    /// Each repeat needs an extent that moved on, so a read never loops on damage. `live` is read after the scan or the `get`, and
+    /// the extent is published before a compaction or a delete starts, so what either removed is visible in `live`.
+    private Promise<ReadSlice> withoutRun(SealedExtent seen,
+                                          SealedExtent live,
+                                          Limits limits,
+                                          List<StoredRecord> found) {
+        return live.movedOnFrom(seen)
+               ? readFrom(live, limits)
+               : unmoved(seen, limits, found).async();
+    }
+
+    private static Result<ReadSlice> unmoved(SealedExtent seen, Limits limits, List<StoredRecord> found) {
+        return limits.fromOffset() <= seen.sealedEnd()
+               ? sealedBlockMissing(limits.fromOffset()).result()
+               : tailEnd(limits, found);
+    }
+
+    /// An empty scan of a log that no compaction overtook is the log's end: the log itself fails a scan that stops below what it
+    /// has appended (`LogDamaged`). A record above `fromOffset` is a gap below that end.
+    private static Result<ReadSlice> tailEnd(Limits limits, List<StoredRecord> found) {
+        return found.isEmpty()
+               ? ReadSlice.readSlice(limits.fromOffset(), List.of(), limits.fromOffset())
+               : tailGap(limits.fromOffset(),
+                         found.getFirst().offset()).result();
+    }
+
+    /// The length of the run of consecutive offsets that starts at `fromOffset`, none when the first candidate is another offset:
+    /// at most `maxRecords`, and at most `maxBytes` of payload, but a record larger than the byte limit is still returned alone,
+    /// or a reader could never pass it.
     private static int countWithin(List<StoredRecord> candidates, Limits limits) {
         var bytes = 0L;
         var count = 0;
 
-        while (count < candidates.size() && count < limits.maxRecords() && (count == 0 || bytes + candidates.get(count)
-                                                                                                            .payloadLength() <= limits.maxBytes())) {
+        while (count < candidates.size() && candidates.get(count).offset() == limits.fromOffset() + count && count < limits.maxRecords() && (count == 0 || bytes + candidates.get(count)
+                                                                                                                                                                             .payloadLength() <= limits.maxBytes())) {
             bytes += candidates.get(count).payloadLength();
             count++;
         }
