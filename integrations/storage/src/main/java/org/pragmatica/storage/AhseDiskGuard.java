@@ -348,7 +348,13 @@ public final class AhseDiskGuard {
 
     /// A guard that admits every write: the default of a log or tier built without one.
     public static AhseDiskGuard unguarded() {
-        return new AhseDiskGuard(() -> Result.success(UNBOUNDED), () -> 0L, Watermarks.NONE, (_, _) -> unit(), 0, 0, UNBOUNDED);
+        return new AhseDiskGuard(() -> Result.success(UNBOUNDED),
+                                 () -> 0L,
+                                 Watermarks.NONE,
+                                 (_, _) -> unit(),
+                                 0,
+                                 0,
+                                 UNBOUNDED);
     }
 
     /// Admits a write of `bytes` of class `writeClass`, reserving them in the ledger, or refuses it with
@@ -370,7 +376,8 @@ public final class AhseDiskGuard {
 
     private boolean lacksRoomForOneBlock() {
         return ! ledger.get()
-                       .fits(maxBlockBytes, watermarks.criticalBytes());
+                       .fits(maxBlockBytes,
+                             watermarks.criticalBytes());
     }
 
     /// The volume's reclaim turn, or none while another holds it. The holder ends it with [ReclaimTurn#endWith]. For a caller
@@ -393,7 +400,7 @@ public final class AhseDiskGuard {
         var previous = lastTurn.getAndSet(turn);
 
         return previous.ended.flatMap(_ -> work.apply(turn))
-                       .withResult(turn::endWith);
+                             .withResult(turn::endWith);
     }
 
     private long floorOf(WriteClass writeClass) {

@@ -1382,12 +1382,12 @@ public final class AppendLog implements AutoCloseable {
     private long newEpochBytes(EpochKey key, long startOffset) {
         return epochs.lastKey()
                      .filter(key::equals)
-                     .fold(() -> sidecarBytes(epochsWith(key, startOffset)), _ -> 0L);
+                     .fold(() -> sidecarBytes(epochsWith(key, startOffset)),
+                           _ -> 0L);
     }
 
     private List<EpochStart> epochsWith(EpochKey key, long startOffset) {
-        return Stream.concat(epochs.entries()
-                                   .stream(),
+        return Stream.concat(epochs.entries().stream(),
                              Stream.of(new EpochStart(key, startOffset)))
                      .toList();
     }
@@ -1407,7 +1407,8 @@ public final class AppendLog implements AutoCloseable {
     /// log's own rewrite before `rewrite` changes anything, and refused with the retryable [StorageError.StorageFull], without
     /// fail-stopping the log. A history that stays as it is writes nothing and asks for nothing.
     private Result<Unit> rewriteEpochs(List<EpochStart> next, Supplier<Result<Unit>> rewrite) {
-        return next.size() == epochs.entries().size()
+        return next.size() == epochs.entries()
+                                    .size()
                ? rewrite.get()
                : diskGuard.admit(LOG_REWRITE,
                                  sidecarBytes(next))
@@ -1855,7 +1856,8 @@ public final class AppendLog implements AutoCloseable {
     /// one is, and a later truncate tries again. The turn is taken and ended outside the log's locks.
     private Result<Unit> compactInOwnTurn() {
         return diskGuard.tryReclaimTurn()
-                        .fold(Result::unitResult, turn -> turn.endWith(compact()));
+                        .fold(Result::unitResult,
+                              turn -> turn.endWith(compact()));
     }
 
     private Result<Unit> compactInTurn(AhseDiskGuard.ReclaimTurn turn) {
@@ -1909,7 +1911,9 @@ public final class AppendLog implements AutoCloseable {
     /// FER: a temp file that cannot be deleted costs its room until the next compaction overwrites it, and is reported.
     private Unit discardTemp() {
         return FileOps.deleteIfExists(tempPath())
-                      .onFailure(cause -> log.warn("Compaction temp file {} could not be deleted: {}", tempPath(), cause.message()))
+                      .onFailure(cause -> log.warn("Compaction temp file {} could not be deleted: {}",
+                                                   tempPath(),
+                                                   cause.message()))
                       .mapToUnit()
                       .or(unit());
     }
