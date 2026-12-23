@@ -1345,8 +1345,23 @@ class SliceProcessorTest {
         assertClosureRefusal("record Item() {}\n    record Holder(Item[] items) {}", "use a List");
     }
 
+    @Test
+    void codecClosure_leavesPlatformArrayComponentOffTheRequiredList() throws Exception {
+        var compilation = compileClosureSlice("record Holder(String[] tags) {}");
+
+        assertCompilation(compilation).succeeded();
+        assertThat(compilation.generatedSourceFile("test.ClosureServiceFactory")
+                              .orElseThrow()
+                              .getCharContent(false)
+                              .toString()).doesNotContain("String[].class");
+    }
+
     /// Compile a slice whose one method takes `Holder`, declared together with whatever it reaches, and expect the refusal.
     private void assertClosureRefusal(String declarations, String message) {
+        assertCompilation(compileClosureSlice(declarations)).hadErrorContaining(message);
+    }
+
+    private Compilation compileClosureSlice(String declarations) {
         var slice = JavaFileObjects.forSourceString("test.ClosureService",
                                                     """
             package test;
@@ -1371,10 +1386,8 @@ class SliceProcessorTest {
 
         sources.add(slice);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor())
-                                         .compile(sources);
-
-        assertCompilation(compilation).hadErrorContaining(message);
+        return javac().withProcessors(new SliceProcessor())
+                      .compile(sources);
     }
 
     /// Compile a slice with one method `m<i>` per parameter list and read the factory's codec sweep: the types it

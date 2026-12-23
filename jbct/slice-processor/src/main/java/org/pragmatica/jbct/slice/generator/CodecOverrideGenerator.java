@@ -573,9 +573,9 @@ final class CodecOverrideGenerator {
 
         if (element instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te && !isSuppliable(te)) {
             refuse(reach, walk, "no codec exists for an array of an application type; use a List");
-        } else if (walk.seen().add(name)) {
-            walk.requiredTypes().add(name);
         }
+        // A platform array such as String[] stays off the startup checklist: nothing registers a codec for it, so
+        // requiring one would refuse to load a slice that loads today.
     }
 
     /// Generic records are supported when a type variable appears only as a type argument (`List<T>`, `Option<T>`): the
