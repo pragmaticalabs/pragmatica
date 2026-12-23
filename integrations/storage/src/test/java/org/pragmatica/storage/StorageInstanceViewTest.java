@@ -107,7 +107,7 @@ class StorageInstanceViewTest {
         realMemory.delete(id).await().unwrap();
         assertThat(viewed(onRealDisk, id)).as("control: readable before the damage").isEqualTo(block(1));
         realMemory.delete(id).await().unwrap();
-        damageTheBlockUnder(dir);
+        damage(blockFile(dir, id));
 
         onRealDisk.view(id)
                   .await()
@@ -116,23 +116,18 @@ class StorageInstanceViewTest {
         assertThat(realMemory.exists(id).await().unwrap()).as("it did not enter the memory tier").isFalse();
     }
 
-    private static void damageTheBlockUnder(Path dir) throws Exception {
-        try (var files = Files.walk(dir)) {
-            var blocks = files.filter(Files::isRegularFile)
-                              .filter(StorageInstanceViewTest::isTheBlock)
-                              .toList();
+    /// Where [LocalDiskTier] keeps a block: two directory levels named by the first two bytes of its hash.
+    private static Path blockFile(Path dir, BlockId id) {
+        var hex = id.hexString();
 
-            assertThat(blocks).as("control: the block's file").hasSize(1);
-
-            var bytes = Files.readAllBytes(blocks.getFirst());
-
-            bytes[bytes.length / 2] ^= 1;
-            Files.write(blocks.getFirst(), bytes);
-        }
+        return dir.resolve(hex.substring(0, 2)).resolve(hex.substring(2, 4)).resolve(hex);
     }
 
-    private static boolean isTheBlock(Path file) {
-        return file.toFile().length() == BLOCK;
+    private static void damage(Path file) throws Exception {
+        var bytes = Files.readAllBytes(file);
+
+        bytes[bytes.length / 2] ^= 1;
+        Files.write(file, bytes);
     }
 
     @Test
