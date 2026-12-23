@@ -51,7 +51,8 @@ public sealed interface PartitionEvent {
         }
     }
 
-    /// The local log is durable up to `durableOffset`.
+    /// The local log is durable up to and including the record at `durableOffset`; -1 while it holds none. The storage's bound is exclusive (the
+    /// first offset not known durable), so the event carries that bound minus one (see [PartitionState.Owner]).
     record LocalSyncDone(long durableOffset, long nowMs) implements PartitionEvent {
         public static LocalSyncDone localSyncDone(long durableOffset, long nowMs) {
             return new LocalSyncDone(durableOffset, nowMs);
@@ -83,7 +84,8 @@ public sealed interface PartitionEvent {
         }
     }
 
-    /// Replica `from` holds every record up to `durableOffset` durably, under `epoch`.
+    /// Replica `from` holds every record of the owner's log up to and including `durableOffset` durably, under `epoch`; -1 when it holds none. The
+    /// offset is the aligned one [AckTracker#acked] defines, never the replica's bare log length: the owner cannot tell the two apart.
     record ReplicaAck(StreamUid uid, OwnerEpoch epoch, StorageId from, long durableOffset, long nowMs) implements PartitionEvent {
         public static ReplicaAck replicaAck(StreamUid uid,
                                             OwnerEpoch epoch,

@@ -2,7 +2,8 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-/// The per-partition stream engine: the state, events and effects of one partition on one node, and the owner's ack accounting ([AckTracker]).
+/// The per-partition stream engine: the state, events and effects of one partition on one node, the owner's ack
+/// accounting ([AckTracker]) and the transitions ([PartitionEngine]).
 /// It is model-checked as `StreamPartition`.
 ///
 /// The TLA+ model `StreamPartition` covers one partition over its replicas: owner moves, promotion (fence, probe, commit), replication, the
@@ -10,6 +11,7 @@
 /// a copy keeps of what it acknowledged. It lives in doc-comment fragments. This skeleton carries the state, the helpers, `Init`, the
 /// invariants, `Next`, the fairness and every action that has no code yet. The actions that have code sit on it:
 /// - `OwnerReceiveAck`, `BeginIsrExpand`, `FinishIsrExpand` and `CheckLeaseForAck` on [AckTracker];
+/// - `OwnerAppend`, `LocalAhseSync` and `SendAck` on [PartitionEngine];
 /// - `CommitEpochStart` and `CfRaise` on `PartitionMetaTransitions.isCommitEpochStart` and `isCfRaise` (`aether/slice`);
 /// - `FinishRead` on `AppendLog.checkCutGeneration` (`integrations/storage`).
 ///
@@ -740,23 +742,6 @@
 ///                  readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
-/// LocalAhseSync: PENDING-CODE Wave 2: the owner's local log sync.
-///
-/// ```tla StreamPartition:LocalAhseSync
-/// \* Only an active, unfenced Owner flushes its unsealed owner-append tail.
-/// \* A fenced or demoted ex-owner never makes an uncommitted tail durable for a fenced epoch.
-/// LocalAhseSync(n) ==
-///   /\ up[n]
-///   /\ role[n] = "Owner"
-///   /\ localEp[n] >= fencedAt[n]
-///   /\ durable[n] < Len(log[n])
-///   /\ durable' = [durable EXCEPT ![n] = Len(log[n])]
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log, hw,
-///                  cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
-///                  nodeFloor, pend, msgs, acked, readSnap, servedReads,
-///                  servedAfterCut, crashes>>
-/// ```
-///
 /// FollowerReceiveAppend: PENDING-CODE Wave 2: the follower side of a replicated append.
 ///
 /// ```tla StreamPartition:FollowerReceiveAppend
@@ -800,22 +785,6 @@
 ///   /\ UNCHANGED <<fins, damaged, damages, streamUid, hist, applied, up, localUid, localEp, pendingIsr, pendingFrom,
 ///                  promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend, acked,
 ///                  readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
-/// SendAck: PENDING-CODE Wave 2: the effect that completes a published append. The decision is [AckTracker#tryResolve].
-///
-/// ```tla StreamPartition:SendAck
-/// SendAck(p) ==
-///   /\ p \in pend /\ p.checked
-///   /\ up[p.owner]
-///   /\ acked' = acked \cup { [uid |-> p.uid, ep |-> p.ep, off |-> p.off, v |-> p.v,
-///                             validAtCheck |-> p.validAtCheck, cfAtCheck |-> p.cfAtCheck,
-///                             copiesAtCheck |-> p.copiesAtCheck] }
-///   /\ pend' = pend \ {p}
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, log,
-///                  durable, hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt,
-///                  leaseAnc, floor, nodeFloor, msgs, readSnap, servedReads,
-///                  servedAfterCut, crashes>>
 /// ```
 ///
 /// StartRead: PENDING-CODE Wave 2: the bounded read that takes its snapshot.
@@ -986,38 +955,6 @@
 ///   /\ UNCHANGED <<fins, damages, streamUid, hist, applied, up, localUid, localEp, pendingIsr,
 ///                  pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend, msgs,
 ///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
-/// ```
-///
-/// OwnerAppend: PENDING-CODE Wave 2: the append step of the owner. [AckTracker#register] parks the append.
-///
-/// ```tla StreamPartition:OwnerAppend
-/// OwnerAppend(o, v) ==
-///   /\ up[o]
-///   /\ role[o] = "Owner"
-///   /\ localEp[o] >= fencedAt[o] \* fenced owner stops admitting new appends
-///   /\ HolderLeaseOk(o)
-///   /\ Cardinality(View(o).isr) >= View(o).cf
-///   /\ Len(log[o]) < MaxLog
-///   /\ LET u       == localUid[o]
-///          ep      == localEp[o]
-///          prevOff == Len(log[o])
-///          prevEp  == LastEpOf(log[o])
-///          off     == prevOff + 1
-///          rec     == [uid |-> u, v |-> v, ep |-> ep]
-///          req     == ReqPeers(o, View(o).isr, pendingIsr[o])
-///          targets == (View(o).isr \cup pendingIsr[o]) \ {o}
-///      IN /\ log' = [log EXCEPT ![o] = Append(@, rec)]
-///         /\ pend' = pend \cup { [uid |-> u, owner |-> o, ep |-> ep, off |-> off,
-///                                 v |-> v, reqPeers |-> req, checked |-> FALSE,
-///                                 validAtCheck |-> FALSE, cfAtCheck |-> FALSE, copiesAtCheck |-> FALSE] }
-///         /\ msgs' = msgs \cup { [type |-> "ReplicateAppend", uid |-> u, ep |-> ep,
-///                                 from |-> o, to |-> q, prevOff |-> prevOff,
-///                                 prevEp |-> prevEp, off |-> off, rec |-> rec,
-///                                 leaderHw |-> hw[o], prefix |-> log'[o]] : q \in targets }
-///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, hist, applied, up, role, localUid, localEp, durable,
-///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
-///                  nodeFloor, acked, readSnap, servedReads, servedAfterCut,
-///                  crashes>>
 /// ```
 ///
 /// AlignAndAck: PENDING-CODE Wave 2: the follower cuts its log by its own applied epoch starts and acknowledges what is left. [AckTracker#acked] takes the offset it sends.

@@ -45,9 +45,7 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
 
     /// Parks the append at `offset`. The caller must pass an offset above every offset already parked; this is not checked.
     ///
-    /// This is the `pend` part of the model's `OwnerAppend`, which is in the package skeleton. The log append, the replication messages and the
-    /// admission guard (role, fence, lease, `|isr| >= cf`) are PENDING-CODE Wave 2.
-    ///
+    /// This is the `pend` part of the model's `OwnerAppend`, which is on [PartitionEngine] with its admission guard.
     public AckTracker register(long offset, long deadlineMs, OwnerView view) {
         return withWaiters(Stream.concat(waiters.stream(), Stream.of(ackWaiter(offset, deadlineMs, requiredPeers(view)))));
     }
@@ -72,7 +70,7 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     /// is never an aligned offset, and an equal epoch number alone does not make it one. This class cannot check alignment: passing an aligned
     /// offset is the caller's duty.
     ///
-    /// This is the `pend` part of the step. The guard on role, stream life and epoch is PENDING-CODE Wave 2: a later step puts it in the caller.
+    /// This is the `pend` part of the step. [PartitionEngine] holds the guard on role, stream life and epoch.
     ///
     /// ```tla StreamPartition:OwnerReceiveAck
     /// OwnerReceiveAck(o, msg) ==
@@ -180,8 +178,8 @@ public record AckTracker(List<AckWaiter> waiters, Map<StorageId, Long> pendingFr
     /// `|isr| >= cf` is checked at resolution and not only at admission: a removal may take the in-sync set below `cf` after the remaining
     /// members acknowledged. Such an append ends at once as unknown, because no later ack could publish it before the set is rebuilt.
     ///
-    /// The step is the published outcome. An unknown outcome is no step of the model: there the append is never acknowledged. Advancing `hw` is
-    /// PENDING-CODE Wave 2.
+    /// The step is the published outcome. An unknown outcome is no step of the model: there the append is never acknowledged. `hw` advances in
+    /// [AckReevaluation#highWatermark], which [PartitionEngine] applies in the same step.
     ///
     /// ```tla StreamPartition:CheckLeaseForAck
     /// \* advances hw[owner], enforces fence floor, captures ground-truth LeaseValid

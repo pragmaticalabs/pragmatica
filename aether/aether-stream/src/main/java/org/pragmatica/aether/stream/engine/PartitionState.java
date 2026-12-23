@@ -123,6 +123,59 @@ public sealed interface PartitionState {
             return meta.epoch();
         }
 
+        /// The records up to `newHighOffset` were appended and parked in `nextAcks`.
+        Owner appended(long newHighOffset, AckTracker nextAcks) {
+            return owner(uid,
+                         partition,
+                         meta,
+                         followers,
+                         newHighOffset,
+                         durableOffset,
+                         highWatermark,
+                         leaseExpiresAtMs,
+                         fencedAt,
+                         nextAcks);
+        }
+
+        Owner withDurableOffset(long offset) {
+            return owner(uid,
+                         partition,
+                         meta,
+                         followers,
+                         highOffset,
+                         offset,
+                         highWatermark,
+                         leaseExpiresAtMs,
+                         fencedAt,
+                         acks);
+        }
+
+        Owner acknowledged(Map<StorageId, ReplicaProgress> progress, AckTracker nextAcks) {
+            return owner(uid,
+                         partition,
+                         meta,
+                         progress,
+                         highOffset,
+                         durableOffset,
+                         highWatermark,
+                         leaseExpiresAtMs,
+                         fencedAt,
+                         nextAcks);
+        }
+
+        Owner resolved(long newHighWatermark, AckTracker nextAcks) {
+            return owner(uid,
+                         partition,
+                         meta,
+                         followers,
+                         highOffset,
+                         durableOffset,
+                         newHighWatermark,
+                         leaseExpiresAtMs,
+                         fencedAt,
+                         nextAcks);
+        }
+
         /// The replicas in the first phase of an ISR expand. Derived from the tracker, so the set and the offset each of them must reach
         /// cannot disagree.
         public Set<StorageId> pendingIsrAdditions() {
