@@ -147,7 +147,9 @@ class RepeatableHistoryLiveTest {
             var scripts = List.of(Contract.script("R__one.sql", "CREATE TABLE one (id INT);\n"));
             String outcome = migrate(connector, scripts).fold(cause -> cause.message(), Object::toString);
 
-            assertThat(outcome).contains("no script_key column").contains("aether_schema_history_meta").contains("baseline");
+            assertThat(outcome).contains("no script_key column")
+                      .contains("aether_schema_history_meta")
+                      .contains("baseline");
             run(url, "DROP TABLE aether_schema_history", "DROP TABLE aether_schema_history_meta");
             Contract.assertApplied(migrate(connector, scripts), 1);
             connector.stop().await();
@@ -170,7 +172,9 @@ class RepeatableHistoryLiveTest {
                                                        .build()
                                                        .unwrap();
 
-            return new JdbcSqlConnectorFactory().provision(config).await().unwrap();
+            return new JdbcSqlConnectorFactory().provision(config)
+                                                .await()
+                                                .unwrap();
         }
 
         private static void run(String url, String... statements) throws SQLException {
@@ -184,6 +188,7 @@ class RepeatableHistoryLiveTest {
 
     abstract static class Contract {
         private static final String STOP = "stopped by the test";
+
         private final List<SqlConnector> opened = new ArrayList<>();
         private String database;
         abstract JdbcDatabaseContainer<?> container();
@@ -274,15 +279,15 @@ class RepeatableHistoryLiveTest {
 
         /// A run stopped after any single statement is finished by the next one.
         @ParameterizedTest
-        @ValueSource(strings = {"ADD COLUMN status", "ADD COLUMN statements_completed", "ADD COLUMN script_key",
-        "SET script_key", "ADD PRIMARY KEY"})
+        @ValueSource(strings = {"ADD COLUMN status", "ADD COLUMN statements_completed", "ADD COLUMN script_key", "SET script_key", "ADD PRIMARY KEY"})
         void migrate_stoppedAfterOneStatement_isFinishedByTheNextRun(String statement) throws SQLException {
             var first = mark("V1__first.sql", "v1");
             var kept = mark("R__a.sql", "a");
 
             oldTable(1, first, kept);
             var stopped = SchemaHistoryRepository.schemaHistoryRepository()
-                                                 .bootstrap(stoppingAfter(statement, connector()))
+                                                 .bootstrap(stoppingAfter(statement,
+                                                                          connector()))
                                                  .await();
             String outcome = stopped.fold(cause -> cause.message(), Object::toString);
 
@@ -300,7 +305,8 @@ class RepeatableHistoryLiveTest {
 
             oldTable(1, first, kept);
             var stopped = SchemaHistoryRepository.schemaHistoryRepository()
-                                                 .bootstrap(refusing("ADD PRIMARY KEY", connector()))
+                                                 .bootstrap(refusing("ADD PRIMARY KEY",
+                                                                     connector()))
                                                  .await();
             String outcome = stopped.fold(cause -> cause.message(), Object::toString);
 
@@ -332,8 +338,8 @@ class RepeatableHistoryLiveTest {
             freshDatabase("CREATE TABLE marks (name VARCHAR(20))",
                           "CREATE TABLE aether_schema_history (version INTEGER NOT NULL, type VARCHAR(16) NOT NULL, "
                          + "description VARCHAR(256) NOT NULL, script VARCHAR(512) NOT NULL, checksum BIGINT NOT NULL, "
-                         + "applied_by VARCHAR(128) NOT NULL, applied_at BIGINT NOT NULL, execution_ms INTEGER NOT NULL, "
-                         + status + "PRIMARY KEY (version, type))",
+                         + "applied_by VARCHAR(128) NOT NULL, applied_at BIGINT NOT NULL, execution_ms INTEGER NOT NULL, " + status
+                         + "PRIMARY KEY (version, type))",
                           "CREATE TABLE aether_schema_history_meta (schema_version INTEGER NOT NULL)",
                           "INSERT INTO aether_schema_history_meta VALUES (" + metaVersion + ")",
                           oldRow(1, "VERSIONED", versioned),
@@ -342,22 +348,25 @@ class RepeatableHistoryLiveTest {
 
         private static String oldRow(int version, String type, MigrationScript script) {
             return "INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, "
-                   + "applied_at, execution_ms) VALUES (" + version + ", '" + type + "', 'old', '" + script.filename()
-                   + "', " + script.checksum() + ", 'node', 1, 1)";
+                 + "applied_at, execution_ms) VALUES (" + version
+                 + ", '" + type
+                 + "', 'old', '" + script.filename()
+                 + "', " + script.checksum()
+                 + ", 'node', 1, 1)";
         }
 
         private void assertEvolved() throws SQLException {
             assertThat(scalar("SELECT schema_version FROM aether_schema_history_meta")).isEqualTo(3);
             assertThat(scalar("SELECT count(*) FROM information_schema.key_column_usage WHERE table_name = "
-                              + "'aether_schema_history' AND column_name = 'script_key'" + currentSchema())).isEqualTo(1);
+                             + "'aether_schema_history' AND column_name = 'script_key'" + currentSchema())).isEqualTo(1);
             assertThat(scalar("SELECT count(*) FROM aether_schema_history WHERE type = 'VERSIONED' AND script_key = '-'")).isEqualTo(1);
-            assertThat(scalar("SELECT count(*) FROM aether_schema_history WHERE type = 'REPEATABLE' AND script_key = script"))
-                    .isEqualTo(rows());
+            assertThat(scalar("SELECT count(*) FROM aether_schema_history WHERE type = 'REPEATABLE' AND script_key = script")).isEqualTo(rows());
         }
 
         private long columns(String column) throws SQLException {
             return scalar("SELECT count(*) FROM information_schema.columns WHERE table_name = 'aether_schema_history' "
-                          + "AND column_name = '" + column + "'" + currentSchema());
+                         + "AND column_name = '" + column
+                         + "'" + currentSchema());
         }
 
         /// Both engines list every database's tables in `information_schema`.
@@ -377,11 +386,15 @@ class RepeatableHistoryLiveTest {
         private static SqlConnector refusing(String marker, SqlConnector delegate) {
             return (SqlConnector) Proxy.newProxyInstance(SqlConnector.class.getClassLoader(),
                                                          new Class<?>[]{SqlConnector.class},
-                                                         (_, method, args) -> refuseOrForward(delegate, marker, method, args));
+                                                         (_, method, args) -> refuseOrForward(delegate,
+                                                                                              marker,
+                                                                                              method,
+                                                                                              args));
         }
 
         private static Object refuseOrForward(SqlConnector delegate, String marker, Method method, Object[] args) throws Throwable {
-            return method.getName().equals("update") && ((String) args[0]).contains(marker)
+            return method.getName()
+                         .equals("update") && ((String) args[0]).contains(marker)
                    ? Causes.cause(STOP).promise()
                    : method.invoke(delegate, args);
         }
@@ -389,7 +402,8 @@ class RepeatableHistoryLiveTest {
         private static Object forward(SqlConnector delegate, String marker, Method method, Object[] args) throws Throwable {
             var result = method.invoke(delegate, args);
 
-            return method.getName().equals("update") && ((String) args[0]).contains(marker)
+            return method.getName()
+                         .equals("update") && ((String) args[0]).contains(marker)
                    ? ((Promise<?>) result).flatMap(_ -> Causes.cause(STOP).promise())
                    : result;
         }
