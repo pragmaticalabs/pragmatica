@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Result;
+import org.pragmatica.testlogging.SourceWalk;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.stream.storage.StreamsFixture.appendDurable;
@@ -71,8 +72,8 @@ class AhsePartitionStorageEvictingReadTest {
     }
 
     private void deleteTheBlockFiles() {
-        try (var files = Files.walk(root.resolve("blocks"))) {
-            var blocks = files.filter(Files::isRegularFile).toList();
+        try {
+            var blocks = SourceWalk.files(root.resolve("blocks"));
 
             assertThat(blocks).as("control: both blocks are on disk").hasSizeGreaterThanOrEqualTo(2);
             blocks.forEach(file -> Result.lift(() -> Files.delete(file)).unwrap());
