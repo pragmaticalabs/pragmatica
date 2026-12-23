@@ -21,12 +21,17 @@ import org.pragmatica.lang.Option;
 /// differently). The meta table itself never evolves; only the history table does.
 ///
 /// Step model:
-/// - **v1** ([#stepOne]) — the original 8-column `CREATE TABLE aether_schema_history (...)`, created only
-///   when absent (`IF NOT EXISTS`, the `OBJECT_ID` guard on SQL Server, the ORA-00955 block on Oracle) so an EXISTING cluster's table is
-///   a no-op while a fresh cluster gets it created.
+/// - **v1** ([#stepOne]) — `CREATE TABLE aether_schema_history (...)`, created only when absent (`IF NOT EXISTS`, the
+///   `OBJECT_ID` guard on SQL Server, the ORA-00955 block on Oracle) so an EXISTING table is left alone. On an engine
+///   that [#evolves] it is the original 8-column table; on the others it already carries `script_key` in its key.
 /// - **v2** ([#stepTwo]) — adds `status` and `statements_completed` via DIALECT-AWARE `ALTER TABLE`
 ///   syntax keyed off [DatabaseType]. Because the meta-version gates this step (run exactly once),
 ///   the `ALTER` does NOT need `IF NOT EXISTS`.
+/// - **v3** — only on an engine that [#evolves]: adds `script_key`, names each repeatable row by its script and moves
+///   the primary key to `(version, type, script_key)`. MySQL commits each DDL statement and has no
+///   `ADD COLUMN IF NOT EXISTS`, so [SchemaHistoryRepository#bootstrap] looks at the table before every change
+///   (v2's two columns included) and raises the meta version last: a run stopped after any statement is finished by
+///   the next one. On the other engines an existing table without `script_key` is refused.
 ///
 /// Real-engine validation posture (mirrors #337's tiered validation): the v2 `ALTER` is validated
 /// against a real engine only for PostgreSQL (and, by shared syntax, MySQL/MariaDB) via the
@@ -38,7 +43,7 @@ public sealed interface SchemaHistoryEvolution {
 
     /// The latest internal schema version of the `aether_schema_history` table — the version every
     /// cluster converges to after [SchemaHistoryRepository#bootstrap].
-    int LATEST_VERSION = 2;
+    int LATEST_VERSION = 3;
     /// The fixed single-row meta table tracking the history table's own internal schema version.
     /// Created `IF NOT EXISTS` and never itself evolved.
     String META_TABLE = "aether_schema_history_meta";
@@ -89,12 +94,76 @@ public sealed interface SchemaHistoryEvolution {
     Step STEP_V1 = Step.step(1, SchemaHistoryEvolution::stepOne);
     /// v2: add `status` + `statements_completed`, dialect-aware (#338-B2 consumes these columns).
     Step STEP_V2 = Step.step(2, SchemaHistoryEvolution::stepTwo);
-
     /// The ordered list of evolution steps, ascending by target version.
     List<Step> STEPS = List.of(STEP_V1, STEP_V2);
 
-    /// Selects the steps that move the history table from `currentVersion` up to [#LATEST_VERSION].
-    /// A cluster already at the latest version selects an empty list (no DDL runs).
+    /// True where an existing history table is changed in place (v3). Only on these engines was the key change run on a
+    /// real server; the others create the final table at once and refuse an older one.
+    static boolean evolves(DatabaseType type) {
+        return switch (type) {
+            case POSTGRESQL, MYSQL, MARIADB -> true;
+            case COCKROACHDB, H2, SQLITE, SQLSERVER, ORACLE, DB2 -> false;
+        };
+    }
+
+    /// One row with `present` above zero when the history table has `column`. For engines that [#evolves].
+    static String columnPresentSql(DatabaseType type, Option<PgSchemaName> schema, String column) {
+        return type == DatabaseType.POSTGRESQL
+               ? "SELECT COUNT(*) AS present FROM pg_attribute WHERE attrelid = to_regclass('" + qualified(schema,
+                                                                                                           HISTORY_TABLE)
+                + "') AND attname = '" + column
+                + "' AND NOT attisdropped"
+               : "SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = '" + HISTORY_TABLE
+                + "' AND column_name = '" + column
+                + "'";
+    }
+
+    /// Adds `script_key`, every existing row taking [#NO_SCRIPT_KEY].
+    static String addScriptKeySql(DatabaseType type, Option<PgSchemaName> schema) {
+        return "ALTER TABLE " + qualified(schema, HISTORY_TABLE)
+             + " ADD COLUMN script_key " + scriptKeyType(type)
+             + " DEFAULT '" + NO_SCRIPT_KEY
+             + "' NOT NULL";
+    }
+
+    /// The script names of the recorded repeatable rows.
+    static String repeatableScriptsSql(Option<PgSchemaName> schema) {
+        return "SELECT script FROM " + qualified(schema, HISTORY_TABLE) + " WHERE type = 'REPEATABLE'";
+    }
+
+    /// Names each repeatable row by its script; a row already named is left alone.
+    static String nameRepeatableRowsSql(Option<PgSchemaName> schema) {
+        return "UPDATE " + qualified(schema, HISTORY_TABLE)
+             + " SET script_key = script WHERE type = 'REPEATABLE' AND script_key = '" + NO_SCRIPT_KEY
+             + "'";
+    }
+
+    /// The history table's primary key: `constraint_name`, and `keyed` above zero when it holds `script_key`.
+    static String primaryKeySql(DatabaseType type, Option<PgSchemaName> schema) {
+        return type == DatabaseType.POSTGRESQL
+               ? "SELECT c.conname AS constraint_name, (SELECT COUNT(*) FROM pg_attribute a WHERE a.attrelid = c.conrelid "
+                + "AND a.attnum = ANY (c.conkey) AND a.attname = 'script_key') AS keyed FROM pg_constraint c "
+                + "WHERE c.conrelid = to_regclass('" + qualified(schema, HISTORY_TABLE)
+                + "') AND c.contype = 'p'"
+               : "SELECT 'PRIMARY' AS constraint_name, COUNT(*) AS keyed FROM information_schema.key_column_usage "
+                + "WHERE table_schema = DATABASE() AND table_name = '" + HISTORY_TABLE
+                + "' AND constraint_name = 'PRIMARY' AND column_name = 'script_key'";
+    }
+
+    /// Moves the primary key to `(version, type, script_key)` in ONE statement, so the table is never without a key.
+    /// PostgreSQL drops the old constraint by the name it has; MySQL's primary key has no other name.
+    static String replaceKeySql(DatabaseType type, Option<PgSchemaName> schema, String constraintName) {
+        var drop = type == DatabaseType.POSTGRESQL
+                   ? "DROP CONSTRAINT \"" + constraintName.replace("\"", "\"\"") + "\""
+                   : "DROP PRIMARY KEY";
+
+        return "ALTER TABLE " + qualified(schema, HISTORY_TABLE)
+             + " " + drop
+             + ", ADD PRIMARY KEY (version, type, script_key)";
+    }
+
+    /// Selects the create and add-column steps (v1, v2) above `currentVersion`. v3 has no fixed statement list: what it
+    /// runs depends on what the table already has.
     ///
     /// @param currentVersion the current internal schema version (0 when no meta row exists)
     ///
@@ -170,9 +239,17 @@ public sealed interface SchemaHistoryEvolution {
                 applied_by     VARCHAR(128) NOT NULL,
                 applied_at     %1$s       NOT NULL,
                 execution_ms   INTEGER      NOT NULL,
-                script_key     %2$s DEFAULT '%3$s' NOT NULL,
-                PRIMARY KEY (version, type, script_key)
-            """.formatted(bigintType(type), scriptKeyType(type), NO_SCRIPT_KEY)));
+            %2$s
+            """.formatted(bigintType(type), keyColumns(type))));
+    }
+
+    /// The end of the v1 column list: the original key on an engine that [#evolves] (v3 moves it), the final one on the
+    /// others.
+    private static String keyColumns(DatabaseType type) {
+        return evolves(type)
+               ? "    PRIMARY KEY (version, type)"
+               : "    script_key     %s DEFAULT '%s' NOT NULL,\n    PRIMARY KEY (version, type, script_key)".formatted(scriptKeyType(type),
+                                                                                                                       NO_SCRIPT_KEY);
     }
 
     /// The type of `script_key`, the part of the primary key that names a repeatable script. At most

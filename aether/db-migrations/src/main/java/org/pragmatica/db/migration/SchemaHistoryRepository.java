@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.db.migration;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import org.pragmatica.db.migration.ParsedMigration.MigrationType;
@@ -23,6 +24,7 @@ import org.pragmatica.lang.utils.SqlStates;
 
 import static org.pragmatica.db.migration.MigrationError.HistoryRowCollision.historyRowCollision;
 import static org.pragmatica.db.migration.MigrationError.HistoryTableOutdated.historyTableOutdated;
+import static org.pragmatica.db.migration.MigrationError.RecordedScriptNameTooLong.recordedScriptNameTooLong;
 import static org.pragmatica.db.migration.MigrationError.PhysicalDatasourceOwnershipConflict.physicalDatasourceOwnershipConflict;
 import static org.pragmatica.lang.Result.all;
 
@@ -150,6 +152,19 @@ public interface SchemaHistoryRepository {
 final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     private static final RowMapper<Integer> SCHEMA_VERSION_MAPPER = row -> row.getInt("schema_version");
     private static final RowMapper<String> SCRIPT_KEY_MAPPER = row -> row.getString("script_key");
+    private static final RowMapper<String> SCRIPT_MAPPER = row -> row.getString("script");
+    private static final RowMapper<Long> PRESENT_MAPPER = row -> row.getLong("present");
+
+    private static final RowMapper<PrimaryKey> PRIMARY_KEY_MAPPER = row -> all(row.getString("constraint_name"),
+                                                                               row.getLong("keyed")).map(PrimaryKey::primaryKey);
+
+    /// The history table's primary key; `keyed` is above zero once it holds `script_key`.
+    private record PrimaryKey(String name, long keyed) {
+        static PrimaryKey primaryKey(String name, long keyed) {
+            return new PrimaryKey(name, keyed);
+        }
+    }
+
     private static final RowMapper<String> OWNER_BASE_MAPPER = row -> row.getString("blueprint_base");
 
     private final Option<PgSchemaName> schema;
@@ -246,9 +261,9 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
                         .flatMap(_ -> requireCurrentShape(connector));
     }
 
-    /// A history table without `script_key` was created by an earlier release candidate. It is refused by name, not
-    /// evolved: moving its primary key takes several dialect-specific statements. Any other failure of the probe (a
-    /// lost session) passes through unchanged.
+    /// A history table without `script_key` here is one an earlier version created on an engine that does not
+    /// [SchemaHistoryEvolution#evolves]. It is refused by name. Any other failure of the probe (a lost session) passes
+    /// through unchanged.
     private Promise<Unit> requireCurrentShape(SqlConnector connector) {
         return connector.queryOptional(probeShapeSql, SCRIPT_KEY_MAPPER)
                         .mapError(this::outdatedOr)
@@ -275,12 +290,107 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
                         .map(stored -> stored.or(0));
     }
 
+    /// The meta version is raised only after every change of this run, so a stopped run is taken up again.
     private Promise<Unit> evolveFrom(SqlConnector connector, int currentVersion) {
-        var steps = SchemaHistoryEvolution.stepsFrom(currentVersion);
-
-        return steps.isEmpty()
+        return currentVersion >= SchemaHistoryEvolution.LATEST_VERSION
                ? Promise.unitPromise()
-               : applySteps(connector, steps).flatMap(_ -> persistSchemaVersion(connector, currentVersion));
+               : changeTable(connector, currentVersion).flatMap(_ -> persistSchemaVersion(connector, currentVersion));
+    }
+
+    private Promise<Unit> changeTable(SqlConnector connector, int currentVersion) {
+        return SchemaHistoryEvolution.evolves(connector.databaseType())
+               ? evolveInPlace(connector, currentVersion)
+               : applySteps(connector, SchemaHistoryEvolution.stepsFrom(currentVersion));
+    }
+
+    /// Creates the table if absent, then brings it to the final shape, skipping what is already there. A recorded name
+    /// that the key cannot hold is refused before the table is changed.
+    private Promise<Unit> evolveInPlace(SqlConnector connector, int currentVersion) {
+        return createIfNeverCreated(connector, currentVersion).flatMap(_ -> requireRecordedNamesFit(connector))
+                                   .flatMap(_ -> addStatusColumns(connector, currentVersion))
+                                   .flatMap(_ -> addColumnIfAbsent(connector,
+                                                                   "script_key",
+                                                                   SchemaHistoryEvolution.addScriptKeySql(connector.databaseType(),
+                                                                                                          schema)))
+                                   .flatMap(_ -> execute(connector,
+                                                         SchemaHistoryEvolution.nameRepeatableRowsSql(schema)))
+                                   .flatMap(_ -> moveKey(connector));
+    }
+
+    private Promise<Unit> createIfNeverCreated(SqlConnector connector, int currentVersion) {
+        return currentVersion == 0
+               ? applySteps(connector, List.of(SchemaHistoryEvolution.STEP_V1))
+               : Promise.unitPromise();
+    }
+
+    private Promise<Unit> requireRecordedNamesFit(SqlConnector connector) {
+        return connector.queryList(SchemaHistoryEvolution.repeatableScriptsSql(schema),
+                                   SCRIPT_MAPPER)
+                        .flatMap(this::refuseLongName);
+    }
+
+    private Promise<Unit> refuseLongName(List<String> scripts) {
+        return Option.from(scripts.stream().filter(SchemaHistoryRepository::isOverKeyLimit).findFirst()).fold(Promise::unitPromise,
+                                                                                                              script -> recordedScriptNameTooLong(SchemaHistoryEvolution.qualified(schema,
+                                                                                                                                                                                   SchemaHistoryEvolution.HISTORY_TABLE),
+                                                                                                                                                  script,
+                                                                                                                                                  ParsedMigration.MAX_SCRIPT_NAME_BYTES).promise());
+    }
+
+    private static boolean isOverKeyLimit(String script) {
+        return script.getBytes(StandardCharsets.UTF_8).length > ParsedMigration.MAX_SCRIPT_NAME_BYTES;
+    }
+
+    private Promise<Unit> addStatusColumns(SqlConnector connector, int currentVersion) {
+        return currentVersion < 2
+               ? addStatusColumns(connector,
+                                  SchemaHistoryEvolution.STEP_V2.ddl().render(connector.databaseType(), schema))
+               : Promise.unitPromise();
+    }
+
+    private Promise<Unit> addStatusColumns(SqlConnector connector, List<String> statements) {
+        return addStatusColumns(connector, statements.getFirst(), statements.getLast());
+    }
+
+    private Promise<Unit> addStatusColumns(SqlConnector connector, String addStatus, String addCompleted) {
+        return addColumnIfAbsent(connector, "status", addStatus).flatMap(_ -> addColumnIfAbsent(connector,
+                                                                                                "statements_completed",
+                                                                                                addCompleted));
+    }
+
+    private Promise<Unit> addColumnIfAbsent(SqlConnector connector, String column, String addSql) {
+        return connector.queryOptional(SchemaHistoryEvolution.columnPresentSql(connector.databaseType(),
+                                                                               schema,
+                                                                               column),
+                                       PRESENT_MAPPER)
+                        .flatMap(present -> addWhenAbsent(connector, addSql, present));
+    }
+
+    private static Promise<Unit> addWhenAbsent(SqlConnector connector, String addSql, Option<Long> present) {
+        return present.filter(count -> count > 0)
+                      .fold(() -> execute(connector, addSql),
+                            _ -> Promise.unitPromise());
+    }
+
+    private Promise<Unit> moveKey(SqlConnector connector) {
+        return connector.queryOptional(SchemaHistoryEvolution.primaryKeySql(connector.databaseType(),
+                                                                            schema),
+                                       PRIMARY_KEY_MAPPER)
+                        .flatMap(key -> replaceUnkeyed(connector, key));
+    }
+
+    private Promise<Unit> replaceUnkeyed(SqlConnector connector, Option<PrimaryKey> current) {
+        return current.filter(key -> key.keyed() == 0)
+                      .fold(Promise::unitPromise,
+                            key -> execute(connector,
+                                           SchemaHistoryEvolution.replaceKeySql(connector.databaseType(),
+                                                                                schema,
+                                                                                key.name())));
+    }
+
+    private static Promise<Unit> execute(SqlConnector connector, String sql) {
+        return connector.update(sql)
+                        .mapToUnit();
     }
 
     private Promise<Unit> applySteps(SqlConnector connector, List<Step> steps) {

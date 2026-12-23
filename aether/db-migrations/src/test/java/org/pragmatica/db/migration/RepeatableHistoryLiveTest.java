@@ -3,6 +3,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.db.migration;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -15,7 +18,9 @@ import org.pragmatica.aether.resource.db.PoolConfig;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.aether.resource.db.jdbc.JdbcSqlConnectorFactory;
 import org.pragmatica.db.migration.SchemaMigrations.SchemaResult;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.testing.DockerRequirement;
 
 import org.junit.jupiter.api.AfterAll;
@@ -24,6 +29,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.JdbcDatabaseContainer;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -120,7 +128,62 @@ class RepeatableHistoryLiveTest {
         }
     }
 
+    /// An engine that does not evolve the table refuses an existing one by name; the recovery it names works.
+    @Nested
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    class Sqlite {
+        @Test
+        void migrate_existingHistoryTable_isRefusedByName_andTheNamedRecoveryWorks(@TempDir Path directory) throws SQLException {
+            var url = "jdbc:sqlite:" + directory.resolve("history.db");
+
+            run(url,
+                "CREATE TABLE aether_schema_history (version INTEGER NOT NULL, type VARCHAR(16) NOT NULL, "
+               + "description VARCHAR(256) NOT NULL, script VARCHAR(512) NOT NULL, checksum BIGINT NOT NULL, "
+               + "applied_by VARCHAR(128) NOT NULL, applied_at BIGINT NOT NULL, execution_ms INTEGER NOT NULL, "
+               + "status VARCHAR(16) NOT NULL, statements_completed INTEGER NOT NULL, PRIMARY KEY (version, type))",
+                "CREATE TABLE aether_schema_history_meta (schema_version INTEGER NOT NULL)",
+                "INSERT INTO aether_schema_history_meta VALUES (2)");
+            var connector = sqlite(url);
+            var scripts = List.of(Contract.script("R__one.sql", "CREATE TABLE one (id INT);\n"));
+            String outcome = migrate(connector, scripts).fold(cause -> cause.message(), Object::toString);
+
+            assertThat(outcome).contains("no script_key column").contains("aether_schema_history_meta").contains("baseline");
+            run(url, "DROP TABLE aether_schema_history", "DROP TABLE aether_schema_history_meta");
+            Contract.assertApplied(migrate(connector, scripts), 1);
+            connector.stop().await();
+        }
+
+        private static Result<SchemaResult> migrate(SqlConnector connector, List<MigrationScript> scripts) {
+            return SchemaMigrations.schemaMigrations(timeSpan(60).seconds())
+                                   .migrate("repeatables", scripts, connector, "node", "repeatable-test")
+                                   .await();
+        }
+
+        private static SqlConnector sqlite(String url) {
+            var config = databaseConnectorConfigBuilder().withName("repeatables")
+                                                       .withJdbcUrl(url)
+                                                       .withPoolConfig(PoolConfig.poolConfigBuilder()
+                                                                                 .withMinConnections(0)
+                                                                                 .withMaxConnections(1)
+                                                                                 .build()
+                                                                                 .unwrap())
+                                                       .build()
+                                                       .unwrap();
+
+            return new JdbcSqlConnectorFactory().provision(config).await().unwrap();
+        }
+
+        private static void run(String url, String... statements) throws SQLException {
+            try (var connection = DriverManager.getConnection(url); var statement = connection.createStatement()) {
+                for (var sql : statements) {
+                    statement.execute(sql);
+                }
+            }
+        }
+    }
+
     abstract static class Contract {
+        private static final String STOP = "stopped by the test";
         private final List<SqlConnector> opened = new ArrayList<>();
         private String database;
         abstract JdbcDatabaseContainer<?> container();
@@ -179,20 +242,126 @@ class RepeatableHistoryLiveTest {
             assertThat(scalar("SELECT count(*) FROM aether_schema_history WHERE status = 'SUCCESS'")).isEqualTo(2);
         }
 
+        /// An existing table (meta 2) keeps its rows and gets the new key; nothing recorded runs again. The other
+        /// repeatables of the old shared key had no row of their own, so they run once.
         @Test
-        void migrate_historyTableOfAnEarlierCandidate_isRefusedByName() throws SQLException {
+        void migrate_existingHistoryTable_evolvesAndKeepsItsRows() throws SQLException {
+            var first = mark("V1__first.sql", "v1");
+            var kept = mark("R__a.sql", "a");
+            var other = mark("R__b.sql", "b");
+
+            oldTable(2, first, kept);
+            assertApplied(migrate(List.of(first, kept, other)), 1);
+            assertEvolved();
+            assertThat(marks("v1")).isZero();
+            assertThat(marks("a")).isZero();
+            assertThat(marks("b")).isEqualTo(1);
+            assertThat(rows()).isEqualTo(2);
+            assertApplied(migrate(List.of(first, kept, other)), 0);
+        }
+
+        /// A table of the first layout (meta 1) has no status columns.
+        @Test
+        void migrate_historyTableOfTheFirstLayout_evolves() throws SQLException {
+            var first = mark("V1__first.sql", "v1");
+            var kept = mark("R__a.sql", "a");
+
+            oldTable(1, first, kept);
+            assertApplied(migrate(List.of(first, kept)), 0);
+            assertEvolved();
+            assertThat(scalar("SELECT count(*) FROM aether_schema_history WHERE status = 'SUCCESS'")).isEqualTo(2);
+        }
+
+        /// A run stopped after any single statement is finished by the next one.
+        @ParameterizedTest
+        @ValueSource(strings = {"ADD COLUMN status", "ADD COLUMN statements_completed", "ADD COLUMN script_key",
+        "SET script_key", "ADD PRIMARY KEY"})
+        void migrate_stoppedAfterOneStatement_isFinishedByTheNextRun(String statement) throws SQLException {
+            var first = mark("V1__first.sql", "v1");
+            var kept = mark("R__a.sql", "a");
+
+            oldTable(1, first, kept);
+            var stopped = SchemaHistoryRepository.schemaHistoryRepository()
+                                                 .bootstrap(stoppingAfter(statement, connector()))
+                                                 .await();
+            String outcome = stopped.fold(cause -> cause.message(), Object::toString);
+
+            assertThat(outcome).isEqualTo(STOP);
+            assertThat(scalar("SELECT schema_version FROM aether_schema_history_meta")).isEqualTo(1);
+            assertApplied(migrate(List.of(first, kept)), 0);
+            assertEvolved();
+        }
+
+        /// A recorded name the key cannot hold is refused before the table is touched.
+        @Test
+        void migrate_recordedNameOverTheKeyLimit_isRefusedBeforeAnyChange() throws SQLException {
+            var name = "R__" + "n".repeat(260) + ".sql";
+
+            oldTable(1, mark("V1__first.sql", "v1"), mark(name, "long"));
+            var result = migrate(List.of(mark("R__b.sql", "b")));
+            String outcome = result.fold(cause -> cause.message(), Object::toString);
+
+            assertThat(outcome).contains("aether_schema_history").contains(name).contains("not changed");
+            assertThat(columns("status") + columns("script_key")).isZero();
+            assertThat(scalar("SELECT schema_version FROM aether_schema_history_meta")).isEqualTo(1);
+        }
+
+        private void oldTable(int metaVersion, MigrationScript versioned, MigrationScript repeatable) throws SQLException {
+            var status = metaVersion == 2
+                         ? "status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS', statements_completed INTEGER NOT NULL DEFAULT 0, "
+                         : "";
+
             freshDatabase("CREATE TABLE marks (name VARCHAR(20))",
                           "CREATE TABLE aether_schema_history (version INTEGER NOT NULL, type VARCHAR(16) NOT NULL, "
                          + "description VARCHAR(256) NOT NULL, script VARCHAR(512) NOT NULL, checksum BIGINT NOT NULL, "
                          + "applied_by VARCHAR(128) NOT NULL, applied_at BIGINT NOT NULL, execution_ms INTEGER NOT NULL, "
-                         + "status VARCHAR(16) NOT NULL, statements_completed INTEGER NOT NULL, PRIMARY KEY (version, type))",
+                         + status + "PRIMARY KEY (version, type))",
                           "CREATE TABLE aether_schema_history_meta (schema_version INTEGER NOT NULL)",
-                          "INSERT INTO aether_schema_history_meta VALUES (2)");
-            var result = migrate(List.of(mark("R__one.sql", "one")));
-            String outcome = result.fold(cause -> cause.message(), Object::toString);
+                          "INSERT INTO aether_schema_history_meta VALUES (" + metaVersion + ")",
+                          oldRow(1, "VERSIONED", versioned),
+                          oldRow(0, "REPEATABLE", repeatable));
+        }
 
-            assertThat(outcome).contains("aether_schema_history").contains("no script_key column").contains("baseline");
-            assertThat(marks("one")).isZero();
+        private static String oldRow(int version, String type, MigrationScript script) {
+            return "INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, "
+                   + "applied_at, execution_ms) VALUES (" + version + ", '" + type + "', 'old', '" + script.filename()
+                   + "', " + script.checksum() + ", 'node', 1, 1)";
+        }
+
+        private void assertEvolved() throws SQLException {
+            assertThat(scalar("SELECT schema_version FROM aether_schema_history_meta")).isEqualTo(3);
+            assertThat(scalar("SELECT count(*) FROM information_schema.key_column_usage WHERE table_name = "
+                              + "'aether_schema_history' AND column_name = 'script_key'" + currentSchema())).isEqualTo(1);
+            assertThat(scalar("SELECT count(*) FROM aether_schema_history WHERE type = 'VERSIONED' AND script_key = '-'")).isEqualTo(1);
+            assertThat(scalar("SELECT count(*) FROM aether_schema_history WHERE type = 'REPEATABLE' AND script_key = script"))
+                    .isEqualTo(rows());
+        }
+
+        private long columns(String column) throws SQLException {
+            return scalar("SELECT count(*) FROM information_schema.columns WHERE table_name = 'aether_schema_history' "
+                          + "AND column_name = '" + column + "'" + currentSchema());
+        }
+
+        /// Both engines list every database's tables in `information_schema`.
+        private String currentSchema() {
+            return container() instanceof MySQLContainer<?>
+                   ? " AND table_schema = DATABASE()"
+                   : " AND table_schema = current_schema()";
+        }
+
+        /// The connector a run dies on: the first statement containing `marker` takes effect, then the run fails.
+        private static SqlConnector stoppingAfter(String marker, SqlConnector delegate) {
+            return (SqlConnector) Proxy.newProxyInstance(SqlConnector.class.getClassLoader(),
+                                                         new Class<?>[]{SqlConnector.class},
+                                                         (_, method, args) -> forward(delegate, marker, method, args));
+        }
+
+        private static Object forward(SqlConnector delegate, String marker, Method method, Object[] args) throws Throwable {
+            var result = method.invoke(delegate, args);
+
+            return method.getName().equals("update") && ((String) args[0]).contains(marker)
+                   ? ((Promise<?>) result).flatMap(_ -> Causes.cause(STOP).promise())
+                   : result;
         }
 
         static MigrationScript script(String name, String sql) {

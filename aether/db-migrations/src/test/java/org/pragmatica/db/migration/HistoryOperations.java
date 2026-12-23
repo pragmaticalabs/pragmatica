@@ -93,6 +93,10 @@ final class HistoryOperations {
         public <T> Promise<Option<T>> queryOptional(String sql, RowMapper<T> mapper, Object... params) {
             record(sql, params);
 
+            if (sql.contains("AS constraint_name")) {
+                return mapper.map(new KeyRow()).async().map(Option::some);
+            }
+
             return metaVersion > 0 && sql.contains(SchemaHistoryEvolution.META_TABLE)
                    ? mapper.map(new MetaRow(metaVersion)).async().map(Option::some)
                    : Promise.success(none());
@@ -123,6 +127,44 @@ final class HistoryOperations {
         @Override
         public Promise<Boolean> isHealthy() {
             return Promise.success(true);
+        }
+    }
+
+    /// The history table's original primary key, so the key change is recorded.
+    record KeyRow() implements RowMapper.RowAccessor {
+        @Override
+        public Result<Integer> getInt(String column) {
+            return MetaRow.unscripted(column);
+        }
+
+        @Override
+        public Result<String> getString(String column) {
+            return Result.success("aether_schema_history_pkey");
+        }
+
+        @Override
+        public Result<Long> getLong(String column) {
+            return Result.success(0L);
+        }
+
+        @Override
+        public Result<Double> getDouble(String column) {
+            return MetaRow.unscripted(column);
+        }
+
+        @Override
+        public Result<Boolean> getBoolean(String column) {
+            return MetaRow.unscripted(column);
+        }
+
+        @Override
+        public Result<byte[]> getBytes(String column) {
+            return MetaRow.unscripted(column);
+        }
+
+        @Override
+        public <V> Result<V> getObject(String column, Class<V> type) {
+            return MetaRow.unscripted(column);
         }
     }
 

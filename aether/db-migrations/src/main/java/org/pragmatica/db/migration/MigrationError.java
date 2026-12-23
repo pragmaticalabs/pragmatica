@@ -137,9 +137,28 @@ public sealed interface MigrationError extends Cause {
         @Override
         public String message() {
             return "Table " + table
-                 + " was created by an earlier release candidate and has no script_key column (" + detail
-                 + "). To recover: note the last applied version, drop or rename the table, baseline the datasource at"
-                 + " that version, then migrate. Repeatable scripts run once more.";
+                 + " was created by an earlier version and has no script_key column (" + detail
+                 + "); on this database it cannot be changed in place. To recover: note the last applied version, drop"
+                 + " or rename both " + table
+                 + " and " + table
+                 + "_meta, baseline the datasource at that version, then"
+                 + " migrate. Repeatable scripts run once more.";
+        }
+    }
+
+    /// A repeatable row already in the history table names a script longer than the key can hold.
+    record RecordedScriptNameTooLong(String table, String script, int limit) implements MigrationError {
+        public static RecordedScriptNameTooLong recordedScriptNameTooLong(String table, String script, int limit) {
+            return new RecordedScriptNameTooLong(table, script, limit);
+        }
+
+        @Override
+        public String message() {
+            return "Table " + table
+                 + " has a repeatable row for script '" + script
+                 + "', longer than " + limit
+                 + " bytes, so its key cannot be changed; the table was not changed. Delete that row, give the script a"
+                 + " shorter name, then migrate.";
         }
     }
 

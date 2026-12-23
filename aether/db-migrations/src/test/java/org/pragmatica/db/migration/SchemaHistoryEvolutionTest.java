@@ -47,8 +47,15 @@ class SchemaHistoryEvolutionTest {
         }
 
         @Test
-        void latestVersion_isTwo() {
-            assertThat(SchemaHistoryEvolution.LATEST_VERSION).isEqualTo(2);
+        void latestVersion_isThree() {
+            assertThat(SchemaHistoryEvolution.LATEST_VERSION).isEqualTo(3);
+        }
+
+        @ParameterizedTest
+        @EnumSource(DatabaseType.class)
+        void evolves_onlyWhereTheKeyChangeWasProven(DatabaseType type) {
+            assertThat(SchemaHistoryEvolution.evolves(type))
+                    .isEqualTo(type == DatabaseType.POSTGRESQL || type == DatabaseType.MYSQL || type == DatabaseType.MARIADB);
         }
     }
 
@@ -64,9 +71,15 @@ class SchemaHistoryEvolutionTest {
             assertThat(statements).hasSize(1);
             assertThat(statements.getFirst())
                     .contains("CREATE TABLE IF NOT EXISTS aether_schema_history")
-                    .contains("PRIMARY KEY (version, type, script_key)")
+                    .contains(primaryKey(type))
                     .doesNotContain("status")
                     .doesNotContain("statements_completed");
+        }
+
+        private static String primaryKey(DatabaseType type) {
+            return SchemaHistoryEvolution.evolves(type)
+                   ? "PRIMARY KEY (version, type)\n"
+                   : "PRIMARY KEY (version, type, script_key)";
         }
 
         @Test
