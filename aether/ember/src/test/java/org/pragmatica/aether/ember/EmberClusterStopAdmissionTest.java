@@ -7,20 +7,26 @@ package org.pragmatica.aether.ember;
 import java.lang.reflect.Proxy;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.StopReport;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testlogging.LogCapture;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.core.LogEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -237,6 +243,158 @@ class EmberClusterStopAdmissionTest {
         assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains("admit-held");
     }
 
+    /// The start is aborted, a node registers after the teardown has looked for late ones and before it empties the registry.
+    @Test
+    @Timeout(60)
+    void stop_afterAnAbortedStartDuringWhichANodeRegistered_stopsThatNode() {
+        aNodeRegisteredDuringTheClear_isStoppedByTheNextStop(cluster -> cluster.abortStart(Causes.cause("start failed"),
+                                                                                           Map.of()));
+    }
+
+    /// The same for a cluster stop: a construction that outlived its bound can register its node this late.
+    @Test
+    @Timeout(60)
+    void stop_afterAStopDuringWhichANodeRegistered_stopsThatNode() {
+        aNodeRegisteredDuringTheClear_isStoppedByTheNextStop(EmberCluster::stop);
+    }
+
+    /// Deterministic: a compute in flight on a registered node holds the registry clear at that node, and the held-back node is gone once
+    /// the clear has begun, so the late node registers after the last look for late ones. Its bin comes after the held one
+    /// (`admit-3` is in bin 9 of 16, `admit-4` in bin 14), so a clear of the whole registry would still reach it.
+    private static void aNodeRegisteredDuringTheClear_isStoppedByTheNextStop(Functions.Fn1<Promise<Unit>, EmberCluster> teardown) {
+        var harness = Harness.created();
+        var cluster = harness.cluster();
+        var holding = Promise.<Unit> promise();
+        var release = Promise.<Unit> promise();
+        var outcome = Promise.<Unit> promise();
+        var lateStops = new AtomicInteger();
+
+        harness.adopt("admit-3", Promise.success(unit()));
+        cluster.adoptHeldBackNode("admit-2",
+                                  fakeNode("admit-2", Promise.success(unit()), Promise.success(unit())));
+        Thread.ofPlatform().start(() -> cluster.nodeRegistry()
+                                               .computeIfPresent("admit-3",
+                                                                 (_, node) -> held(node, holding, release)));
+        holding.await(SETTLED).unwrap();
+        Thread.ofPlatform().start(() -> teardown.apply(cluster)
+                                                .onResult(outcome::resolve));
+        awaitTrue(() -> cluster.heldBackNode("admit-2")
+                               .isEmpty());
+        harness.adopt("admit-4", Promise.success(unit()), lateStops);
+        release.succeed(unit());
+        outcome.await(SETTLED);
+        assertThat(lateStops.get()).as("control: the teardown did not see the late node").isZero();
+        assertThat(cluster.status().nodes()).as("the running node is still the cluster's").hasSize(1);
+        assertThat(cluster.stop().await(SETTLED)).isEqualTo(success(unit()));
+        assertThat(lateStops.get()).as("stops of the node that registered during the clear").isEqualTo(1);
+        assertThat(cluster.allNodes()).isEmpty();
+    }
+
+    /// The cluster stop runs at the moment `killNode` has taken the node out of the registry: the log line is written there.
+    @Test
+    @Timeout(60)
+    void stop_whileAKillTakesTheNodeOut_failsNamingTheNodeThatDoesNotStop() {
+        var harness = Harness.created();
+        var stopping = new AtomicBoolean();
+        var outcome = Promise.<Unit> promise();
+
+        harness.cluster().nodeTimeoutForTest(SHORT_BOUND);
+        harness.adopt("admit-stuck", Promise.promise());
+        try (var _ = LogCapture.capture(EmberCluster.class.getName(),
+                                        Level.INFO,
+                                        true,
+                                        event -> stopOnceDuringTheKill(event, stopping, harness.cluster(), outcome))) {
+            harness.cluster().killNode("admit-stuck");
+            assertThat(messageOf(outcome.await(SETTLED))).contains("admit-stuck");
+        }
+    }
+
+    /// The node arrives while the stop runs and is killed before the stop looks for late ones, so it is in the registry at neither look.
+    @Test
+    @Timeout(60)
+    void stop_aLateNodeIsKilledBeforeTheStopSeesIt_failsNamingTheNodeThatDoesNotStop() {
+        var harness = Harness.created();
+        var firstStop = Promise.<Unit> promise();
+
+        harness.cluster().nodeTimeoutForTest(HELD);
+        harness.adopt("admit-1", firstStop);
+        var outcome = harness.cluster().stop();
+
+        harness.adopt("admit-stuck", Promise.promise());
+        harness.cluster().killNode("admit-stuck");
+        firstStop.succeed(unit());
+        assertThat(messageOf(outcome.await(SETTLED))).contains("admit-stuck");
+    }
+
+    @Test
+    @Timeout(60)
+    void stop_afterAKillWhoseNodeStopFailed_failsNamingTheNode_everyTime() {
+        var harness = Harness.created();
+
+        harness.adopt("admit-broken", STOP_FAILED.promise());
+        assertThat(harness.cluster().killNode("admit-broken").await(SETTLED).isFailure()).isTrue();
+        assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains("admit-broken");
+        assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains("admit-broken");
+    }
+
+    @Test
+    @Timeout(60)
+    void stop_afterAnAbortedStartWhoseNodeStopFailed_failsNamingTheNode() {
+        var harness = Harness.created();
+
+        harness.adopt("admit-broken", STOP_FAILED.promise());
+        harness.cluster().abortStart(Causes.cause("start failed"), Map.of()).await(SETTLED);
+        assertThat(messageOf(harness.cluster().stop().await(SETTLED))).contains("admit-broken");
+    }
+
+    /// A second start registers new nodes under the ids of the first: the first ones leave the registry, so they are stopped.
+    @Test
+    @Timeout(60)
+    void start_overARunningCluster_stopsTheNodesItReplaces() {
+        var harness = Harness.started();
+
+        assertThat(harness.cluster().start().await(SETTLED)).isEqualTo(success(unit()));
+        assertThat(harness.cluster().stop().await(SETTLED)).isEqualTo(success(unit()));
+        assertThat(harness.stopsOf(HELD_NODE)).as("stops of the replaced node and of its replacement").isEqualTo(2);
+    }
+
+    /// On another thread, as a concurrent caller would, and joined: the stop has taken its view of the cluster when the kill goes on.
+    private static void stopOnceDuringTheKill(LogEvent event,
+                                              AtomicBoolean stopping,
+                                              EmberCluster cluster,
+                                              Promise<Unit> outcome) {
+        if (event.getMessage().getFormattedMessage().equals("Stopping node admit-stuck") && stopping.compareAndSet(false,
+                                                                                                                   true)) {
+            joined(Thread.ofPlatform().start(() -> cluster.stop()
+                                                          .onResult(outcome::resolve)));
+        }
+    }
+
+    private static void joined(Thread thread) {
+        try {
+            thread.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static AetherNode held(AetherNode node, Promise<Unit> holding, Promise<Unit> release) {
+        holding.succeed(unit());
+        release.await();
+
+        return node;
+    }
+
+    private static void awaitTrue(BooleanSupplier condition) {
+        var deadline = System.nanoTime() + SETTLED.nanos();
+
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+
+        assertThat(condition.getAsBoolean()).as("the clear has begun").isTrue();
+    }
+
     private static String messageOf(Result<Unit> outcome) {
         return outcome.fold(Cause::message, _ -> "succeeded");
     }
@@ -280,8 +438,12 @@ class EmberClusterStopAdmissionTest {
         }
 
         void adopt(String id, Promise<Unit> stop) {
+            adopt(id, stop, new AtomicInteger());
+        }
+
+        void adopt(String id, Promise<Unit> stop, AtomicInteger stops) {
             cluster.adoptNode(NodeInfo.nodeInfo(nodeId(id).unwrap(), nodeAddress("localhost", BASE_PORT + 9).unwrap()),
-                              fakeNode(id, Promise.success(unit()), stop));
+                              fakeNode(id, Promise.success(unit()), stop, stops));
         }
 
         private Result<AetherNode> construct(String id) {
