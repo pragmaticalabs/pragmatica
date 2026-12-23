@@ -687,6 +687,7 @@ class CtmTenureInterleavingTest {
             softly.assertThat(run.reportedMarked()).as("the cleared mark is reported by unconfirmedMarks()").isFalse();
             softly.assertThat(run.writesAfterTheDelete()).as("writes of the mark after its committed delete").isZero();
             softly.assertThat(run.operatorOnly()).as("operator-only warnings after the committed delete").isZero();
+            softly.assertThat(run.providerCalls()).as("listings and terminations of the cleared node by a re-check").isZero();
             softly.assertThat(run.retry().isSuccess()).as("the retry of the clear succeeds").isTrue();
             softly.assertThat(run.clearedEvents()).as("the retry closes the warning, once").isEqualTo(1);
             softly.assertThat(run.entryAfterTheRetry()).as("the entry is gone after the retry").isFalse();

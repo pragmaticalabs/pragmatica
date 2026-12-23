@@ -1454,11 +1454,12 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     /// #4363: the delete of a clear COMMITTED and its answer was lost, so the clear failed and its entry is still in memory. What is reported between that failure
-    /// and the operator's retry (`reportedMarked`, `operatorOnly`), and what the retry and one clear more answer.
+    /// and the operator's retry (`reportedMarked`, `operatorOnly`), what the re-checks of that time asked of the provider (`providerCalls`), and what the retry and one clear more answer.
     record ClearedWithALostAnswer(boolean entryLingers,
                                   boolean reportedMarked,
                                   long writesAfterTheDelete,
                                   long operatorOnly,
+                                  long providerCalls,
                                   Result<Unit> retry,
                                   boolean entryAfterTheRetry,
                                   long clearedEvents,
@@ -1482,11 +1483,13 @@ final class CtmTenureWorld implements AutoCloseable {
         assertThat(clear.await().isFailure()).as("precondition: the clear whose answer was lost failed").isTrue();
         var entryLingers = storedMarkOf(node).isEmpty() && ctm.unconfirmedReaps().contains(node);
         var reportedMarked = ctm.unconfirmedMarks().containsKey(node);
+        var callsBefore = countOf(listings, node) + countOf(terminations, node);
 
         recheckReleased.set(true);
         Pause.pause(Duration.ofMillis(2500));
         var writesAfterTheDelete = acceptedWritesOf(mark) - 2;
         var operatorOnly = operatorOnlyWarningsOf(node);
+        var providerCalls = countOf(listings, node) + countOf(terminations, node) - callsBefore;
         var retry = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
         var entryAfterTheRetry = ctm.unconfirmedReaps().contains(node);
 
@@ -1494,6 +1497,7 @@ final class CtmTenureWorld implements AutoCloseable {
                                           reportedMarked,
                                           writesAfterTheDelete,
                                           operatorOnly,
+                                          providerCalls,
                                           retry,
                                           entryAfterTheRetry,
                                           clearedEventsOf(node),
