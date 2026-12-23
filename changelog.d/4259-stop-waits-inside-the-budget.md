@@ -1,0 +1,10 @@
+### Fixed (2026-12-23 — #4259: a stalled deployment state machine held a node stop past its budget)
+- **The close of the deployment state machines ends inside its bound.** With a stalled consumer, `stop()` waited up to 10 s for each of
+  the two interpreters, and closed the cluster one a second time outside `STOP_BUDGET`. Both closes now share what is left of
+  `DEPLOYMENT_WIRING_STOP_BOUND` (3 s), and a close that does not end in time is reported as a failed step of the stop.
+  `[verified: AetherNodeStopWedgeBootTest]`
+- **The drain that suspends the node's slices has a declared bound.** It could hold the caller of `stop()` for 10 s that no budget
+  counted. It now has `DEPLOYMENT_DRAIN_STOP_BOUND` (3 s), a term of `STOP_BUDGET`; the budget stays 28 s. Past the bound the
+  stop goes on with the `deployment-fsm-stop-timeout` warning, as before. `[verified: AetherNodeStopWedgeBootTest, StopBudgetTest]`
+- **Exit codes 70 and 75 no longer advise a restart.** The peers refuse a restarted node's new boot token and it exits 78, so the
+  FATAL lines and the operations reference now say to replace the node under a fresh NodeId. `[verified: MainShutdownTest]`
