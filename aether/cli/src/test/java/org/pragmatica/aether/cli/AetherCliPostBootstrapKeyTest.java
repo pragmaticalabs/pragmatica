@@ -246,9 +246,13 @@ class AetherCliPostBootstrapKeyTest {
     }
 
     private CliRun runRepl(String... lines) throws IOException, InterruptedException {
+        return runRepl(List.of(), lines);
+    }
+
+    private CliRun runRepl(List<String> processArgs, String... lines) throws IOException, InterruptedException {
         var input = Files.write(home.resolve("repl.in"), List.of(lines));
 
-        return runCliWithInput(input.toFile(), "stale-exported-key");
+        return runCliWithInput(input.toFile(), "stale-exported-key", processArgs.toArray(String[]::new));
     }
 
     @Test
@@ -799,4 +803,69 @@ class AetherCliPostBootstrapKeyTest {
             assertThat(secured.keys()).as("output:\n%s", run.output()).containsOnly("first", "second", "third");
         }
     }
+
+    private static final String BLANK_REFUSAL = "a blank value names no cluster";
+
+    private void assertRefusedBeforeAnyRequest(CliRun run, String what) {
+        assertThat(requests).as("requests the active cluster received for %s; output:\n%s", what, run.output())
+                  .isEmpty();
+        assertThat(run.output()).as("the refusal for %s", what)
+                  .contains(BLANK_REFUSAL);
+    }
+
+    private Executable refusedProcess(String... args) {
+        return () -> {
+            requests.clear();
+            var run = runCli(args);
+
+            assertRefusedBeforeAnyRequest(run, String.join("|", args));
+            assertThat(run.exit()).as("output:\n%s", run.output()).isNotZero();
+        };
+    }
+
+    /// #2745 — `-c "$NODE"` with `NODE` empty names no cluster. It must not mean the active one, with its saved key.
+    @Test
+    void blankEndpoint_anySpelling_isRefusedBeforeAnyRequest() {
+        assertAll(refusedProcess("-c", "", "status"),
+                  refusedProcess("-c=", "status"),
+                  refusedProcess("--connect", "", "status"),
+                  refusedProcess("--connect=", "status"),
+                  refusedProcess("--endpoint", "", "status"),
+                  refusedProcess("--endpoint=", "status"),
+                  refusedProcess("-c", "  ", "status"),
+                  refusedProcess("-c", "", "cluster", "status"),
+                  refusedProcess("--connect=", "cluster", "status"));
+    }
+
+    @Test
+    void blankClusterName_isRefusedBeforeAnyRequest() {
+        assertAll(refusedProcess("cluster", "status", "--cluster", ""),
+                  refusedProcess("cluster", "status", "--cluster="),
+                  refusedProcess("cluster", "destroy", "--cluster", "", "--yes", "--keep-resources"),
+                  refusedProcess("cluster", "destroy", "--cluster=", "--yes", "--keep-resources"),
+                  refusedProcess("cluster", "bootstrap", "--cluster=", "absent.toml"));
+    }
+
+    @Test
+    void blankEndpoint_startingASession_opensNoneAndSendsNothing() throws Exception {
+        for (var option : List.of("-c=", "--connect=")) {
+            requests.clear();
+            var run = runRepl(List.of(option), "status", "cluster status", "exit");
+
+            assertRefusedBeforeAnyRequest(run, option);
+            assertThat(run.exit()).as("output:\n%s", run.output()).isNotZero();
+        }
+    }
+
+    @Test
+    void blankEndpointOrClusterName_onAReplLine_isRefusedAndSendsNothing() throws Exception {
+        for (var line : List.of("-c= status",
+                                "--connect= cluster status",
+                                "cluster status --cluster=",
+                                "cluster destroy --cluster= --yes --keep-resources")) {
+            requests.clear();
+            assertRefusedBeforeAnyRequest(runRepl(line, "exit"), line);
+        }
+    }
 }
+
