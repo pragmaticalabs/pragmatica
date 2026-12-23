@@ -1322,6 +1322,61 @@ class SliceProcessorTest {
         return parameterType + " value";
     }
 
+    @Test
+    void codecClosure_failsNamingThePath_whenComponentIsAnApplicationClass() {
+        assertClosureRefusal("record Holder(java.util.List<Payload> payloads) {}",
+                             "no codec can be generated for test.ClosureService.Payload, reached via method 'echo' parameter 'request'"
+                             + " -> test.ClosureService.Holder.payloads -> List element");
+    }
+
+    @Test
+    void codecClosure_fails_whenComponentIsAnOpenInterface() {
+        assertClosureRefusal("record Holder(Open payload) {}", "test.ClosureService.Holder.payload: it is an open interface");
+    }
+
+    @Test
+    void codecClosure_fails_whenGenericComponentIsTheBareTypeVariable() {
+        assertClosureRefusal("record Box<T>(T value) {}\n    record Holder(Box<String> box) {}",
+                             "typed by the bare type variable is not supported");
+    }
+
+    @Test
+    void codecClosure_fails_whenComponentIsAnArrayOfAnApplicationType() {
+        assertClosureRefusal("record Item() {}\n    record Holder(Item[] items) {}", "use a List");
+    }
+
+    /// Compile a slice whose one method takes `Holder`, declared together with whatever it reaches, and expect the refusal.
+    private void assertClosureRefusal(String declarations, String message) {
+        var slice = JavaFileObjects.forSourceString("test.ClosureService",
+                                                    """
+            package test;
+
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface ClosureService {
+                %s
+                final class Payload {}
+                interface Open {}
+
+                Promise<String> echo(Holder request);
+
+                static ClosureService closureService() {
+                    return null;
+                }
+            }
+            """.formatted(declarations));
+        var sources = commonSources();
+
+        sources.add(slice);
+
+        Compilation compilation = javac().withProcessors(new SliceProcessor())
+                                         .compile(sources);
+
+        assertCompilation(compilation).hadErrorContaining(message);
+    }
+
     /// Compile a slice with one method `m<i>` per parameter list and read the factory's codec sweep: the types it
     /// generates an entry for, and the types it puts on the startup checklist.
     private Sweep sweepOf(List<String> parameterLists) throws Exception {
