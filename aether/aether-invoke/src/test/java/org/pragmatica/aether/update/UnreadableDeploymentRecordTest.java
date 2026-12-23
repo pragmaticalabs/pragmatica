@@ -7,11 +7,16 @@ package org.pragmatica.aether.update;
 import java.util.List;
 
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -39,6 +44,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class UnreadableDeploymentRecordTest {
     private static final String CANNOT_BE_READ = "cannot be read";
     private static final String GARBAGE = "#garbage#";
+    private static final BlueprintId OTHER_APP = BlueprintId.blueprintId("org.test:other-app:3.0.0").unwrap();
+    private static final Version V3 = Version.version("3.0.0").unwrap();
     /// As many stages as the canary was started with, so only their order is wrong.
     private static final List<Integer> FALLING_PERCENTS = List.of(90, 40, 10, 3, 2);
 
@@ -153,6 +160,36 @@ class UnreadableDeploymentRecordTest {
 
         assertThat(outcome(resumed.manager().rollback(resumed.deploymentId()))).contains(CANNOT_BE_READ);
         assertThat(resumed.store().snapshot()).isEqualTo(before);
+    }
+
+    /// A later rollback of the unreadable rollout would take the slice back past whatever the second rollout did to it.
+    @Test
+    void start_sliceHeldByAnUnreadableRollout_isRefusedUntilThatRolloutIsRolledBack() {
+        var resumed = Resumed.resumed(StoredField.CANARY_STAGES);
+
+        seed(resumed.store(), AppBlueprintKey.appBlueprintKey(OTHER_APP), otherBlueprint());
+        var before = resumed.store().snapshot();
+
+        assertThat(outcome(startOther(resumed.manager()))).contains(CANNOT_BE_READ).contains(resumed.deploymentId());
+        assertThat(resumed.store().snapshot()).isEqualTo(before);
+        succeeded(resumed.manager().rollback(resumed.deploymentId()));
+        assertThat(startOther(resumed.manager()).isSuccess()).isTrue();
+    }
+
+    private static AppBlueprintValue otherBlueprint() {
+        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V3), 3, false).unwrap();
+
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OTHER_APP, List.of(slice)));
+    }
+
+    private static Result<Deployment> startOther(DeploymentManager manager) {
+        return manager.start(OTHER_APP.asString(),
+                             V3,
+                             DeploymentStrategy.ROLLING,
+                             new StrategyConfig.RollingConfig(false),
+                             HealthThresholds.DEFAULT,
+                             CleanupPolicy.GRACE_PERIOD,
+                             3);
     }
 
     private static Version runningVersion(KVStore<AetherKey, AetherValue> store) {
