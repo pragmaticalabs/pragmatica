@@ -687,6 +687,8 @@ public class AlertManager {
                                    null,
                                    alert.timestamp));
         }
+        // #4061: every-instance-failed alerts, listed until the method serves again. Held on the leader only.
+        activeSliceFailureAlerts.forEach((alertKey, alert) -> list.add(sliceFailureView(alertKey, alert)));
         // #926: node-health alerts reach the SAME /api/alerts surface as every other kind. An alert
         // raised but not rendered is not operator-visible, which is the defect this ticket is about one
         // layer up. Discriminated by source="node_health"; nodeId names the FAILED node and message
@@ -942,15 +944,18 @@ public class AlertManager {
 
     @MessageReceiver
     public void onAllInstancesFailed(SliceFailureEvent.AllInstancesFailed event) {
-        var alertKey = "slice.all_failed:" + event.artifact().asString() + "/" + event.method().name();
+        var alertKey = sliceFailureKey(event.artifact(), event.method());
         var alert = new SliceFailureAlert(event.artifact(),
                                           event.method(),
                                           event.lastError(),
                                           event.attemptedNodes(),
                                           event.requestId(),
                                           event.timestamp());
+        // A repeated report of an alert still active (the detector lost and regained its verdict) is not a new alert.
+        if (Option.option(activeSliceFailureAlerts.putIfAbsent(alertKey, alert)).isEmpty()) {
+            forwardSliceFailureAlert(alertKey, alert);
+        }
 
-        activeSliceFailureAlerts.put(alertKey, alert);
         addSliceFailureToHistory(event);
         log.error("[requestId={}] CRITICAL: All instances failed for {}.{} - {} nodes attempted: {}",
                   event.requestId(),
@@ -960,8 +965,49 @@ public class AlertManager {
                   event.lastError().map(Cause::message).or("unknown error"));
     }
 
+    @Contract
     @MessageReceiver
-    public void onAllInstancesFailureEnded(SliceFailureEvent.AllInstancesFailureEnded event) {}
+    public void onAllInstancesFailureEnded(SliceFailureEvent.AllInstancesFailureEnded event) {
+        log.info("All-instances failure of {}.{} ended: {}", event.artifact(), event.method(), event.ending());
+        clearSliceFailureAlert(event.artifact(), event.method());
+    }
+
+    private static String sliceFailureKey(Artifact artifact, MethodName method) {
+        return "slice.all_failed:" + artifact.asString() + "/" + method.name();
+    }
+
+    /// Same outbound hop and failure rule as [#forwardThresholdAlert]. FER: an undeliverable webhook leaves the
+    /// alert recorded and listed; the forwarder's own retries are the only retries.
+    @Contract
+    private void forwardSliceFailureAlert(String alertKey, SliceFailureAlert alert) {
+        var outbound = AlertEvent.SliceFailureAlert.sliceFailureAlert(alertKey,
+                                                                      alert.artifact(),
+                                                                      alert.method(),
+                                                                      alert.requestId(),
+                                                                      alert.attemptedNodes(),
+                                                                      alert.lastError()
+                                                                           .map(Cause::clientMessage)
+                                                                           .or("unknown error"));
+
+        alertForwarder.onPresent(forwarder -> forwarder.forward(outbound)
+                                                       .onFailure(cause -> log.error("Failed to forward slice failure alert {}: {}",
+                                                                                     alertKey,
+                                                                                     cause.message())));
+    }
+
+    private static AlertView sliceFailureView(String alertKey, SliceFailureAlert alert) {
+        return new AlertView(alertKey,
+                             "slice.all_failed",
+                             AlertEvent.Severity.CRITICAL.name(),
+                             "All instances failed for " + alert.artifact().asString() + "." + alert.method().name(),
+                             "slice_failure",
+                             null,
+                             null,
+                             null,
+                             null,
+                             alert.triggeredAt(),
+                             alert.triggeredAt());
+    }
 
     private final Map<String, SliceFailureAlert> activeSliceFailureAlerts = new ConcurrentHashMap<>();
 
@@ -1254,9 +1300,7 @@ public class AlertManager {
     }
 
     public void clearSliceFailureAlert(Artifact artifact, MethodName method) {
-        var alertKey = "slice.all_failed:" + artifact.asString() + "/" + method.name();
-
-        activeSliceFailureAlerts.remove(alertKey);
+        activeSliceFailureAlerts.remove(sliceFailureKey(artifact, method));
         log.info("Cleared slice failure alert for {}.{}", artifact, method);
     }
 
