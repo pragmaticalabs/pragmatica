@@ -5846,6 +5846,11 @@ public sealed interface AetherValue {
         /// the last COMMITTED epoch start, D-1), the ISR, the placement, the epoch lineage and the fence target. `cf` is the partition's effective
         /// confirmation factor (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: every step is a row of the one table in
         /// [PartitionMetaTransitions], the single enforcer of I-6, P-1, the strictly increasing epoch and `|isr| >= cf`.
+        ///
+        /// [VersionFenced]: `revision` advances by exactly one per write. The other components repeat (the ISR grows by a member, loses it, and
+        /// is what it was), so a late duplicate of a step finds the value it was built on again; the revision never comes back, and the applier
+        /// refuses the duplicate. A first write is admitted at any revision, because there is none to follow; a restore installs a backed-up
+        /// value that way, at the revision it was backed up with.
         record PartitionMetaValue(StorageId owner,
                                   StorageId activeOwner,
                                   OwnerEpoch epoch,
@@ -5854,7 +5859,7 @@ public sealed interface AetherValue {
                                   List<PartitionEpochStart> epochStarts,
                                   Option<FenceTarget> pendingFence,
                                   int cf,
-                                  long revision) implements AetherValue, LeaderAuthorized, TransitionFenced {
+                                  long revision) implements AetherValue, LeaderAuthorized, TransitionFenced, VersionFenced {
             public PartitionMetaValue {
                 isr = Set.copyOf(isr);
                 replicas = Set.copyOf(replicas);
@@ -5879,6 +5884,11 @@ public sealed interface AetherValue {
                                               pendingFence,
                                               cf,
                                               revision);
+            }
+
+            @Override
+            public long fenceVersion() {
+                return revision;
             }
 
             /// A committed value of another type cannot sit under the key; it is read as no value (a first write).
