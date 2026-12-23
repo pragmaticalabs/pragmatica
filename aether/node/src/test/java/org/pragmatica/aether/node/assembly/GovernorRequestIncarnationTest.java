@@ -24,7 +24,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue
 import org.pragmatica.aether.worker.governor.GovernorAuthority;
 import org.pragmatica.aether.worker.governor.GovernorAuthorityMessage;
 import org.pragmatica.cluster.node.ClusterNode;
-import org.pragmatica.cluster.replica.ReplicaFilter;
+import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
 import org.pragmatica.cluster.state.kvstore.CommitRing;
 import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
