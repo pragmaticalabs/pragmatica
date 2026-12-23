@@ -133,7 +133,6 @@ org.pragmatica.aether.update.DeploymentError$General=urn:pragmatica:problem:depl
 org.pragmatica.aether.update.DeploymentError$NoCurrentVersion=urn:pragmatica:problem:deployment-error.no-current-version
 org.pragmatica.aether.update.DeploymentError$SameVersionDeployment=urn:pragmatica:problem:deployment-error.same-version-deployment
 
-
 # root org.pragmatica.aether.api.routes.SchemaRouteError (7 leaves)
 org.pragmatica.aether.api.routes.SchemaRouteError$InvalidVersionParameter=urn:pragmatica:problem:schema-route-error.invalid-version-parameter
 org.pragmatica.aether.api.routes.SchemaRouteError$SchemaAlreadyPending=urn:pragmatica:problem:schema-route-error.schema-already-pending
