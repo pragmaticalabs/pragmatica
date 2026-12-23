@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.http;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +53,7 @@ import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.lang.Unit.unit;
 
 /// Stage 2 of deadline propagation, receiver side: a forwarded request carries the sender's
@@ -169,7 +171,7 @@ class AppHttpServerForwardBudgetTest {
 
     /// #4063: a refused first send lost the only reply, and the ingress answered 503 for a request this node had served.
     @Test
-    void onHttpForwardRequest_firstReplySendRefused_theCallerStillReceivesTheAnswerOnce() throws InterruptedException {
+    void onHttpForwardRequest_firstReplySendRefused_theCallerStillReceivesTheAnswerOnce() {
         network.refusalsLeft = 1;
 
         server.onHttpForwardRequest(forwardRequest("corr-refused-once", 30_000));
@@ -184,7 +186,7 @@ class AppHttpServerForwardBudgetTest {
 
     /// #4063: the failure answer and the not-applied answer leave through the same path as the success answer.
     @Test
-    void onHttpForwardRequest_firstSendOfAFailureAnswerRefused_isResentOnce() throws InterruptedException {
+    void onHttpForwardRequest_firstSendOfAFailureAnswerRefused_isResentOnce() {
         network.refusalsLeft = 1;
         router.response = org.pragmatica.lang.utils.Causes.cause("slice blew up").promise();
 
@@ -196,7 +198,7 @@ class AppHttpServerForwardBudgetTest {
     }
 
     @Test
-    void onHttpForwardRequest_firstSendOfANotAppliedAnswerRefused_isResentOnce() throws InterruptedException {
+    void onHttpForwardRequest_firstSendOfANotAppliedAnswerRefused_isResentOnce() {
         network.refusalsLeft = 1;
 
         server(new StubDeserializer(context("/elsewhere/thing"))).onHttpForwardRequest(forwardRequest("corr-unrouted-refused", 30_000));
@@ -208,7 +210,7 @@ class AppHttpServerForwardBudgetTest {
 
     /// Control for the refused sends above: a reply written on its first send is never sent again.
     @Test
-    void onHttpForwardRequest_firstReplySendWritten_isSentExactlyOnce() throws InterruptedException {
+    void onHttpForwardRequest_firstReplySendWritten_isSentExactlyOnce() {
         server.onHttpForwardRequest(forwardRequest("corr-written", 30_000));
         awaitDelivery();
 
@@ -219,31 +221,25 @@ class AppHttpServerForwardBudgetTest {
     /// #4063: every send is refused, so a re-send stays armed; after the stop none runs. 1.5 s covers the holds that would
     /// otherwise follow (at most 300, 600 ms).
     @Test
-    void stop_withARefusedReplyPending_sendsNothingFurther() throws InterruptedException {
+    void stop_withARefusedReplyPending_sendsNothingFurther() {
         network.refusalsLeft = Integer.MAX_VALUE;
         server.onHttpForwardRequest(forwardRequest("corr-stopped", 30_000));
-        var deadline = System.nanoTime() + 5_000_000_000L;
-
-        while (network.sentMessages().isEmpty() && System.nanoTime() < deadline) {
-            Thread.sleep(5);
-        }
-        assertThat(network.sentMessages()).as("control: the reply was sent and refused").isNotEmpty();
+        await().atMost(Duration.ofSeconds(5)).until(() -> !network.sentMessages().isEmpty());
 
         server.stop().await();
         var sentAtStop = network.sentMessages().size();
-        Thread.sleep(1_500);
 
-        assertThat(network.sentMessages()).hasSize(sentAtStop);
+        await().during(Duration.ofMillis(1_500))
+               .atMost(Duration.ofSeconds(5))
+               .until(() -> network.sentMessages().size() == sentAtStop);
     }
 
     /// Waits for the first delivery (5 s at most), then past the longest second hold (600 ms), so a duplicate would show.
-    private void awaitDelivery() throws InterruptedException {
-        var deadline = System.nanoTime() + 5_000_000_000L;
-
-        while (network.delivered().isEmpty() && System.nanoTime() < deadline) {
-            Thread.sleep(25);
-        }
-        Thread.sleep(800);
+    private void awaitDelivery() {
+        await().atMost(Duration.ofSeconds(5)).until(() -> !network.delivered().isEmpty());
+        await().during(Duration.ofMillis(800))
+               .atMost(Duration.ofSeconds(5))
+               .until(() -> network.delivered().size() == 1);
     }
 
     @Test
