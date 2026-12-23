@@ -376,6 +376,15 @@ class DeploymentRecordFenceTest {
             assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
         }
 
+        @Test
+        void start_republishNamingAnotherVersionCommitsFirst_refused() {
+            beforeNextCommit(() -> publish(BASE.withVersion(NEXT)));
+
+            assertThat(causeOf(start())).isInstanceOf(DeploymentError.StartBasisChanged.class);
+            assertThat(activeRecords()).isEmpty();
+            assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
+        }
+
         /// A start that survived this would record 1.0.0 as the version to roll back to, while 3.0.0 is what runs.
         @Test
         void start_otherDeploymentRunsToCompletionFirst_refused() {

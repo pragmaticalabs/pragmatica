@@ -328,8 +328,9 @@ class SliceTargetWriterOrderingTest {
     }
 
     /// A republish of the owning blueprint: a new blueprint value, and its target with a placement the writer did not read.
+    /// The blueprint keeps the version being deployed: a republish naming another one refuses the start (DeploymentRecordFenceTest).
     private void republish() {
-        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V1), 2, false).unwrap();
+        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V2), 2, false).unwrap();
 
         commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                          AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
