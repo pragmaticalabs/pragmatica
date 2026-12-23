@@ -11,6 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
+import org.pragmatica.aether.slice.ConsistencyMode;
 import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource;
 import org.pragmatica.aether.slice.RetentionPolicy;
@@ -177,6 +178,23 @@ class StreamConfigCommitOutcomeTest {
         }
     }
 
+    /// The consistency mode may change on an existing stream, so the holder takes it as a fresh node does: a holder that kept
+    /// EVENTUAL would accept a write that every other node refuses.
+    @Test
+    void committedStream_offeredAnotherConsistencyMode_takesIt_onEveryNode() {
+        assertThat(manager.createDeclaredStream(config(COMMITTED)).isSuccess()).as("fixture: created").isTrue();
+        var eventual = committed();
+        var strong = withConsistency(eventual, ConsistencyMode.STRONG);
+
+        commit(strong);
+        assertEveryNodeEnforces(strong);
+        assertThat(causeOf(manager.ensureWritableConsistency(STREAM))).isEqualTo(StreamError.General.CONSENSUS_PATH_UNAVAILABLE);
+
+        commit(eventual);
+        assertEveryNodeEnforces(eventual);
+        assertThat(manager.ensureWritableConsistency(STREAM).isSuccess()).as("writable again").isTrue();
+    }
+
     /// A committed stream offered other factors, past every check of the manager: the applier keeps the committed config, and
     /// the holder asked directly gives the same answer.
     @Test
@@ -328,6 +346,21 @@ class StreamConfigCommitOutcomeTest {
 
     private static Cause causeOf(Result<Unit> outcome) {
         return outcome.fold(cause -> cause, _ -> Causes.cause("the create reported success"));
+    }
+
+    private static StreamConfig withConsistency(StreamConfig config, ConsistencyMode mode) {
+        return new StreamConfig(config.name(),
+                                config.partitions(),
+                                config.retention(),
+                                config.autoOffsetReset(),
+                                config.maxEventSizeBytes(),
+                                mode,
+                                config.replicationFactor(),
+                                config.confirmationFactor(),
+                                config.compression(),
+                                config.encryptionKeyId(),
+                                config.incarnation(),
+                                config.declaration());
     }
 
     private static ValuePut<StreamConfigKey, StreamConfigValue> putOf(StreamConfig config) {

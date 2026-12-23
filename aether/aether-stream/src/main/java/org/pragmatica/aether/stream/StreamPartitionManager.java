@@ -2621,8 +2621,8 @@ public final class StreamPartitionManager implements AutoCloseable {
     }
 
     /// The one rule that decides whether a committed config of the SAME life replaces the local one (ST 2.5 L251, #3334,
-    /// #3564): no fixed setting changes ([#keepsFixedSettings]), and a factor or a storage key (`[retention]`, `[hot]`,
-    /// `expected_ingress`) does. Adoption swaps the whole config, so a fixed setting would ride along with a storage change.
+    /// #3564): no fixed setting changes ([#keepsFixedSettings]), and the config differs. Every other setting is taken, the
+    /// consistency mode included, because a node that starts from the KV store enforces the committed config whole.
     /// [#confirmationFactorAfter] reads it too, so what is announced about a factor change cannot differ from what
     /// [#confirmationFactorFor] then enforces.
     ///
@@ -2630,7 +2630,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// config it enforces, and [#adoptOrKeep] names the refusal.
     private static boolean adopts(StreamConfig incoming, StreamEntry existing) {
         return keepsFixedSettings(incoming, existing)
-               && (!keepsFactors(incoming, existing.config()) || storageChanged(incoming, existing.config()))
+               && !incoming.equals(existing.config())
                && checkRetentionCapacity(incoming).isSuccess();
     }
 
@@ -2662,21 +2662,6 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     private static StreamError.ImmutableKeyChanged immutableKeyChanged(String streamName, StreamConfigChange change) {
         return new StreamError.ImmutableKeyChanged(streamName, change.key(), change.committed(), change.requested());
-    }
-
-    private static boolean storageChanged(StreamConfig incoming, StreamConfig existing) {
-        return ! incoming.retention()
-                         .equals(existing.retention()) || !hotOf(incoming).equals(hotOf(existing)) || !ingressOf(incoming).equals(ingressOf(existing));
-    }
-
-    private static Option<HotWindowDeclaration> hotOf(StreamConfig config) {
-        return config.declaration()
-                     .flatMap(StreamDeclaration::hot);
-    }
-
-    private static Option<Long> ingressOf(StreamConfig config) {
-        return config.declaration()
-                     .flatMap(StreamDeclaration::expectedIngressBytesPerSecond);
     }
 
     /// The config this node ENFORCES for `streamName`, if it holds the stream.
