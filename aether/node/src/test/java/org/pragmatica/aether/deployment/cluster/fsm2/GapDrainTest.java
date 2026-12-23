@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 import java.util.Set;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.lang.Option;
@@ -22,6 +23,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The drain loop's whole life (C18, step 4): start, replace, abandon when the drain is withdrawn, complete when the node holds
 /// nothing.
 class GapDrainTest {
+    private static final NodeId CORE_4 = Fixtures.node("core-4");
+    private static final NodeId CORE_5 = Fixtures.node("core-5");
+
     private FsmHarness draining() {
         var h = threeCores();
 
@@ -84,6 +88,142 @@ class GapDrainTest {
         assertThat(h.effects(ClusterEffect.Log.class)).anyMatch(log -> log.message()
                                                                           .startsWith("Drain complete for node core-1"));
         assertThat(h.model().drainLoops.contains(CORE_1)).isFalse();
+    }
+
+    /// `ORDERS` ACTIVE on the first three cores, three desired.
+    private static FsmHarness threeActive(NodeId... cores) {
+        var h = harness(cores);
+
+        seedTarget(h, ORDERS, 3, 1);
+        activeOn(h, CORE_1, 11L);
+        activeOn(h, CORE_2, 12L);
+        activeOn(h, CORE_3, 13L);
+
+        return h;
+    }
+
+    private static void activeOn(FsmHarness h, NodeId node, long token) {
+        seedGoal(h, node, ORDERS, SliceGoal.ACTIVE, G1);
+        seedRow(h, node, ORDERS, SliceObservedState.ACTIVE, G1, token);
+    }
+
+    private static void drain(FsmHarness h, NodeId... nodes) {
+        h.seams = h.seams.withDraining(Set.of(nodes));
+        h.activate();
+        steps(h);
+    }
+
+    private static void steps(FsmHarness h) {
+        for (var i = 0; i < 4; i++) {
+            h.advance(2_000L);
+        }
+    }
+
+    private static void becomesActive(FsmHarness h, NodeId node, long token) {
+        node(h, node, token).follows(ORDERS);
+        h.drain();
+        node(h, node, token).follows(ORDERS);
+        h.drain();
+        assertThat(stateOf(h, node, ORDERS)).as("control: %s is ACTIVE", node.id()).isEqualTo(SliceObservedState.ACTIVE);
+    }
+
+    private static void desire(FsmHarness h, int instances) {
+        h.seed(new SliceTargetKey(ORDERS.base()), target(ORDERS, instances, 1, "CORE_ONLY"));
+        h.drain();
+        steps(h);
+    }
+
+    private static void assertGoal(FsmHarness h, NodeId node, SliceGoal goal, String why) {
+        assertThat(goalOf(h, node, ORDERS)).as(why).isEqualTo(Option.some(goal));
+    }
+
+    /// Red when: any one ACTIVE instance elsewhere releases the original (three desired, two left running while the third is not placed).
+    @Test
+    void threeActiveOnFourNodes_theOriginalWaitsForTheThirdActive() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3, CORE_4);
+
+        drain(h, CORE_1);
+        assertThat(goalOf(h, CORE_4, ORDERS).isPresent()).as("a replacement is placed").isTrue();
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "two ACTIVE elsewhere, three desired: the original stays");
+        becomesActive(h, CORE_4, 14L);
+        steps(h);
+
+        assertGoal(h, CORE_1, SliceGoal.UNLOADED, "three ACTIVE elsewhere: the original goes");
+    }
+
+    /// Red when: the drain waits for a desired count the remaining nodes cannot hold (it would never end).
+    @Test
+    void threeActiveOnThreeNodes_theDrainEndsWithTwo() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3);
+
+        drain(h, CORE_1);
+        assertGoal(h, CORE_1, SliceGoal.UNLOADED, "both eligible nodes run it: the original goes");
+        node(h, CORE_1, 11L).follows(ORDERS);
+        h.drain();
+        h.seedRemove(new SliceObservedKey(CORE_1, ORDERS));
+        h.drain();
+        steps(h);
+
+        assertThat(h.model().drainLoops.contains(CORE_1)).as("the drain ended").isFalse();
+        assertGoal(h, CORE_2, SliceGoal.ACTIVE, "core-2 keeps its instance");
+        assertGoal(h, CORE_3, SliceGoal.ACTIVE, "core-3 keeps its instance");
+    }
+
+    /// Red when: an instance on the other draining node counts, or one ACTIVE elsewhere releases both originals.
+    @Test
+    void twoNodesDrainingAtOnce_neitherGoesBeforeBothEligibleNodesAreActive() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3, CORE_4);
+
+        drain(h, CORE_1, CORE_2);
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "one ACTIVE elsewhere, two needed");
+        assertGoal(h, CORE_2, SliceGoal.ACTIVE, "one ACTIVE elsewhere, two needed");
+        becomesActive(h, CORE_4, 14L);
+        steps(h);
+
+        assertGoal(h, CORE_1, SliceGoal.UNLOADED, "both eligible nodes are ACTIVE");
+        assertGoal(h, CORE_2, SliceGoal.UNLOADED, "both eligible nodes are ACTIVE");
+    }
+
+    /// Red when: the count is taken once at the start of the drain instead of at every step.
+    @Test
+    void desiredCountRaisedDuringTheDrain_theOriginalWaitsForTheNewCount() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3, CORE_4, CORE_5);
+
+        drain(h, CORE_1);
+        desire(h, 4);
+        assertThat(goalOf(h, CORE_5, ORDERS).isPresent()).as("the fourth is placed by the drain").isTrue();
+        becomesActive(h, CORE_4, 14L);
+        steps(h);
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "three ACTIVE elsewhere, four desired");
+        becomesActive(h, CORE_5, 15L);
+        steps(h);
+
+        assertGoal(h, CORE_1, SliceGoal.UNLOADED, "four ACTIVE elsewhere");
+    }
+
+    /// Red when: a lowered count is not read, and the original waits for an instance nobody wants any more.
+    @Test
+    void desiredCountLoweredDuringTheDrain_theOriginalGoesAtOnce() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3, CORE_4);
+
+        drain(h, CORE_1);
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "control: three desired, two ACTIVE elsewhere");
+        desire(h, 2);
+
+        assertGoal(h, CORE_1, SliceGoal.UNLOADED, "two desired, two ACTIVE elsewhere");
+    }
+
+    /// Red when: the replacement goes to a node the target's placement excludes, or the last ACTIVE instance goes with no eligible node.
+    @Test
+    void noEligibleNode_theLastActiveStays_andNoCoreTakesAWorkerSlice() {
+        var h = harness(CORE_1, CORE_2, CORE_3);
+
+        h.seedQuietly(new SliceTargetKey(ORDERS.base()), target(ORDERS, 1, 1, "WORKERS_ONLY"));
+        activeOn(h, CORE_1, 11L);
+        drain(h, CORE_1);
+
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "the last ACTIVE instance stays");
+        assertThat(hosts(h, ORDERS)).as("no core is given a worker slice").containsExactly(CORE_1);
     }
 
     private static NodeSim node(FsmHarness h, NodeId node, long token) {
