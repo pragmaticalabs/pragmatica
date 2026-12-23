@@ -291,4 +291,20 @@ class UpgradeRunPlannerTest {
 
         assertThat(plan.action()).isEqualTo(new Action.Begin(C1));
     }
+
+    /// No membership state is not an empty cluster: with nothing to read, every node on the list would count as gone and the run would end
+    /// COMPLETED having replaced nothing.
+    @Test
+    void withNoMembershipState_theRunHolds_whereverItIs() {
+        var blind = observation(Map.of(), Map.of());
+
+        for (var run : List.of(running(),
+                               run("core-1", 0, UpgradeRunState.RUNNING, UpgradeStop.NONE),
+                               run("", 4, UpgradeRunState.RUNNING, UpgradeStop.NONE))) {
+            var plan = UpgradeRunPlanner.plan(run, blind, NOW);
+
+            assertThat(plan.action()).as("%s", run).isEqualTo(new Action.Hold());
+            assertThat(plan.next().isPresent()).as("%s: nothing to commit", run).isFalse();
+        }
+    }
 }
