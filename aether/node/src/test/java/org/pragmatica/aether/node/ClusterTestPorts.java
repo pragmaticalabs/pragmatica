@@ -426,7 +426,7 @@ public final class ClusterTestPorts {
         var file = LOCK_DIR.resolve(port + ".lock");
         var channels = Files.exists(file) && !Files.isWritable(file)
                        ? lockUnwritable(file, LOCK_DIR.resolve(port + ".foreign.lock"))
-                       : lockExclusive(file).map(List::of);
+                       : lockExclusive(file).map(taken -> List.of(taken));
 
         channels.onPresent(taken -> into.put(port, taken));
         return channels.isPresent();
