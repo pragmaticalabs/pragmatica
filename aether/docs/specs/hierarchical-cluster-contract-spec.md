@@ -249,7 +249,7 @@ with #4408 on one 3-core, 3-worker Ember cluster per run, 3 runs per measured ca
 
 | Case | Window counts from | Time to the new governor |
 |---|---|---|
-| Governor dead | No window: its DEAD edge (at most the split timeout, 15 s) removes its directive, and the next nomination of a peer replaces it. A nomination sent before that edge is refused; the next one comes with a SWIM change or the 30-second re-announce, and the silent case below stays the upper limit | measured 3.5 s, 15.1 s and 23.0 s after the kill |
+| Governor dead | No window: its DEAD edge (at most the split timeout, 15 s) removes its directive, and the next nomination of a peer replaces it. A nomination sent before that edge is refused; the next one comes with a SWIM change or the 30-second re-announce, and the silent case below stays the upper limit; a leader change restarts that window | measured 3.5 s, 15.1 s and 23.0 s after the kill |
 | Governor alive, its reports do not arrive | The moment its last report expires, which is one community-absence after that report | about 40 s after the last report; measured 40.0 s, 40.0 s and 41.0 s |
 | Governor alive and reporting, but not READY | Its last report in which it was READY | about 20 s after that report (state test, not measured on a cluster) |
 | New leader without a report from the governor | The start of its leadership | about 20 s after that start |
