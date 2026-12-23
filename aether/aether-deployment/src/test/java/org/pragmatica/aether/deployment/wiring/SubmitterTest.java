@@ -23,6 +23,8 @@ import org.pragmatica.cluster.state.kvstore.KVCommand.TransactionResult;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.ConsensusError;
+import org.pragmatica.consensus.rabia.CommittedOutcome;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -62,14 +64,23 @@ class SubmitterTest {
 
     @Nested
     class NodeWrites {
+        private final CorrelationId id = CorrelationId.randomCorrelationId();
         private final List<KVCommand<AetherKey>> commands = List.of(new KVCommand.Put<>(desiredKey(ORDERS), desired(SliceGoal.ACTIVE)));
 
         @Test
         void submitBatch_isAccepted_whenConsensusTookIt_andHandsOverExactlyTheCommands() {
-            var outcome = submitter.submitBatch(commands).await().unwrap();
+            var outcome = submitter.submitBatch(id, commands).await().unwrap();
 
             assertThat(outcome).isEqualTo(WriteOutcome.accepted());
-            assertThat(cluster.applied).containsExactly(commands);
+            assertThat(cluster.submissions).as("under the caller's submission id").containsExactly(new StubCluster.Submission(id, commands));
+        }
+
+        /// #4333: the earlier attempt of this submission was applied, and the node FSM uses no results, so the write is accepted.
+        @Test
+        void submitBatch_isAccepted_whenAnEarlierAttemptWasApplied() {
+            cluster.script = _ -> new ConsensusError.AlreadyCommitted(SELF, id.id(), CommittedOutcome.APPLIED).promise();
+
+            assertThat(submitter.submitBatch(id, commands).await().unwrap()).isEqualTo(WriteOutcome.accepted());
         }
 
         @Test
@@ -78,18 +89,20 @@ class SubmitterTest {
                                        new ConsensusError.NodeInactive(SELF),
                                        new ConsensusError.BackpressureExceeded(10, 5),
                                        new ConsensusError.SnapshotOutcomeUnknown(SELF, 4),
+                                       new ConsensusError.CommittedOutcomeUnknown(SELF, id.id()),
+                                       new ConsensusError.AlreadyCommitted(SELF, id.id(), CommittedOutcome.UNKNOWN),
                                        Causes.cause("apply timeout"));
 
             causes.forEach(cause -> {
                 cluster.script = _ -> cause.promise();
 
-                assertThat(submitter.submitBatch(commands).await().unwrap()).as(cause.message()).isEqualTo(WriteOutcome.failed(cause));
+                assertThat(submitter.submitBatch(id, commands).await().unwrap()).as(cause.message()).isEqualTo(WriteOutcome.failed(cause));
             });
         }
 
         @Test
         void submitBatch_neverCallsApply_forAnEmptyBatch() {
-            var outcome = submitter.submitBatch(List.of()).await().unwrap();
+            var outcome = submitter.submitBatch(id, List.of()).await().unwrap();
 
             assertThat(outcome).isInstanceOf(WriteOutcome.Failed.class);
             assertThat(((WriteOutcome.Failed) outcome).cause()).isInstanceOf(ConsensusError.CommandBatchIsEmpty.class);
@@ -105,8 +118,8 @@ class SubmitterTest {
             var replay = new KVCommand.Put<AetherKey, AetherValue>(key, observed(1));
             var viaReal = Submitter.submitter(() -> real, Submitter.CommittedReader.committedReader(store));
 
-            viaReal.submitBatch(List.of(first)).await();
-            var outcome = viaReal.submitBatch(List.of(replay)).await().unwrap();
+            viaReal.submitBatch(id, List.of(first)).await();
+            var outcome = viaReal.submitBatch(CorrelationId.randomCorrelationId(), List.of(replay)).await().unwrap();
 
             assertThat(outcome).isEqualTo(WriteOutcome.accepted());
             assertThat(store.get(key).unwrap()).as("the second write at the same version was fenced out").isEqualTo(observed(1));

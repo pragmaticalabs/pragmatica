@@ -27,7 +27,7 @@ public interface PgNotificationConfigParser {
         }
 
         return TomlParser.parse(toml)
-                         .mapError(err -> cause("PG notification config parse error: " + err.message()))
+                         .mapError(err -> cause("PG notification config parse error: " + err.clientMessage()))
                          .flatMap(PgNotificationConfigParser::checkedSections);
     }
 
@@ -37,7 +37,7 @@ public interface PgNotificationConfigParser {
         var sections = sections(doc);
 
         return doc.requireNoTypeMismatches()
-                  .mapError(err -> cause("PG notification config parse error: " + err.message()))
+                  .mapError(err -> cause("PG notification config parse error: " + err.clientMessage()))
                   .map(_ -> sections);
     }
 

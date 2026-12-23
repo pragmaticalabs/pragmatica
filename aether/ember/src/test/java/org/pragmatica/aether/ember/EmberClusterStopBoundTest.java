@@ -38,11 +38,25 @@ class EmberClusterStopBoundTest {
     private static final TimeSpan PAST_THE_BOUND = TimeSpan.timeSpan(15).seconds();
     private static final TimeSpan BRIEFLY = TimeSpan.timeSpan(300).millis();
     private static final int PORT = EmberTestPorts.POOL_FIRST;
+    /// The production per-node bound derives from the node's stop budget (#4232), far past what a test waits for; the expiry tests shorten it.
+    private static final TimeSpan TEST_NODE_BOUND = TimeSpan.timeSpan(10).seconds();
+
+    /// #4232 enforcer 1 (Ember row): the per-node stop bound is DERIVED from the node's declared stop budget plus a margin, never an independent
+    /// literal. A stop that stays inside its own bounds must never outlive Ember's; a bound below the budget (the base's 10 s literal sat below
+    /// the 10 s backup flush bound plus the leave) makes every healthy-but-slow stop a failure.
+    @Test
+    void nodeTimeout_isDerivedFromTheNodeStopBudget_plusAMargin() {
+        assertThat(EmberCluster.NODE_STOP_MARGIN.nanos()).as("the margin is positive").isPositive();
+        assertThat(EmberCluster.NODE_TIMEOUT.nanos()).as("Ember's per-node bound %s covers the node's stop budget %s",
+                                                         EmberCluster.NODE_TIMEOUT,
+                                                         AetherNode.STOP_BUDGET)
+                                                     .isGreaterThanOrEqualTo(AetherNode.STOP_BUDGET.nanos() + EmberCluster.NODE_STOP_MARGIN.nanos());
+    }
 
     @Test
     @Timeout(40)
     void clusterStop_failsNamingTheNode_whenANodeStopNeverResolves() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, () -> Promise.success(unit()));
         adopt(cluster, "sb-2", PORT + 1, Promise::<Unit> promise);
@@ -61,7 +75,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void clusterStop_succeeds_whenANodeStopCompletedWithFailures_theNodeCountsAsStopped() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
         var listenerCloseTimedOut = StopReport.of(List.of(StepFailure.stepFailure("App HTTP server",
                                                                                                     Causes.cause("Promise timed out after 2000ms"))));
 
@@ -88,7 +102,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void clusterStop_failsNamingTheNode_whenANodeStopFails() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, () -> Promise.success(unit()));
         adoptReporting(cluster, "sb-2", PORT + 1, () -> Causes.cause("stop sequence could not complete").promise());
@@ -102,7 +116,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void clusterStop_succeeds_whenEveryNodeStopResolves() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, () -> Promise.success(unit()));
         adopt(cluster, "sb-2", PORT + 1, () -> Promise.success(unit()));
@@ -113,7 +127,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void selfExit_isReportedOnlyAfterTheStopResolved() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
         var stop = Promise.<Unit> promise();
 
         adopt(cluster, "sb-1", PORT, () -> stop);
@@ -128,7 +142,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void selfExit_isNotReported_whenTheStopNeverResolves() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
         cluster.onNodeExit("sb-1", AetherNode.EXIT_IDENTITY_REFUSED);
@@ -141,7 +155,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void selfExit_ofANodeAlreadyOutOfTheRegistry_isReportedAtOnce() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED);
 
@@ -152,7 +166,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void clusterStop_failsNamingTheNode_whenARemovedNodesStopIsStillInFlight() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, () -> Promise.success(unit()));
         adopt(cluster, "sb-2", PORT + 1, Promise::<Unit> promise);
@@ -169,7 +183,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void retriedClusterStop_stillFailsNamingTheLeakedNode_whileItsStopIsPending() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
 
@@ -184,7 +198,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void secondSelfExit_whileTheStopIsPending_isNotReportedUntilItResolves() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
         var stop = Promise.<Unit> promise();
 
         adopt(cluster, "sb-1", PORT, () -> stop);
@@ -201,7 +215,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void selfExit_isReported_whenTheStopResolvesAfterItsBound() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
         var stop = Promise.<Unit> promise();
 
         adopt(cluster, "sb-1", PORT, () -> stop);
@@ -222,7 +236,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void killNode_forced_failsNamingTheNodeAndTheBound_whenTheStopOutlastsItsBound() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
 
@@ -236,7 +250,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void killNode_graceful_failsNamingTheNodeAndTheBound_whenTheStopOutlastsItsBound() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
 
@@ -255,7 +269,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(60)
     void killNode_whoseStopOutlastedItsBound_leavesTheStopInFlightForTheClusterStopToAwait() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
         var gate = Promise.<Unit> promise();
 
         adopt(cluster, "sb-2", PORT + 1, () -> gate);
@@ -275,7 +289,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void killNode_forced_succeeds_whenTheStopResolvesAfterOneSecondInsideTheNodeTimeout() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
         var stop = Promise.<Unit> promise();
 
         adopt(cluster, "sb-1", PORT, () -> stop);
@@ -292,7 +306,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void killNode_fails_whenTheStopFails() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, () -> Causes.cause("stop sequence could not complete").promise());
 
@@ -306,7 +320,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void killNode_ofANodeAnotherPathIsStopping_failsNamingTheNodeAndTheBound_whenThatStopOutlastsItsBound() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
         cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED);
@@ -321,7 +335,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void killNode_ofANodeAnotherPathIsStopping_succeeds_whenThatStopResolvesInsideItsBound() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
         var stop = Promise.<Unit> promise();
 
         adopt(cluster, "sb-1", PORT, () -> stop);
@@ -339,13 +353,13 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void killNode_ofANodeWhoseStopPrologueIsStillRunning_failsNamingTheNode_ratherThanSucceeding() throws InterruptedException {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
 
         adoptReporting(cluster, "sb-1", PORT, () -> prologueBlockedUntil(entered, release));
         Thread.ofVirtual().start(() -> cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED));
-        assertThat(entered.await(5, TimeUnit.SECONDS)).as("the prologue started").isTrue();
+        assertThat(entered.await(20, TimeUnit.SECONDS)).as("the prologue started").isTrue();
 
         var outcome = cluster.killNode("sb-1", false).await(PAST_THE_BOUND);
 
@@ -359,7 +373,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void killNode_ofAnIdNotInTheRegistry_succeeds_nothingToStop() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         assertThat(cluster.killNode("sb-9", false).await(TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
     }
@@ -368,7 +382,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void killNode_succeeds_whenTheStopResolvesInsideItsBound() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
 
         adopt(cluster, "sb-1", PORT, () -> Promise.success(unit()));
 
@@ -378,7 +392,7 @@ class EmberClusterStopBoundTest {
     @Test
     @Timeout(40)
     void selfExit_whoseStopExpires_logsAWarningNamingTheNode() {
-        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var cluster = shortBoundCluster();
         var capture = StreamTripwireSupport.captureLogs();
 
         try {
@@ -413,6 +427,14 @@ class EmberClusterStopBoundTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    private static EmberCluster shortBoundCluster() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        cluster.nodeTimeoutForTest(TEST_NODE_BOUND);
+
+        return cluster;
     }
 
     private static void adopt(EmberCluster cluster, String id, int port, Supplier<Promise<Unit>> stop) {

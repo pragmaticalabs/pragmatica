@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
@@ -77,6 +78,8 @@ public final class ClusterModel {
     long activationWrites;
     long tickCount;
     Seams seams = Seams.UNWIRED;
+    /// Lane L5a: the committed node records and the membership state projected from them (see [MembershipSlice]).
+    MembershipSlice membership = MembershipSlice.emptySlice();
     PSet<TimerId> timers = PSet.empty(scans);
     // -- blueprint-side fact indexes (CI-2) ------------------------------------------------------------------------
     PMap<BlueprintId, AppBlueprintValue> blueprints = PMap.empty(scans);
@@ -90,6 +93,8 @@ public final class ClusterModel {
     long orphanTargetScanTick = -1L;
     PMap<Artifact, AwaitedTarget> awaitedTargets = PMap.empty(scans);
     PMap<BlueprintId, Long> redriveAt = PMap.empty(scans);
+    /// #3864: the attempt a refusal reindex brought into [#blueprints] that no put notification of the blueprint has delivered yet.
+    PMap<BlueprintId, String> unnotifiedAttempts = PMap.empty(scans);
     /// R-4.1.7: the apply deadline clock of each open apply, this leader's monotonic readings.
     PMap<BlueprintId, Deadlines.ApplyClock> applyClocks = PMap.empty(scans);
     /// R-4.1.7: blueprints reported `apply-deadline-exceeded` whose episode is open, with the attempt it ended.
@@ -164,6 +169,9 @@ public final class ClusterModel {
     /// #3828 (design 3.3): the committed directive receipts by node id, a cache of the KV that `Rebuild`, the notifications and a refusal fill. Nothing in
     /// the model decides from it yet.
     PMap<NodeId, DirectiveReceiptValue> receipts = PMap.empty(scans);
+    /// #4226 I-EPOCH (design 3.7): the committed admission epoch high-water, a cache of the one `AdmissionEpochKey` that `Rebuild`, the
+    /// notifications and a refusal fill. The admission draft expects it, so a draft never expects a stale value once a commit is indexed.
+    Option<AdmissionEpochValue> highWater = Option.none();
     /// R-2.11: ids this leader observed joining **after** its `Rebuild` (a join input, C11f, or core liveness). Empty at `Rebuild`: the
     /// seed never supersedes a committed DEPARTED (D-4 (ii)).
     PSet<NodeId> joined = PSet.empty(scans);
@@ -267,8 +275,10 @@ public final class ClusterModel {
         c.activationWrites = activationWrites;
         c.tickCount = tickCount;
         c.seams = seams;
+        c.membership = membership;
         c.timers = timers.rebound(meter);
         c.blueprints = blueprints.rebound(meter);
+        c.unnotifiedAttempts = unnotifiedAttempts.rebound(meter);
         c.blueprintsByArtifact = blueprintsByArtifact.rebound(meter);
         c.ownerByBase = ownerByBase.rebound(meter);
         c.targets = targets.rebound(meter);
@@ -335,6 +345,7 @@ public final class ClusterModel {
         c.admissions = admissions.rebound(meter);
         c.records = records.rebound(meter);
         c.receipts = receipts.rebound(meter);
+        c.highWater = highWater;
         c.joined = joined.rebound(meter);
         c.inherited = inherited.rebound(meter);
         c.livenessSince = livenessSince.rebound(meter);
@@ -387,6 +398,10 @@ public final class ClusterModel {
 
     public Seams seams() {
         return seams;
+    }
+
+    public MembershipSlice membership() {
+        return membership;
     }
 
     public Option<SliceDesiredValue> desired(SlicePair pair) {
@@ -547,7 +562,8 @@ public final class ClusterModel {
     public record ReissueMark(Generation generation, int level) {}
 
     /// A C17 / C17s that was submitted and is not yet resolved (R-4.3.0): the record value it expects, the
-    /// admission it names, whether it was inferred, and when it started. `inFlightEpoch` is the epoch of an admission write that was in
+    /// leader's OWN admission of the node (its token may be unknown; the record's token is merged into each draft and never kept here, #4226
+    /// I-EPOCH), whether it was inferred, and when it started. `inFlightEpoch` is the epoch of an admission write that was in
     /// flight when the departure was decided (0 when none): the removal is ordered after that join, so an ADMITTED record of that epoch is
     /// the admission this departure ends, never one that makes it obsolete `[guess: the mailbox order of a join and a later removal,
     /// R-4.3.0 "within one leader incarnation", applied to a join whose write has not committed yet]`.
@@ -610,13 +626,33 @@ public final class ClusterModel {
         STALE_MARK,
         STALE_TOPIC_ROW,
         DIVERGENCE,
-        WARNINGS
+        WARNINGS,
+        /// Lane L5a: the one transaction of a membership step (see [MembershipSlice]).
+        MEMBERSHIP
+    }
+
+    /// Where a queued draft came from, so that the counter at submit (`Outbox.submitOne`) tells a first submission from an unbudgeted resubmission
+    /// (R-5.7.2, C-4152-1): the 7.1 budget counts `submitted` only.
+    public enum Provenance {
+        /// Derived by a handler (a first submission, or a re-derivation of R-5.7.2, which is budgeted): `outcome=submitted`.
+        DERIVED("submitted"),
+        /// Requeued unchanged after a refusal under this node's own stale witness (`Outbox.routeRefusal`): `outcome=resubmitted_witness_stale`.
+        WITNESS_STALE("resubmitted_witness_stale");
+        private final String outcome;
+        Provenance(String outcome) {
+            this.outcome = outcome;
+        }
+        /// The `outcome` tag of `aether_deployment_fsm_submissions_total` a submission of this provenance is counted under.
+        public String outcome() {
+            return outcome;
+        }
     }
 
     /// One transaction the handlers intend to submit at the end of the drain (R-5.7.4): its kind, its primary key,
     /// its mutations, its read guards, the pairs and node it concerns (for the per-pair re-derivation of R-5.7.2), the
     /// number of times it has been submitted, and the events to route when it is accepted. A CLEANUP draft also keeps the
-    /// [RetirementUnit] it was built with (#3828), beside its rows.
+    /// [RetirementUnit] it was built with (#3828), beside its rows. Its [Provenance] says whether submitting it is a first
+    /// submission; a draft rebuilt from new mutations (a merge into a queued draft) is [Provenance#DERIVED] again.
     public record TxDraft(SubmitKind kind,
                           AetherKey key,
                           List<KVCommand.Mutation<AetherKey, AetherValue>> mutations,
@@ -627,7 +663,8 @@ public final class ClusterModel {
                           List<RoutedEvent> onAccepted,
                           List<JudgmentOp> eventOps,
                           long window,
-                          Option<RetirementUnit> unit) {
+                          Option<RetirementUnit> unit,
+                          Provenance provenance) {
         public TxDraft {
             mutations = List.copyOf(mutations);
             guards = List.copyOf(guards);
@@ -644,7 +681,18 @@ public final class ClusterModel {
                        Option<NodeId> node,
                        int attempt,
                        List<RoutedEvent> onAccepted) {
-            this(kind, key, mutations, guards, pairs, node, attempt, onAccepted, List.of(), 0L, Option.none());
+            this(kind,
+                 key,
+                 mutations,
+                 guards,
+                 pairs,
+                 node,
+                 attempt,
+                 onAccepted,
+                 List.of(),
+                 0L,
+                 Option.none(),
+                 Provenance.DERIVED);
         }
 
         public TxDraft(SubmitKind kind,
@@ -656,7 +704,43 @@ public final class ClusterModel {
                        int attempt,
                        List<RoutedEvent> onAccepted,
                        List<JudgmentOp> eventOps) {
-            this(kind, key, mutations, guards, pairs, node, attempt, onAccepted, eventOps, 0L, Option.none());
+            this(kind,
+                 key,
+                 mutations,
+                 guards,
+                 pairs,
+                 node,
+                 attempt,
+                 onAccepted,
+                 eventOps,
+                 0L,
+                 Option.none(),
+                 Provenance.DERIVED);
+        }
+
+        public TxDraft(SubmitKind kind,
+                       AetherKey key,
+                       List<KVCommand.Mutation<AetherKey, AetherValue>> mutations,
+                       List<KVCommand.ReadWitness<AetherKey>> guards,
+                       Set<SlicePair> pairs,
+                       Option<NodeId> node,
+                       int attempt,
+                       List<RoutedEvent> onAccepted,
+                       List<JudgmentOp> eventOps,
+                       long window,
+                       Option<RetirementUnit> unit) {
+            this(kind,
+                 key,
+                 mutations,
+                 guards,
+                 pairs,
+                 node,
+                 attempt,
+                 onAccepted,
+                 eventOps,
+                 window,
+                 unit,
+                 Provenance.DERIVED);
         }
 
         public static TxDraft draft(SubmitKind kind,
@@ -666,11 +750,33 @@ public final class ClusterModel {
         }
 
         public TxDraft withGuards(List<KVCommand.ReadWitness<AetherKey>> value) {
-            return new TxDraft(kind, key, mutations, value, pairs, node, attempt, onAccepted, eventOps, window, unit);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               value,
+                               pairs,
+                               node,
+                               attempt,
+                               onAccepted,
+                               eventOps,
+                               window,
+                               unit,
+                               provenance);
         }
 
         public TxDraft withPairs(Set<SlicePair> value) {
-            return new TxDraft(kind, key, mutations, guards, value, node, attempt, onAccepted, eventOps, window, unit);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               value,
+                               node,
+                               attempt,
+                               onAccepted,
+                               eventOps,
+                               window,
+                               unit,
+                               provenance);
         }
 
         public TxDraft withNode(NodeId value) {
@@ -684,17 +790,40 @@ public final class ClusterModel {
                                onAccepted,
                                eventOps,
                                window,
-                               unit);
+                               unit,
+                               provenance);
         }
 
         public TxDraft withOnAccepted(List<RoutedEvent> value) {
-            return new TxDraft(kind, key, mutations, guards, pairs, node, attempt, value, eventOps, window, unit);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               pairs,
+                               node,
+                               attempt,
+                               value,
+                               eventOps,
+                               window,
+                               unit,
+                               provenance);
         }
 
         /// The judgment operations this transaction carries that answer an event (see [JudgmentOp#eventOnly]): if the write is lost,
         /// failed or its judgment moved, they are decided again from here, since no sweep derives them.
         public TxDraft withEventOps(List<JudgmentOp> value) {
-            return new TxDraft(kind, key, mutations, guards, pairs, node, attempt, onAccepted, value, window, unit);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               pairs,
+                               node,
+                               attempt,
+                               onAccepted,
+                               value,
+                               window,
+                               unit,
+                               provenance);
         }
 
         /// The retirement unit a CLEANUP draft was built with (#3828, design 3.4): resubmission asks the unit, never the flat lists.
@@ -709,13 +838,25 @@ public final class ClusterModel {
                                onAccepted,
                                eventOps,
                                window,
-                               Option.some(value));
+                               Option.some(value),
+                               provenance);
         }
 
         /// The community state-change write this draft belongs to (`ActivationWindow#write`), so that its refusal or failure can tell its
         /// own window from another write's. 0 for a draft that is not a community state change.
         public TxDraft withWindow(long value) {
-            return new TxDraft(kind, key, mutations, guards, pairs, node, attempt, onAccepted, eventOps, value, unit);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               pairs,
+                               node,
+                               attempt,
+                               onAccepted,
+                               eventOps,
+                               value,
+                               unit,
+                               provenance);
         }
 
         public TxDraft nextAttempt() {
@@ -729,7 +870,25 @@ public final class ClusterModel {
                                onAccepted,
                                eventOps,
                                window,
-                               unit);
+                               unit,
+                               provenance);
+        }
+
+        /// The same draft under `value`: [Provenance#WITNESS_STALE] when it is requeued unchanged after a stale-witness refusal,
+        /// [Provenance#DERIVED] when the submission that carried it is recorded.
+        public TxDraft withProvenance(Provenance value) {
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               pairs,
+                               node,
+                               attempt,
+                               onAccepted,
+                               eventOps,
+                               window,
+                               unit,
+                               value);
         }
     }
 

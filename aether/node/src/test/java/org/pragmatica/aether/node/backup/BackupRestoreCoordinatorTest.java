@@ -13,10 +13,12 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import org.apache.logging.log4j.Level;
 import org.pragmatica.aether.config.BackupConfig.RestoreMode;
@@ -51,16 +53,28 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngineValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GossipKeyRotationValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.FenceTarget;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamDefValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamLifecycleState;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
+import org.pragmatica.aether.slice.kvstore.StorageId;
+import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
@@ -76,6 +90,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.node.backup.GitFixtures.bareRemote;
@@ -800,6 +815,73 @@ class BackupRestoreCoordinatorTest {
                                          .unwrap()).as("one incarnation bump, one incarnation id")
                                                    .isEqualTo(afterFirst);
             assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+        }
+
+        /// #4333: a write whose first answer was lost can commit twice, as two submissions the engine does not recognise as one. The start, the
+        /// chunk and the finish of a restore are compare-and-set transactions, so the second commit of each is refused and changes nothing:
+        /// while the restore is `IN_PROGRESS` (every write so far is repeated after each write), after the finish, after a later put of a restored
+        /// key, and after a later remove of all of them. The last is what the chunk's `IN_PROGRESS` witness is for: every key is as absent as the
+        /// chunk expects, so without the witness its repeat would bring the removed keys back.
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void everyRestoreWrite_committedTwice_changesNothing_evenAfterTheFinishAndALaterWrite(boolean overAnotherIncarnation) {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var midRestoreEffects = new ArrayList<String>();
+            var foreignMints = new ArrayList<Runnable>();
+
+            if (overAnotherIncarnation) {
+                foreignMints.add(() -> applyDirect(new KVCommand.Put<>(ClusterIncarnationKey.clusterIncarnationKey(),
+                                                                       ClusterIncarnationValue.genesis("ungated-lineage", "ungated-incarnation"))));
+            }
+            whileRestoring = () -> {
+                foreignMints.forEach(Runnable::run);
+                foreignMints.clear();
+                midRestoreEffects.addAll(effectsOfRepeating(submitted));
+            };
+            seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), Map.of(ConfigKey.forKey("alpha"), ALPHA,
+                                                                                  ConfigKey.forKey("beta"), BETA));
+
+            runToCompletion(coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO))));
+
+            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(submitted.stream().map(BackupRestoreCoordinatorTest::kindOf)).as("precondition: one batch of each kind was committed")
+                                                                                    .containsExactly("kv-restore-decision:", "chunk:", "finish:");
+            assertThat(finishBatch()).as("precondition: the finish replaces a committed incarnation in two transactions")
+                                     .hasSize(overAnotherIncarnation ? 2 : 1);
+            assertThat(midRestoreEffects).as("repeats while the restore is IN_PROGRESS").isEmpty();
+            assertThat(effectsOfRepeating(submitted)).as("repeats after the finish").isEmpty();
+
+            var later = ConfigValue.configValue("alpha", "later");
+
+            applyDirect(new KVCommand.Put<>(ConfigKey.forKey("alpha"), later));
+            assertThat(effectsOfRepeating(submitted)).as("repeats after a later put").isEmpty();
+            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(later));
+
+            applyDirect(new KVCommand.Remove<>(ConfigKey.forKey("alpha")));
+            applyDirect(new KVCommand.Remove<>(ConfigKey.forKey("beta")));
+            assertThat(effectsOfRepeating(submitted)).as("repeats after a later remove of every key of the chunk").isEmpty();
+            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.none());
+            assertThat(kvStore.get(ConfigKey.forKey("beta"))).isEqualTo(Option.none());
+        }
+
+        /// Commits each of `batches` once more, as a new submission past the gate (it was admitted before), and names every
+        /// batch that had a transaction accepted or changed the store.
+        private List<String> effectsOfRepeating(List<List<KVCommand<AetherKey>>> batches) {
+            return List.copyOf(batches)
+                       .stream()
+                       .filter(this::takesEffect)
+                       .map(BackupRestoreCoordinatorTest::kindOf)
+                       .toList();
+        }
+
+        private boolean takesEffect(List<KVCommand<AetherKey>> commands) {
+            var before = Map.copyOf(kvStore.snapshot());
+            var results = applyDirect(commands);
+
+            return !before.equals(kvStore.snapshot())
+                   || results.stream()
+                             .map(KVCommand.TransactionResult.class::cast)
+                             .anyMatch(KVCommand.TransactionResult::accepted);
         }
 
         /// The one restore normalisation (#1533 audit rulings): each runtime observation is reset to what a
@@ -1605,6 +1687,560 @@ class BackupRestoreCoordinatorTest {
         }
     }
 
+    /// Streams Wave 3, obligation C-K-GROUPBK (#4246, #4255; `BackupKeyClassificationTest` "Wave 3 obligation"). Invariant: after a cold
+    /// restore no cursor commit is admitted under a generation the backup's cluster minted against an assignment naming a non-member.
+    /// Seam: THE restore normalisation, [BackupRestoreCoordinator#normalised], installs a restored group above its
+    /// backed-up generation, so the live cluster never commits that generation and the applier's token-equality arm refuses it. Failing
+    /// input: a backup whose group sits at generation G with partition 0 assigned to a node the restoring cluster does not have, then a
+    /// cursor put at G, the commit of a client of the old cluster that outlived it. The restore and every later write are driven in
+    /// production order through the gated submit path.
+    @Nested
+    class ColdRestoreStaleAssignmentTest {
+        private static final long RESTORED_GENERATION = 4L;
+        private static final NodeId LIVE = NodeId.nodeId("node-1")
+                                                 .unwrap();
+        private static final NodeId STALE = NodeId.nodeId("core-old-9")
+                                                  .unwrap();
+        private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
+        private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold");
+        private static final OwnerEpoch OWNER = OwnerEpoch.ownerEpoch(1, 2)
+                                                          .unwrap();
+        private static final AetherKey.Streams.ConsumerGroupKey GROUP_KEY = AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(UID,
+                                                                                                                                  GROUP);
+        private static final AetherKey.Streams.CursorKey CURSOR_KEY = AetherKey.Streams.CursorKey.cursorKey(UID, GROUP, 0)
+                                                                                               .unwrap();
+        /// A cursor of a group the backup does not hold (ruling C-4291-ORPHAN).
+        private static final AetherKey.Streams.CursorKey ORPHAN_KEY = AetherKey.Streams.CursorKey.cursorKey(UID,
+                                                                                                         ConsumerGroupId.consumerGroupId("orders",
+                                                                                                                                         "audit"),
+                                                                                                         0)
+                                                                                               .unwrap();
+
+        /// A second group of the same stream, at another generation (v4291b F1).
+        private static final long SECOND_GENERATION = 9L;
+        private static final ConsumerGroupId SECOND_GROUP = ConsumerGroupId.consumerGroupId("orders", "ledger");
+        private static final AetherKey.Streams.ConsumerGroupKey SECOND_GROUP_KEY = AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(UID,
+                                                                                                                                         SECOND_GROUP);
+        private static final AetherKey.Streams.CursorKey SECOND_CURSOR_KEY = AetherKey.Streams.CursorKey.cursorKey(UID, SECOND_GROUP, 0)
+                                                                                                      .unwrap();
+
+        /// RED at the base: nothing reads a restored group, so the restored generation is committed as it was backed up and the
+        /// stale client's commit at it is admitted. Turns green when the restore installs the group above G.
+        @Test
+        void aCursorCommitAtTheRestoredGeneration_isRefused_whileTheAssignmentNamesANonMember() {
+            restoreGroupAssignedTo(STALE);
+
+            submit(new KVCommand.Put<>(CURSOR_KEY, cursor(RESTORED_GENERATION)));
+
+            assertThat(kvStore.get(CURSOR_KEY)).as("a cursor commit under the backup cluster's generation G, whose assignment names %s, "
+                                                   + "a node the restored cluster does not have, is refused",
+                                                   STALE)
+                                               .isEqualTo(Option.none());
+        }
+
+        /// Control, green at the base: the fixture's scenario, in which the test itself commits the reassignment the leader's consumer
+        /// group reconcile would make (that reconcile is not yet built, #4304). Once the partition is reassigned to a live node at the
+        /// next generation, a commit at that generation is admitted and one at the restored generation is still refused.
+        @Test
+        void afterReassignment_aCommitAtTheReassignedGeneration_isAdmitted_andOneAtTheRestoredGenerationIsRefused() {
+            restoreGroupAssignedTo(STALE);
+            var reassigned = committedGeneration() + 1;
+
+            assertThat(reassign(reassigned)).as("fixture: the leader's reassignment commits").isTrue();
+
+            submit(new KVCommand.Put<>(CURSOR_KEY, cursor(RESTORED_GENERATION)));
+
+            assertThat(kvStore.get(CURSOR_KEY)).as("a commit at the restored generation after the reassignment").isEqualTo(Option.none());
+
+            submit(new KVCommand.Put<>(CURSOR_KEY, cursor(reassigned)));
+
+            assertThat(kvStore.get(CURSOR_KEY)).as("a commit at the reassigned generation")
+                                               .isEqualTo(Option.some(cursor(reassigned)));
+        }
+
+        /// Tripwire, not a requirement: pins today's behaviour, residual R2 of ruling C-4304-SEAM (latent: no production cursor writer
+        /// exists yet). The restore installs the group at G+1 with no assignments, and the applier, which cannot see consumer identity,
+        /// admits a cursor commit at that installed generation. The ConsumerGroupService PR (#4304), whose leader assigns the restored
+        /// group and fences it, must flip this test to assert the commit is refused.
+        @Test
+        void aCursorCommitAtTheInstalledGenerationPlusOne_isAdmittedToday_pendingConsumerGroupService4304() {
+            restoreGroupAssignedTo(STALE);
+            var installed = RESTORED_GENERATION + 1;
+
+            assertThat(committedGeneration()).as("precondition: the restore installs the group at G+1").isEqualTo(installed);
+
+            submit(new KVCommand.Put<>(CURSOR_KEY, cursor(installed)));
+
+            assertThat(kvStore.get(CURSOR_KEY)).as("TRIPWIRE (C-4304-SEAM R2): a cursor commit at the installed generation G+1 is admitted "
+                                                   + "today; #4304's ConsumerGroupService must flip this to refused")
+                                               .isEqualTo(Option.some(cursor(installed)));
+        }
+
+        /// A backed-up cursor beside its group: the applier's guard arm (`KVStore.heldAssignment`) also refuses a restore chunk's cursor put
+        /// whose token differs from the COMMITTED group's, and a refused chunk stops the restore (ARM, `WARN_STOP`). So the cursor is installed
+        /// under its group's installed generation, in a chunk after the group's. The document's map order is not the test's to choose
+        /// (`BackupDocument` holds a `Map.copyOf`); both orders are pinned on [BackupRestoreCoordinator#phased].
+        @Test
+        void aRestoredCursor_isInstalledUnderItsGroupsInstalledGeneration_andTheRestoreCompletes() {
+            restoreDocument(Map.<AetherKey, AetherValue> of(GROUP_KEY,
+                                                            group(RESTORED_GENERATION, STALE),
+                                                            CURSOR_KEY,
+                                                            cursor(RESTORED_GENERATION)));
+
+            assertThat(warnings).as("the restore does not stop on the restored cursor (a refused chunk warns with the refused key)")
+                                .isEmpty();
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(CURSOR_KEY)).as("the restored cursor carries its group's installed generation")
+                                               .isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+        }
+
+        /// Ruling C-4291-ORPHAN: a backed-up cursor whose group the document does not hold has no authority the guard arm could admit it
+        /// against, so installed it would stop the restore (ARM). It is dropped and the restore completes.
+        @Test
+        void anOrphanCursor_isDropped_andTheRestoreCompletes() {
+            restoreDocument(Map.<AetherKey, AetherValue> of(CURSOR_KEY, cursor(RESTORED_GENERATION)));
+
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(CURSOR_KEY)).as("the orphan cursor is not installed").isEqualTo(Option.none());
+        }
+
+        /// Ruling C-4291-ORPHAN: each dropped orphan cursor raises exactly one operator event, naming its key; a cursor beside its group raises
+        /// none.
+        @Test
+        void anOrphanCursor_raisesOneOperatorEvent_namingIt() {
+            restoreDocument(Map.<AetherKey, AetherValue> of(GROUP_KEY,
+                                                            group(RESTORED_GENERATION, STALE),
+                                                            CURSOR_KEY,
+                                                            cursor(RESTORED_GENERATION),
+                                                            ORPHAN_KEY,
+                                                            cursor(RESTORED_GENERATION)));
+
+            assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED);
+            assertThat(warnings.getFirst()
+                               .detail()).contains(ORPHAN_KEY.asString());
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(ORPHAN_KEY)).as("the orphan cursor is not installed").isEqualTo(Option.none());
+            assertThat(kvStore.get(CURSOR_KEY)).as("the cursor beside its group is").isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+        }
+
+        /// The two arms of the restore normalisation this obligation adds: the group one generation above G with no assignment, its cursor
+        /// under that generation, and a cursor whose group the document does not hold withheld (ruling C-4291-ORPHAN).
+        @Test
+        void normalised_installsTheGroupAboveItsGeneration_withoutAssignments_andItsCursorUnderIt() {
+            var document = Map.<AetherKey, AetherValue> of(GROUP_KEY, group(RESTORED_GENERATION, STALE), CURSOR_KEY, cursor(RESTORED_GENERATION));
+
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(GROUP_KEY, group(RESTORED_GENERATION, STALE)), document)
+                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(AetherValue.Streams.ConsumerGroupValue.consumerGroupValue(RESTORED_GENERATION + 1,
+                                                                                                                                                         Map.of(),
+                                                                                                                                                         AetherValue.Streams.GroupKind.DECLARATIVE)));
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION)), document)
+                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION)),
+                                                           Map.of(CURSOR_KEY, cursor(RESTORED_GENERATION)))
+                                               .map(Map.Entry::getValue)).as("an orphan cursor is withheld").isEqualTo(Option.none());
+        }
+
+        /// Two groups of one stream at different generations, one cursor each: each cursor is rewritten under its OWN group's installed
+        /// generation (v4291b F1, a lookup by any other group survived), both directly and through a restore that completes.
+        @Test
+        void twoGroupsAtDifferentGenerations_eachCursorIsInstalledUnderItsOwnGroup() {
+            var document = Map.<AetherKey, AetherValue> of(GROUP_KEY,
+                                                           group(RESTORED_GENERATION, STALE),
+                                                           CURSOR_KEY,
+                                                           cursor(RESTORED_GENERATION),
+                                                           SECOND_GROUP_KEY,
+                                                           group(SECOND_GENERATION, STALE),
+                                                           SECOND_CURSOR_KEY,
+                                                           cursor(SECOND_GENERATION));
+
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION)), document)
+                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+            assertThat(BackupRestoreCoordinator.normalised(Map.entry(SECOND_CURSOR_KEY, cursor(SECOND_GENERATION)), document)
+                                               .map(Map.Entry::getValue)).isEqualTo(Option.some(cursor(SECOND_GENERATION + 1)));
+
+            restoreDocument(document);
+
+            assertThat(warnings).as("the restore does not stop").isEmpty();
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(CURSOR_KEY)).isEqualTo(Option.some(cursor(RESTORED_GENERATION + 1)));
+            assertThat(kvStore.get(SECOND_CURSOR_KEY)).isEqualTo(Option.some(cursor(SECOND_GENERATION + 1)));
+        }
+
+        /// The guard arm reads committed storage only, so a cursor is admitted only after its group committed in an EARLIER chunk: in either
+        /// document order, and even when both fit one chunk, the cursor travels in a chunk after the group's.
+        @Test
+        void phased_appliesTheCursorInAChunkAfterItsGroup_inEitherDocumentOrder() {
+            var groupEntry = new BackupRestoreCoordinator.Sized(Map.entry(GROUP_KEY, group(RESTORED_GENERATION + 1, LIVE)), 10);
+            var cursorEntry = new BackupRestoreCoordinator.Sized(Map.entry(CURSOR_KEY, cursor(RESTORED_GENERATION + 1)), 10);
+            var expected = List.of(List.of(groupEntry.entry()), List.of(cursorEntry.entry()));
+
+            assertThat(BackupRestoreCoordinator.phased(List.of(cursorEntry, groupEntry), BackupRestoreCoordinator.CHUNK_BYTES)).as("cursor before group")
+                                                                                                                              .isEqualTo(expected);
+            assertThat(BackupRestoreCoordinator.phased(List.of(groupEntry, cursorEntry), BackupRestoreCoordinator.CHUNK_BYTES)).as("cursor after group")
+                                                                                                                              .isEqualTo(expected);
+        }
+
+        /// Restores `entries` in production order without asserting completion, so a stopped restore reaches the test's own assertions.
+        private void restoreDocument(Map<AetherKey, AetherValue> entries) {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), entries);
+            var coordinator = coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO)));
+
+            coordinator.activate();
+            for (int i = 0; i < 20 && !coordinator.isComplete(); i++) {
+                fireRetries(1);
+            }
+        }
+
+        private void restoreGroupAssignedTo(NodeId consumer) {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedRemote(remote,
+                       BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40),
+                       Map.<AetherKey, AetherValue> of(GROUP_KEY, group(RESTORED_GENERATION, consumer)));
+            runToCompletion(coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO))));
+
+            assertThat(kvStore.get(GROUP_KEY)).as("precondition: the backed-up group is restored").isNotEqualTo(Option.none());
+        }
+
+        private long committedGeneration() {
+            return kvStore.getTyped(GROUP_KEY, AetherValue.Streams.ConsumerGroupValue.class)
+                          .map(AetherValue.Streams.ConsumerGroupValue::generation)
+                          .unwrap();
+        }
+
+        /// The leader's reassignment of partition 0 to the live node, a leader transaction over the committed group value.
+        private boolean reassign(long generation) {
+            var mutation = new KVCommand.Mutation<AetherKey, AetherValue>(GROUP_KEY,
+                                                                          kvStore.get(GROUP_KEY),
+                                                                          Option.some(group(generation, LIVE)));
+            var transaction = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(GROUP_KEY,
+                                                                                      "test-reassign:" + slot,
+                                                                                      kvStore.getTyped(LeaderKey.INSTANCE,
+                                                                                                       LeaderValue.class)
+                                                                                             .unwrap(),
+                                                                                      List.of(),
+                                                                                      List.of(mutation));
+
+            return ((KVCommand.TransactionResult) submit(transaction).getFirst()).accepted();
+        }
+
+        private List<Object> submit(KVCommand<AetherKey> command) {
+            return gatedApply(List.of(command)).await()
+                                               .unwrap();
+        }
+
+        private static AetherValue.Streams.ConsumerGroupValue group(long generation, NodeId consumer) {
+            return AetherValue.Streams.ConsumerGroupValue.consumerGroupValue(generation,
+                                                                             Map.of(0,
+                                                                                    AetherValue.Streams.GroupAssignment.groupAssignment(consumer)),
+                                                                             AetherValue.Streams.GroupKind.DECLARATIVE);
+        }
+
+        private static AetherValue.Streams.CursorValue cursor(long groupGeneration) {
+            return AetherValue.Streams.CursorValue.cursorValue(5L, OWNER, 0L, 1_000L, groupGeneration);
+        }
+    }
+
+    /// The committed metadata of a stream partition over a cold restore. The restore installs a backed-up value as a first write, at the revision
+    /// the backup holds, and from there on the revision fence of the applier judges every step as it does in the cluster that wrote the backup.
+    @Nested
+    class ColdRestorePartitionMetaTest {
+        private static final long BACKED_UP_REVISION = 41L;
+        private static final StorageId A = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
+        private static final StorageId B = StorageId.storageId("00000000-0000-0000-0000-000000000002").unwrap();
+        private static final OwnerEpoch E1 = OwnerEpoch.ownerEpoch(1, 1).unwrap();
+        private static final OwnerEpoch E2 = OwnerEpoch.ownerEpoch(1, 2).unwrap();
+        private static final OwnerEpoch E3 = OwnerEpoch.ownerEpoch(1, 3).unwrap();
+        private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
+        private static final AetherKey META_KEY = metaKey(0);
+        private static final AetherKey OTHER_META_KEY = metaKey(1);
+        private static final AetherKey DEF_KEY = AetherKey.Streams.StreamDefKey.streamDefKey(UID);
+        private static final BackupHeader HEADER = BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40);
+        /// Enough epoch starts to render past [BackupRestoreCoordinator#CHUNK_BYTES]; the test that uses it asserts that.
+        private static final int LONG_LINEAGE = 1_000_000;
+
+        @Test
+        void aRestoredPartitionMeta_keepsItsRevision_andAdmitsOnlyTheNextOne() {
+            restore(meta(Set.of(A), List.of(start(E1, 0L)), BACKED_UP_REVISION));
+
+            assertThat(warnings).as("the restore does not stop").isEmpty();
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(META_KEY)).as("installed as backed up, revision included")
+                                             .isEqualTo(Option.some(meta(Set.of(A), List.of(start(E1, 0L)), BACKED_UP_REVISION)));
+            assertThat(expandAt(BACKED_UP_REVISION)).as("a step built on an older revision").isFalse();
+            assertThat(expandAt(1L)).as("a step that starts the count again").isFalse();
+            assertThat(expandAt(BACKED_UP_REVISION + 2)).as("a step that skips a revision").isFalse();
+            assertThat(expandAt(BACKED_UP_REVISION + 1)).as("the step at the restored revision + 1").isTrue();
+        }
+
+        /// No first write looks like this value: three committed epoch starts and a fence the last start has not dropped.
+        @Test
+        void aPartitionMetaWithThreeEpochStartsAndAFence_isInstalledUnchanged() {
+            assertInstalledUnchanged(META_KEY, afterTwoMoves(41L));
+        }
+
+        /// The owner moved to B, whose epoch has no committed start yet: B is outside the in-sync set and A is still to be fenced.
+        @Test
+        void aPartitionMetaInTheMiddleOfAMove_isInstalledUnchanged() {
+            assertInstalledUnchanged(META_KEY,
+                                     value(B, A, E3, Set.of(A), List.of(start(E1, 0L), start(E2, 5L)), Option.some(FenceTarget.fenceTarget(A)), 1));
+        }
+
+        /// The value left by the removal of a lost copy: the in-sync set is smaller than `cf`. It is held back when it is served, not refused here.
+        @Test
+        void aPartitionMetaWithAnIsrBelowItsCf_isInstalledUnchanged() {
+            assertInstalledUnchanged(META_KEY, value(A, A, E1, Set.of(A), List.of(start(E1, 0L)), Option.none(), 2));
+        }
+
+        @Test
+        void aTombstonedStreamDefinition_isInstalledUnchanged() {
+            assertInstalledUnchanged(DEF_KEY, definition(4, StreamLifecycleState.TOMBSTONED));
+        }
+
+        /// The refused value travels in the second chunk, so a check that runs once the chunks are being applied would leave the first one behind.
+        /// The document's order differs between JVMs, hence the probe for the key that comes last.
+        @Test
+        void anInadmissibleValueInTheSecondChunk_installsNothing_andCommitsNoMarker() {
+            var last = lastOf(META_KEY, OTHER_META_KEY);
+            var first = last.equals(META_KEY) ? OTHER_META_KEY : META_KEY;
+            var refused = longLineageWithADecreasingOffset();
+
+            assertThat(CODEC.entrySize(last, refused).unwrap()).as("CONTROL: the refused value fills a chunk of its own")
+                                                               .isGreaterThan((int) BackupRestoreCoordinator.CHUNK_BYTES);
+            restoreFrom(remoteHolding(Map.of(first, meta(Set.of(A), List.of(start(E1, 0L)), 1L), last, refused)), 1);
+
+            assertBlockedBeforeTheRestoreStarted();
+            assertThat(blockedDetail()).contains(last.asString() + ": " + reasonOf(refused)).doesNotContain(first.asString());
+        }
+
+        @Test
+        void aStreamDefinitionInAnIllegalState_blocksTheRestore() {
+            var refused = definition(0, StreamLifecycleState.TOMBSTONED);
+
+            restoreFrom(remoteHolding(Map.of(DEF_KEY, refused, ConfigKey.forKey("alpha"), ALPHA)), 2);
+
+            assertBlockedBeforeTheRestoreStarted();
+            assertThat(blockedDetail()).contains(DEF_KEY.asString() + ": " + reasonOf(refused), FRESH_EXIT);
+        }
+
+        @Test
+        void everyInadmissibleValue_isNamedWithItsReason_inOneWarning() {
+            var meta = value(A, A, E1, Set.of(A), List.of(start(E1, 0L)), Option.none(), 0);
+            var definition = definition(0, StreamLifecycleState.ACTIVE);
+
+            restoreFrom(remoteHolding(Map.of(DEF_KEY, definition, META_KEY, meta, OTHER_META_KEY, afterTwoMoves(1L))), 3);
+
+            assertBlockedBeforeTheRestoreStarted();
+            assertThat(blockedDetail()).contains(DEF_KEY.asString() + ": " + reasonOf(definition), META_KEY.asString() + ": " + reasonOf(meta))
+                                       .doesNotContain(OTHER_META_KEY.asString());
+        }
+
+        /// The other way into the document: a marker committed by an earlier leader pins the commit.
+        @Test
+        void anInadmissibleValueUnderAMarker_blocksTheResume_andInstallsNothing() {
+            var remote = remoteHolding(Map.of(DEF_KEY, definition(0, StreamLifecycleState.TOMBSTONED), ConfigKey.forKey("alpha"), ALPHA));
+
+            commitAuthority(markerFor(remote));
+            restoreFrom(remote, 2);
+
+            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.IN_PROGRESS);
+            assertThat(submitted).as("nothing is submitted").isEmpty();
+            assertThat(blockedDetail()).contains(DEF_KEY.asString(), RESUME_EXIT, COLD_START_EXIT);
+        }
+
+        @Test
+        void aBlockedRestore_finishes_onceTheBackupHoldsALegalValue() {
+            var remote = remoteHolding(Map.of(DEF_KEY, definition(0, StreamLifecycleState.TOMBSTONED)));
+            var coordinator = restoreFrom(remote, 1);
+
+            assertBlockedBeforeTheRestoreStarted();
+            seedRemote(remote, HEADER, Map.of(DEF_KEY, definition(4, StreamLifecycleState.TOMBSTONED)));
+            fireRetries(3);
+
+            assertThat(coordinator.isComplete()).isTrue();
+            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(DEF_KEY)).isEqualTo(Option.some(definition(4, StreamLifecycleState.TOMBSTONED)));
+        }
+
+        /// The leader fell between two chunks: the next one meets a value the restore has installed already.
+        @Test
+        void aResumedRestore_keepsTheInstalledValue_andInstallsTheRest() {
+            var remote = remoteHolding(Map.of(META_KEY, afterTwoMoves(41L), OTHER_META_KEY, afterTwoMoves(7L)));
+            var marker = markerFor(remote);
+
+            commitAuthority(marker);
+            assertThat(installUnder(marker, META_KEY, afterTwoMoves(41L))).as("setup: the fallen leader's chunk").isTrue();
+            restoreFrom(remote, 2);
+
+            assertThat(warnings).isEmpty();
+            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(META_KEY)).isEqualTo(Option.some(afterTwoMoves(41L)));
+            assertThat(kvStore.get(OTHER_META_KEY)).isEqualTo(Option.some(afterTwoMoves(7L)));
+        }
+
+        private void assertInstalledUnchanged(AetherKey key, AetherValue value) {
+            restoreFrom(remoteHolding(Map.of(key, value)), 2);
+
+            assertThat(warnings).as("the restore does not stop").isEmpty();
+            assertThat(outcome()).as("the RESTORED marker is written").isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(key)).as("installed as backed up").isEqualTo(Option.some(value));
+        }
+
+        private void assertBlockedBeforeTheRestoreStarted() {
+            assertThat(outcome()).as("no marker is committed").isEqualTo(BackupRestoreOutcome.UNKNOWN);
+            assertThat(submitted).as("nothing is submitted").isEmpty();
+        }
+
+        private String blockedDetail() {
+            assertThat(warnings).extracting(BackupWarning::code).containsExactly(Code.BACKUP_RESTORE_BLOCKED);
+
+            var detail = warnings.getFirst().detail();
+
+            assertThat(detail).contains("blocked at step value inadmissible");
+
+            return detail;
+        }
+
+        private static String reasonOf(TransitionFenced value) {
+            return value.restoreRefusal().map(Cause::message).or("no refusal");
+        }
+
+        private String remoteHolding(Map<AetherKey, AetherValue> entries) {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedRemote(remote, HEADER, entries);
+
+            return remote;
+        }
+
+        private BackupRestoreCoordinator restoreFrom(String remote, int rounds) {
+            var coordinator = coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO)));
+
+            coordinator.activate();
+            for (int i = 0; i < rounds && !coordinator.isComplete(); i++) {
+                fireRetries(1);
+            }
+
+            return coordinator;
+        }
+
+        private static BackupRestoreValue markerFor(String remote) {
+            return BackupRestoreValue.backupRestoreValue(BackupRestoreOutcome.IN_PROGRESS,
+                                                         LINEAGE,
+                                                         3,
+                                                         40,
+                                                         git(Path.of(remote), "rev-parse", "backup").strip());
+        }
+
+        /// Whichever of the two keys the decoded document iterates last; the order depends on the keys, not on their values.
+        private AetherKey lastOf(AetherKey one, AetherKey other) {
+            var small = meta(Set.of(A), List.of(start(E1, 0L)), 1L);
+            var entries = Map.<AetherKey, AetherValue> of(one, small, other, small,
+                                                          ClusterIncarnationKey.clusterIncarnationKey(),
+                                                          ClusterIncarnationValue.clusterIncarnationValue(LINEAGE, 3, INCARNATION_ID));
+
+            return CODEC.decode(CODEC.encode(40, entries).unwrap())
+                        .unwrap()
+                        .entries()
+                        .keySet()
+                        .stream()
+                        .filter(key -> key.equals(one) || key.equals(other))
+                        .reduce((_, second) -> second)
+                        .orElseThrow();
+        }
+
+        private boolean installUnder(BackupRestoreValue marker, AetherKey key, AetherValue value) {
+            return accepted(new KVCommand.LeaderTransaction<AetherKey, AetherValue>(AetherKey.BackupRestoreKey.backupRestoreKey(),
+                                                                                     RestoreGate.RESTORE_TRANSACTION_PREFIX + "chunk:fallen-leader",
+                                                                                     kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class).unwrap(),
+                                                                                     List.of(new KVCommand.ReadWitness<AetherKey>(AetherKey.BackupRestoreKey.backupRestoreKey(),
+                                                                                                                                  Option.some(marker))),
+                                                                                     List.of(new KVCommand.Mutation<>(key, Option.none(), Option.some(value)))));
+        }
+
+        private boolean accepted(KVCommand<AetherKey> transaction) {
+            return ((KVCommand.TransactionResult) gatedApply(List.of(transaction)).await().unwrap().getFirst()).accepted();
+        }
+
+        private static AetherValue.Streams.PartitionMetaValue afterTwoMoves(long revision) {
+            return AetherValue.Streams.PartitionMetaValue.partitionMetaValue(A,
+                                                                             A,
+                                                                             E3,
+                                                                             Set.of(A),
+                                                                             Set.of(A, B),
+                                                                             List.of(start(E1, 0L), start(E2, 5L), start(E3, 9L)),
+                                                                             Option.some(FenceTarget.fenceTarget(B)),
+                                                                             1,
+                                                                             revision);
+        }
+
+        private static AetherValue.Streams.PartitionMetaValue longLineageWithADecreasingOffset() {
+            var starts = IntStream.rangeClosed(1, LONG_LINEAGE)
+                                  .mapToObj(term -> start(OwnerEpoch.ownerEpoch(1, term).unwrap(),
+                                                          term == LONG_LINEAGE ? 0L : term))
+                                  .toList();
+
+            return value(A, A, starts.getLast().epoch(), Set.of(A), starts, Option.none(), 1);
+        }
+
+        private static AetherValue.Streams.PartitionMetaValue value(StorageId owner,
+                                                                    StorageId activeOwner,
+                                                                    OwnerEpoch epoch,
+                                                                    Set<StorageId> isr,
+                                                                    List<AetherValue.Streams.PartitionEpochStart> starts,
+                                                                    Option<FenceTarget> pendingFence,
+                                                                    int cf) {
+            return AetherValue.Streams.PartitionMetaValue.partitionMetaValue(owner, activeOwner, epoch, isr, Set.of(A, B), starts, pendingFence, cf, BACKED_UP_REVISION);
+        }
+
+        private static StreamDefValue definition(int partitions, StreamLifecycleState state) {
+            return StreamDefValue.streamDefValue(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap(),
+                                                 partitions,
+                                                 3,
+                                                 2,
+                                                 "streams",
+                                                 RetentionPolicy.retentionPolicy(Option.none(), Option.none(), Option.some(100L), false, RetentionCombinator.ANY),
+                                                 state,
+                                                 1_700_000_000_000L);
+        }
+
+        private void restore(AetherValue.Streams.PartitionMetaValue value) {
+            restoreFrom(remoteHolding(Map.of(META_KEY, value)), 20);
+        }
+
+        /// B joins the in-sync set, in a leader transaction over a fresh read of the committed value.
+        private boolean expandAt(long revision) {
+            var mutation = new KVCommand.Mutation<AetherKey, AetherValue>(META_KEY,
+                                                                          kvStore.get(META_KEY),
+                                                                          Option.some(meta(Set.of(A, B), List.of(start(E1, 0L)), revision)));
+            var transaction = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(META_KEY,
+                                                                                      "test-expand:" + revision,
+                                                                                      kvStore.getTyped(LeaderKey.INSTANCE,
+                                                                                                       LeaderValue.class)
+                                                                                             .unwrap(),
+                                                                                      List.of(),
+                                                                                      List.of(mutation));
+
+            return accepted(transaction);
+        }
+
+        private static AetherKey metaKey(int partition) {
+            return AetherKey.Streams.PartitionMetaKey.partitionMetaKey(UID, partition).unwrap();
+        }
+
+        private static AetherValue.Streams.PartitionEpochStart start(OwnerEpoch epoch, long offset) {
+            return AetherValue.Streams.PartitionEpochStart.partitionEpochStart(epoch, offset);
+        }
+
+        private static AetherValue.Streams.PartitionMetaValue meta(Set<StorageId> isr,
+                                                                   List<AetherValue.Streams.PartitionEpochStart> starts,
+                                                                   long revision) {
+            return AetherValue.Streams.PartitionMetaValue.partitionMetaValue(A, A, E1, isr, Set.of(A, B), starts, Option.none(), 1, revision);
+        }
+    }
+
     // --- helpers ---
     private BackupRestoreCoordinator coordinator(Option<BackupRestoreCoordinator.Source> source) {
         return coordinator(NodeId.nodeId("node-1").unwrap(), source);
@@ -1769,6 +2405,16 @@ class BackupRestoreCoordinatorTest {
                         .orElseThrow();
     }
 
+    /// The kind of a restore batch, from its transaction id: `kv-restore-decision:`, `chunk:` or `finish:`.
+    private static String kindOf(List<KVCommand<AetherKey>> commands) {
+        var transactionId = ((KVCommand.LeaderTransaction<?, ?>) commands.getFirst()).transactionId();
+        var kind = transactionId.startsWith(RestoreGate.RESTORE_TRANSACTION_PREFIX)
+                   ? transactionId.substring(RestoreGate.RESTORE_TRANSACTION_PREFIX.length())
+                   : transactionId;
+
+        return kind.substring(0, kind.indexOf(':') + 1);
+    }
+
     private static boolean isFinish(KVCommand<AetherKey> command) {
         return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
                && transaction.transactionId()
@@ -1782,7 +2428,7 @@ class BackupRestoreCoordinatorTest {
     }
 
     private static Option<AetherValue> normalise(AetherKey key, AetherValue value) {
-        return BackupRestoreCoordinator.normalised(Map.entry(key, value))
+        return BackupRestoreCoordinator.normalised(Map.entry(key, value), Map.of(key, value))
                                        .map(Map.Entry::getValue);
     }
 

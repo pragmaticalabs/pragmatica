@@ -21,7 +21,6 @@ import org.pragmatica.aether.dht.KvOwnerEpochSource;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.DhtReplicationSettlement;
 import org.pragmatica.aether.node.DhtWriterStaleWatch;
-import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -44,7 +43,6 @@ import org.pragmatica.dht.DHTNode;
 import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DistributedDHTClient;
-import org.pragmatica.dht.LoggingResolveFallbackObserver;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -54,7 +52,6 @@ import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.swim.TransportObservation;
 
-import static org.pragmatica.aether.node.AetherNode.LOG;
 import static org.pragmatica.aether.node.AetherNode.configuredWorker;
 import static org.pragmatica.aether.node.AetherNode.resolveDhtReplication;
 
@@ -141,7 +138,7 @@ public sealed interface DhtAssembly {
                              DistributedDHTClient cacheDhtClient,
                              Option<DHTClient> dhtClientOption) {}
 
-    /// The distributed DHT client, the client with the resolve fallback observer, the cache client and the optional client handle.
+    /// The distributed DHT client, the artifact-repo client (the base client, unobserved: Q-D), the cache client and the optional client handle.
     static DhtClientsOutputs dhtClients(DhtClientsInputs in) {
         var config = in.config();
         var kvStore = in.kvStore();
@@ -151,14 +148,9 @@ public sealed interface DhtAssembly {
                                                                       dhtNetwork,
                                                                       KvOwnerEpochSource.kvOwnerEpochSource(kvStore,
                                                                                                             BootstrapModule.CORE_PARTITION_ID));
-        // An all-miss resolve reads as a bare "absent" everywhere above the client; this observer writes the WARN that
-        // says whether the key is absent everywhere or unreachable, for artifact keys only (other keys' absence is normal
-        // traffic and logs at DEBUG). The cache client is scoped from the base client, not from this one:
-        // a cache miss is normal traffic and must not WARN.
-        var dhtClient = baseDhtClient.withResolveFallbackObserver(LoggingResolveFallbackObserver.loggingResolveFallbackObserver(ArtifactStore::isArtifactMetadataKeyHex,
-                                                                                                                                LOG::warn,
-                                                                                                                                LOG::debug,
-                                                                                                                                LOG::info));
+        // Q-D (ruling C-D7U2-1): the artifact store reads its pointers from the KV store and its manifests from storage, so no
+        // DHT key is an artifact metadata key any more and no DHT miss is worth an artifact WARN; the client is the base client.
+        var dhtClient = baseDhtClient;
         // The cache namespace declares its own replication in the committed `[cache]` section (#1777 track 1),
         // re-read on every operation; `config.cache()` supplies its timeout and retry policy, and its factors
         // until the committed ones are resolved.
@@ -455,10 +447,12 @@ public sealed interface DhtAssembly {
                             .or(false);
     }
 
+    /// The core submits under the caller's submission id and never mints one here (#4333): a worker's retry that reaches
+    /// this core after another one must be the same submission.
     @SuppressWarnings({"unchecked", "rawtypes", "JBCT-RET-01"})
-    private static void handleForwardApplyRequest(ForwardApplyRequest request,
-                                                  RabiaNode<KVCommand<AetherKey>> clusterNode) {
-        clusterNode.apply((List) request.commands())
+    static void handleForwardApplyRequest(ForwardApplyRequest request, RabiaNode<KVCommand<AetherKey>> clusterNode) {
+        clusterNode.apply(request.submissionId(),
+                          (List) request.commands())
                    .onSuccess(results -> sendSuccessResponse(clusterNode,
                                                              request,
                                                              (List) results))
@@ -471,7 +465,7 @@ public sealed interface DhtAssembly {
     private static void sendSuccessResponse(RabiaNode<KVCommand<AetherKey>> clusterNode,
                                             ForwardApplyRequest request,
                                             List<?> results) {
-        var response = new ForwardApplyResponse<>(clusterNode.self(), request.correlationId(), results, Option.empty());
+        var response = ForwardApplyResponse.forwardApplyResponse(clusterNode.self(), request.correlationId(), results);
 
         clusterNode.network().send(request.sender(), response);
     }
@@ -480,10 +474,7 @@ public sealed interface DhtAssembly {
     private static void sendFailureResponse(RabiaNode<KVCommand<AetherKey>> clusterNode,
                                             ForwardApplyRequest request,
                                             Cause cause) {
-        var response = new ForwardApplyResponse<>(clusterNode.self(),
-                                                  request.correlationId(),
-                                                  List.of(),
-                                                  Option.some(cause.message()));
+        var response = ForwardApplyResponse.forwardApplyResponse(clusterNode.self(), request.correlationId(), cause);
 
         clusterNode.network().send(request.sender(), response);
     }

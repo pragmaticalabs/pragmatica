@@ -79,12 +79,15 @@ class StreamSealerWiringBootTest {
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
         node.start().await(START_BOUND).onFailure(cause -> fail("start must succeed: " + cause.message()));
+        // #4288: the DHT marker check's stop signal is periodicTasks' cancellation (production cancels only in stop());
+        // settle the check before cancelling, or it abandons (C-D6-1.am4) and the DHT tier stays refused.
+        node.dhtMarkerCheck().await(START_BOUND).onFailure(cause -> fail("the DHT marker check must open: " + cause.message()));
         node.periodicTasks().cancel();
 
         var manager = node.streamPartitionManager();
         var sealer = node.streamSegmentSealer();
 
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         createStream(manager);
         IntStream.range(0, RING_EVENTS + RUN_EVENTS).forEach(i -> publish(manager, i));
         awaitCondition(() -> sealer.lowestUnsealed(STREAM, PARTITION).isEmpty(), 3_000, "the run of 10 evictions sealed (seal_run_events = 10)");
@@ -116,7 +119,7 @@ class StreamSealerWiringBootTest {
         assertThat(source).containsOnlyOnce("streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND) .map(this::closeStreamPartitions);")
                           .containsOnlyOnce("private Unit closeStreamPartitions(Unit sealed) { streamPartitionManager.close(); streamReplicationShutdown.run();")
                           .containsOnlyOnce("streamPartitionManager.close();")
-                          .containsOnlyOnce("return backupFlushed.flatMap(() -> streamsStopped); }")
+                          .containsOnlyOnce("return NodeStopSequence.allSettled(List.of(backupFlushed.flatMap(() -> streamsStopped), ")
                           .containsOnlyOnce("return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> quorumLeft, this::stopDeploymentWiring, () -> stopNodeComponents(backupFlushed), this::releaseWatchesThenDeactivate,");
     }
 

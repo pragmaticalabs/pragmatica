@@ -76,6 +76,10 @@ public enum OperatorWarningCode {
     BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED("backup-restore-entity-checkpoints-dropped",
                                               "kv-backup",
                                               WarningLevel.WARNING),
+    /// A whole-cluster restore withheld a stream cursor whose consumer group the backup does not hold (ruling C-4291-ORPHAN): no
+    /// group can admit it, so the restore drops it and completes; that consumer position is lost. One event per cursor, naming it. A
+    /// point event with no recovery pairing: nothing an operator does clears it, which is why it is INFO.
+    BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED("backup-restore-orphan-cursor-dropped", "kv-backup", WarningLevel.INFO),
     /// A cold start cannot read the KV backup (unreachable, undecodable); cluster-state writes stay refused
     /// until it can, or until a restart with `[backup] restore = "fresh"` (#1533).
     BACKUP_RESTORE_BLOCKED("backup-restore-blocked", "kv-backup", WarningLevel.CRITICAL),
@@ -151,6 +155,12 @@ public enum OperatorWarningCode {
     /// A node that had a pending operator drain joined the cluster again (#2062): a new incarnation, so the pending drain was cancelled and its grace will
     /// not terminate it. The subject is the node. Re-issue the drain if it is still intended.
     NODE_DRAIN_CANCELLED_REJOINED("node-drain-cancelled-rejoined", "deployment", WarningLevel.WARNING),
+    /// A node joined again while the provider terminate of its previous incarnation was in flight (#4284, design-4226 2.3): the terminate
+    /// names an instance resolved before the call, so the new incarnation may have been terminated if it runs on that instance. Its death, if it
+    /// happened, is a departure the cluster reaps. With auto-heal on the lost member (core or worker) is re-provisioned by itself; with it off the
+    /// operator must check that the node is still a member and, if it is gone, enable auto-heal (`aether cluster topology auto-heal enable`),
+    /// so this is a WARNING. A past event with no recovery code: no runtime step could publish one. The subject is the node.
+    TERMINATE_IN_FLIGHT_REJOIN("terminate-in-flight-rejoin", "deployment", WarningLevel.WARNING),
     /// A node that a replacement retired (#2062) joined the cluster again - a restart of a supposedly gone instance. Its identity is superseded by the node that
     /// replaced it, so it is refused and is being drained: re-admitting it would add a node beside its replacement. The subject is the retired node.
     NODE_RETIRED_IDENTITY_REJOINED("node-retired-identity-rejoined", "deployment", WarningLevel.WARNING),
@@ -707,6 +717,13 @@ public enum OperatorWarningCode {
     /// at most once per seat by the node that installed the roster; the subject is the seat's node id. Closed by [#GENESIS_SEAT_REACHABLE],
     /// which the node publishes when a consensus tick sees the seat connected or out of the roster; an engine that never activates runs
     /// no such tick, so there the warning is not closed.
+    ///
+    /// Membership genesis reuses this code under two subjects of its own (#4272), raised only by the committed leader while no node
+    /// record is committed, once per entry into the condition: `membership-genesis-epoch` when the installed Rabia configuration is
+    /// past epoch 0 (genesis refuses: a later epoch is never a genesis roster), and `membership-genesis-tokens` when the leader has
+    /// waited longer than 3 genesis rounds (a provisional bound) for the live boot token of an epoch-0 roster member, the message
+    /// naming those members. Neither is closed by [#GENESIS_SEAT_REACHABLE]: the exit is genesis committing or the genesis reset
+    /// (stop every core and every connected worker or governor, then start the cores; durable-control-recovery.md).
     GENESIS_SEAT_UNREACHABLE("genesis-seat-unreachable", "consensus", WarningLevel.WARNING),
     /// The recovery of [#GENESIS_SEAT_UNREACHABLE], same subject (#1654): the seat is a connected peer again, or it left the voter
     /// roster (replaced); the message says which. INFO, published only after a published unreachable event for the seat (#752 mechanism).
@@ -788,6 +805,11 @@ public enum OperatorWarningCode {
                                     "deployment",
                                     WarningLevel.INFO,
                                     TERMINATION_RETIREMENT_OVERDUE),
+    /// #4226 C-4226-R10(2) (R-ABA0's observer): a retirement of a node id was decided on an admission whose process token is unknown (0), so a
+    /// second process of that node id under the same admission epoch could not be told apart from the decided one. Raised once per (node,
+    /// admission epoch) by the deciding node; the message names the node, the epoch and the decision path. INFO, so no recovery is owed: it
+    /// records a decision already taken, not an open condition an operator can clear.
+    REAP_DECIDED_UNKNOWN_TOKEN("reap-decided-unknown-token", "deployment", WarningLevel.INFO),
     /// The recovery of [#COMMUNITY_ASSIGNMENT_UNPLACED], same subject (#241): the worker was assigned a community. INFO. Closes across
     /// nodes (#2834): the cluster FSM commits its open set, so a successor leader closes an unplaced event the deposed leader published; each
     /// raiser raises it only for a subject it holds open.

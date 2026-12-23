@@ -20,18 +20,26 @@ import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.node.backup.GitBackupRepository;
+import org.pragmatica.aether.node.backup.KvBackupService;
 import org.pragmatica.aether.stream.segment.SegmentProvenance;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
+import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.storage.DhtStorageTier;
+import org.pragmatica.cluster.node.ForwardingError;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify.Is;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.parse.TimeSpan;
@@ -101,10 +109,9 @@ public final class StorageFactory {
     private static final int STREAM_SNAPSHOT_MUTATION_THRESHOLD = 100;
     private static final long STREAM_SNAPSHOT_INTERVAL_MILLIS = 30_000L;
     private static final int STREAM_SNAPSHOT_RETENTION_COUNT = 5;
-    /// #253 SHOULD-FIX #1 (2026-09-04 ruling): bounds the DHT marker put/get that
-    /// [#writeDhtMarker]/[#refuseIfDhtEncryptedWithoutKeyring] perform, bridging into `DHTClient`'s
-    /// `Promise`-based API. Same value as `StorageEncryption.RESOLUTION_TIMEOUT`: a hung round trip must
-    /// end, not hang. #1052: it bounds ONE attempt ([#attemptDhtMarker]); a timed-out attempt is retried
+    /// #253 SHOULD-FIX #1 (2026-09-04 ruling): bounds the marker read precondition and the marker write that
+    /// [#openInOwnMode] performs over Core KV (D6, O-1219-ENC-A). Same value as `StorageEncryption.RESOLUTION_TIMEOUT`: a hung round trip must
+    /// end, not hang. #1052: it bounds ONE attempt ([#attemptKvMarker]); a timed-out attempt is retried
     /// on [#DHT_MARKER_RETRY_BACKOFF], never fatal. Named `org.pragmatica.lang.io.TimeSpan` in full
     /// because this file already imports the unrelated `org.pragmatica.lang.parse.TimeSpan` under the
     /// simple name.
@@ -126,9 +133,19 @@ public final class StorageFactory {
                                                                                    .factor(2.0)
                                                                                    .withJitter();
 
-    /// #1052: the stop signal for callers that own no node lifecycle (tests, [#verifyDhtMarker]'s
+    /// #1052: the stop signal for callers that own no node lifecycle (tests, [#verifyKvMarker]'s
     /// two-argument entry point). `AetherNode` passes its `PeriodicTasks` cancellation instead.
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
+
+    /// C-ENC-B-CENSUS Q3: how long a check whose namespace is not yet in a remote backup
+    /// ([EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp]) logs at INFO before it warns and degrades. It
+    /// spans one backup flush at its longest deferral (`KvBackupService.Timing.DEFAULT` maxDelay) plus one push at its bound
+    /// (`GitBackupRepository.DEFAULT_TIMEOUT`). The bound is a matter of taste, not a derived guarantee: a slower remote only
+    /// turns the INFO line into a WARN plus the `STORAGE_DHT_MARKER_UNVERIFIED` degrade; the gate is the same either way.
+    private static final org.pragmatica.lang.io.TimeSpan MARKER_NOT_BACKED_UP_INFO_WINDOW = timeSpan(KvBackupService.Timing.DEFAULT.maxDelayMillis() + GitBackupRepository.DEFAULT_TIMEOUT.millis()).millis();
+
+    /// D6: the Core KV marker records that a namespace is encrypted, not under which key id (the DHT marker did).
+    static final String KEY_ID_NOT_RECORDED = EncryptionError.EncryptedTierRequiresKeyring.KEY_ID_NOT_RECORDED;
     /// #1473: the node state directory holds the volume sentinels. It must be on the BOOT filesystem and
     /// outlive the guarded volume; the image provisions the default (Dockerfile `mkdir` + `chown`, systemd
     /// `StateDirectory=aether`).
@@ -146,7 +163,7 @@ public final class StorageFactory {
                                MetadataStore metadataStore,
                                DemotionManager demotionManager,
                                StorageGarbageCollector garbageCollector,
-                               Option<DhtMarkerCheck> dhtMarkerCheck,
+                               Option<EncryptionMarkerCheck> dhtMarkerCheck,
                                Option<EncryptingStorageTier.ArmedLocalDisk> committedDiskMarker,
                                PromotionManager promotionManager,
                                PrefetchManager prefetchManager,
@@ -160,7 +177,7 @@ public final class StorageFactory {
                             MetadataStore metadataStore,
                             DemotionManager demotionManager,
                             StorageGarbageCollector garbageCollector,
-                            Option<DhtMarkerCheck> dhtMarkerCheck,
+                            Option<EncryptionMarkerCheck> dhtMarkerCheck,
                             Option<EncryptingStorageTier.ArmedLocalDisk> committedDiskMarker,
                             PromotionManager promotionManager,
                             PrefetchManager prefetchManager) {
@@ -186,7 +203,7 @@ public final class StorageFactory {
                             MetadataStore metadataStore,
                             DemotionManager demotionManager,
                             StorageGarbageCollector garbageCollector,
-                            Option<DhtMarkerCheck> dhtMarkerCheck,
+                            Option<EncryptionMarkerCheck> dhtMarkerCheck,
                             Option<EncryptingStorageTier.ArmedLocalDisk> committedDiskMarker,
                             PromotionManager promotionManager) {
             this(name,
@@ -212,7 +229,7 @@ public final class StorageFactory {
                             MetadataStore metadataStore,
                             DemotionManager demotionManager,
                             StorageGarbageCollector garbageCollector,
-                            Option<DhtMarkerCheck> dhtMarkerCheck,
+                            Option<EncryptionMarkerCheck> dhtMarkerCheck,
                             Option<EncryptingStorageTier.ArmedLocalDisk> committedDiskMarker) {
             this(name,
                  instance,
@@ -228,7 +245,7 @@ public final class StorageFactory {
         }
 
         /// #1170: the disk marker [#createAll] committed for this instance, kept so a boot refused
-        /// AFTER formation (the DHT marker check, [#admitDhtMarkers]) can take back what it stamped.
+        /// AFTER formation (the KV marker check, [#admitKvMarkers]) can take back what it stamped.
         /// Empty until [#createAll] commits, and for an instance with no encrypted disk tier.
         public StorageSetup(String name,
                             StorageInstance instance,
@@ -237,7 +254,7 @@ public final class StorageFactory {
                             MetadataStore metadataStore,
                             DemotionManager demotionManager,
                             StorageGarbageCollector garbageCollector,
-                            Option<DhtMarkerCheck> dhtMarkerCheck) {
+                            Option<EncryptionMarkerCheck> dhtMarkerCheck) {
             this(name,
                  instance,
                  snapshotManager,
@@ -292,7 +309,7 @@ public final class StorageFactory {
                                                 MetadataStore metadataStore,
                                                 DemotionManager demotionManager,
                                                 StorageGarbageCollector garbageCollector,
-                                                Option<DhtMarkerCheck> dhtMarkerCheck) {
+                                                Option<EncryptionMarkerCheck> dhtMarkerCheck) {
             return new StorageSetup(name,
                                     instance,
                                     snapshotManager,
@@ -312,7 +329,7 @@ public final class StorageFactory {
                                                 MetadataStore metadataStore,
                                                 DemotionManager demotionManager,
                                                 StorageGarbageCollector garbageCollector,
-                                                Option<DhtMarkerCheck> dhtMarkerCheck,
+                                                Option<EncryptionMarkerCheck> dhtMarkerCheck,
                                                 PromotionManager promotionManager) {
             return new StorageSetup(name,
                                     instance,
@@ -357,17 +374,29 @@ public final class StorageFactory {
         }
     }
 
-    /// #858: carries what the post-formation step ([#verifyDhtMarkers], called from
-    /// `AetherNode.start()`) needs to check/write ONE instance's DHT-namespace encryption marker
+    /// #858: carries what the post-formation step ([#verifyKvMarkers], called from
+    /// `AetherNode.start()`) needs to check/write ONE instance's DHT-namespace encryption marker (D6: in Core KV)
     /// without re-deriving it -- the per-instance effective keyring decision `createOne` already made
     /// (`config.encrypted() ? keyring : empty`), the DHT namespace prefix, and the `readGate` that
-    /// blocks `DhtStorageTier.get()` for this namespace until [#verifyDhtMarker] resolves it. Present
+    /// blocks `DhtStorageTier.get()` for this namespace until [#verifyKvMarker] resolves it. Present
     /// only for instances that actually carry a DHT tier -- see [#maybeEncryptDht].
-    record DhtMarkerCheck(String instanceName,
-                          String dhtKeyPrefix,
-                          Option<EncryptionKeyring> effectiveKeyring,
-                          Promise<Unit> readGate,
-                          DegradeReporter degrade) {}
+    ///
+    /// C-ENC-B-CENSUS Q3: `lastPendingCause` is the cause of the latest failed attempt, so the `dht-admission` detail
+    /// ([#pendingDhtAdmissions]) says WHY the instance waits (for example, not yet in a remote backup) from attempt 1.
+    record EncryptionMarkerCheck(String instanceName,
+                                 String dhtKeyPrefix,
+                                 Option<EncryptionKeyring> effectiveKeyring,
+                                 Promise<Unit> readGate,
+                                 DegradeReporter degrade,
+                                 AtomicReference<Option<Cause>> lastPendingCause) {
+        EncryptionMarkerCheck(String instanceName,
+                              String dhtKeyPrefix,
+                              Option<EncryptionKeyring> effectiveKeyring,
+                              Promise<Unit> readGate,
+                              DegradeReporter degrade) {
+            this(instanceName, dhtKeyPrefix, effectiveKeyring, readGate, degrade, new AtomicReference<>(Option.none()));
+        }
+    }
 
     /// #858: the tier list plus the (possibly absent) DHT marker check that goes with it -- threaded
     /// from [#maybeEncryptDht] up through [#buildTierList]/[#handleDiskTierUnavailable]/[#buildTiers]
@@ -378,15 +407,15 @@ public final class StorageFactory {
     /// has passed, so a boot refused by one instance stamps no sibling's directory. #249: `sharedMarker`
     /// is the same for an encrypted S3 shared tier's `{prefix}.encryption-enabled` object.
     private record TierBuild(List<StorageTier> tiers,
-                             Option<DhtMarkerCheck> dhtMarkerCheck,
+                             Option<EncryptionMarkerCheck> dhtMarkerCheck,
                              Option<EncryptingStorageTier.ArmedLocalDisk> armedDisk,
                              Option<S3SharedTier.PendingMarker> sharedMarker) {
-        private TierBuild(List<StorageTier> tiers, Option<DhtMarkerCheck> dhtMarkerCheck) {
+        private TierBuild(List<StorageTier> tiers, Option<EncryptionMarkerCheck> dhtMarkerCheck) {
             this(tiers, dhtMarkerCheck, Option.empty(), Option.empty());
         }
 
         private TierBuild(List<StorageTier> tiers,
-                          Option<DhtMarkerCheck> dhtMarkerCheck,
+                          Option<EncryptionMarkerCheck> dhtMarkerCheck,
                           Option<EncryptingStorageTier.ArmedLocalDisk> armedDisk) {
             this(tiers, dhtMarkerCheck, armedDisk, Option.empty());
         }
@@ -397,9 +426,9 @@ public final class StorageFactory {
         /// ([#maybeEncryptDht], marker check present) or an S3 bucket ([S3SharedTier], admitted at
         /// construction, so no post-formation marker check).
         private record SharedBuild(Option<StorageTier> tier,
-                                   Option<DhtMarkerCheck> markerCheck,
+                                   Option<EncryptionMarkerCheck> markerCheck,
                                    Option<S3SharedTier.PendingMarker> pendingMarker) {
-            private SharedBuild(Option<StorageTier> tier, Option<DhtMarkerCheck> markerCheck) {
+            private SharedBuild(Option<StorageTier> tier, Option<EncryptionMarkerCheck> markerCheck) {
                 this(tier, markerCheck, Option.empty());
             }
         }
@@ -647,7 +676,8 @@ public final class StorageFactory {
                                    defaults,
                                    List.of(),
                                    0,
-                                   Runtime.getRuntime().maxMemory()));
+                                   Runtime.getRuntime().maxMemory(),
+                                   true));
     }
 
     /// #852 round 2: the boot decision `AetherNode` actually makes -- the config-map instances AND
@@ -662,18 +692,45 @@ public final class StorageFactory {
     /// a dedicated top-level flag), which is why it arrives as a [StreamSetupRequest] rather than as
     /// another entry in `configs`; the returned map still keys it under `streams` like any other
     /// instance.
+    ///
+    /// O-1219-ENC-B.am1/am2: `backupWithRemote` is [#backupWithRemote] of the node's `[backup]`. An encrypted instance with
+    /// a DHT tier, and `streams` when encrypted over a DHT client, is refused with
+    /// [EncryptionError.EncryptedDhtRequiresBackup] when it is false: that namespace's marker lives only in Core KV, and
+    /// only a remote backup keeps it outside the cluster's own failure domain.
     public static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
                                                               String nodeId,
                                                               Option<DHTClient> dhtClient,
                                                               Option<EncryptionKeyring> keyring,
-                                                              StreamSetupRequest streams) {
+                                                              StreamSetupRequest streams,
+                                                              boolean backupWithRemote) {
         return createAll(configs,
                          nodeId,
                          dhtClient,
                          keyring,
                          streams,
                          StorageConfig.storageConfig(),
-                         () -> Runtime.getRuntime().maxMemory());
+                         () -> Runtime.getRuntime().maxMemory(),
+                         backupWithRemote);
+    }
+
+    /// C-ENC-B-CENSUS Q6: the boot decision above for tests that do not exercise the backup requirement --
+    /// `backupWithRemote` defaults to true, so only the refusal tests state it. Production never calls it: the boot-level
+    /// enforcer `AetherNodeEncryptedDhtBackupRefusalBootTest` fails if `StorageAssembly` drops the decision.
+    static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
+                                                       String nodeId,
+                                                       Option<DHTClient> dhtClient,
+                                                       Option<EncryptionKeyring> keyring,
+                                                       StreamSetupRequest streams) {
+        return createAll(configs, nodeId, dhtClient, keyring, streams, true);
+    }
+
+    /// O-1219-ENC-B.am1/am2: `[backup]` enabled with a path ([BackupAgreement#enabled]) AND a non-blank `remote`. A
+    /// local-only backup shares the node's failure domain and only the leader holds it, so it is not a kept backup.
+    public static boolean backupWithRemote(Option<BackupConfig> backup) {
+        return BackupAgreement.enabled(backup)
+                              .map(BackupConfig::remote)
+                              .filter(Is::notBlank)
+                              .isPresent();
     }
 
     /// A0b: the body of the boot decision above, with the `defaults` the synthesized instances derive from and the maximum heap
@@ -687,6 +744,19 @@ public final class StorageFactory {
                                                        StreamSetupRequest streams,
                                                        StorageConfig defaults,
                                                        LongSupplier maxHeapBytes) {
+        return createAll(configs, nodeId, dhtClient, keyring, streams, defaults, maxHeapBytes, true);
+    }
+
+    /// O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): the body of the boot decision, with `backupWithRemote` stated. The
+    /// production overload passes [#backupWithRemote] of the node's `[backup]`; the refusal tests pass it explicitly.
+    static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
+                                                       String nodeId,
+                                                       Option<DHTClient> dhtClient,
+                                                       Option<EncryptionKeyring> keyring,
+                                                       StreamSetupRequest streams,
+                                                       StorageConfig defaults,
+                                                       LongSupplier maxHeapBytes,
+                                                       boolean backupWithRemote) {
         var results = pendingSetups(withoutStreamsSection(configs),
                                     nodeId,
                                     dhtClient,
@@ -694,9 +764,10 @@ public final class StorageFactory {
                                     defaults,
                                     StoragePathsOverlap.streamsClaims(streams),
                                     STREAM_MEMORY_BYTES,
-                                    maxHeapBytes.getAsLong());
+                                    maxHeapBytes.getAsLong(),
+                                    backupWithRemote);
 
-        results.add(armStreamStorage(streams));
+        results.add(armStreamStorage(streams, backupWithRemote));
 
         return admit(results);
     }
@@ -719,7 +790,8 @@ public final class StorageFactory {
                                                             StorageConfig defaults,
                                                             List<StoragePathsOverlap.Claim> reserved,
                                                             long reservedMemoryBytes,
-                                                            long heapBytes) {
+                                                            long heapBytes,
+                                                            boolean backupWithRemote) {
         var results = new ArrayList<Result<PendingSetup>>();
         var underived = UnderivedStoragePaths.find(configs);
         // #249: `configs` is the derived map ([#derivedStorage]); a shared-only instance still in it was never
@@ -741,7 +813,13 @@ public final class StorageFactory {
 
         var clamps = memoryClamps(effective, reservedMemoryBytes, heapBytes);
 
-        configs.forEach((name, config) -> results.add(createOne(name, config, nodeId, dhtClient, keyring, clamps)));
+        configs.forEach((name, config) -> results.add(createOne(name,
+                                                                config,
+                                                                nodeId,
+                                                                dhtClient,
+                                                                keyring,
+                                                                clamps,
+                                                                backupWithRemote)));
         // Every node carries an `artifacts` storage instance — operators expect it without
         // having to opt-in via `[storage.artifacts]` in aether.toml. If explicit config wasn't
         // provided, synthesize one using `StorageConfig.storageConfig()` defaults; explicit
@@ -759,7 +837,8 @@ public final class StorageFactory {
                                   nodeId,
                                   dhtClient,
                                   keyring,
-                                  clamps));
+                                  clamps,
+                                  backupWithRemote));
         }
         // #783 ruling (2026-09-04): `content` -- the shared per-node StorageInstance ContentStore
         // resources provision through (registered as an SPI extension in AetherNode) -- used to be
@@ -776,7 +855,8 @@ public final class StorageFactory {
                                   nodeId,
                                   dhtClient,
                                   keyring,
-                                  clamps));
+                                  clamps,
+                                  backupWithRemote));
         }
 
         return results;
@@ -1194,8 +1274,8 @@ public final class StorageFactory {
                                                      Path streamDataDir,
                                                      String nodeId,
                                                      Option<EncryptionKeyring> keyring) {
-        return armStreamStorage(new StreamSetupRequest(dhtClient, streamDataDir, nodeId, keyring)).flatMap(pending -> pending.commitMarkers()
-                                                                                                                             .map(_ -> pending.setup()));
+        return armStreamStorage(new StreamSetupRequest(dhtClient, streamDataDir, nodeId, keyring), true).flatMap(pending -> pending.commitMarkers()
+                                                                                                                                   .map(_ -> pending.setup()));
     }
 
     /// #852: everything [#defaultStreamStorage] does except the marker write -- the `streams`
@@ -1203,7 +1283,16 @@ public final class StorageFactory {
     /// has been admitted. Both guard directions live here unchanged: `refuseIfEncryptedWithoutKeyring`
     /// when `streams_encrypted` is off over a marked segments dir, `armLocalDisk` when it is on over
     /// a segments dir that already holds plaintext.
-    private static Result<PendingSetup> armStreamStorage(StreamSetupRequest request) {
+    ///
+    /// O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): `streams_encrypted` over a DHT client keeps its `stream-segments` marker
+    /// in Core KV only, so without a backup remote it is refused before any tier is armed, like [#createOne].
+    private static Result<PendingSetup> armStreamStorage(StreamSetupRequest request, boolean backupWithRemote) {
+        if (requiresBackupRemote(request.keyring(),
+                                 request.dhtClient().isPresent(),
+                                 backupWithRemote)) {
+            return new EncryptionError.EncryptedDhtRequiresBackup(STREAMS_NAME).result();
+        }
+
         var segmentsDir = request.streamDataDir().resolve("segments");
         var snapshotDir = request.streamDataDir().resolve("snapshots");
         var degrade = DegradeReporter.degradeReporter(STREAMS_NAME);
@@ -1363,7 +1452,7 @@ public final class StorageFactory {
     }
 
     /// #849: the streams DHT tier goes through [#maybeEncryptDht] like every `<name>-blocks`
-    /// namespace -- gated on a `readGate` and carrying the [DhtMarkerCheck] that
+    /// namespace -- gated on a `readGate` and carrying the [EncryptionMarkerCheck] that
     /// `AetherNode.start()` verifies post-formation -- so `streams_encrypted` switched off over a
     /// namespace whose marker says encrypted refuses with `EncryptedTierRequiresKeyring` before any
     /// read, instead of admitting the boot and failing every segment read on the content-address
@@ -1444,12 +1533,17 @@ public final class StorageFactory {
                  + "be sealed and every WAL would grow without bound. Fix the mount, or opt in to non-durable "
                  + "streams explicitly with -Daether.allowNonDurableStreams=true";
         }
+
+        @Override
+        public String clientMessage() {
+            return "Stream segment directory cannot be created; refusing to boot";
+        }
     }
 
     private static Result<StorageSetup> assembleStreamSetup(List<StorageTier> tiers,
                                                             Path snapshotDir,
                                                             String nodeId,
-                                                            Option<DhtMarkerCheck> dhtMarkerCheck,
+                                                            Option<EncryptionMarkerCheck> dhtMarkerCheck,
                                                             Option<Path> logRoot,
                                                             DegradeReporter degrade) {
         var metadataStore = MetadataStore.inMemoryMetadataStore(STREAMS_NAME);
@@ -1526,7 +1620,8 @@ public final class StorageFactory {
                                                   String nodeId,
                                                   Option<DHTClient> dhtClient,
                                                   Option<EncryptionKeyring> keyring,
-                                                  Map<String, MemoryClamp> clamps) {
+                                                  Map<String, MemoryClamp> clamps,
+                                                  boolean backupWithRemote) {
         var clamp = option(clamps.get(name));
         var degrade = DegradeReporter.degradeReporter(name);
 
@@ -1537,7 +1632,8 @@ public final class StorageFactory {
                          nodeId,
                          dhtClient,
                          keyring,
-                         degrade);
+                         degrade,
+                         backupWithRemote);
     }
 
     private static Result<PendingSetup> createOne(String name,
@@ -1545,13 +1641,19 @@ public final class StorageFactory {
                                                   String nodeId,
                                                   Option<DHTClient> dhtClient,
                                                   Option<EncryptionKeyring> keyring,
-                                                  DegradeReporter degrade) {
+                                                  DegradeReporter degrade,
+                                                  boolean backupWithRemote) {
         // #253 — the per-instance `[storage.<name>] encrypted` flag (not the presence of `keyring`
         // itself) decides whether THIS instance gets wrapped; other instances may share the same
         // node-wide keyring while staying plaintext.
         var effectiveKeyring = config.encrypted()
                                ? keyring
                                : Option.<EncryptionKeyring> empty();
+        // O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): refused before any tier is built, so the refusal arms no disk and
+        // claims no mount; the cause names the instance itself.
+        if (requiresBackupRemote(effectiveKeyring, hasDhtTier(config, dhtClient), backupWithRemote)) {
+            return new EncryptionError.EncryptedDhtRequiresBackup(name).result();
+        }
         // #253 BLOCKING #1: name the failing instance in the cause itself (not just in a log line)
         // so `createAll`'s aggregate failure -- and whatever aborts boot on it -- can report which
         // instance failed and why without re-deriving it from call-site context.
@@ -1567,6 +1669,23 @@ public final class StorageFactory {
                                                         .map(setup -> new PendingSetup(setup,
                                                                                        build.armedDisk(),
                                                                                        build.sharedMarker())));
+    }
+
+    /// O-1219-ENC-B.am1/am2: the refusal condition shared by [#createOne] and [#armStreamStorage]. Only an encrypted
+    /// namespace on a DHT tier is refused: a plaintext one has no keyring to lose (R6), and a LOCAL_DISK or S3 tier keeps its
+    /// marker beside its own blocks (R4).
+    private static boolean requiresBackupRemote(Option<EncryptionKeyring> effectiveKeyring,
+                                                boolean dhtTier,
+                                                boolean backupWithRemote) {
+        return effectiveKeyring.isPresent()
+               && dhtTier
+               && !backupWithRemote;
+    }
+
+    /// The instance gets a DHT tier exactly when [#sharedTier] takes its `Dht` arm AND [#maybeEncryptDht] has a client --
+    /// the same two conditions that give [TierBuild] its `dhtMarkerCheck`.
+    private static boolean hasDhtTier(StorageConfig config, Option<DHTClient> dhtClient) {
+        return config.shared() instanceof SharedTierConfig.Dht && dhtClient.isPresent();
     }
 
     /// #249: the shared tier is built first -- for S3 that includes its boot probe -- so a tier that refuses
@@ -1633,11 +1752,11 @@ public final class StorageFactory {
     /// Builds the DHT tier (from `dhtClient`/`dhtKeyPrefix`) and wraps it under `keyring` when
     /// present -- shared between the disk-available and disk-unavailable paths so a keyring's
     /// coverage doesn't silently shrink to "disk only" when the disk tier degrades to the memory+DHT
-    /// fallback. Purely in-memory now (#858): building the tier and its [#DhtMarkerCheck] does no
-    /// I/O -- the marker read/write itself is deferred to [#verifyDhtMarker], run post-formation from
-    /// `AetherNode.start()`, because the `DHTClient` handed to the constructor cannot route before
-    /// cluster formation resolves there. The returned tier is gated on a fresh, unresolved
-    /// `readGate`: [DhtStorageTier#get] blocks until [#verifyDhtMarker] resolves it, so no read can
+    /// fallback. Purely in-memory now (#858): building the tier and its [#EncryptionMarkerCheck] does no
+    /// I/O -- the marker read/write itself is deferred to [#verifyKvMarker], run post-formation from
+    /// `AetherNode.start()`, because the marker is Core KV state (D6), readable only once the cluster has
+    /// formed and the read precondition holds. The returned tier is gated on a fresh, unresolved
+    /// `readGate`: [DhtStorageTier#get] blocks until [#verifyKvMarker] resolves it, so no read can
     /// observe a namespace whose marker hasn't been checked yet.
     private static TierBuild.SharedBuild maybeEncryptDht(String name,
                                                          Option<DHTClient> dhtClient,
@@ -1654,7 +1773,7 @@ public final class StorageFactory {
                                                                           addressingFor(keyring));
                                   var tier = keyring.<StorageTier> fold(() -> dht,
                                                                         ring -> EncryptingStorageTier.wrap(dht, ring));
-                                  var check = new DhtMarkerCheck(name, dhtKeyPrefix, keyring, readGate, degrade);
+                                  var check = new EncryptionMarkerCheck(name, dhtKeyPrefix, keyring, readGate, degrade);
 
                                   return new TierBuild.SharedBuild(Option.some(tier), Option.some(check));
                               });
@@ -1668,61 +1787,127 @@ public final class StorageFactory {
                : DhtStorageTier.Addressing.OPAQUE;
     }
 
-    /// #858: runs post-formation (`AetherNode.start()`, via [#verifyDhtMarkers]) -- replaces the
-    /// former boot-time `.await(DHT_MARKER_TIMEOUT)` inside the constructor path (`createAll` ->
-    /// `createOne` -> [#maybeEncryptDht]), which blocked on a `DHTClient` that cannot route before
-    /// cluster formation resolves and always burned the full 30 s timeout on a real boot with a DHT
-    /// client and no keyring (#858). No keyring: refuses if the marker is present -- same
-    /// `EncryptionError.EncryptedTierRequiresKeyring` cause as before, just raised later
-    /// (fail-closed; `start()` aborts and the node stops). Keyring present: (re)writes the marker.
+    /// #858: runs post-formation (`AetherNode.start()`, via [#admitKvMarkers]), not inside the constructor path, so the
+    /// check never blocks a boot on a cluster that has not formed yet. D6 (U5): the marker is Core KV state,
+    /// [EncryptionMarkerKey] of the DHT key prefix -> [EncryptionMarkerValue], backed up with the rest of cluster state.
+    /// O-1219-ENC-A: one mode per namespace, decided by its first opener through the write-once marker. A voter or worker
+    /// writes its own mode (`true` with a keyring, `false` without) and opens iff the committed mode equals it; otherwise it
+    /// refuses terminally (fail-closed; `start()` aborts and the node stops): no keyring over encrypted with
+    /// [EncryptionError.EncryptedTierRequiresKeyring], a keyring over plaintext with [EncryptionMarkerKv.ModeMismatch]. An
+    /// observer only reads and stays gated until a voter decided the mode.
     ///
-    /// #875: BOTH branches resolve `check.readGate()` -- success admits [DhtStorageTier]'s gated
-    /// operations immediately; failure resolves the SAME gate WITH the refusal cause, so a caller
-    /// racing this check fails with that cause right away instead of waiting out the full
-    /// `admissionTimeout` and surfacing the wrong error (`StorageError.TierNotAdmitted`). An earlier
-    /// version left the failure branch unresolved, reasoning a failed `start()` aborts the node before
-    /// anything could observe it -- true for `start()`'s own chain, but `readGate` is a shared,
-    /// resolve-once promise with no guarantee every caller reads it only after that abort completes;
-    /// resolving it with the cause removes the race instead of relying on the abort's timing.
+    /// #875: BOTH branches resolve `check.readGate()` -- success admits [DhtStorageTier]'s gated operations immediately;
+    /// failure resolves the SAME gate WITH the refusal cause, so a caller racing this check fails with that cause right
+    /// away instead of waiting out the full `admissionTimeout` and surfacing the wrong error
+    /// (`StorageError.TierNotAdmitted`). `readGate` is a shared, resolve-once promise; resolving it with the cause removes
+    /// the race instead of relying on the abort's timing.
     ///
-    /// #1052: a check that cannot complete is retried, not failed. Each [#attemptDhtMarker] that ends in a
-    /// non-terminal cause (`EncryptionError.DhtMarkerCheckTimedOut`, `DHTError.QuorumNotReached`,
-    /// `DHTError.PeerUnreachable`, ...) is retried on [#DHT_MARKER_RETRY_BACKOFF] with no attempt budget.
-    /// Only a [Cause.Terminal] cause ends the check. So `readGate` is resolved by the FINAL outcome
-    /// alone. It stays pending across failed attempts, so the tier stays gated. It must not be resolved
-    /// per attempt: it is first-writer-wins, so a timed-out first attempt would refuse the tier forever,
-    /// even after a later attempt verified it.
-    static Promise<Unit> verifyDhtMarker(DHTClient client, DhtMarkerCheck check) {
-        return verifyDhtMarker(client, check, DHT_MARKER_TIMEOUT, DHT_MARKER_RETRY_BACKOFF, NEVER_STOPPED);
+    /// #1052: a check that cannot complete is retried, not failed. Each [#attemptKvMarker] that ends in a non-terminal
+    /// cause ([EncryptionMarkerKv.MarkerReadPending], `RestoreGate.RestorePending`,
+    /// `EncryptionError.DhtMarkerCheckTimedOut`, ...) is retried on [#DHT_MARKER_RETRY_BACKOFF] with no attempt budget.
+    /// Only a [Cause.Terminal] cause ends the check. So `readGate` is resolved by the FINAL outcome alone. It stays pending
+    /// across failed attempts, so the tier stays gated. It must not be resolved per attempt: it is first-writer-wins, so a
+    /// failed first attempt would refuse the tier forever, even after a later attempt verified it.
+    static Promise<Unit> verifyKvMarker(EncryptionMarkerKv kv, EncryptionMarkerCheck check) {
+        return verifyKvMarker(kv, check, DHT_MARKER_TIMEOUT, DHT_MARKER_RETRY_BACKOFF, NEVER_STOPPED);
     }
 
-    /// #1052: the retrying check with every knob explicit. The two-argument [#verifyDhtMarker] and
-    /// [#verifyDhtMarkers] fix the production bound and cadence. Package-private so a test can shrink
-    /// them to milliseconds and drive `stopped`. `stopped` is read before every attempt. Once it reports
-    /// `true`, the next attempt fails with the terminal [EncryptionError.DhtMarkerCheckAbandoned] instead
-    /// of touching the DHT, so the loop ends. core `Retry` keeps scheduling after its output resolves, so
-    /// cancelling the returned promise alone would not stop it.
-    static Promise<Unit> verifyDhtMarker(DHTClient client,
-                                         DhtMarkerCheck check,
-                                         org.pragmatica.lang.io.TimeSpan attemptTimeout,
-                                         BackoffStrategy backoff,
-                                         BooleanSupplier stopped) {
-        var attempts = new AtomicInteger();
+    /// #1052: the retrying check with every knob explicit. The two-argument [#verifyKvMarker] and [#verifyKvMarkers] fix
+    /// the production bound and cadence. Package-private so a test can shrink them to milliseconds and drive `stopped`.
+    /// `stopped` is read before every attempt. Once it reports `true`, the next attempt fails with the terminal
+    /// [EncryptionError.DhtMarkerCheckAbandoned] instead of touching the KV, so the loop ends. core `Retry` keeps
+    /// scheduling after its output resolves, so cancelling the returned promise alone would not stop it.
+    static Promise<Unit> verifyKvMarker(EncryptionMarkerKv kv,
+                                        EncryptionMarkerCheck check,
+                                        org.pragmatica.lang.io.TimeSpan attemptTimeout,
+                                        BackoffStrategy backoff,
+                                        BooleanSupplier stopped) {
+        return verifyKvMarker(kv, check, attemptTimeout, backoff, stopped, MARKER_NOT_BACKED_UP_INFO_WINDOW);
+    }
 
-        return settleGateWith(Retry.retry()
-                                   .attempts(Integer.MAX_VALUE)
-                                   .strategy(backoff)
-                                   .execute(() -> attemptUnlessStopped(client,
-                                                                       check,
-                                                                       attemptTimeout,
-                                                                       stopped,
-                                                                       attempts.incrementAndGet())),
+    /// As the five-argument [#verifyKvMarker], with the INFO window of a not-yet-backed-up namespace explicit
+    /// ([#MARKER_NOT_BACKED_UP_INFO_WINDOW] in production), so a test can drive the warning past it.
+    static Promise<Unit> verifyKvMarker(EncryptionMarkerKv kv,
+                                        EncryptionMarkerCheck check,
+                                        org.pragmatica.lang.io.TimeSpan attemptTimeout,
+                                        BackoffStrategy backoff,
+                                        BooleanSupplier stopped,
+                                        org.pragmatica.lang.io.TimeSpan notBackedUpInfoWindow) {
+        return settleGateWith(retryKvMarker(kv,
+                                            check,
+                                            attemptTimeout,
+                                            backoff,
+                                            stopped,
+                                            MarkerPass.OPEN,
+                                            notBackedUpInfoWindow),
                               check.readGate());
+    }
+
+    /// C-ENC-A-PHASES: the two passes of [#verifyKvMarkers]. `READ_ONLY` (phase 1) reads and submits nothing; `OPEN`
+    /// (phase 2) is the ruled O-1219-ENC-A sequence. An observer's attempt is read-only in both. `OPEN_AFTER_UNKNOWN` is
+    /// `OPEN` once an earlier attempt of the same loop ended without learning whether its marker write committed: it reads the
+    /// committed marker before it writes again (C-RHA2-L2 am3).
+    enum MarkerPass {
+        READ_ONLY,
+        OPEN,
+        OPEN_AFTER_UNKNOWN;
+        boolean opens() {
+            return this != READ_ONLY;
+        }
+    }
+
+    /// #1052: the retry loop of one check in one `pass`, without touching `readGate` ([#verifyKvMarker] settles it).
+    ///
+    /// C-RHA2-L2 am3: an `OPEN` loop turns to [MarkerPass#OPEN_AFTER_UNKNOWN] at the first unknown write outcome and never
+    /// turns back, so a later attempt that fails before its re-read (a replica not ready) cannot drop the re-read. The turn is
+    /// made in chain order (`withFailure`), before `Retry` sees the failure and schedules the next attempt.
+    private static Promise<Unit> retryKvMarker(EncryptionMarkerKv kv,
+                                               EncryptionMarkerCheck check,
+                                               org.pragmatica.lang.io.TimeSpan attemptTimeout,
+                                               BackoffStrategy backoff,
+                                               BooleanSupplier stopped,
+                                               MarkerPass pass,
+                                               org.pragmatica.lang.io.TimeSpan notBackedUpInfoWindow) {
+        var attempts = new AtomicInteger();
+        var currentPass = new AtomicReference<>(pass);
+        var withinInfoWindow = withinWindowFromNow(notBackedUpInfoWindow);
+
+        return Retry.retry()
+                    .attempts(Integer.MAX_VALUE)
+                    .strategy(backoff)
+                    .execute(() -> attemptUnlessStopped(kv,
+                                                        check,
+                                                        attemptTimeout,
+                                                        stopped,
+                                                        currentPass.get(),
+                                                        attempts.incrementAndGet(),
+                                                        withinInfoWindow).withFailure(cause -> rereadAfterUnknown(currentPass,
+                                                                                                                  cause)));
+    }
+
+    private static void rereadAfterUnknown(AtomicReference<MarkerPass> currentPass, Cause cause) {
+        if (leavesWriteUnknown(cause)) {
+            currentPass.compareAndSet(MarkerPass.OPEN, MarkerPass.OPEN_AFTER_UNKNOWN);
+        }
+    }
+
+    /// Whether the attempt that ended with `cause` may have committed a marker without learning it: the forwarder's unknown
+    /// outcome, or the attempt's own bound, which can also expire before the write was submitted (the re-read is then only
+    /// redundant).
+    private static boolean leavesWriteUnknown(Cause cause) {
+        return cause instanceof EncryptionMarkerKv.MarkerReadPending.WriteOutcomeUnknown || cause instanceof EncryptionError.DhtMarkerCheckTimedOut;
+    }
+
+    /// Whether `window` has not yet elapsed since this call, read when the supplier is asked.
+    private static BooleanSupplier withinWindowFromNow(org.pragmatica.lang.io.TimeSpan window) {
+        var start = System.nanoTime();
+
+        return () -> System.nanoTime() - start < window.nanos();
     }
 
     /// Settles `gate` with the outcome in chain order (`withResult`), before any dependent of `outcome` runs: a caller
     /// that continues past the check sees `dhtAdmissionPending()` already false. Returns `outcome` itself, not the
-    /// derived promise `withResult` yields, because `verifyEach` cancels it (`allOfOrCancel`) and the cancellation must
+    /// derived promise `withResult` yields, because `allPass` cancels it (`allOfOrCancel`) and the cancellation must
     /// still settle the gate.
     private static Promise<Unit> settleGateWith(Promise<Unit> outcome, Promise<Unit> gate) {
         outcome.withResult(gate::resolve);
@@ -1730,35 +1915,70 @@ public final class StorageFactory {
         return outcome;
     }
 
-    private static Promise<Unit> attemptUnlessStopped(DHTClient client,
-                                                      DhtMarkerCheck check,
+    private static Promise<Unit> attemptUnlessStopped(EncryptionMarkerKv kv,
+                                                      EncryptionMarkerCheck check,
                                                       org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                                       BooleanSupplier stopped,
-                                                      int attempt) {
+                                                      MarkerPass pass,
+                                                      int attempt,
+                                                      BooleanSupplier withinInfoWindow) {
         return stopped.getAsBoolean()
                ? new EncryptionError.DhtMarkerCheckAbandoned(check.instanceName()).promise()
-               : attemptAndReport(client, check, attemptTimeout, attempt);
+               : attemptAndReport(kv, check, attemptTimeout, pass, attempt, withinInfoWindow);
     }
 
-    /// #1052: one WARN per failed attempt, naming the instance and the attempt number (1-based, counted
-    /// per [#verifyDhtMarker] call -- core `Retry` does not hand its attempt index to the operation). The
-    /// rate is bounded by [#DHT_MARKER_RETRY_BACKOFF]: at most one line per 30 s per instance once the
-    /// backoff has reached its cap. core `Retry` logs per-attempt progress only at DEBUG (#718), which
-    /// would leave a node that is not ready silent at the default level. Emitted through this class's
-    /// SLF4J logger (onto log4j2 in the node), not `System.Logger` (#1077), so it reaches the node's
-    /// appenders and `StorageFactoryDhtMarkerRetryTest` can capture it.
-    private static Promise<Unit> attemptAndReport(DHTClient client,
-                                                  DhtMarkerCheck check,
+    /// #1052: one WARN per failed attempt (INFO for a namespace not yet in a remote backup while
+    /// [#MARKER_NOT_BACKED_UP_INFO_WINDOW] lasts), naming the instance and the attempt number (1-based, counted per
+    /// [#verifyKvMarker] call -- core `Retry` does not hand its attempt index to the operation). The rate is bounded by
+    /// [#DHT_MARKER_RETRY_BACKOFF]: at most one line per 30 s per instance once the backoff has reached its cap. core
+    /// `Retry` logs per-attempt progress only at DEBUG (#718), which would leave a node that is not ready silent at the
+    /// default level. Emitted through this class's SLF4J logger (onto log4j2 in the node), not `System.Logger` (#1077), so
+    /// it reaches the node's appenders and `StorageFactoryKvMarkerRetryTest` can capture it.
+    private static Promise<Unit> attemptAndReport(EncryptionMarkerKv kv,
+                                                  EncryptionMarkerCheck check,
                                                   org.pragmatica.lang.io.TimeSpan attemptTimeout,
-                                                  int attempt) {
-        return attemptDhtMarker(client, check, attemptTimeout).onSuccess(_ -> reportMarkerVerified(check))
-                               .onFailure(cause -> reportMarkerAttemptFailed(check, attempt, cause));
+                                                  MarkerPass pass,
+                                                  int attempt,
+                                                  BooleanSupplier withinInfoWindow) {
+        return attemptKvMarker(kv, check, attemptTimeout, pass).onSuccess(_ -> reportPassed(check, pass))
+                              .onFailure(cause -> reportMarkerAttemptFailed(check, attempt, withinInfoWindow, cause));
+    }
+
+    /// A passed phase-1 read admits nothing, so only the `OPEN` pass closes the warning (C-ENC-A-PHASES).
+    private static void reportPassed(EncryptionMarkerCheck check, MarkerPass pass) {
+        if (pass.opens()) {
+            reportMarkerVerified(check);
+        }
     }
 
     /// A0b: the first failed attempt of an instance raises ONE operator warning (a later attempt that fails the same way is the
     /// WARN above and nothing more), and the attempt that completes closes it. A terminal cause is not reported: it is a refusal
     /// or a stop, and ends the boot, which is its own signal.
-    private static void reportMarkerAttemptFailed(DhtMarkerCheck check, int attempt, Cause cause) {
+    ///
+    /// C-ENC-B-CENSUS Q3: a namespace not yet in a remote backup is the expected state of a first boot until the backup worker
+    /// pushes its marker, so inside [#MARKER_NOT_BACKED_UP_INFO_WINDOW] it is an INFO line naming the cause, from attempt 1,
+    /// and no degrade; past the window it is the WARN plus degrade below.
+    private static void reportMarkerAttemptFailed(EncryptionMarkerCheck check,
+                                                  int attempt,
+                                                  BooleanSupplier withinInfoWindow,
+                                                  Cause cause) {
+        check.lastPendingCause().set(Option.some(cause));
+        if (cause instanceof EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp && withinInfoWindow.getAsBoolean()) {
+            reportNotYetBackedUp(check, attempt, cause);
+        } else {
+            warnMarkerAttemptFailed(check, attempt, cause);
+        }
+    }
+
+    private static void reportNotYetBackedUp(EncryptionMarkerCheck check, int attempt, Cause cause) {
+        log.info("DHT encryption-marker check attempt {} for instance '{}' is waiting for a remote backup: {} "
+                + "(operations on its DHT tier stay gated and the node stays not-ready until a backup push holds the marker)",
+                 attempt,
+                 check.instanceName(),
+                 cause.message());
+    }
+
+    private static void warnMarkerAttemptFailed(EncryptionMarkerCheck check, int attempt, Cause cause) {
         log.warn("DHT encryption-marker check attempt {} for instance '{}' did not complete: {} "
                 + "(operations on its DHT tier stay gated and the node stays not-ready until the check completes)",
                  attempt,
@@ -1774,101 +1994,262 @@ public final class StorageFactory {
         }
     }
 
-    private static void reportMarkerVerified(DhtMarkerCheck check) {
+    private static void reportMarkerVerified(EncryptionMarkerCheck check) {
         check.degrade()
              .recovered(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED,
                         "DHT encryption-marker check for instance '{}' completed; its DHT tier is admitted",
                         check.instanceName());
     }
 
-    /// #858 C2 test seam, renamed from the three-argument `verifyDhtMarker` by #1052: ONE marker get/put
-    /// attempt, bounded by `timeout`, which neither retries nor touches `readGate`. Lets a test prove "a
-    /// never-resolving DHT client yields the timeout cause" in milliseconds, mirroring
-    /// `MavenProtocolRoutesTimeoutTest`'s injected `SHORT_TIMEOUT`. Production reaches it only through
-    /// [#verifyDhtMarker], at [#DHT_MARKER_TIMEOUT].
-    static Promise<Unit> attemptDhtMarker(DHTClient client,
-                                          DhtMarkerCheck check,
-                                          org.pragmatica.lang.io.TimeSpan timeout) {
-        return check.effectiveKeyring()
-                    .fold(() -> refuseIfDhtEncryptedWithoutKeyring(client,
-                                                                   check.dhtKeyPrefix(),
-                                                                   check.instanceName(),
-                                                                   timeout),
-                          ring -> writeDhtMarker(client,
-                                                 check.dhtKeyPrefix(),
-                                                 check.instanceName(),
-                                                 ring,
-                                                 timeout));
+    /// #858 C2 test seam: ONE marker attempt over Core KV, bounded by `timeout`, which neither retries nor touches
+    /// `readGate`. Production reaches it only through [#verifyKvMarker], at [#DHT_MARKER_TIMEOUT]. The key is the DHT key
+    /// prefix's [EncryptionMarkerKey]; both producers of `dhtKeyPrefix` ([#STREAM_SEGMENTS_DHT_PREFIX], `<name>-blocks`) are
+    /// non-blank, so the key always parses.
+    static Promise<Unit> attemptKvMarker(EncryptionMarkerKv kv,
+                                         EncryptionMarkerCheck check,
+                                         org.pragmatica.lang.io.TimeSpan timeout) {
+        return attemptKvMarker(kv, check, timeout, MarkerPass.OPEN);
     }
 
-    /// #858: fans [#verifyDhtMarker] across every check in `checks` -- called once, post-formation,
-    /// from `AetherNode.start()`, generic over `storageSetups`' CONTENTS (no hardcoded instance
-    /// names), so an instance that starts carrying a DHT tier later (#783: `content` routed through
-    /// `createAll`) is covered automatically. Cancels the remaining in-flight checks on the first
-    /// failure (`allOfOrCancel`) since one failure aborts `start()` and stops the node regardless of
-    /// the others' outcome.
-    ///
-    /// #1052: every check retries until it completes, so the only failure that reaches `allOfOrCancel` is
-    /// a terminal one. `stopped` is the owning node's stop signal (`PeriodicTasks#isCancelled`). A
-    /// cancelled sibling's output promise resolves at once, but its retry loop keeps attempting until
-    /// `stopped` fires, because core `Retry` does not observe its output. On a refusal that happens
-    /// immediately: `Main#exitWithError` in production, `abortStart`'s stop in Ember.
-    ///
-    /// #1170 round 2: two phases, the DHT counterpart of [#createAll]'s guard-then-commit. A check with no
-    /// keyring only READS the namespace marker and can refuse; a check with a keyring WRITES it. Written
-    /// alongside a sibling's refusal, the marker outlives the refused boot, and backing that instance out
-    /// to `encrypted = false` is then refused by it. So every refusing check runs first and the writes
-    /// follow only once all of them have admitted: design-out, nothing to take back. BOUND: a write that
-    /// itself fails terminally (the node stopping mid-way) can leave markers its earlier siblings wrote.
-    /// The writes' gates are resolved with the refusal, so a caller racing them fails with the real cause
-    /// instead of waiting out the admission timeout.
-    static Promise<Unit> verifyDhtMarkers(DHTClient client, List<DhtMarkerCheck> checks, BooleanSupplier stopped) {
-        var writes = checks.stream().filter(StorageFactory::writesMarker).toList();
-        var guards = checks.stream().filter(check -> !writesMarker(check)).toList();
-
-        return verifyEach(client, guards, stopped).flatMap(_ -> verifyEach(client, writes, stopped))
-                         .withFailure(cause -> writes.forEach(check -> check.readGate()
-                                                                            .resolve(cause.result())));
+    private static Promise<Unit> attemptKvMarker(EncryptionMarkerKv kv,
+                                                 EncryptionMarkerCheck check,
+                                                 org.pragmatica.lang.io.TimeSpan timeout,
+                                                 MarkerPass pass) {
+        return EncryptionMarkerKey.forNamespace(check.dhtKeyPrefix())
+                                  .async()
+                                  .flatMap(key -> attemptKvMarker(kv, check, key, timeout, pass));
     }
 
-    private static boolean writesMarker(DhtMarkerCheck check) {
+    private static Promise<Unit> attemptKvMarker(EncryptionMarkerKv kv,
+                                                 EncryptionMarkerCheck check,
+                                                 EncryptionMarkerKey key,
+                                                 org.pragmatica.lang.io.TimeSpan timeout,
+                                                 MarkerPass pass) {
+        return kv.isObserving()
+               ? observeKvMarker(kv, check, key, pass)
+               : voterAttempt(kv, check, key, timeout, pass);
+    }
+
+    private static Promise<Unit> voterAttempt(EncryptionMarkerKv kv,
+                                              EncryptionMarkerCheck check,
+                                              EncryptionMarkerKey key,
+                                              org.pragmatica.lang.io.TimeSpan timeout,
+                                              MarkerPass pass) {
+        return switch (pass) {
+            case READ_ONLY -> readOwnMode(kv, check, key, timeout);
+            case OPEN -> openInOwnMode(kv, check, key, timeout, kv::committedModeAfterWriting);
+            case OPEN_AFTER_UNKNOWN -> openInOwnMode(kv, check, key, timeout, kv::committedModeOrWriting);
+        };
+    }
+
+    /// C-ENC-A-PHASES phase 1, a voter or worker: the read precondition ([EncryptionMarkerKv#readable]), then the marker
+    /// as this node holds it; it submits no write. A committed marker must equal the own mode ([#requireOwnMode], terminal
+    /// otherwise); an absent one passes, because phase 2's write decides it.
+    private static Promise<Unit> readOwnMode(EncryptionMarkerKv kv,
+                                             EncryptionMarkerCheck check,
+                                             EncryptionMarkerKey key,
+                                             org.pragmatica.lang.io.TimeSpan timeout) {
+        return kv.readable(key)
+                 .timeout(timeout)
+                 .mapError(cause -> remapMarkerTimeout(cause,
+                                                       check.instanceName(),
+                                                       timeout))
+                 .flatMap(_ -> requireOwnModeIfMarked(kv, key, check).async());
+    }
+
+    private static Result<Unit> requireOwnModeIfMarked(EncryptionMarkerKv kv,
+                                                       EncryptionMarkerKey key,
+                                                       EncryptionMarkerCheck check) {
+        return kv.marker(key)
+                 .map(value -> requireOwnMode(value, check))
+                 .or(Result.unitResult());
+    }
+
+    /// O-1219-ENC-A, a voter or worker (architect answers :83-94): the read precondition, a fenced write of its own mode, then
+    /// the committed mode ([EncryptionMarkerKv#committedModeAfterWriting]); it opens iff that equals its own ([#requireOwnMode]).
+    /// The write is write-once, so the first opener's mode is the one committed and a later opener of the other mode reads it
+    /// back and refuses. An absent marker after its own write is retryable (C-D6MODE-1 Q6). On a backup-enabled cluster the
+    /// write before the restore decision is refused `RestoreGate.RestorePending`, which is retried.
+    ///
+    /// `committedMode` is how the attempt obtains the committed mode: [EncryptionMarkerKv#committedModeAfterWriting], or
+    /// [EncryptionMarkerKv#committedModeOrWriting] once an earlier write's outcome is unknown. The open rule is the same.
+    private static Promise<Unit> openInOwnMode(EncryptionMarkerKv kv,
+                                               EncryptionMarkerCheck check,
+                                               EncryptionMarkerKey key,
+                                               org.pragmatica.lang.io.TimeSpan timeout,
+                                               Fn2<Promise<Option<EncryptionMarkerValue>>, EncryptionMarkerKey, EncryptionMarkerValue> committedMode) {
+        return committedMode.apply(key,
+                                   ownMode(check))
+                            .timeout(timeout)
+                            .mapError(cause -> remapMarkerTimeout(cause,
+                                                                  check.instanceName(),
+                                                                  timeout))
+                            .flatMap(committed -> committed.toResult(new EncryptionMarkerKv.MarkerReadPending.OwnWritePending())
+                                                           .flatMap(value -> requireOwnMode(value, check))
+                                                           .flatMap(_ -> awaitCovered(kv, check, key))
+                                                           .async());
+    }
+
+    private static EncryptionMarkerValue ownMode(EncryptionMarkerCheck check) {
+        return EncryptionMarkerValue.encryptionMarkerValue(check.effectiveKeyring().isPresent());
+    }
+
+    /// C-D6-1.am3 as amended by O-1219-ENC-A (replacing #4216's am5 open on absent): an observer's attempt reads only
+    /// ([EncryptionMarkerKv#observedMarker]: restore decided, then the frontier) and submits nothing. An absent marker means
+    /// the mode is not yet decided by a voter: retryable [EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark] for both
+    /// observer kinds (C-D6MODE-1 Q5), the tier gated and the node not ready. A committed marker admits it iff it equals the
+    /// observer's own mode ([#requireOwnMode], terminal otherwise, am4). A promoted observer takes the voter branch on its
+    /// next attempt.
+    private static Promise<Unit> observeKvMarker(EncryptionMarkerKv kv,
+                                                 EncryptionMarkerCheck check,
+                                                 EncryptionMarkerKey key,
+                                                 MarkerPass pass) {
+        return kv.observedMarker(key)
+                 .flatMap(marker -> marker.toResult(new EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark()))
+                 .flatMap(value -> requireOwnMode(value, check))
+                 .flatMap(_ -> awaitCoveredInPass(kv, check, key, pass))
+                 .async();
+    }
+
+    /// An observer's attempt serves both passes; only the `OPEN` pass waits for coverage (C-ENC-A-PHASES phase 1 admits
+    /// nothing, G6).
+    private static Result<Unit> awaitCoveredInPass(EncryptionMarkerKv kv,
+                                                   EncryptionMarkerCheck check,
+                                                   EncryptionMarkerKey key,
+                                                   MarkerPass pass) {
+        return pass.opens()
+               ? awaitCovered(kv, check, key)
+               : Result.unitResult();
+    }
+
+    /// O-1219-ENC-B (am1/am2): once an encrypted own mode passed the open rule, the `OPEN` pass of every branch (voter,
+    /// worker, observer) also requires the marker's coverage attestation ([EncryptionMarkerKv#covered]); its absence is the
+    /// retryable [EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp], so the existing loop polls it while the
+    /// tier stays gated. "Covered" means a remote push holding the marker capture completed; it does NOT mean that backup is
+    /// restorable. A plaintext own mode never waits (G3). Runs after [#requireOwnMode], so an encrypted own mode here
+    /// means a committed `true` marker.
+    private static Result<Unit> awaitCovered(EncryptionMarkerKv kv,
+                                             EncryptionMarkerCheck check,
+                                             EncryptionMarkerKey key) {
+        return ownMode(check).encrypted()
+               ? kv.covered(key.namespace())
+               : Result.unitResult();
+    }
+
+    /// O-1219-ENC-A, the one open rule of every branch: the committed mode equals this node's own. No keyring over encrypted
+    /// keeps [EncryptionError.EncryptedTierRequiresKeyring]; a keyring over plaintext is [EncryptionMarkerKv.ModeMismatch]
+    /// (C-D6MODE-1 Q4). Both are terminal: waiting cannot change a write-once mode.
+    ///
+    /// Loss record: the DHT marker held the active key id; the KV marker holds only "encrypted", so the keyless refusal names
+    /// no key id ([#KEY_ID_NOT_RECORDED]).
+    private static Result<Unit> requireOwnMode(EncryptionMarkerValue committed, EncryptionMarkerCheck check) {
+        return committed.equals(ownMode(check))
+               ? Result.unitResult()
+               : modeRefusal(committed, check.instanceName());
+    }
+
+    private static Result<Unit> modeRefusal(EncryptionMarkerValue committed, String instanceName) {
+        return committed.encrypted()
+               ? new EncryptionError.EncryptedTierRequiresKeyring(instanceName, KEY_ID_NOT_RECORDED).result()
+               : new EncryptionMarkerKv.ModeMismatch(instanceName).result();
+    }
+
+    /// #858: fans [#verifyKvMarker] across every check in `checks` -- launched once, post-formation, by
+    /// `AetherNode.start()` (not awaited by it, C-D6-1.am2), generic over `storageSetups`' CONTENTS (no hardcoded instance
+    /// names), so an instance that starts carrying a DHT tier later (#783: `content` routed through `createAll`) is
+    /// covered automatically. Cancels the
+    /// remaining in-flight checks on the first failure (`allOfOrCancel`) since one failure fail-stops the
+    /// node regardless of the others' outcome.
+    ///
+    /// #1052: every check retries until it completes, so the only failure that reaches `allOfOrCancel` is a terminal one.
+    /// `stopped` is the owning node's stop signal (`PeriodicTasks#isCancelled`). A cancelled sibling's output promise
+    /// resolves at once, but its retry loop keeps attempting until `stopped` fires, because core `Retry` does not observe
+    /// its output. On a refusal that happens immediately: `Main#exitWithError` in production, `abortStart`'s stop in Ember.
+    ///
+    /// C-ENC-A-PHASES (CTO 2026-12-21, superseding #1170 round 2's keyless-then-keyring text): two phases.
+    /// - Phase 1 is read-only over ALL checks ([MarkerPass#READ_ONLY]): every refusal a committed marker can cause (a
+    ///   keyless check over `true`, a keyring check over `false`, the observer rules) is found before any write. A phase-1
+    ///   refusal commits nothing, so a retry after the operator's fix is not pinned to a sibling's mode (#1170's
+    ///   no-marker-after-refusal).
+    /// - Phase 2 is the ruled O-1219-ENC-A sequence, unchanged ([#verifyKvMarker]: fenced write of the own mode, re-read,
+    ///   open iff equal), keyless checks before keyring ones.
+    ///
+    /// BOUND: a phase-2 refusal can leave markers only when a concurrent first opener of the other mode commits between this
+    /// boot's phase-1 view (on a worker, its replica's, which can lag a marker committed before phase 1) and its phase-2
+    /// write; the refusal is then reported, and the markers this boot's siblings committed in phase 2 are not taken back
+    /// (#4228). A write that itself fails terminally (the node stopping mid-way)
+    /// can likewise leave its earlier siblings' markers. On any failure every check's gate is resolved with the refusal,
+    /// so a caller racing them fails with the real cause instead of waiting out the admission timeout.
+    static Promise<Unit> verifyKvMarkers(EncryptionMarkerKv kv,
+                                         List<EncryptionMarkerCheck> checks,
+                                         BooleanSupplier stopped) {
+        var writes = checks.stream().filter(StorageFactory::encrypts).toList();
+        var guards = checks.stream().filter(check -> !encrypts(check)).toList();
+
+        return allPass(checks,
+                       check -> readKvMarker(kv, check, stopped)).flatMap(_ -> allPass(guards,
+                                                                                       check -> openKvMarker(kv,
+                                                                                                             check,
+                                                                                                             stopped)))
+                      .flatMap(_ -> allPass(writes,
+                                            check -> openKvMarker(kv, check, stopped)))
+                      .withFailure(cause -> checks.forEach(check -> check.readGate()
+                                                                         .resolve(cause.result())));
+    }
+
+    /// Phase 1 of one check at the production bound and cadence; it never touches `readGate`.
+    private static Promise<Unit> readKvMarker(EncryptionMarkerKv kv,
+                                              EncryptionMarkerCheck check,
+                                              BooleanSupplier stopped) {
+        return retryKvMarker(kv,
+                             check,
+                             DHT_MARKER_TIMEOUT,
+                             DHT_MARKER_RETRY_BACKOFF,
+                             stopped,
+                             MarkerPass.READ_ONLY,
+                             MARKER_NOT_BACKED_UP_INFO_WINDOW);
+    }
+
+    private static Promise<Unit> openKvMarker(EncryptionMarkerKv kv,
+                                              EncryptionMarkerCheck check,
+                                              BooleanSupplier stopped) {
+        return verifyKvMarker(kv, check, DHT_MARKER_TIMEOUT, DHT_MARKER_RETRY_BACKOFF, stopped);
+    }
+
+    private static boolean encrypts(EncryptionMarkerCheck check) {
         return check.effectiveKeyring()
                     .isPresent();
     }
 
-    private static Promise<Unit> verifyEach(DHTClient client, List<DhtMarkerCheck> checks, BooleanSupplier stopped) {
+    private static Promise<Unit> allPass(List<EncryptionMarkerCheck> checks,
+                                         Fn1<Promise<Unit>, EncryptionMarkerCheck> pass) {
         if (checks.isEmpty()) {
             return Promise.UNIT;
         }
 
-        var verifications = checks.stream()
-                                  .map(check -> verifyDhtMarker(client,
-                                                                check,
-                                                                DHT_MARKER_TIMEOUT,
-                                                                DHT_MARKER_RETRY_BACKOFF,
-                                                                stopped))
-                                  .toList();
+        var verifications = checks.stream().map(pass::apply).toList();
 
         return Promise.allOfOrCancel(verifications).flatMap(results -> Result.firstFailureOf(results).fold(cause -> Promise.<Unit> failure(cause),
                                                                                                            _ -> Promise.UNIT));
     }
 
-    /// #1170: [#verifyDhtMarkers] over every instance in `setups`, as `AetherNode.start()` runs it
-    /// post-formation, plus the compensation for what [#createAll] committed before it. The DHT check
-    /// cannot run before formation (#858), so it can refuse a boot whose disk markers are already
-    /// stamped; without the rollback the operator's back-out to `encrypted = false` trips the reverse
-    /// guard on a marker no ciphertext justified (#852's symptom, one boundary out). BER, see
-    /// [EncryptingStorageTier.ArmedLocalDisk#rollbackMarker] for what it removes and what it refuses
-    /// to. The failure itself is returned unchanged -- a rollback that fails is logged, never
-    /// substituted for the refusal the operator has to act on.
-    static Promise<Unit> admitDhtMarkers(DHTClient client, Map<String, StorageSetup> setups, BooleanSupplier stopped) {
-        return verifyDhtMarkers(client,
-                                setups.values()
-                                      .stream()
-                                      .map(StorageSetup::dhtMarkerCheck)
-                                      .flatMap(Option::stream)
-                                      .toList(),
-                                stopped).withFailure(_ -> rollbackDiskMarkers(setups.values()));
+    /// #1170: [#verifyKvMarkers] over every instance in `setups`, as `AetherNode.start()` runs it post-formation, plus the
+    /// compensation for what [#createAll] committed before it. The marker check cannot run before formation (#858), so it
+    /// can refuse a boot whose disk markers are already stamped; without the rollback the operator's back-out to
+    /// `encrypted = false` trips the reverse guard on a marker no ciphertext justified (#852's symptom, one boundary out).
+    /// BER, see [EncryptingStorageTier.ArmedLocalDisk#rollbackMarker] for what it removes and what it refuses to. The
+    /// failure itself is returned unchanged -- a rollback that fails is logged, never substituted for the refusal the
+    /// operator has to act on.
+    static Promise<Unit> admitKvMarkers(EncryptionMarkerKv kv,
+                                        Map<String, StorageSetup> setups,
+                                        BooleanSupplier stopped) {
+        return verifyKvMarkers(kv,
+                               setups.values()
+                                     .stream()
+                                     .map(StorageSetup::dhtMarkerCheck)
+                                     .flatMap(Option::stream)
+                                     .toList(),
+                               stopped).withFailure(_ -> rollbackDiskMarkers(setups.values()));
     }
 
     // #249/#2268: disk markers only; an S3 bucket's marker stays, because the bucket is shared by the cluster.
@@ -1884,77 +2265,74 @@ public final class StorageFactory {
     /// any check refused (or was abandoned by a stop). Built from the same `readGate`s the tiers wait
     /// on, so "reported ready" and "DHT tier admitted" cannot disagree. `AetherNode` defers the NDM
     /// self-ready signal (lifecycle ACTIVE, reported READY) on it.
+    ///
+    /// Guarantee (R1, O-1221-FOLD): a withheld readiness reports each distinct refusal exactly once, in gate
+    /// order. C-ENC-A-PHASES settles every sibling gate with the same refusal, so equal refusals collapse into one
+    /// member of the composite (that member names its own instance); different refusals all survive.
+    /// Mechanism: [#distinctRefusals] keeps only the failed gate results, deduplicated by cause equality, before
+    /// composing them.
     static Promise<Unit> dhtAdmission(Map<String, StorageSetup> setups) {
         var gates = setups.values()
                           .stream()
                           .map(StorageSetup::dhtMarkerCheck)
                           .flatMap(Option::stream)
-                          .map(DhtMarkerCheck::readGate)
+                          .map(EncryptionMarkerCheck::readGate)
                           .toList();
 
-        return Promise.allOf(gates)
-                      .flatMap(results -> Result.allOf(results).async())
-                      .mapToUnit();
+        return Promise.allOf(gates).flatMap(StorageFactory::distinctRefusals);
     }
 
-    /// #1052: names, sorted, of the instances in `setups` whose DHT marker check is still pending --
-    /// the `dht-admission` readiness component's detail (`StatusRoutes`).
+    // R1: `Result.Failure` is a record, so `distinct()` collapses gates settled with equal causes.
+    static Promise<Unit> distinctRefusals(List<Result<Unit>> results) {
+        return Result.allOf(results.stream().filter(Result::isFailure).distinct().toList())
+                     .mapToUnit()
+                     .async();
+    }
+
+    /// #1052: the instances in `setups` whose DHT marker check is still pending, sorted -- the `dht-admission` readiness
+    /// component's detail (`StatusRoutes`). C-ENC-B-CENSUS Q3: each entry is the instance name, followed by the cause of
+    /// its latest failed attempt once there is one, so an instance waiting for a remote backup says so from attempt 1.
     public static List<String> pendingDhtAdmissions(Map<String, StorageSetup> setups) {
         return setups.entrySet()
                      .stream()
                      .filter(entry -> entry.getValue()
                                            .dhtAdmissionPending())
-                     .map(Map.Entry::getKey)
+                     .map(entry -> entry.getKey() + entry.getValue()
+                                                         .dhtMarkerCheck()
+                                                         .flatMap(StorageFactory::pendingReason)
+                                                         .or(""))
                      .sorted()
                      .toList();
     }
 
-    private static Promise<Unit> writeDhtMarker(DHTClient client,
-                                                String dhtKeyPrefix,
-                                                String instanceName,
-                                                EncryptionKeyring ring,
-                                                org.pragmatica.lang.io.TimeSpan timeout) {
-        return client.put(dhtKeyPrefix + "/" + EncryptingStorageTier.MARKER_FILE_NAME,
-                          ring.activeKeyId().getBytes(StandardCharsets.UTF_8))
-                     .timeout(timeout)
-                     .mapError(cause -> remapMarkerTimeout(cause, instanceName, timeout));
+    /// C-ENC-B-CENSUS Q3: the suffix [#pendingDhtAdmissions] appends to a pending instance's name -- the cause of its
+    /// latest failed attempt, empty before the first attempt fails.
+    static Option<String> pendingReason(EncryptionMarkerCheck check) {
+        return check.lastPendingCause()
+                    .get()
+                    .map(cause -> " (waiting: " + cause.message() + ")");
     }
 
-    /// #858 C2: `.timeout()` is safe to call directly on these two chains -- unlike
-    /// `DhtStorageTier#admission`'s `readGate` -- because `client.put`/`client.get` return a fresh,
-    /// single-use, non-shared promise per call; there is no second reader who could observe a
-    /// timeout-vs-real-result race on the same promise.
+    /// #858 C2: `.timeout()` is safe on these chains because each attempt builds a fresh, single-use, non-shared promise;
+    /// there is no second reader who could observe a timeout-vs-real-result race on the same promise.
     ///
-    /// Two distinct causes, never conflated: a marker get/put that itself times out after formation
-    /// means the attempt never learned whether a marker exists, so it fails on THIS cause (#1052: and
-    /// is retried)
-    /// ([EncryptionError.DhtMarkerCheckTimedOut]) -- never [EncryptionError.EncryptedTierRequiresKeyring],
-    /// which means the opposite: the marker WAS read successfully, it is present, and no keyring is
-    /// configured for the instance ([#refuseIfDhtEncryptedWithoutKeyring] -- the only branch that raises
-    /// it here; it compares nothing against a keyring, and with a keyring configured the marker is
-    /// overwritten unread, #831).
+    /// Two distinct causes, never conflated: a barrier round or marker write that times out means the attempt never learned
+    /// whether a marker exists, so it fails on THIS cause (#1052: and is retried)
+    /// ([EncryptionError.DhtMarkerCheckTimedOut]) -- never [EncryptionError.EncryptedTierRequiresKeyring], which means the
+    /// opposite: the marker WAS read after the read precondition held, it says encrypted, and no keyring is configured for
+    /// the instance ([#requireOwnMode] -- the only branch that raises it here).
+    ///
+    /// C-RHA2-L2 am3, #1052: a worker's forwarded marker write that got no answer arrives as the terminal
+    /// [ForwardingError.OutcomeUnknown], because the forwarder never re-sends. This check may repeat it: the marker key is
+    /// write-once at the applier (`WriteOnceKey`), so a repeat of the same mode changes nothing and a different committed mode
+    /// refuses it, and the next attempt re-reads before it writes ([MarkerPass#OPEN_AFTER_UNKNOWN]). It therefore becomes the
+    /// retryable [EncryptionMarkerKv.MarkerReadPending.WriteOutcomeUnknown], for this caller only.
     private static Cause remapMarkerTimeout(Cause cause, String instanceName, org.pragmatica.lang.io.TimeSpan timeout) {
-        return cause instanceof CoreError.Timeout
-               ? new EncryptionError.DhtMarkerCheckTimedOut(instanceName, timeout.millis())
-               : cause;
-    }
-
-    /// #858: the DHT-namespace reverse direction of [#writeDhtMarker], mirroring
-    /// [EncryptingStorageTier#refuseIfEncryptedWithoutKeyring] for local disk. An absent marker means
-    /// this DHT namespace was never encrypted and a bare tier is legitimate; its presence means
-    /// blocks under `dhtKeyPrefix` are ciphertext, and a bare tier over them would silently hand back
-    /// framed `AEC1...` bytes as content on every read.
-    private static Promise<Unit> refuseIfDhtEncryptedWithoutKeyring(DHTClient client,
-                                                                    String dhtKeyPrefix,
-                                                                    String instanceName,
-                                                                    org.pragmatica.lang.io.TimeSpan timeout) {
-        return client.get(dhtKeyPrefix + "/" + EncryptingStorageTier.MARKER_FILE_NAME)
-                     .flatMap(marker -> marker.fold(() -> Promise.success(unit()),
-                                                    bytes -> Promise.<Unit> failure(new EncryptionError.EncryptedTierRequiresKeyring(instanceName,
-                                                                                                                                     new String(bytes,
-                                                                                                                                                StandardCharsets.UTF_8)))))
-                     .timeout(timeout)
-                     .mapError(cause -> remapMarkerTimeout(cause, instanceName, timeout));
+        return switch (cause) {
+            case CoreError.Timeout _ -> new EncryptionError.DhtMarkerCheckTimedOut(instanceName, timeout.millis());
+            case ForwardingError.OutcomeUnknown unknown -> EncryptionMarkerKv.MarkerReadPending.WriteOutcomeUnknown.writeOutcomeUnknown(unknown);
+            default -> cause;
+        };
     }
 
     /// A0b: the tier the operator asked for by writing `disk_path` fails the boot when it cannot be opened, and so does a
@@ -1990,9 +2368,18 @@ public final class StorageFactory {
     public record ConfiguredDiskPathUnopenable(String instance, String diskPath, Cause cause) implements Cause {
         @Override
         public String message() {
+            return describe(cause.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(cause.clientMessage());
+        }
+
+        private String describe(String reason) {
             return "[storage." + instance
                  + "] disk_path = '" + diskPath
-                 + "' cannot be opened (" + cause.message()
+                 + "' cannot be opened (" + reason
                  + "); refusing to boot without the disk tier the operator asked for. Fix the mount or permissions,"
                  + " or remove disk_path to take the node's default placement";
         }
@@ -2078,9 +2465,9 @@ public final class StorageFactory {
     /// [EncryptingStorageTier#refuseIfEncryptedWithoutKeyring] before reaching the bare-disk-tier
     /// branch -- silently handing back framed `AEC1...` bytes as plaintext would otherwise be
     /// possible if `diskPath` was previously encrypted (marker present) and this boot supplies no
-    /// keyring for it. The DHT-side counterpart of that same guard ([#refuseIfDhtEncryptedWithoutKeyring])
+    /// keyring for it. The DHT-side counterpart of that same guard ([#requireOwnMode])
     /// no longer runs HERE (#858) -- [#maybeEncryptDht] only builds the (gated) tier and its
-    /// [#DhtMarkerCheck]; the actual marker read/refuse runs post-formation, in `AetherNode.start()`.
+    /// [#EncryptionMarkerCheck]; the actual marker read/refuse runs post-formation, in `AetherNode.start()`.
     private static Result<TierBuild> buildTierList(String name,
                                                    MemoryTier memoryTier,
                                                    LocalDiskTier diskTier,
@@ -2120,7 +2507,7 @@ public final class StorageFactory {
                                                       List<StorageTier> tiers,
                                                       StorageConfig config,
                                                       String nodeId,
-                                                      Option<DhtMarkerCheck> dhtMarkerCheck,
+                                                      Option<EncryptionMarkerCheck> dhtMarkerCheck,
                                                       DegradeReporter degrade) {
         return AnchorRetention.anchorRetention(config.anchorRetention()).flatMap(anchorRetention -> assembleSetup(name,
                                                                                                                   tiers,
@@ -2135,7 +2522,7 @@ public final class StorageFactory {
                                                       List<StorageTier> tiers,
                                                       StorageConfig config,
                                                       String nodeId,
-                                                      Option<DhtMarkerCheck> dhtMarkerCheck,
+                                                      Option<EncryptionMarkerCheck> dhtMarkerCheck,
                                                       DegradeReporter degrade,
                                                       AnchorRetention anchorRetention) {
         var metadataStore = MetadataStore.inMemoryMetadataStore(name);

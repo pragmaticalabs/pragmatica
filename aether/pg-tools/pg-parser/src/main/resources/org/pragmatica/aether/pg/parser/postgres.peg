@@ -364,36 +364,42 @@ RestOfStatement <- (DollarString / BasicString / EscapeString / !';' .)*
 Expr            <- OrExpr
 OrExpr          <- AndExpr (OrKW AndExpr)*
 AndExpr         <- NotExpr (AndKW NotExpr)*
-NotExpr         <- NotKW NotExpr / CompareExpr
-CompareExpr     <- IsExpr (CompareOp IsExpr / NotKW? InExpr / NotKW? BetweenExpr / NotKW? LikeExpr / NotKW? SimilarToExpr / IsDistinctFrom)?
+NotExpr         <- NotKW NotExpr / IsExpr
 
-CompareOp       <- '<=' / '>=' / '<>' / '!=' / '<' / '>' / '='
-
-IsExpr          <- AddExpr IsClause?
+# The IS forms bind looser than the comparisons, IN, BETWEEN and LIKE, and tighter than NOT: `a = b IS NULL` is
+# `(a = b) IS NULL`. The tree is flat: each part of an IsExpr after the first applies to everything before it, so the
+# CompareTail in `a IS NULL = b` compares `a IS NULL` with `b`. Nothing but AND and OR follows `IS DISTINCT FROM x`.
+IsExpr          <- CompareExpr (IsClause CompareTail?)* IsDistinctFrom?
 # NOTE: no bare `NotKW NullKW` alternative. PostgreSQL spells this `IS NOT NULL`, `ISNULL` or
 # `NOTNULL`; there is no postfix `expr NOT NULL`. With it present, `DEFAULT true NOT NULL`
 # parsed as `DEFAULT (true NOT NULL)` -- the Expr swallowed the column's NOT NULL constraint,
 # so the column silently stayed nullable. Order-dependent: `NOT NULL DEFAULT true` was fine.
-IsClause        <- IsKW NotKW? (NullKW / TrueKW / FalseKW / UnknownKW / DistinctKW FromKW AddExpr) / IsnullKW / NotnullKW
+IsClause        <- IsKW NotKW? (NullKW / TrueKW / FalseKW / UnknownKW) / IsnullKW / NotnullKW
+IsDistinctFrom  <- IsKW NotKW? DistinctKW FromKW CompareExpr
+
+# The comparisons do not chain: an operand takes at most one CompareTail.
+CompareExpr     <- OtherExpr CompareTail?
+CompareTail     <- CompareOp OtherExpr / NotKW? InExpr / NotKW? BetweenExpr / NotKW? LikeExpr / NotKW? SimilarToExpr
+CompareOp       <- '<=' / '>=' / '<>' / '!=' / '<' / '>' / '='
 
 InExpr          <- InKW '(' (SelectStmt / ExprList) ')'
-BetweenExpr     <- BetweenKW (SymmetricKW / AsymmetricKW)? AddExpr AndKW AddExpr
-LikeExpr        <- (LikeKW / IlikeKW) AddExpr (EscapeKW AddExpr)?
-SimilarToExpr   <- SimilarKW ToKW AddExpr (EscapeKW AddExpr)?
-IsDistinctFrom  <- IsKW NotKW? DistinctKW FromKW IsExpr
+BetweenExpr     <- BetweenKW (SymmetricKW / AsymmetricKW)? OtherExpr AndKW OtherExpr
+LikeExpr        <- (LikeKW / IlikeKW) OtherExpr (EscapeKW OtherExpr)?
+SimilarToExpr   <- SimilarKW ToKW OtherExpr (EscapeKW OtherExpr)?
 
+# Operator precedence follows PostgreSQL, from tight to loose: `.name`; `[ ]`; `::`; unary + and -; `^`;
+# `* / %`; `+ -`; then ONE left-associative level for every other operator. All binary levels are
+# left-associative and flat in the tree: the operands of a level are its children, left to right.
+OtherExpr       <- AddExpr (OtherOp AddExpr)*
+OtherOp         <- '||' / '->>' / '->' / '#>>' / '#>' / '@>' / '<@' / '&&' / '@@' / '@?' / '?|' / '?&' / '?'
 AddExpr         <- MulExpr (('+' / !'->' '-') MulExpr)*
-MulExpr         <- UnaryExpr (('*' / '/' / '%') UnaryExpr)*
-UnaryExpr       <- ('+' / !'->' '-') UnaryExpr / ExponentExpr
-ExponentExpr    <- ConcatExpr ('^' ConcatExpr)?
-ConcatExpr      <- ArrayExpr ('||' ArrayExpr)*
-ArrayExpr       <- TypeCastExpr ('[' Expr (':' Expr)? ']')*
-TypeCastExpr    <- PostfixExpr ('::' DataType)*
+MulExpr         <- ExponentExpr (('*' / '/' / '%') ExponentExpr)*
+ExponentExpr    <- UnaryExpr ('^' UnaryExpr)*
+UnaryExpr       <- ('+' / !'->' '-') UnaryExpr / TypeCastExpr
+TypeCastExpr    <- ArrayExpr ('::' DataType)*
+ArrayExpr       <- PostfixExpr ('[' Expr (':' Expr)? ']')*
 PostfixExpr     <- PrimaryExpr PostfixOp*
-PostfixOp       <- '.' '*' / '.' ColLabel / JsonOp PrimaryExpr / ArrayOverlapOp PrimaryExpr
-
-JsonOp          <- '->>' / '->' / '#>>' / '#>'
-ArrayOverlapOp  <- '@>' / '<@' / '&&'
+PostfixOp       <- '.' '*' / '.' ColLabel
 
 PrimaryExpr     <- ExistsExpr / ArrayExprConstructor / RowExpr / CastExpr / CaseExpr / CoalesceExpr / NullIfExpr / GreatestLeastExpr / ExtractExpr / PositionExpr / SubstringExpr / TrimExpr / OverlayExpr / AnyAllExpr / SubqueryExpr / TypedLiteral / SpecialFuncExpr / FuncCall / Literal / ParamRef / '(' Expr ')' / ColRef
 

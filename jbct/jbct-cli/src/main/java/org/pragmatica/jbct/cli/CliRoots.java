@@ -30,6 +30,8 @@ import org.pragmatica.lang.Result;
 public sealed interface CliRoots {
     /// The `--mode` flag name as the summary line quotes it.
     String MODE_FLAG = "--mode";
+    /// The `--threads` flag name as its refusal quotes it.
+    String THREADS_FLAG = "--threads";
 
     /// Resolve the roots of the run from the command's arguments; empty (after printing the refusal and the collector's
     /// warnings to `err`) when a configuration layer or the mode override cannot be used.
@@ -130,6 +132,8 @@ public sealed interface CliRoots {
 
     /// The exit status of an INCOMPLETE run: the tool could not do its job.
     int INCOMPLETE_EXIT = 2;
+    /// jbct itself failed on at least one file (#4392): neither findings (1) nor a wrong input or configuration (2).
+    int CRASHED_EXIT = 3;
 
     /// The exit status of a verdict: CLEAN 0, FINDINGS 1, INCOMPLETE 2, and `nothingCollectedExit` when the plan held no file.
     static int exitCode(Verdict verdict, int nothingCollectedExit) {
@@ -138,6 +142,7 @@ public sealed interface CliRoots {
             case FINDINGS -> 1;
             case INCOMPLETE -> INCOMPLETE_EXIT;
             case NOTHING_COLLECTED -> nothingCollectedExit;
+            case CRASHED -> CRASHED_EXIT;
         };
     }
 

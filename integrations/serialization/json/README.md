@@ -223,7 +223,7 @@ JsonMapper jackson = JsonMapper.jsonMapper().withPragmaticaTypes().withValueObje
 | `failOnUnknown` | `false` | refuse an undeclared member instead of skipping it | `FAIL_ON_UNKNOWN_PROPERTIES` |
 | `failOnDuplicate` | `false` | refuse a repeated key (records, maps, skipped objects) instead of keeping the last value | `STRICT_DUPLICATE_DETECTION` |
 | `maxDepth` | 1000 | nesting limit, per container | `maxNestingDepth` |
-| `maxStringLength` | `Integer.MAX_VALUE` | string values read, every key, the text of an integer or a skipped number | `maxStringLength` and `maxNameLength` |
+| `maxStringLength` | `Integer.MAX_VALUE` | string values read, every key, the text of an integer that is read | `maxStringLength` and `maxNameLength` |
 | `maxNumberLength` | `Integer.MAX_VALUE` | digits of any number, read or skipped | `maxNumberLength` |
 | `maxDocumentSize` | `Integer.MAX_VALUE` | bytes of the document, checked before reading | `maxDocumentLength` |
 
@@ -244,10 +244,10 @@ only on an unknown key; `failOnDuplicate` only when the seen-field bit mask (or 
 limit is at most one comparison per string, number or container, and the document size one comparison per decode.
 
 Where Jackson's enforcement is an artefact of its buffers, the generated codecs follow the rule rather than the
-artefact, and the difference is pinned by `OptionsConformanceTest`: a skipped string value is not measured (Jackson
-measures one only when its text buffer grows, from 200 characters, so it refuses some long skipped strings), and the
-text of a number is measured where Jackson measures it (integers, and any skipped number; not a floating-point number
-that is read). Declared field names are matched without a length check, which is why `maxStringLength` must be at
+artefact, and the difference is pinned by `OptionsConformanceTest`: the text of a skipped number is not measured
+(Jackson 3.3 skips an unknown member without buffering it and measures a number's text only when its text buffer grows,
+from 200 characters, so it refuses some long skipped numbers), and the text of a number is measured where Jackson
+measures it (integers that are read; not a floating-point number that is read, and no skipped string or number). Declared field names are matched without a length check, which is why `maxStringLength` must be at
 least 64.
 
 ### Names

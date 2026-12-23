@@ -1285,9 +1285,8 @@ class ClusterConfigRoutesApplyTest {
         }
 
         /// Model a competing writer that wins the race: our `Put` is discarded and a re-read observes
-        /// the competitor's value instead. This is the rejection shape the apply result cannot show —
-        /// under batch merging every submitter receives the full merged result list — and the reason
-        /// [ClusterConfigRoutes] must confirm a write by re-reading committed state.
+        /// the competitor's value instead. This is the rejection shape the apply result cannot show, and
+        /// the reason [ClusterConfigRoutes] must confirm a write by re-reading committed state.
         void loseWritesTo(AetherValue winner) {
             raceWinner = Option.some(winner);
         }

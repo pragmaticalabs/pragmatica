@@ -19,8 +19,7 @@ below covers what happens *inside* the process once a stop signal — from eithe
 | `65` | Configuration refused (#2052) — a config file was GIVEN with `--config=` and is missing, not a regular file, unparseable, or fails validation. The node does NOT boot on defaults. A `FATAL: refusing to start: …` line naming the file and the cause goes to the log AND to stderr. With no `--config=` at all the node still boots on defaults (deliberate: forge, tests, bare `java -jar`). | `Main#refuseConfig` (via `Main#resolveConfig`) |
 | `69` | Cloud integration refused (#2058) — the node config HAS a `[cloud]` section and the integration it names cannot be created: missing provider credentials, an unknown provider, or an invalid provider setting. The node does NOT boot without it (it used to log one line and run with no provisioning, replacement or scaling until the first incident). A `FATAL: refusing to start: the [cloud] section names provider '<p>' but its integration could not be created: …` line naming the provider, the cause and the `[cloud.credentials]` keys to add goes to the log AND to stderr. No `[cloud]` section at all is unchanged; a `docker` section is refused only when its provider rejects a `[backup] path` outside `/data` (TOML or `AETHER_BACKUP_PATH`; the named-volume rule, #1968), so a docker node can also exit 69 for that reason. | `Main#refuseCloudIntegration` (via `Main#resolveCloudIntegration`) |
 | `70` | KV notification dispatcher failed (`EX_SOFTWARE`, #2648) — the thread that delivers this node's committed KV-Store changes to its own components hit a failure it cannot contain (an `Error` in a handler or in the delivery loop, or a replay called from where it would wait for itself). The node holds committed state it can no longer deliver, so it stops instead of serving it: the store logs the failing handler, the notification, the sequence numbers and a thread dump, then the process logs `FATAL: this node's KV notification dispatcher failed …`, flushes the log (bounded by 5 s) and halts. No shutdown hook runs. Forge and Ember hosts stop only the affected node. | `Main#exitKvDispatcherFailed`, `KVStore` dispatcher |
-| `74` | Own consensus history unreadable (`EX_IOERR`, #1468) — the node could not restore its OWN persisted consensus snapshot (corrupt or unreadable `[backup]` state), so it never activated: it stayed `JOINING`, `start()` did not resolve, and `/health/ready` stayed not-ready. After the failure had persisted for 120 s the process logs `FATAL: this node could not restore its own persisted consensus history …` naming the cause and halts itself. It never started with partial state. The 120 s is a chosen bound for the operator, not a recovery window: the fence is permanent within the process. Only a production `Main` launch arms it; Forge and Ember hosts own their nodes. | `Main#exitConsensusRestoreFailed`, `OwnRestoreWatchdog` |
-| `75` | Restored consensus state could not be persisted (`EX_TEMPFAIL`, #1516) — the node restored its own snapshot or adopted a peer's, and the re-persist of that state to its storage failed (disk full, permissions, I/O error). It never activated on state its disk does not hold: it stayed `JOINING`, `start()` did not resolve, and `/health/ready` stayed not-ready. After the failure had persisted for 120 s the process logs `FATAL: this node restored consensus state but could not persist it …` naming the cause and halts itself. The fence is permanent within the process, so the 120 s is a chosen bound for the operator, not a recovery window. Only a production `Main` launch arms it; Forge and Ember hosts own their nodes. | `Main#exitConsensusStatePersistFailed`, `OwnRestoreWatchdog` |
+| `75` | Restored consensus state could not be persisted (`EX_TEMPFAIL`, #1516) — the node restored or adopted a peer's consensus state, and the persist of that state failed. Consensus state is in memory, so this is `KVStore.makeSnapshot` failing (an encode error, or an out-of-memory while encoding a large store on a resyncing node), not a disk fault. It never activated on state it did not persist: it stayed `JOINING`, `start()` did not resolve, and `/health/ready` stayed not-ready. After the failure had persisted for 120 s the process logs `FATAL: this node restored consensus state but could not persist it …` naming the cause and halts itself. The fence is permanent within the process, so the 120 s is a chosen bound for the operator, not a recovery window. Only a production `Main` launch arms it; Forge and Ember hosts own their nodes. Kept by ruling C-RHa-2 on #4115 and deleted with the re-persist fence in RHc. | `Main#exitConsensusStatePersistFailed`, `OwnRestoreWatchdog` |
 | `78` | Identity refused (`EX_CONFIG`, #1558) — the running cluster already knows this NodeId under a different boot token, so it treats this process as a second process claiming a retired identity and refuses it. The process logs `FATAL: this node's identity <id> was refused by the cluster` and halts itself. See [Control state recovery](../operators/durable-control-recovery.md). | `SwimAssembly#exitRefusedIdentity` (via `BootTokens#onSelfRefused`) |
 
 A supervisor should treat these codes as follows:
@@ -41,13 +40,7 @@ A supervisor should treat these codes as follows:
 - `70`: a restart is safe: the node re-syncs its state from its peers `[design intent — unverified]`. Alert on the code and keep the FATAL line and the thread
   dump before it: they name the handler that failed, and a defect that stopped one node can stop the next on the same input.
   A supervisor may restart it with a back-off (for example systemd `Restart=on-failure` with a `RestartSec=` and a `StartLimitBurst`).
-- `74`: **do not restart with the same snapshot.** A restart reads the same unreadable state and stops the same way. Repair or
-  remove the node's backup state, or replace the node under a fresh NodeId and let it sync. Exclude it from automatic
-  restart-on-failure policies (for example systemd `RestartPreventExitStatus=74`).
-- `75`: **fix the node's storage first, then restart.** The failure is the disk, not the snapshot: a restart on the same fault stops the
-  same way after 120 s, but once space, permissions or the device are repaired the node starts, re-syncs from its peers and
-  activates. A supervisor should restart it with a back-off (for example systemd `Restart=on-failure` with `RestartSec=` of a few minutes
-  and a `StartLimitBurst`), not immediately and not forever; alert on the exit code so the storage fault is seen.
+- `75`: **restart, and expect it to re-sync.** There is no storage to repair: the failure is the in-memory snapshot of the restored state (an encode error or an out-of-memory), and a restart re-syncs the node from its peers. If it recurs on the same node, give the node more heap or replace it. A supervisor should restart it with a back-off (for example systemd `Restart=on-failure` with `RestartSec=` of a few minutes and a `StartLimitBurst`), not immediately and not forever; alert on the exit code, and keep the FATAL line that names the cause. Removed with the re-persist fence in RHc (C-RHa-2).
 - `78`: **do NOT restart under the same identity.** A restart draws a new boot token and is refused
   again for as long as any running peer remembers the old one. Replace the node with a new one under a
   fresh NodeId. With every process of the old cluster stopped no peer remembers the old tokens, but a
@@ -89,9 +82,12 @@ procedure already uses for its own self-exit (code `2`, above) — at the cost o
 hooks and flushing no log appenders on its own, both of which `Main#shutdownNode` therefore does
 explicitly, synchronously, immediately before the halt call.
 
-**Why 30 seconds:** generous relative to `EmberCluster`'s 10-second per-node stop bound in tests (that
-bound covers one node among several stopping in parallel; this bound covers a single node stopping
-alone), while still short enough that a container orchestrator's own stop/restart grace period is
+**Why 30 seconds:** the bound is not a free-standing number. It is the node's declared worst-case stop
+(`AetherNode#STOP_BUDGET`, 28 s: the backup flush and the reap behind it beside the quorum leave, the deployment wiring close and the sealer flush, then the config feed
+release, the HTTP listeners beside each other, the shared resource scope, the cluster node and the KV store close,
+each at its own bound) plus a 2 s margin (`Main#SHUTDOWN_MARGIN`), and `StopBudgetTest` pins that sum to at most the
+30 s envelope operators size their orchestrator grace period to. Ember's per-node stop bound derives from the same
+budget. The envelope is still short enough that a container orchestrator's own stop/restart grace period is
 violated loudly — an ERROR log, a full thread dump, and exit `3` — rather than the previous behavior,
 an unbounded hook that could park forever with no signal to the operator at all.
 
@@ -102,6 +98,26 @@ starvation could make even a `.timeout()`-guarded operation fail to fire, which 
 addresses at the `Promise` layer) but did not identify a specific blocking call inside
 `AetherNode#stop()` from a real occurrence. The dump is the mechanism that will eventually answer that
 from a live incident, not a diagnosis already reached here.
+
+## Encrypted DHT storage and the backup remote (O-1219-ENC-B)
+
+- **Boot refusal.** A node with an instance encrypted over a DHT tier (or `streams_encrypted` with the DHT enabled) and
+  no `[backup]` with a non-blank `remote` does not start: construction fails with `EncryptedDhtRequiresBackup`, naming
+  the instance. Fix: set `[backup] enabled = true` with a `path` and a `remote`
+  ([configuration](configuration.md)), or turn encryption off for that instance before it holds data.
+- **Waiting for a remote backup.** After formation, an encrypted DHT namespace opens only once the leader has pushed a
+  backup capture holding its encryption marker to the remote. Until then the node stays not-ready and the
+  `dht-admission` readiness component is DOWN, its detail naming the instance and, from the first failed attempt, the
+  reason, for example `artifacts (waiting: encryption-marker check deferred: encrypted namespace 'artifacts-blocks' is
+  not yet in a remote backup; ...)`. The log carries an INFO line per attempt for the first 65 s, then a WARN and the
+  `STORAGE_DHT_MARKER_UNVERIFIED` degrade.
+- **What to do.** On a first boot, wait: the window is the backup debounce plus one push, plus the wait for the next
+  retry of the marker check (backoff up to about 30 s). If the status persists, check that the leader can reach the
+  `[backup] remote` and that the remote accepts fast-forward pushes. Once pushes have failed for 60 s the leader logs
+  `BACKUP_PUSH_FAILING` (WARN); it is a log line, not a cluster event, so look in the current leader's log. The
+  namespace opens on the next attempt after a push lands; no restart is needed.
+- Covered means only that a push to the remote holding the marker capture completed. It does not mean that backup can
+  be restored.
 
 ## Related
 

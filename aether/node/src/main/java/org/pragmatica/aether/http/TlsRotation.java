@@ -107,7 +107,7 @@ public final class TlsRotation {
     public <T> Promise<T> refuse(Cause cause) {
         var typed = new HttpServerError.TlsRotationRefused(serverName, cause);
 
-        raiseRefused(typed.message());
+        raiseRefused(typed.clientMessage());
 
         return typed.promise();
     }
@@ -116,7 +116,7 @@ public final class TlsRotation {
     @Contract
     public void renewalRefused(Cause cause) {
         raiseRefused("TLS certificate renewal of the cluster " + subjectKind
-                    + " refused, keeping the current certificate: " + cause.message());
+                    + " refused, keeping the current certificate: " + cause.clientMessage());
     }
 
     private void raiseRefused(String message) {

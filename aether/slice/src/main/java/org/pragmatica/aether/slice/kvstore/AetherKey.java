@@ -12,13 +12,20 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
+import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
 import org.pragmatica.cluster.state.kvstore.HolderGuarded;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
+import org.pragmatica.cluster.state.kvstore.WriteOnceKey;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.CommunityId;
+import org.pragmatica.dht.api.GlobalRing;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -165,6 +172,217 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         @Override
         public boolean isBackedUp() {
             return false;
+        }
+    }
+
+    /// The active garbage-collection sweep of the global ring (DHT Wave 1 D3), whose value is [AetherValue.GlobalGcSweepValue]. Cluster state and
+    /// backed up (the default): a sweep stamp lost to a restore would let a post-restore sweep run with no memory of the one in flight. A
+    /// [LeaderAuthorizedKey] (single authority, OD-13(a)): a bare `Put` is dropped, so only a leader transaction writes it, and a restore applies it
+    /// through one.
+    record GlobalGcSweepKey() implements ClusterStateKey, LeaderAuthorizedKey {
+        private static final String KEY = "global-gc-sweep";
+
+        @SuppressWarnings("JBCT-VO-02")
+        public static final GlobalGcSweepKey SINGLETON = new GlobalGcSweepKey();
+
+        @Override
+        public String asString() {
+            return KEY;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        @SuppressWarnings("JBCT-VO-02")
+        public static GlobalGcSweepKey globalGcSweepKey() {
+            return SINGLETON;
+        }
+
+        public static Result<GlobalGcSweepKey> globalGcSweepKey(String key) {
+            if (!KEY.equals(key)) {
+                return GLOBAL_GC_SWEEP_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            return success(SINGLETON);
+        }
+    }
+
+    /// The delete log of one partition of the global ring (DHT Wave 1 D3), whose value is [AetherValue.GlobalDeleteLogValue]. Cluster state and
+    /// backed up (the default): D-I5's lossy-restore exemption presumes the log survives a restore. A [LeaderAuthorizedKey] (single authority,
+    /// OD-13(a)), written by a leader transaction only, restore included. The factory refuses a partition outside
+    /// `0..GlobalRing.PARTITION_COUNT - 1` (C-D3-DLK-1): a log the sweep never visits would leak the blocks of every delete recorded in it.
+    record GlobalDeleteLogKey(int partition) implements ClusterStateKey, LeaderAuthorizedKey {
+        private static final String PREFIX = "global-delete-log/";
+
+        @Override
+        public String asString() {
+            return PREFIX + partition;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+        public GlobalDeleteLogKey {
+            partition = checkedPartition(partition).fold(AetherKey::refuse, value -> value);
+        }
+
+        public static Result<GlobalDeleteLogKey> globalDeleteLogKey(int partition) {
+            return checkedPartition(partition).map(GlobalDeleteLogKey::new);
+        }
+
+        private static Result<Integer> checkedPartition(int partition) {
+            return Verify.ensure(partition,
+                                 Verify.Is::between,
+                                 0,
+                                 GlobalRing.PARTITION_COUNT - 1,
+                                 _ -> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR.apply(PREFIX + partition));
+        }
+
+        public static Result<GlobalDeleteLogKey> globalDeleteLogKey(String key) {
+            if (!key.startsWith(PREFIX)) {
+                return GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            return Number.parseInt(key.substring(PREFIX.length()))
+                         .mapError(_ -> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR.apply(key))
+                         .flatMap(partition -> globalDeleteLogKey(partition));
+        }
+    }
+
+    /// The encryption marker of one storage namespace (DHT Wave 1 D3), whose value is [AetherValue.EncryptionMarkerValue]. Cluster state and
+    /// backed up (the default): the marker must survive a cold restart. Write-once (O-1219-ENC-A, [WriteOnceKey]): the first opener decides
+    /// the namespace's mode and the applier refuses any other value and any removal; its one write path is a fenced write
+    /// ([FencedWriteOnly], C-D6MODE-1 Q3), and a backup restore's leader transaction or a snapshot install still reinstates it.
+    record EncryptionMarkerKey(String namespace) implements ClusterStateKey, WriteOnceKey, FencedWriteOnly {
+        private static final String PREFIX = "encryption-marker/";
+
+        @Override
+        public String asString() {
+            return PREFIX + namespace;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+        public EncryptionMarkerKey {
+            namespace = checkedNamespace(namespace).fold(AetherKey::refuse, value -> value);
+        }
+
+        public static Result<EncryptionMarkerKey> forNamespace(String namespace) {
+            return checkedNamespace(namespace).map(EncryptionMarkerKey::new);
+        }
+
+        private static Result<String> checkedNamespace(String namespace) {
+            return Verify.ensure(namespace, Verify.Is::notBlank, ENCRYPTION_MARKER_KEY_FORMAT_ERROR);
+        }
+
+        public static Result<EncryptionMarkerKey> encryptionMarkerKey(String key) {
+            return key.startsWith(PREFIX)
+                   ? forNamespace(key.substring(PREFIX.length())).mapError(_ -> ENCRYPTION_MARKER_KEY_FORMAT_ERROR.apply(key))
+                   : ENCRYPTION_MARKER_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
+    /// The attestation that a remote backup push holding the encryption marker of one storage namespace completed (O-1219-ENC-B),
+    /// whose value is [AetherValue.EncryptionMarkerCoveredValue]. "Covered" means a push to a remote, of a capture holding
+    /// `EncryptionMarkerKey(namespace) = true`, completed; it does NOT mean that backup is restorable. Cluster state and backed up
+    /// (the default). A plain key, not write-once: a repeated Put of the same unit value is accepted (C-ENC-B-CENSUS Q2), and only
+    /// the restore paths remove it.
+    record EncryptionMarkerCoveredKey(String namespace) implements ClusterStateKey {
+        private static final String PREFIX = "encryption-marker-covered/";
+
+        @Override
+        public String asString() {
+            return PREFIX + namespace;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+        public EncryptionMarkerCoveredKey {
+            namespace = checkedNamespace(namespace).fold(AetherKey::refuse, value -> value);
+        }
+
+        public static Result<EncryptionMarkerCoveredKey> forNamespace(String namespace) {
+            return checkedNamespace(namespace).map(EncryptionMarkerCoveredKey::new);
+        }
+
+        private static Result<String> checkedNamespace(String namespace) {
+            return Verify.ensure(namespace, Verify.Is::notBlank, ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR);
+        }
+
+        public static Result<EncryptionMarkerCoveredKey> encryptionMarkerCoveredKey(String key) {
+            return key.startsWith(PREFIX)
+                   ? forNamespace(key.substring(PREFIX.length())).mapError(_ -> ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR.apply(key))
+                   : ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
+    /// The pointer to the block manifest of ONE bound file of one coordinate (DHT Wave 1 D3, U2; ruling C-D3-PTR-1), whose value is
+    /// [AetherValue.ArtifactPointerValue]: one pointer per file, named exactly as the [ArtifactContentKey] it points from. Cluster state and backed up
+    /// (the default), unlike the binding: a restored pointer is what keeps its manifest and blocks alive through the post-restore sweep.
+    record ArtifactPointerKey(ArtifactBase artifactBase, String version, String file) implements ClusterStateKey {
+        private static final String PREFIX = "artifact-pointer/";
+
+        @Override
+        public String asString() {
+            return PREFIX + artifactBase.asString() + "/" + version + "/" + file;
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        /// A pointer key, or a refusal of a version or file the canonical string could not carry: every constructible key round-trips through
+        /// [#asString()] and the parser, because one key that did not would make `BackupEntryCodec.encode` refuse the whole backup. A version
+        /// holding `/` is cut short by the parser, a blank version or file names nothing. A file may hold `/` and `:`, a version may hold `:`.
+        public static Result<ArtifactPointerKey> artifactPointerKey(ArtifactBase artifactBase,
+                                                                    String version,
+                                                                    String file) {
+            return checkedFile(artifactBase, version, file).map(checked -> new ArtifactPointerKey(artifactBase,
+                                                                                                  version,
+                                                                                                  checked));
+        }
+
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`). All three
+        /// checks run on every construction; the file is only the value the check hands back.
+        public ArtifactPointerKey {
+            file = checkedFile(artifactBase, version, file).fold(AetherKey::refuse, value -> value);
+        }
+
+        private static Result<String> checkedFile(ArtifactBase artifactBase, String version, String file) {
+            var cause = ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(PREFIX + artifactBase.asString()
+                                                               + "/" + version
+                                                               + "/" + file);
+
+            return Result.all(Verify.ensure(version, Verify.Is::notBlank, cause),
+                              Verify.ensure(version, Verify.Is::notContains, "/", cause),
+                              Verify.ensure(file, Verify.Is::notBlank, cause))
+                         .map((_, _, checked) -> checked);
+        }
+
+        public static Result<ArtifactPointerKey> artifactPointerKey(String key) {
+            if (!key.startsWith(PREFIX)) {
+                return ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            var parts = key.substring(PREFIX.length()).split("/", 3);
+
+            return parts.length != 3
+                   ? ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(key).result()
+                   : ArtifactBase.artifactBase(parts[0]).flatMap(base -> artifactPointerKey(base, parts[1], parts[2]));
         }
     }
 
@@ -969,6 +1187,30 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
+    /// #4226 I-EPOCH: the key of the ONE admission epoch high-water of the cluster. Runtime state, as every key that holds an incarnation pair: a
+    /// cold restore drops it together with every record and persisted pair, so restarted epochs collide with no surviving fact; read only by the
+    /// cluster FSM and not replicated to workers. A [LeaderAuthorizedKey]: only the admission's leader transaction writes it.
+    record AdmissionEpochKey() implements RuntimeKey, LeaderAuthorizedKey {
+        public static final AdmissionEpochKey INSTANCE = new AdmissionEpochKey();
+        private static final String KEY = "admission-epoch/high-water";
+
+        @Override
+        public String asString() {
+            return KEY;
+        }
+
+        @Override
+        public String toString() {
+            return KEY;
+        }
+
+        public static Result<AdmissionEpochKey> admissionEpochKey(String key) {
+            return KEY.equals(key)
+                   ? success(INSTANCE)
+                   : ADMISSION_EPOCH_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
     record ConfigKey(String key, Option<NodeId> nodeScope) implements ClusterStateKey {
         private static final String CLUSTER_PREFIX = "config/";
         /// A node-scoped override lives under its own top-level prefix, never under [#CLUSTER_PREFIX]:
@@ -1332,34 +1574,6 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
-    record AbTestKey(String testId) implements ClusterStateKey {
-        private static final String PREFIX = "ab-test/";
-
-        @Override
-        public String asString() {
-            return PREFIX + testId;
-        }
-
-        @Override
-        public String toString() {
-            return asString();
-        }
-
-        public static Result<AbTestKey> abTestKey(String key) {
-            if (!key.startsWith(PREFIX)) {
-                return AB_TEST_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            var id = key.substring(PREFIX.length());
-
-            if (id.isEmpty()) {
-                return AB_TEST_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            return success(new AbTestKey(id));
-        }
-    }
-
     record NodeArtifactKey(NodeId nodeId, Artifact artifact) implements RuntimeKey {
         private static final String PREFIX = "node-artifact/";
 
@@ -1607,11 +1821,23 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         public static Result<DeclaredRouteKey> declaredRouteKey(Artifact artifact,
                                                                 String httpMethod,
                                                                 String pathTemplate) {
-            return Result.all(Verify.ensure(httpMethod,
-                                            HTTP_METHOD.asMatchPredicate(),
-                                            DECLARED_ROUTE_KEY_FORMAT_ERROR),
-                              Verify.ensure(pathTemplate, Verify.Is::notBlank, DECLARED_ROUTE_KEY_FORMAT_ERROR))
-                         .map((method, path) -> new DeclaredRouteKey(artifact, method, path));
+            return Result.all(checkedMethod(httpMethod), checkedTemplate(pathTemplate)).map((method, path) -> new DeclaredRouteKey(artifact,
+                                                                                                                                   method,
+                                                                                                                                   path));
+        }
+
+        /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+        public DeclaredRouteKey {
+            httpMethod = checkedMethod(httpMethod).fold(AetherKey::refuse, value -> value);
+            pathTemplate = checkedTemplate(pathTemplate).fold(AetherKey::refuse, value -> value);
+        }
+
+        private static Result<String> checkedMethod(String httpMethod) {
+            return Verify.ensure(httpMethod, HTTP_METHOD.asMatchPredicate(), DECLARED_ROUTE_KEY_FORMAT_ERROR);
+        }
+
+        private static Result<String> checkedTemplate(String pathTemplate) {
+            return Verify.ensure(pathTemplate, Verify.Is::notBlank, DECLARED_ROUTE_KEY_FORMAT_ERROR);
         }
 
         public static Result<DeclaredRouteKey> declaredRouteKey(String key) {
@@ -1775,6 +2001,16 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
     Fn1<Cause, String> ARTIFACT_CONTENT_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid artifact-content key format: %s");
 
+    Fn1<Cause, String> ARTIFACT_POINTER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid artifact-pointer key format: %s");
+
+    Fn1<Cause, String> GLOBAL_GC_SWEEP_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid global-gc-sweep key format: %s");
+
+    Fn1<Cause, String> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid global-delete-log key format: %s");
+
+    Fn1<Cause, String> ENCRYPTION_MARKER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid encryption-marker key format: %s");
+
+    Fn1<Cause, String> ENCRYPTION_MARKER_COVERED_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid encryption-marker-covered key format: %s");
+
     Fn1<Cause, String> ARTIFACT_VERSIONS_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid artifact-versions key format: %s");
 
     Fn1<Cause, String> APP_BLUEPRINT_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid app-blueprint key format: %s");
@@ -1801,13 +2037,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid config key format: %s");
     Fn1<Cause, String> DRAIN_LEDGER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid drain-ledger key format: %s");
 
+    Fn1<Cause, String> ADMISSION_EPOCH_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid admission-epoch key format: %s");
+
     Fn1<Cause, String> ACTIVATION_DIRECTIVE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid activation key format: %s");
 
     Fn1<Cause, String> SCHEMA_VERSION_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid schema-version key format: %s");
 
     Fn1<Cause, String> SCHEMA_MIGRATION_LOCK_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid schema-lock key format: %s");
-
-    Fn1<Cause, String> AB_TEST_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid ab-test key format: %s");
 
     Fn1<Cause, String> CLUSTER_CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid cluster-config key format: %s");
 
@@ -2354,6 +2590,66 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
+    /// Membership Wave 1 (lane L5b1, A-6): the committed per-ring state of one ring, whose value is [AetherValue.RingStateValue]: the
+    /// ring's `ringEpoch`, its last assigned `drainSeq` and its push-lease fence, which a new leader reads at activation instead of holding
+    /// them in memory. Runtime state, so a backup never carries it: like [NodeRecordKey] (ruling C-L2-1) it describes running lives, the
+    /// fence names a process life and the counters fence drains of the running cluster. A [LeaderAuthorizedKey]: a bare `Put` is dropped,
+    /// so only a leader transaction writes it (its one writer is `MembershipSlice`, in the same KV batch as the node record write that
+    /// changes it). Core KV holds only the GLOBAL row (C-L5B-5); `MembershipSlice` writes it (lane L5b2), unarmed until lane L7.
+    record RingStateKey(RingId ringId) implements RuntimeKey, LeaderAuthorizedKey {
+        private static final String PREFIX = "ring-state/";
+        private static final String GLOBAL_RING = "global";
+        private static final String COMMUNITY_RING = "community/";
+
+        @Override
+        public String asString() {
+            return PREFIX + ringText(ringId);
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        public static RingStateKey ringStateKey(RingId ringId) {
+            return new RingStateKey(ringId);
+        }
+
+        public static Result<RingStateKey> ringStateKey(String key) {
+            if (!key.startsWith(PREFIX)) {
+                return RING_STATE_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            return parseRingId(key,
+                               key.substring(PREFIX.length())).map(RingStateKey::new);
+        }
+
+        private static String ringText(RingId ringId) {
+            return switch (ringId) {
+                case RingId.Global _ -> GLOBAL_RING;
+                case RingId.Community community -> COMMUNITY_RING + community.communityId().value();
+            };
+        }
+
+        private static Result<RingId> parseRingId(String key, String ringPart) {
+            if (GLOBAL_RING.equals(ringPart)) {
+                return success(RingId.Global.global());
+            }
+
+            if (!ringPart.startsWith(COMMUNITY_RING)) {
+                return RING_STATE_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            var communityPart = ringPart.substring(COMMUNITY_RING.length());
+
+            if (communityPart.isEmpty()) {
+                return RING_STATE_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            return success(RingId.Community.community(CommunityId.communityId(communityPart)));
+        }
+    }
+
     /// Membership Wave 1 (lane L2): the one cluster-wide quorum heartbeat row. Runtime state, never backed up, and core-only: the worker
     /// replica does not carry it. No value type yet (lane L9 adds it).
     record QuorumHeartbeatKey() implements RuntimeKey {
@@ -2459,6 +2755,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> SPOKESMAN_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid spokesman key format: %s");
     Fn1<Cause, String> NODE_LEASE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid node-lease key format: %s");
     Fn1<Cause, String> NODE_RECORD_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid node-record key format: %s");
+    Fn1<Cause, String> RING_STATE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid ring-state key format: %s");
 
     Fn1<Cause, String> QUORUM_HEARTBEAT_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid quorum-heartbeat key format: %s");
 
@@ -3089,5 +3386,399 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                          .mapError(_ -> ENTITY_ARC_WAIVER_KEY_FORMAT_ERROR.apply(PREFIX + identity))
                          .map(child -> new EntityArcWaiverKey(keyspace, child));
         }
+    }
+
+    /// The stream control-plane keys of the streams redesign (spec 3.2; ruling C-STR-1 Q5): one namespace so the stream keys cannot be confused with
+    /// the legacy ones of the same name above ([ConsumerGroupKey], [EntityCheckpointKey]). A plain interface, not a permitted subtype: the records
+    /// below implement [ClusterStateKey] or [RuntimeKey] themselves, the same shape as [AetherValue.Streams] (the codec processor reaches a nested
+    /// record through the sealed root it implements, not through the plain interface that holds it).
+    ///
+    /// Every key text starts `streams/`, which no live key text does, so no parser can accept another key's text. Each parser accepts exactly the
+    /// image of its `asString` (one rendering per key): the uid is [StreamUid#text], a number has no sign and no leading zero, and a free-text
+    /// component is percent-escaped for `%` and `/` only. A key that carries a partition or an attempt is built by a factory that refuses a negative
+    /// one, because its text could not be read back.
+    interface Streams {
+        String ROOT = "streams/";
+        Pattern ESCAPED = Pattern.compile("(?:[^%]|%25|%2F)*");
+        Pattern CANONICAL_NUMBER = Pattern.compile("0|[1-9][0-9]*");
+        Cause PARTITION_NEGATIVE = Causes.cause("A stream partition is not negative");
+        Cause ATTEMPT_NEGATIVE = Causes.cause("A stream holder attempt is not negative");
+
+        Fn1<Cause, String> STREAM_NAME_INDEX_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams name-index key format: %s");
+
+        Fn1<Cause, String> STREAM_DEF_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams def key format: %s");
+
+        Fn1<Cause, String> PARTITION_META_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams partition-meta key format: %s");
+
+        Fn1<Cause, String> CURSOR_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams cursor key format: %s");
+
+        Fn1<Cause, String> CONSUMER_GROUP_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams group key format: %s");
+
+        Fn1<Cause, String> ENTITY_CHECKPOINT_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams entity-checkpoint key format: %s");
+
+        Fn1<Cause, String> STREAM_HOLDER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams holder key format: %s");
+
+        /// Resolves a human address to the active stream uid (spec 3.2), whose value is [AetherValue.Streams.StreamNameIndexValue]. Cluster state,
+        /// backed up. A [LeaderAuthorizedKey]: a bare `Put` is dropped, whatever its value, so only a leader transaction writes it.
+        record StreamNameIndexKey(ResourceAddress address) implements ClusterStateKey, LeaderAuthorizedKey {
+            private static final String PREFIX = ROOT + "name-index/";
+
+            @Override
+            public String asString() {
+                return PREFIX + address.asString();
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static StreamNameIndexKey streamNameIndexKey(ResourceAddress address) {
+                return new StreamNameIndexKey(address);
+            }
+
+            public static Result<StreamNameIndexKey> streamNameIndexKey(String key) {
+                var error = STREAM_NAME_INDEX_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, STREAM_NAME_INDEX_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.address(text, error))
+                              .map(StreamNameIndexKey::new)
+                              .flatMap(parsed -> Streams.canonical(parsed, key, error));
+            }
+        }
+
+        /// The definition of one stream (spec 3.2), whose value is [AetherValue.Streams.StreamDefValue]. Cluster state, backed up. A
+        /// [LeaderAuthorizedKey].
+        record StreamDefKey(StreamUid uid) implements ClusterStateKey, LeaderAuthorizedKey {
+            private static final String PREFIX = ROOT + "def/";
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text();
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static StreamDefKey streamDefKey(StreamUid uid) {
+                return new StreamDefKey(uid);
+            }
+
+            public static Result<StreamDefKey> streamDefKey(String key) {
+                return Streams.body(key, PREFIX, STREAM_DEF_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.uid(text,
+                                                           STREAM_DEF_KEY_FORMAT_ERROR.apply(key)))
+                              .map(StreamDefKey::new);
+            }
+        }
+
+        /// The committed placement of one partition of a stream (spec 3.2), whose value is [AetherValue.Streams.PartitionMetaValue]. Cluster state,
+        /// backed up. A [LeaderAuthorizedKey].
+        record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey, LeaderAuthorizedKey {
+            private static final String PREFIX = ROOT + "partition-meta/";
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + partition;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public PartitionMetaKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
+            public static Result<PartitionMetaKey> partitionMetaKey(StreamUid uid, int partition) {
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.PartitionMetaKey(uid, checked));
+            }
+
+            public static Result<PartitionMetaKey> partitionMetaKey(String key) {
+                var error = PARTITION_META_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, PARTITION_META_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 2, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<PartitionMetaKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.number(parts[1], error))
+                             .map(PartitionMetaKey::new);
+            }
+        }
+
+        /// The cursor of one consumer group on one partition (spec 3.2), whose value is [AetherValue.Streams.CursorValue]. Cluster state, backed up.
+        /// An [AssignmentGuarded] key (A-STR-1 Q6): the applier admits a put only while the committed [AetherValue.Streams.ConsumerGroupValue] under
+        /// [Streams.ConsumerGroupKey] of THIS uid and group carries the same `generation` as the value's `groupGeneration`.
+        record CursorKey(StreamUid uid, ConsumerGroupId group, int partition) implements ClusterStateKey, AssignmentGuarded {
+            private static final String PREFIX = ROOT + "cursor/";
+
+            @Override
+            public Object guardKey() {
+                return Streams.ConsumerGroupKey.consumerGroupKey(uid, group);
+            }
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + Streams.groupText(group) + "/" + partition;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public CursorKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
+            public static Result<CursorKey> cursorKey(StreamUid uid, ConsumerGroupId group, int partition) {
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.CursorKey(uid, group, checked));
+            }
+
+            public static Result<CursorKey> cursorKey(String key) {
+                var error = CURSOR_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, CURSOR_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 4, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<CursorKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.group(parts[1], parts[2], error),
+                                  Streams.number(parts[3], error))
+                             .map(CursorKey::new);
+            }
+        }
+
+        /// The committed state of one consumer group (spec 3.2), whose value is [AetherValue.Streams.ConsumerGroupValue]. Cluster state, backed up.
+        /// A [LeaderAuthorizedKey]; its value's `generation` is the authority every [CursorKey] of the group is checked against.
+        record ConsumerGroupKey(StreamUid uid, ConsumerGroupId group) implements ClusterStateKey, LeaderAuthorizedKey {
+            private static final String PREFIX = ROOT + "group/";
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + Streams.groupText(group);
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            public static Streams.ConsumerGroupKey consumerGroupKey(StreamUid uid, ConsumerGroupId group) {
+                return new Streams.ConsumerGroupKey(uid, group);
+            }
+
+            public static Result<Streams.ConsumerGroupKey> consumerGroupKey(String key) {
+                var error = CONSUMER_GROUP_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, CONSUMER_GROUP_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 3, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<Streams.ConsumerGroupKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.group(parts[1], parts[2], error))
+                             .map(Streams.ConsumerGroupKey::new);
+            }
+        }
+
+        /// The durable fold checkpoint of one entity partition (spec 3.2), whose value is [AetherValue.Streams.EntityCheckpointValue]. Cluster
+        /// state, backed up. No key marker: the value is `MonotonicFenced`, so the fence is the value's.
+        record EntityCheckpointKey(StreamUid uid, int partition) implements ClusterStateKey {
+            private static final String PREFIX = ROOT + "entity-checkpoint/";
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + partition;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public EntityCheckpointKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
+            public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(StreamUid uid, int partition) {
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.EntityCheckpointKey(uid,
+                                                                                                              checked));
+            }
+
+            public static Result<Streams.EntityCheckpointKey> entityCheckpointKey(String key) {
+                var error = ENTITY_CHECKPOINT_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, ENTITY_CHECKPOINT_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 2, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<Streams.EntityCheckpointKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.number(parts[1], error))
+                             .map(Streams.EntityCheckpointKey::new);
+            }
+        }
+
+        /// One reference-counting holder of a stream (spec 3.2), whose value is [AetherValue.Streams.StreamHolderValue]. Runtime state: it names a
+        /// node of the running cluster, so a backup never carries it. [FencedWriteOnly]: its puts are submitted as `KVCommand.FencedWrite`.
+        /// [HolderGuarded] on the holder's [NodeRecordKey] (A-STR-1 Q14): a put bound to a superseded boot token is refused at apply (the value is
+        /// [org.pragmatica.cluster.state.kvstore.HolderBound]).
+        record StreamHolderKey(StreamUid uid, NodeId node, Artifact artifact, long attempt) implements RuntimeKey, FencedWriteOnly, HolderGuarded {
+            private static final String PREFIX = ROOT + "holder/";
+
+            @Override
+            public Option<Object> holderKey() {
+                return some(NodeRecordKey.nodeRecordKey(node));
+            }
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text()
+                     + "/" + Streams.escape(node.id())
+                     + "/" + Streams.escape(artifact.asString())
+                     + "/" + attempt;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public StreamHolderKey {
+                attempt = Streams.nonNegativeAttempt(attempt).fold(AetherKey::refuse, value -> value);
+            }
+
+            public static Result<StreamHolderKey> streamHolderKey(StreamUid uid,
+                                                                  NodeId node,
+                                                                  Artifact artifact,
+                                                                  long attempt) {
+                return Streams.nonNegativeAttempt(attempt).map(checked -> new Streams.StreamHolderKey(uid,
+                                                                                                      node,
+                                                                                                      artifact,
+                                                                                                      checked));
+            }
+
+            public static Result<StreamHolderKey> streamHolderKey(String key) {
+                var error = STREAM_HOLDER_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, STREAM_HOLDER_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 4, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<StreamHolderKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.node(parts[1], error),
+                                  Streams.artifactPart(parts[2], error),
+                                  Streams.attempt(parts[3], error))
+                             .map(StreamHolderKey::new);
+            }
+        }
+
+        private static Result<String> body(String key, String prefix, Fn1<Cause, String> format) {
+            return key.startsWith(prefix)
+                   ? success(key.substring(prefix.length()))
+                   : format.apply(key)
+                           .result();
+        }
+
+        private static Result<String[]> segments(String text, int count, Cause error) {
+            var parts = text.split("/", -1);
+
+            return parts.length == count
+                   ? success(parts)
+                   : error.result();
+        }
+
+        private static Result<StreamUid> uid(String text, Cause error) {
+            return StreamUid.streamUid(text).mapError(_ -> error);
+        }
+
+        private static Result<Integer> number(String text, Cause error) {
+            return Verify.ensure(text, Verify.Is::matches, CANONICAL_NUMBER, error).flatMap(digits -> Number.parseInt(digits).mapError(_ -> error));
+        }
+
+        private static Result<Long> attempt(String text, Cause error) {
+            return Verify.ensure(text, Verify.Is::matches, CANONICAL_NUMBER, error).flatMap(digits -> Number.parseLong(digits).mapError(_ -> error));
+        }
+
+        private static Result<ResourceAddress> address(String text, Cause error) {
+            return ResourceAddress.resourceAddress(text).mapError(_ -> error);
+        }
+
+        private static Result<NodeId> node(String escaped, Cause error) {
+            return unescape(escaped, error).flatMap(NodeId::nodeId)
+                           .mapError(_ -> error);
+        }
+
+        private static Result<Artifact> artifactPart(String escaped, Cause error) {
+            return unescape(escaped, error).flatMap(text -> artifact(text, error));
+        }
+
+        private static Result<Artifact> artifact(String text, Cause error) {
+            return Artifact.artifact(text)
+                           .mapError(_ -> error)
+                           .flatMap(parsed -> Verify.ensure(parsed,
+                                                            found -> found.asString()
+                                                                          .equals(text),
+                                                            error));
+        }
+
+        private static <K extends AetherKey> Result<K> canonical(K parsed, String key, Cause error) {
+            return Verify.ensure(parsed,
+                                 found -> found.asString()
+                                               .equals(key),
+                                 error);
+        }
+
+        /// `<namespace>/<name>` with each component escaped. No blueprint version: the text is the same for every version of the declaring blueprint.
+        private static String groupText(ConsumerGroupId group) {
+            return escape(group.namespace()) + "/" + escape(group.name());
+        }
+
+        private static Result<ConsumerGroupId> group(String namespace, String name, Cause error) {
+            return Result.all(unescape(namespace, error), unescape(name, error)).map(ConsumerGroupId::consumerGroupId);
+        }
+
+        private static String escape(String text) {
+            return text.replace("%", "%25")
+                       .replace("/", "%2F");
+        }
+
+        private static Result<String> unescape(String text, Cause error) {
+            return Verify.ensure(text, Verify.Is::matches, ESCAPED, error).map(escaped -> escaped.replace("%2F", "/")
+                                                                                                 .replace("%25", "%"));
+        }
+
+        private static Result<Integer> nonNegativePartition(int partition) {
+            return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_NEGATIVE);
+        }
+
+        private static Result<Long> nonNegativeAttempt(long attempt) {
+            return Verify.ensure(attempt, Verify.Is::nonNegative, ATTEMPT_NEGATIVE);
+        }
+    }
+
+    /// The refusal a key's compact constructor throws when a field fails the check its Result factory reports as `cause` (#4254). A record nested in
+    /// an interface is public, so its canonical constructor cannot be hidden, and the generated codec decodes through it (as for `OwnerEpoch`): the
+    /// constructor is the one enforcer, and the factory stays the typed path.
+    @SuppressWarnings("JBCT-EX-01")
+    private static <T> T refuse(Cause cause) {
+        throw new IllegalArgumentException(cause.message());
     }
 }

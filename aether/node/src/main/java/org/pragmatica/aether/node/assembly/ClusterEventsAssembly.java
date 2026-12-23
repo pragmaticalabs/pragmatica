@@ -39,7 +39,7 @@ import org.pragmatica.aether.stream.forward.StreamForwardClient;
 import org.pragmatica.aether.stream.forward.StreamReadForwardMetrics;
 import org.pragmatica.aether.stream.replication.ReplicaRegistry;
 import org.pragmatica.aether.stream.replication.ReplicaSetController;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
@@ -213,7 +213,7 @@ public sealed interface ClusterEventsAssembly {
 
     /// What `eventSinks` reads from the assembly built so far.
     record EventSinksInputs(AetherNodeConfig config,
-                            RabiaNode<KVCommand<AetherKey>> clusterNode,
+                            WorkerNode<KVCommand<AetherKey>> clusterNode,
                             InvocationTraceStore traceStore,
                             AtomicReference<Consumer<DrainReason>> clusterEventDrainEmitterRef,
                             AtomicReference<Function<String, DeparturePushObserver>> departurePushObserverRef,

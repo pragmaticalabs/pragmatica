@@ -5,7 +5,6 @@ package org.pragmatica.aether.http.adapter;
 
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import org.pragmatica.http.JsonCodec;
+import org.pragmatica.http.routing.JsonBodyRejected;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -183,28 +183,6 @@ public final class GeneratedJsonCodec implements JsonCodec {
     @SuppressWarnings("unchecked")
     private static <T> Result<T> decode(JsonTypeCodec<?> codec, byte[] bytes, TypeToken<T> token) {
         return ((JsonTypeCodec<T>) codec).decode(bytes)
-                                         .mapError(cause -> JsonBodyRejected.jsonBodyRejected(simpleName(token),
-                                                                                              cause));
-    }
-
-    // `List<CreateItem>` for a collection body, so the 400 names the element type as well as the container.
-    private static String simpleName(TypeToken<?> token) {
-        return simpleName(token.token());
-    }
-
-    private static String simpleName(Type type) {
-        return type instanceof ParameterizedType parameterized
-               ? simpleName(parameterized.getRawType()) + typeArguments(parameterized)
-               : lastSegment(type.getTypeName());
-    }
-
-    private static String typeArguments(ParameterizedType type) {
-        return Arrays.stream(type.getActualTypeArguments())
-                     .map(GeneratedJsonCodec::simpleName)
-                     .collect(Collectors.joining(", ", "<", ">"));
-    }
-
-    private static String lastSegment(String name) {
-        return name.substring(Math.max(name.lastIndexOf('.'), name.lastIndexOf('$')) + 1);
+                                         .mapError(cause -> JsonBodyRejected.jsonBodyRejected(token, cause));
     }
 }

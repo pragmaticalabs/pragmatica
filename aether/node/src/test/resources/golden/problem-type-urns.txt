@@ -116,6 +116,14 @@ org.pragmatica.aether.http.security.SecurityError$SignatureInvalid=urn:pragmatic
 org.pragmatica.aether.http.security.SecurityError$TokenExpired=urn:pragmatica:problem:security-error.token-expired
 org.pragmatica.aether.http.security.SecurityError$TokenNotYetValid=urn:pragmatica:problem:security-error.token-not-yet-valid
 
+# root org.pragmatica.aether.resource.token.JwtClaimsError (4 leaves)
+# Every leaf declares ProblemTypeAware -> about:blank here; its wire type is security-error.invalid-credentials, the type of the
+# InvalidCredentials it replaced (ruling C-4040-2), pinned per instance in ProblemTypeGoldenTest#table().
+org.pragmatica.aether.resource.token.JwtClaimsError$BlankSubject=about:blank
+org.pragmatica.aether.resource.token.JwtClaimsError$LifetimeOutOfRange=about:blank
+org.pragmatica.aether.resource.token.JwtClaimsError$ReservedClaims=about:blank
+org.pragmatica.aether.resource.token.JwtClaimsError$Several=about:blank
+
 # root org.pragmatica.aether.update.DeploymentError (7 leaves)
 org.pragmatica.aether.update.DeploymentError$BlueprintNotFound=urn:pragmatica:problem:deployment-error.blueprint-not-found
 org.pragmatica.aether.update.DeploymentError$ConsensusFailure=urn:pragmatica:problem:deployment-error.consensus-failure
@@ -124,14 +132,6 @@ org.pragmatica.aether.update.DeploymentError$DeploymentNotFound=urn:pragmatica:p
 org.pragmatica.aether.update.DeploymentError$General=urn:pragmatica:problem:deployment-error.general
 org.pragmatica.aether.update.DeploymentError$NoCurrentVersion=urn:pragmatica:problem:deployment-error.no-current-version
 org.pragmatica.aether.update.DeploymentError$SameVersionDeployment=urn:pragmatica:problem:deployment-error.same-version-deployment
-
-# root org.pragmatica.aether.update.AbTestDeploymentError (6 leaves)
-org.pragmatica.aether.update.AbTestDeploymentError$InitialDeployment=urn:pragmatica:problem:ab-test-deployment-error.initial-deployment
-org.pragmatica.aether.update.AbTestDeploymentError$InvalidTestState=urn:pragmatica:problem:ab-test-deployment-error.invalid-test-state
-org.pragmatica.aether.update.AbTestDeploymentError$NotLeader=urn:pragmatica:problem:ab-test-deployment-error.not-leader
-org.pragmatica.aether.update.AbTestDeploymentError$TestAlreadyExists=urn:pragmatica:problem:ab-test-deployment-error.test-already-exists
-org.pragmatica.aether.update.AbTestDeploymentError$TestNotFound=urn:pragmatica:problem:ab-test-deployment-error.test-not-found
-org.pragmatica.aether.update.AbTestDeploymentError$VariantNotFound=urn:pragmatica:problem:ab-test-deployment-error.variant-not-found
 
 # root org.pragmatica.aether.api.routes.SchemaRouteError (7 leaves)
 org.pragmatica.aether.api.routes.SchemaRouteError$InvalidVersionParameter=urn:pragmatica:problem:schema-route-error.invalid-version-parameter

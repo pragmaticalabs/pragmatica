@@ -48,6 +48,13 @@ public record NodeRecord(NodePhase phase,
         return nodeRecord(NodePhase.ADMITTED, 1, leaderTerm, boot, ring, 0, DrainOutcome.NONE, none(), Set.of());
     }
 
+    /// `∅ -> ACTIVE` at genesis (`LeaderGenesisAttempt`): `[phase |-> "ACTIVE", ep |-> 1, term |-> 1, boot |-> 1, drainSeq |-> 0,
+    /// drainOutcome |-> "NONE", replacedBy |-> 0, atRiskLives |-> {}]`, with the node's live boot token for `boot` and the
+    /// committing leader's term for `term` (the model's term-1 leader is `min(agreeSet)`; see [NodeLifecycle#genesisAttempt]).
+    public static NodeRecord genesis(long boot, RingId ring, long leaderTerm) {
+        return nodeRecord(NodePhase.ACTIVE, 1, leaderTerm, boot, ring, 0, DrainOutcome.NONE, none(), Set.of());
+    }
+
     /// `ADMITTED -> ACTIVE`: `[rec[n] EXCEPT !.phase = "ACTIVE", !.ep = @ + 1, !.term = leaderTerm]`.
     public NodeRecord activated(long leaderTerm) {
         return nodeRecord(NodePhase.ACTIVE,
@@ -87,6 +94,38 @@ public record NodeRecord(NodePhase phase,
                           DrainOutcome.NONE_UNPLANNED_FAILURE,
                           replacedBy,
                           withThisLifeAtRisk());
+    }
+
+    /// `ACTIVE -> DRAINING`: `[rec[n] EXCEPT !.phase = "DRAINING", !.ep = @ + 1, !.term = leaderTerm, !.drainSeq = seq]`.
+    public NodeRecord drainQueued(long leaderTerm, long seq) {
+        return nodeRecord(NodePhase.DRAINING, ep + 1, leaderTerm, boot, ring, seq, drainOutcome, replacedBy, atRiskLives);
+    }
+
+    /// `DRAINING -> ACTIVE`: `[rec[n] EXCEPT !.phase = "ACTIVE", !.ep = @ + 1, !.term = leaderTerm, !.drainSeq = 0]`.
+    public NodeRecord drainCancelled(long leaderTerm) {
+        return nodeRecord(NodePhase.ACTIVE, ep + 1, leaderTerm, boot, ring, 0, drainOutcome, replacedBy, atRiskLives);
+    }
+
+    /// `DRAINING -> DEPARTED` at the end of a drain: `[rec[n] EXCEPT !.phase = "DEPARTED", !.ep = @ + 1,
+    /// !.term = leaderTerm, !.drainSeq = 0, !.drainOutcome = outcome, !.atRiskLives = IF outcome = "AT_RISK" THEN
+    /// @ \cup {rec[n].boot} ELSE @]`.
+    public NodeRecord drainEnded(long leaderTerm, DrainOutcome outcome) {
+        return nodeRecord(NodePhase.DEPARTED,
+                          ep + 1,
+                          leaderTerm,
+                          boot,
+                          ring,
+                          0,
+                          outcome,
+                          replacedBy,
+                          outcome == DrainOutcome.AT_RISK
+                          ? withThisLifeAtRisk()
+                          : atRiskLives);
+    }
+
+    /// A queued drain promoted to its ring's head: `[rec[n] EXCEPT !.ep = @ + 1, !.term = leaderTerm]`.
+    public NodeRecord promoted(long leaderTerm) {
+        return nodeRecord(phase, ep + 1, leaderTerm, boot, ring, drainSeq, drainOutcome, replacedBy, atRiskLives);
     }
 
     public boolean isVoter() {

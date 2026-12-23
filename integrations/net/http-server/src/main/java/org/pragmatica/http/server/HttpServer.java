@@ -30,7 +30,8 @@ public interface HttpServer {
     /// Server port.
     int port();
 
-    /// Stop the server.
+    /// Stop the server. It is stopped once: every later call, concurrent or not, returns the outcome of the first,
+    /// failure included.
     Promise<Unit> stop();
 
     /// Create and start an HTTP server.

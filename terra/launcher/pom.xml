@@ -24,6 +24,13 @@
             <artifactId>terra-management</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- #3800: the `@Jwt` JwtSigner provider. Test scope only, like every resource module on a Terra classpath: an application declares the resource modules it uses (resource-db-jdbc, ...). -->
+        <dependency>
+            <groupId>org.pragmatica-lite.aether</groupId>
+            <artifactId>resource-jwt</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

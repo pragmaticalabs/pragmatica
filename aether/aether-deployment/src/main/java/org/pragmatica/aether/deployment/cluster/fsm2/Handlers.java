@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
@@ -14,6 +15,9 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.RingStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
@@ -30,6 +34,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.FsmWarningValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.RingStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
@@ -67,8 +74,25 @@ public sealed interface Handlers {
                                                                             ctx,
                                                                             gone.node(),
                                                                             DepartureCause.WORKER_LEAVE);
-            case ClusterInput.ProcessKnown known -> Joins.onProcessKnown(m, ctx, known.node(), known.token());
+            // C-W1-GENESIS (#4268): a newly known boot token may be the last one genesis gate (d) waits for.
+            case ClusterInput.ProcessKnown known -> MembershipSlice.attemptGenesis(Joins.onProcessKnown(m,
+                                                                                                        ctx,
+                                                                                                        known.node(),
+                                                                                                        known.token()),
+                                                                                   ctx);
             case ClusterInput.NodeDraining draining -> Drains.onDraining(m, ctx, draining.node());
+            // Lane L5a: the node-originated membership inputs reach the step. Lane L7c (C-L5A-1): a node's NodeReadyMessage produces
+            // NodeReady; nothing produces AdmitBootOffer until lane L7e2.
+            case ClusterInput.NodeReady ready -> MembershipSlice.onInput(m,
+                                                                         ctx,
+                                                                         Input.NodeReady.nodeReady(ready.from(),
+                                                                                                   ready.boot(),
+                                                                                                   ready.ep()));
+            case ClusterInput.AdmitBootOffer offer -> MembershipSlice.onInput(m,
+                                                                              ctx,
+                                                                              Input.AdmitStatic.admitStatic(offer.node(),
+                                                                                                            offer.boot(),
+                                                                                                            offer.ring()));
             case ClusterInput.Reconcile _ -> Reconcile.run(m, ctx);
             case ClusterInput.Flush _ -> Outbox.flush(m, ctx, Lifecycle.isSuspended(m, ctx));
             case ClusterInput.Timer timer -> Lifecycle.onTimer(m, ctx, timer.timer());
@@ -131,6 +155,22 @@ public sealed interface Handlers {
                                                                                                                                v),
                                                                                                           ctx);
             case FsmWarningKey k when value instanceof FsmWarningValue v -> Warnings.onPut(m, ctx, k, v);
+            // Lane L5a: a committed membership record updates the slice. Lane L7c (C-L5A-1): an ADMITTED one arms its join_timeout.
+            // Lane L6b (C-L6B-1): the settled row may change the commanded set, so the leader sends the DrainCommands it now projects.
+            case NodeRecordKey k when value instanceof NodeRecordValue v -> DrainCommands.send(Lifecycle.armJoinTimeout(Indexer.indexNodeRecord(m,
+                                                                                                                                                k.nodeId(),
+                                                                                                                                                v),
+                                                                                                                        ctx,
+                                                                                                                        k.nodeId()),
+                                                                                               ctx);
+            // Lane L5b2: a committed per-ring state (A-6) updates the slice, like the node record; a cleared fence may command
+            // the ring's head again (lane L6b).
+            case RingStateKey k when value instanceof RingStateValue v -> DrainCommands.send(Indexer.indexRingState(m,
+                                                                                                                    k,
+                                                                                                                    v),
+                                                                                             ctx);
+            // Lane L9: a committed quorum heartbeat (A-3) updates the slice; the next heartbeat's CAS expects it.
+            case QuorumHeartbeatKey _ when value instanceof QuorumHeartbeatValue v -> Indexer.indexHeartbeat(m, v);
             default -> Judgments.onPut(m, ctx, key, value);
         };
     }
@@ -156,6 +196,9 @@ public sealed interface Handlers {
             case DeploymentOutcomeKey k -> Indexer.removeOutcome(m, k.blueprintId());
             case DirectiveReceiptKey k -> Reconcile.request(Indexer.removeReceipt(m, k.nodeId()),
                                                             ctx);
+            case NodeRecordKey k -> Indexer.removeNodeRecord(m, k.nodeId());
+            case RingStateKey k -> Indexer.removeRingState(m, k);
+            case QuorumHeartbeatKey _ -> Indexer.removeHeartbeat(m);
             default -> Judgments.onRemove(m, ctx, key);
         };
     }

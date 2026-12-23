@@ -67,7 +67,7 @@ public sealed interface KVCommand<K extends StructuredKey> extends Command {
     @Codec
     record Mutation<K extends StructuredKey, V>(K key, Option<V> expected, Option<V> replacement) {}
 
-    /// Correlation survives consensus batch merging; callers must select their own transaction ID.
+    /// A result is matched on its transaction ID; callers must select their own.
     /// A refused transaction carries its [Refusal]: the first check that failed and, where the check names one, the key it
     /// failed on (#3303). `accepted` holds exactly when `refusal` is empty for every result the applier produces.
     @Codec
@@ -134,9 +134,9 @@ public sealed interface KVCommand<K extends StructuredKey> extends Command {
     /// in a single total order, once this `Noop` has applied locally every ownership change committed
     /// before it has ALSO applied locally, so re-checking the epoch fence AFTER the round makes the
     /// serve decision current. The carried `key` is INERT — the applier never reads it — and exists
-    /// only to satisfy the `KVCommand<K>` contract and to let concurrent barriers on the SAME arc share
-    /// a single consensus round (identical content ⟹ identical content-derived batch id ⟹ merged
-    /// batch). Callers pass the arc the barrier orders behind (e.g. the `StreamPartitionOwnershipKey`).
+    /// only to satisfy the `KVCommand<K>` contract and to name the arc the barrier orders behind (e.g.
+    /// the `StreamPartitionOwnershipKey`). Each submitted round is its own submission and takes its own
+    /// slot; callers on one node share a round only while it is not submitted yet.
     record Noop<K extends StructuredKey>(K key) implements KVCommand<K> {}
 
     /// A delete command. The optional `witness` carries the remover's CURRENT authority value — a

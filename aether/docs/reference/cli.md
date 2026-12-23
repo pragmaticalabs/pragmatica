@@ -50,9 +50,10 @@ Interactive CLI for managing Aether clusters.
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `-c, --connect <host:port>` | Node address to connect to | active cluster context, else `localhost:8080` |
+| `-c, --connect, --endpoint <host:port>` | Node address to connect to | active cluster context, else `localhost:8080` |
 | `--config <path>` | Path to aether.toml config file | |
-| `-k, --api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `--api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `-k, --tls-skip-verify` | Skip TLS certificate verification (insecure) | off |
 | `-h, --help` | Show help | |
 | `-V, --version` | Show version | |
 
@@ -62,9 +63,11 @@ Interactive CLI for managing Aether clusters.
 and `cluster use`) is dialled with the credential its `api_key_env` names; only when no context is set
 does the built-in `localhost:8080` default apply. `cluster` subcommands that take `--cluster <name>`
 target that entry instead of the context. So with a context set, a local compose node needs
-`--connect localhost:8080` explicitly. **The credential follows the endpoint's source:** the
+`--connect localhost:8080` explicitly. A blank `--connect`/`--endpoint` or `--cluster` value (an empty
+shell variable, `-c=`) is not an absent option: it is refused before anything is sent. **The credential follows the endpoint's source:** the
 context's `api_key_env` is sent only when the context supplied the endpoint; `--connect` sends only
-`--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key or nothing. A `--config` path that
+`--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key, or the explicit key when X has none. An explicit
+`--api-key`/`AETHER_API_KEY` takes precedence over the context's key. A `--config` path that
 does not exist warns and uses the localhost default, never the context. A registry that cannot be
 read, a context naming no entry, or an entry without an endpoint each warn on stderr and fall back
 to the localhost default; `--cluster` on an entry without an endpoint is refused by name.
@@ -710,27 +713,28 @@ datasource.
 
 #### deploy
 
-Unified deployment management for zero-downtime deployments. Supports immediate, canary, blue-green, and rolling strategies through a single command.
+Unified deployment management. Supports immediate, canary, blue-green, and rolling strategies through a single command.
+
+**Rollouts do not split traffic by percentage yet.** Canary, blue-green and rolling run the old and new versions side by side, and the new version does real work before any `promote`. See [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).
 
 ```bash
 # Immediate deployment (default)
 aether deploy <group:artifact:version>
 
-# Canary deployment — progressive traffic shift with health monitoring
+# Canary deployment: one stage; no percentage of traffic is split off
 aether deploy <group:artifact:version> --canary [--traffic <percent>]
 
-# Blue-green deployment — atomic switchover with instant rollback
+# Blue-green deployment: both versions run; no atomic switch
 aether deploy <group:artifact:version> --blue-green
 
-# Rolling deployment — gradual instance replacement with traffic control
+# Rolling deployment: both versions run; no gradual shift
 aether deploy <group:artifact:version> --rolling
 
-# Common options (all strategies):
+# Common options (rollout strategies):
 #   -n, --instances <n>      Number of new version instances (default: 3; fewer is refused, #1495)
-#   --error-rate <rate>      Max error rate threshold 0.0-1.0 (default: 0.01)
-#   --latency <ms>           Max latency threshold in ms (default: 500)
-#   --manual-approval        Require manual approval for routing changes
-#   --cleanup <policy>       IMMEDIATE, GRACE_PERIOD, MANUAL (default: GRACE_PERIOD)
+#   --error-rate <rate>      Max error rate threshold 0.0-1.0 (default: 0.01); stored, not evaluated
+#   --latency <ms>           Max latency threshold in ms (default: 500); stored, not evaluated
+#   --manual-approval        No effect: every promote is manual
 
 # List active deployments
 aether deploy list
@@ -738,13 +742,13 @@ aether deploy list
 # Show deployment status
 aether deploy status <deploymentId>
 
-# Advance deployment (promote canary stage, switch blue-green, shift rolling traffic)
+# Advance the rollout's recorded routing value
 aether deploy promote <deploymentId>
 
 # Rollback to previous version
 aether deploy rollback <deploymentId>
 
-# Finalize deployment (cleanup old version)
+# Finalize deployment, keeping the new version
 aether deploy complete <deploymentId>
 ```
 
@@ -756,25 +760,25 @@ aether deploy complete <deploymentId>
 | `<coords> --rolling` | Start rolling deployment |
 | `list` | List active deployments |
 | `status <id>` | Show deployment status |
-| `promote <id>` | Advance deployment (next canary stage, switch traffic, shift routing) |
+| `promote <id>` | Advance the recorded routing value; `--traffic` is ignored |
 | `rollback <id>` | Rollback to previous version |
-| `complete <id>` | Finalize and cleanup |
+| `complete <id>` | Finalize, keeping the new version |
 
 Example canary workflow:
 ```bash
-# Start canary: deploy v2.0.0 with progressive traffic shift
+# Start canary: v2.0.0 runs alongside the current version
 aether deploy org.example:my-service:2.0.0 --canary -n 3
 
-# Check deployment health
+# Check the rollout
 aether deploy status abc123
 
-# Promote through stages: 1% -> 5% -> 25% -> 50% -> 100%
-aether deploy promote abc123
-aether deploy promote abc123
-aether deploy promote abc123
+# Records 100 % new (a CLI canary has one stage)
 aether deploy promote abc123
 
-# Or rollback if issues detected
+# Finalize
+aether deploy complete abc123
+
+# Or, instead of completing, roll back (nothing does this for you)
 aether deploy rollback abc123
 ```
 
@@ -786,70 +790,29 @@ aether deploy org.example:my-service:2.0.0 --blue-green -n 3
 # Verify green is ready
 aether deploy status bg-xyz
 
-# Switch traffic atomically
+# Record green as 100 %
 aether deploy promote bg-xyz
 
-# If issues, instant rollback
-aether deploy rollback bg-xyz
-
-# When satisfied, complete and clean up
+# Finalize, keeping green
 aether deploy complete bg-xyz
+
+# Or, instead of completing, restore blue
+aether deploy rollback bg-xyz
 ```
 
 Example rolling deployment workflow:
 ```bash
-# Start rolling deployment: deploy 3 instances of v2.0.0 with 0% traffic
+# Start rolling deployment: 3 instances of v2.0.0 alongside the current version
 aether deploy org.example:order-processor:2.0.0 --rolling -n 3
 
-# Gradually shift traffic
-aether deploy promote abc123    # shift to next traffic stage
+# Record the new version as 100 % (one step)
+aether deploy promote abc123
 
-# Complete and cleanup old version
+# Complete
 aether deploy complete abc123
 
-# Or rollback if issues detected
+# Or, instead of completing, roll back
 aether deploy rollback abc123
-```
-
-#### ab-test
-
-A/B testing management:
-
-```bash
-# Create an A/B test with variant definitions
-aether ab-tests create -a <artifact> --variants <v1=ver1,v2=ver2>
-
-# List active A/B tests
-aether ab-tests list
-
-# Show test status
-aether ab-tests status <testId>
-
-# Show per-variant metrics
-aether ab-tests metrics <testId>
-
-# Conclude test and promote winner
-aether ab-tests conclude <testId> --winner <variant>
-```
-
-| Subcommand | Description |
-|------------|-------------|
-| `create -a <artifact> --variants <v1=ver1,v2=ver2>` | Create A/B test |
-| `list` | List active tests |
-| `status <testId>` | Show test status |
-| `metrics <testId>` | Show per-variant metrics |
-| `conclude <testId> --winner <variant>` | Conclude test |
-
-Example workflow:
-```bash
-# Create A/B test: 50/50 split between v1.0.0 and v2.0.0
-aether ab-tests create -a org.example:my-service --variants control=1.0.0,experiment=2.0.0
-
-# Monitor per-variant metrics
-aether ab-tests metrics ab-001
-
-# Conclude test and promote winner
-aether ab-tests conclude ab-001 --winner experiment
 ```
 
 #### invocation-metrics
@@ -1096,6 +1059,13 @@ aether> nodes
 
 aether> exit
 ```
+
+Each line stands on its own: its `--api-key` and the cluster its `--cluster` names end with the line. A session
+started without `--connect`/`--config` follows the active cluster context, so the lines after `cluster use <name>`
+or `cluster bootstrap` target that cluster with its key. A session started with `--connect` or `--config` stays
+on that endpoint. An explicit key (`--api-key` or `AETHER_API_KEY` given to the session) takes precedence: it is
+sent by every line without its own `--api-key`, and follows `cluster use` to the new cluster. A `--cluster X`
+line still uses X's saved key when X has one.
 
 ### Examples
 
@@ -2617,7 +2587,7 @@ Apply cluster configuration changes with desired-state reconciliation.
 A change of a source role's runtime profile name is refused (#1543): rolling it meant stopping a node and starting another in its place under the same id, and a node id never returns. Nodes move onto new software by replacement under a fresh id (`aether cluster upgrade --version X.Y.Z --wait`, or `POST /api/v1/nodes/replace/{id}` for one node). There is no supported way today to change a source role's runtime profile on a running cluster.
 
 ```bash
-aether cluster apply <config-file> [--cluster <name>] [--dry-run] [--yes] [--resume] [--rollback] [--full-check]
+aether cluster apply <config-file> [--cluster <name>] [--dry-run] [--yes] [--full-check]
 ```
 
 | Option | Description |
@@ -2625,11 +2595,9 @@ aether cluster apply <config-file> [--cluster <name>] [--dry-run] [--yes] [--res
 | `--cluster <name>` | Target the named cluster instead of the active-context one, and rewrite the file's `[cluster].name` to `<name>` before applying — the same rewrite as `aether cluster bootstrap --cluster`, so a cluster bootstrapped under an override accepts its own TOML (`cluster.name` is immutable) |
 | `--dry-run` | Show planned changes without executing |
 | `--yes` | Skip confirmation prompt |
-| `--resume` | Continue a halted wave rollout from its ledger (`apply-state.json`): each node the ledger intended is looked up at its provider by label (adopted if it exists, created only if 12 listings spaced a sixth of the provisioning timeout find nothing), finished actions are skipped, a partly done action creates only the remainder, and an apply-label audit runs before the ledger is closed. A ledger the cluster's commit state or a lost fence has aborted refuses `--resume` (use `--rollback`). With no ledger: "No apply state found" |
-| `--rollback` | Terminate the VMs the halted apply recorded, newest first. Each VM must carry both `aether-cluster=<cluster>` and `aether-apply=<apply id>` (one that does not is refused and named); a node that joined is drained first (bounded 120 s; if the cluster cannot be reached it says so and terminates anyway); absence is decided by listing the provider, never by a terminate error. Exits non-zero and keeps the ledger when any VM is left (each is named `STILL RUNNING AND BILLED` with its removal command); a second `--rollback` retries only those. Removals the apply made are listed as `NOT restored`. Refused once the config is committed. Takes precedence over `--resume` |
 | `--full-check` | Run full network pre-flight checks |
 
-**Plain `apply` (no `--resume`) actuates scale changes only.** It diffs the config
+**`apply` actuates scale changes only.** It diffs the config
 file against what's stored and classifies every change: a role's worker/core count going up or
 down is applied immediately as a fenced desired-count write, for which the worker reconciler then
 provisions or drains nodes. Any other kind of change in the same file — adding/removing a source
@@ -2641,34 +2609,11 @@ Recovery: split the file so scale changes go through plain `apply` and everythin
 separately, or wait for the change to be supported.
 
 **Non-scale changes — sources, roles, runtime, source fields, cluster-level fields — are not
-applicable through `apply` in rc5.** `apply` performs scale-only plans via the leader (a fenced
+applicable through `apply`.** `apply` performs scale-only plans via the leader (a fenced
 desired-count write that the leader's reconciler actuates); a rollout of the other changes needs a
-new cluster. There is no first-time path to a wave rollout: the terraform-style plan and the
-wave-based executor (`ApplyOrchestrator` → `WaveExecutor`, actuating from the operator's machine
-through the cloud provider) are entered only through `--resume`, and they are
-deliberately not wired to plain `apply` — a client-side rollout would be a second actuation
-authority over the same fleet next to the leader's reconciler (#686; the server-side wave design
-is a separate ticket).
-
-**One decider per pool (G1-g): a resumed wave creates nodes only where nothing else does.** Before a scale-up or add-role action creates nodes in a cloud or Docker source, `--resume` asks the running cluster who fills that `(source, role)` pool.
-- **Core**, auto-heal enabled: the leader's reconciler fills it. Apply creates nothing, prints `waiting for the leader to provision core: N live of M` on each poll (every 10 s, up to 15 minutes), and continues once the cluster reports M live core nodes. Auto-heal disabled: apply creates, as before.
-- **Worker and spot**: the leader's worker reconciler fills them whether or not auto-heal is enabled (the switch holds automatic deletions, not worker provisioning), so apply waits for the leader there too.
-- **Refused before the action starts, nothing created, ledger untouched** (the action stays PENDING): a pool whose committed target is below what the config needs (the leader would never fill it; commit with a plain `apply` first), and any pool when the cluster's auto-heal setting or committed config cannot be read. Once apply has decided to wait, the action is IN_PROGRESS; a wait that fails (the live nodes cannot be read, the 15 minutes pass, the wait is interrupted) creates nothing and leaves it IN_PROGRESS for `--resume`.
-- **Docker sources** are the leader's too: the leader resolves a Docker compute provider for them (pinned by `SourceComputeRegistryTest`).
-- Reprovisioning (replace-before-retire) is not gated: it must create the replacement before it drains the old node.
-- Mechanism and limits: `PoolGate` / `ClusterPoolAuthority`. The wait compares the live count of the ROLE across sources with the config's count for the role, since the live-nodes view carries no source. An operator who toggles auto-heal during a resume is seen at the next action, not mid-action.
-
-**`--resume` and `--rollback` act on the apply ledger.** Both begin by loading the apply state for the cluster and abort without it
-(`No apply state found for cluster '<name>'. Nothing to resume.` / `... Nothing to roll back.`). The ledger is written by the client-side
-wave rollout, which the default `cluster apply` does not yet start (#686), so unless a pre-rc5 CLI left a ledger behind (a schema other than 2 is refused, by file name, and left untouched) both report that message.
-
-**Dormant in rc5 (#686): applies only if a wave rollout runs through `--resume`.** **If a wave rollout fails part-way,** it destroys the VMs of the failing step, best-effort. Its error then lists
-each VM the rollout created (node id, provider, server id, IP), because the apply records none of them:
-- `destroyed`: gone, nothing to do;
-- `STILL RUNNING AND BILLED` (its destroy failed): remove it with the printed steps, `aether cluster drain <node-id>
-  --wait --yes`, then the provider's delete (for Hetzner, `hcloud server delete <server-id>`);
-- `kept` (created by an earlier, completed step, so it belongs to the desired configuration): keep it if it joined
-  (`aether nodes`), or remove it the same way.
+new cluster. There is no client-side rollout and there are no `--resume`/`--rollback` flags (#3925,
+#686): a second actuation authority over the same fleet next to the leader's reconciler is not
+wanted, and a server-side rollout is a separate design.
 
 ### `aether cluster rotate-key`
 

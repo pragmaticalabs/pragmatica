@@ -67,7 +67,7 @@ import org.pragmatica.aether.worker.health.WorkerAdmission;
 import org.pragmatica.cluster.metrics.ConnectivityState;
 import org.pragmatica.cluster.metrics.PeerConnectivityObservation;
 import org.pragmatica.cluster.metrics.PeerObservationBuffer;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -122,7 +122,7 @@ import static org.pragmatica.aether.node.assembly.DrainAssembly.clearOperatorDra
 public sealed interface MembershipAssembly {
     /// What `membershipFsm` reads from the assembly built so far.
     record MembershipFsmInputs(AetherNodeConfig config,
-                               RabiaNode<KVCommand<AetherKey>> clusterNode,
+                               WorkerNode<KVCommand<AetherKey>> clusterNode,
                                AtomicReference<MembershipFsm> membershipFsmRef,
                                ClusterSyncCollector metricsCollector,
                                Supplier<Option<AetherValue.ClusterConfigValue>> clusterConfigReader,
@@ -238,7 +238,7 @@ public sealed interface MembershipAssembly {
     /// What `membershipJournal` reads from the assembly built so far.
     record MembershipJournalInputs(AetherNodeConfig config,
                                    MessageRouter.DelegateRouter delegateRouter,
-                                   RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                   WorkerNode<KVCommand<AetherKey>> clusterNode,
                                    HlcClock hlcClock,
                                    GenerationSnapshotSource snapshotSource,
                                    ClusterSyncCollector metricsCollector,
@@ -415,7 +415,7 @@ public sealed interface MembershipAssembly {
     record MembershipEdgesInputs(AetherNodeConfig config,
                                  MessageRouter.DelegateRouter delegateRouter,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 WorkerNode<KVCommand<AetherKey>> clusterNode,
                                  Serializer serializer,
                                  Deserializer deserializer,
                                  Map<String, StorageFactory.StorageSetup> storageSetups,
@@ -754,13 +754,6 @@ public sealed interface MembershipAssembly {
         // mutation (plus the §6.1 dialer expected-vs-actual Hello diagnostic) lands in the
         // per-node journal. Diagnostic-only; the listener default is a no-op until wired here.
         clusterNetworkRef.setPeerTransitionListener(record -> appendPeerTransition(transitionJournal, record));
-        // Wave-1 §6.4 (detect-only, ratified D9): boot-time future-history check — RabiaEngine
-        // WARNs and notifies when this node's persisted Rabia phase exceeds the cluster-reported
-        // sync phase (mixed-wipe / down -v hazard); the journal keeps the structured record.
-        clusterNode.onBootFutureHistory((persisted, cluster) -> recordBootFutureHistory(transitionJournal,
-                                                                                        config.self(),
-                                                                                        persisted,
-                                                                                        cluster));
         // Wave-1 item 3 diagnostic, Wave-4 successor: periodic DEBUG dump comparing the
         // projector's announced decision-stream baseline (the replacement of the deleted
         // TopologyObserver previousCoreMembers diff baseline) vs the FSM core-member set vs
@@ -795,7 +788,7 @@ public sealed interface MembershipAssembly {
     }
 
     /// What `quicReporters` reads from the assembly built so far.
-    record QuicReportersInputs(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    record QuicReportersInputs(WorkerNode<KVCommand<AetherKey>> clusterNode,
                                AetherNode.EpochSources epochSources,
                                PeerObservationStore peerObservationStore,
                                Supplier<Epoch> leaderEpochSupplier,
@@ -1011,22 +1004,6 @@ public sealed interface MembershipAssembly {
                        "");
     }
 
-    /// Wave-1 §6.4 (detect-only): journal the boot future-history detection as a structured
-    /// FSM-layer entry (`cause = boot-future-history`, from/to carry the two phase values).
-    @Contract
-    private static void recordBootFutureHistory(TransitionJournal journal,
-                                                NodeId self,
-                                                long persistedPhase,
-                                                long clusterPhase) {
-        journal.append(TransitionJournal.Layer.FSM,
-                       self.id(),
-                       "persistedPhase:" + persistedPhase,
-                       "clusterPhase:" + clusterPhase,
-                       "boot-future-history",
-                       - 1L,
-                       "");
-    }
-
     /// Wave-1 item 3 diagnostic, Wave-4 successor: DEBUG dump of the three membership views
     /// whose divergence WAS the #245 baseline gap — the `MembershipDeltaProjector`'s announced
     /// decision-stream baseline (which replaced the deleted TopologyObserver
@@ -1082,7 +1059,7 @@ public sealed interface MembershipAssembly {
         return Unit.unit();
     }
 
-    static boolean bootstrapInitiator(RabiaNode<KVCommand<AetherKey>> node,
+    static boolean bootstrapInitiator(WorkerNode<KVCommand<AetherKey>> node,
                                       NodeId self,
                                       Set<NodeId> configuredPeers,
                                       AtomicLong dialingSinceNanos) {
@@ -1108,7 +1085,7 @@ public sealed interface MembershipAssembly {
         return dialingSinceNanos.get();
     }
 
-    static boolean isolatedPendingCore(RabiaNode<KVCommand<AetherKey>> node,
+    static boolean isolatedPendingCore(WorkerNode<KVCommand<AetherKey>> node,
                                        Set<NodeId> configuredPeers,
                                        long dialingSinceNanos) {
         return System.nanoTime() - dialingSinceNanos >= PENDING_CORE_ISOLATION_GRACE.nanos() && node.network()
@@ -1381,7 +1358,7 @@ public sealed interface MembershipAssembly {
                                                    Supplier<Set<NodeId>> routingCores,
                                                    org.pragmatica.aether.worker.health.CommunityMemberDirectory communities,
                                                    Function<String, Option<AetherValue.GovernorAnnouncementValue>> governors,
-                                                   RabiaNode<KVCommand<AetherKey>> cluster,
+                                                   WorkerNode<KVCommand<AetherKey>> cluster,
                                                    MembershipFsm membership,
                                                    CoreSwimHealthDetector swim) {
         var cores = new HashSet<>(routingCores.get());

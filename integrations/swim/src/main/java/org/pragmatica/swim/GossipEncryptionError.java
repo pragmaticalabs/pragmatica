@@ -12,6 +12,11 @@ public sealed interface GossipEncryptionError extends Cause {
         public String message() {
             return "Gossip encryption failed: " + Causes.fromThrowable(cause);
         }
+
+        @Override
+        public String clientMessage() {
+            return "Gossip encryption failed";
+        }
     }
 
     /// Decryption operation failed.
@@ -19,6 +24,11 @@ public sealed interface GossipEncryptionError extends Cause {
         @Override
         public String message() {
             return "Gossip decryption failed: " + Causes.fromThrowable(cause);
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Gossip decryption failed";
         }
     }
 

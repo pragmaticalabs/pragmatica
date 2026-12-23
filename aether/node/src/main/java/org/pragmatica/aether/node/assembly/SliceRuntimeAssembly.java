@@ -25,6 +25,7 @@ import org.pragmatica.aether.http.AppHttpServer;
 import org.pragmatica.aether.http.HttpRoutePublisher;
 import org.pragmatica.aether.http.HttpRouteRegistry;
 import org.pragmatica.aether.http.forward.AccessibilityFilter;
+import org.pragmatica.aether.http.security.JwtSignerSource;
 import org.pragmatica.aether.invoke.AdaptiveSampler;
 import org.pragmatica.aether.invoke.InvocationHandler;
 import org.pragmatica.aether.invoke.InvocationTraceStore;
@@ -59,10 +60,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.slice.stream.BlueprintStreamAddresses;
 import org.pragmatica.aether.stream.StreamAddressResolver;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -72,6 +72,7 @@ import org.pragmatica.config.DynamicConfigurationProvider;
 import org.pragmatica.config.LayeredConfigProvider;
 import org.pragmatica.config.NamedConfigProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
+import org.pragmatica.config.RuntimeSecretKeys;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DistributedDHTClient;
@@ -100,8 +101,8 @@ import static org.pragmatica.aether.node.AetherNode.configuredWorker;
 
 
 /// The slice runtime unit of the node assembly: the shared library loader and resource provider facade, the slice store,
-/// the invocation metrics and handler, the endpoint and subscription registries, the slice invoker with the A/B test
-/// manager and scheduled tasks, and the application HTTP server. Moved out of `AetherNode` without change; the root
+/// the invocation metrics and handler, the endpoint and subscription registries, the slice invoker with scheduled
+/// tasks, and the application HTTP server. Moved out of `AetherNode` without change; the root
 /// calls the phases in the order it always ran them.
 public sealed interface SliceRuntimeAssembly {
     /// What `resourceProviderFacade` reads from the assembly built so far.
@@ -169,7 +170,7 @@ public sealed interface SliceRuntimeAssembly {
     /// What `invocation` reads from the assembly built so far.
     record InvocationInputs(AetherNodeConfig config,
                             KVStore<AetherKey, AetherValue> kvStore,
-                            RabiaNode<KVCommand<AetherKey>> clusterNode,
+                            WorkerNode<KVCommand<AetherKey>> clusterNode,
                             Serializer serializer,
                             Deserializer deserializer,
                             SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster) {}
@@ -272,7 +273,7 @@ public sealed interface SliceRuntimeAssembly {
                               MessageRouter.DelegateRouter delegateRouter,
                               KVStore<AetherKey, AetherValue> kvStore,
                               DeferredSliceInvokerFacade deferredInvoker,
-                              RabiaNode<KVCommand<AetherKey>> clusterNode,
+                              WorkerNode<KVCommand<AetherKey>> clusterNode,
                               Serializer serializer,
                               Deserializer deserializer,
                               DistributedDHTClient baseDhtClient,
@@ -291,11 +292,9 @@ public sealed interface SliceRuntimeAssembly {
                               OperatorWarningSink operatorWarningSink) {}
 
     /// What `sliceInvoker` hands back for the rest of the assembly.
-    record SliceInvokerOutputs(AbTestManager abTestManager,
-                               SliceInvoker sliceInvoker,
-                               ScheduledTaskManager scheduledTaskManager) {}
+    record SliceInvokerOutputs(SliceInvoker sliceInvoker, ScheduledTaskManager scheduledTaskManager) {}
 
-    /// The A/B test manager, the slice invoker bound into the deferred facade, the scheduled task manager and the runtime SPI extensions.
+    /// The slice invoker bound into the deferred facade, the scheduled task manager and the runtime SPI extensions.
     static SliceInvokerOutputs sliceInvoker(SliceInvokerInputs in) {
         var config = in.config();
         var delegateRouter = in.delegateRouter();
@@ -318,7 +317,6 @@ public sealed interface SliceRuntimeAssembly {
         var scheduledTaskDrainHookRef = in.scheduledTaskDrainHookRef();
         var deploymentManager = in.deploymentManager();
         var operatorWarningSink = in.operatorWarningSink();
-        var abTestManager = AbTestManager.abTestManager(clusterNode, kvStore, invocationMetrics);
         var sliceInvoker = SliceInvoker.sliceInvoker(config.self(),
                                                      clusterNode.network(),
                                                      endpointRegistry,
@@ -353,14 +351,15 @@ public sealed interface SliceRuntimeAssembly {
                                                                          cacheDhtClient,
                                                                          contentStorage,
                                                                          kvStore,
-                                                                         operatorWarningSink));
+                                                                         operatorWarningSink,
+                                                                         jwtSignerSource(config.appHttp())));
 
-        return new SliceInvokerOutputs(abTestManager, sliceInvoker, scheduledTaskManager);
+        return new SliceInvokerOutputs(sliceInvoker, scheduledTaskManager);
     }
 
     /// What `appHttpServer` reads from the assembly built so far.
     record AppHttpServerInputs(AetherNodeConfig config,
-                               RabiaNode<KVCommand<AetherKey>> clusterNode,
+                               WorkerNode<KVCommand<AetherKey>> clusterNode,
                                Serializer serializer,
                                Deserializer deserializer,
                                AtomicReference<MembershipFsm> membershipFsmRef,
@@ -580,7 +579,10 @@ public sealed interface SliceRuntimeAssembly {
                                                                                                                             provider);
                                                                 ConfigurationProvider nodeComposite = LayeredConfigProvider.layered(List.of(kvLayer,
                                                                                                                                             nodeTomlLayer));
-                                                                var configService = ProviderBasedConfigService.providerBasedConfigService(nodeComposite);
+                                                                // #3800 C-3800-3: the process-wide singleton is static-reachable from slice code and is the no-composite
+                                                                // fallback of the runtime's resource factories (none reads a runtime-owned key), so it
+                                                                // holds ONLY the hiding view; the unhidden composite stays in `ResourceProviderSetup`.
+                                                                var configService = ProviderBasedConfigService.providerBasedConfigService(RuntimeSecretKeys.AETHER.hiddenFrom(nodeComposite));
 
                                                                 ConfigService.setInstance(configService);
                                                                 var resourceProvider = SpiResourceProvider.spiResourceProvider();
@@ -653,7 +655,8 @@ public sealed interface SliceRuntimeAssembly {
                                                   DHTClient cacheDhtClient,
                                                   StorageInstance contentStorage,
                                                   KVStore<AetherKey, AetherValue> kvStore,
-                                                  OperatorWarningSink operatorWarningSink) {
+                                                  OperatorWarningSink operatorWarningSink,
+                                                  Option<JwtSignerSource> jwtSignerSource) {
         spi.registerExtension(TopicSubscriptionRegistry.class, topicSubscriptionRegistry);
         spi.registerExtension(SliceInvoker.class, sliceInvoker);
         registerDhtExtensions(spi, replicatedDhtClient, cacheDhtClient);
@@ -687,6 +690,20 @@ public sealed interface SliceRuntimeAssembly {
         // #1564 / #1617 (R10): the replication warnings a stream, durable topic or durable entity raises when it
         // activates reach this node's cluster event log through its own operator-warning sink.
         spi.registerExtension(OperatorWarningSink.class, operatorWarningSink);
+        // #3800 (RULING C-3800-1): the app's JwtSigner is provisioned from this extension, so the signing secret never
+        // reaches application code. Absent unless this node's authenticator is a JWT validator: JwtSignerFactory then
+        // refuses by name (E2) instead of handing out a signer the node's own authenticator would never accept.
+        jwtSignerSource.onPresent(source -> spi.registerExtension(JwtSignerSource.class, source));
+    }
+
+    /// #3800 E4: the signing source is built from the SAME [org.pragmatica.aether.config.JwtConfig] instance that
+    /// `AppHttpServer` builds its authenticator from (`config.appHttp()`), and only where that authenticator is a JWT
+    /// validator; API-key, none, and JWT mode without a config stamp nothing.
+    static Option<JwtSignerSource> jwtSignerSource(AppHttpConfig appHttp) {
+        return switch (appHttp.securityMode()) {
+            case JWT -> appHttp.jwtConfig().map(JwtSignerSource::jwtSignerSource);
+            case API_KEY, NONE -> Option.none();
+        };
     }
 
     record unused() implements SliceRuntimeAssembly {}

@@ -9,13 +9,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.InstanceId;
@@ -24,10 +29,15 @@ import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProvisionSpec;
 import org.pragmatica.aether.environment.SourceName;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UnconfirmedTerminationValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
@@ -35,13 +45,18 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testing.Pause;
 import org.pragmatica.testlogging.LogCapture;
 
 import org.apache.logging.log4j.Level;
@@ -76,22 +91,100 @@ final class CtmTenureWorld implements AutoCloseable {
     private static final String DEFERRED_LINE = "DEFERRED";
     private static final String REAPING_LINE = "drain grace expired for ";
     private static final String REAPING_ACT = "reaping container";
-    /// Four times the span of one chain (150ms provisioning timeout, 12 re-checks): the margin an ABSENCE is asserted after.
-    private static final Duration SETTLE = Duration.ofMillis(600);
+    /// The DEBUG line of `whileCurrent` (#4138) when a continuation of a node's reap reaches the fence under a tenure that was replaced: `DROP_LINE`, the node, `DROP_LINE_TAIL`.
+    private static final String DROP_LINE = "continuation of the reap of ";
+    private static final String DROP_LINE_TAIL = " dropped";
+    /// The DEBUG drop lines of the fences an absence row waits on (#4170), each `<chain><subject> dropped`: the stale act of the chain met the fence
+    /// and was dropped there. `reapDrainedNode`'s fence (chain A).
+    private static final String DRAINED_DROP = "continuation of the drained reap of ";
+    /// `terminateDeparted`'s fence (chains B1, B2, the surplus-trim F3 pair).
+    private static final String DEPARTED_DROP = "continuation of the departed reap of ";
+    /// `reapRetiredIn`'s fence (chains C1, C2).
+    private static final String LISTING_DROP = "continuation of the reap listing of ";
+    /// `confirmedReap`'s fence (the F3 pairs whose act is not refused).
+    private static final String CONFIRMED_DROP = "confirmed reap of ";
+    /// `retryRefusedReap`'s fence (the F3 pairs whose act is refused).
+    private static final String REFUSED_DROP = "refused reap of ";
+    /// `recheckDeferredReap`'s fence (the decision of `onSwimFaulty` across a reactivation).
+    private static final String DEFERRED_DROP = "deferred reap of ";
+    /// `reconcileWorkerTopologyIn`'s fence (chains D1-D3); its subject is the tenure, not a node.
+    private static final String WORKER_DROP = "continuation of the worker reconcile of tenure ";
     /// The margin an effect that follows a hook IMMEDIATELY on the same thread is awaited for, while the next tenure's own timer is parked.
     private static final Duration PROBE = Duration.ofMillis(200);
     private static final TimeSpan POLL = timeSpan(100).millis();
     private static final String FORMATION_EXPIRED_LINE = "Formation cooldown expired";
     private static final String FORMATION_COMPLETE_LINE = "Cluster formation complete";
+    /// Every text of the unconfirmed-termination operator event carries it (`raiseUnconfirmedEvent`).
+    /// The source an activation's re-emitted provisioned-replacement warning carries (C-CTM4138-1.am2 (3)), so a reader counting lines can tell it from the first.
+    private static final String RE_DERIVED_ORIGIN = "activation-rederive";
+    /// The WARN a failed lookup of a dropped replacement logs right before it schedules the absence re-check.
+    private static final String ABSENCE_RETRY_LINE = "asking again";
+    private static final String UNCONFIRMED_EVENT = "may still be running at the provider and billing";
 
     private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
+    /// R4-1: a one-shot act run inside the raw-SWIM liveness call for its node ([#swimAliveOf]), the re-check's last call before its per-node act. Inert
+    /// unless a row arms it.
+    private final Map<NodeId, Runnable> atLivenessCheck = new ConcurrentHashMap<>();
 
     private final AtomicReference<Runnable> betweenGuardAndCapture = new AtomicReference<>(() -> {});
 
     private final HookedCell cell = HookedCell.hookedCell();
     /// The lifecycle calls that act on a node's instance (a listing for its reap, a termination), in order: what a tenure-fenced act leaves behind.
     private final Queue<NodeId> acts = new ConcurrentLinkedQueue<>();
+    /// #4138: the listings, terminations, external releases and confirmed-reap retirements recorded per node, each a kind of act of its own.
+    private final Queue<NodeId> listings = new ConcurrentLinkedQueue<>();
+    private final Queue<NodeId> terminations = new ConcurrentLinkedQueue<>();
+    private final Queue<NodeId> releases = new ConcurrentLinkedQueue<>();
+    private final Queue<NodeId> retirements = new ConcurrentLinkedQueue<>();
+    /// #4138 (am1/am2): the identity retirements of a FORCED clear, and the capacity returns after an operator's clear (`releaseAfterOperatorClear`), per node.
+    private final Queue<NodeId> forcedRetirements = new ConcurrentLinkedQueue<>();
+    private final Queue<NodeId> capacityReturns = new ConcurrentLinkedQueue<>();
+    /// The next capacity return of an operator's clear fails once (am2 (5)): it is not recorded as a return, and the clear's answer carries the failure.
+    private final AtomicBoolean capacityReturnFailsOnce = new AtomicBoolean();
+    /// The next identity retirement of a FORCED clear fails once (A2-1, am2 (5)): it is not recorded as a retirement. Armed by one row only; inert otherwise.
+    private final AtomicBoolean identityRetireFailsOnce = new AtomicBoolean();
+    /// The lifecycle holds a reservation until its capacity was returned (A2-1): a retry of a clear that stopped later asks no second return. Armed by one row
+    /// only; inert otherwise (the lifecycle then answers the interface default, true).
+    private final AtomicBoolean reservationFollowsReturns = new AtomicBoolean();
+
+    /// #4138: the answers the next listings of a node take, in order (a pending one keeps the listing in flight); an empty queue answers with no instance.
+    private final Map<NodeId, Queue<Promise<List<InstanceInfo>>>> scriptedListings = new ConcurrentHashMap<>();
+
+    /// #4138: the nodes the lifecycle double calls EXTERNAL, and the answer of the next release of each (absent: released at once).
+    private final AtomicReference<Set<NodeId>> externalNodes = new AtomicReference<>(Set.of());
+    private final Map<NodeId, Promise<Unit>> scriptedReleases = new ConcurrentHashMap<>();
+    /// #4138: the answer of the next termination of a node (absent: terminated at once).
+    private final Map<NodeId, Promise<Unit>> scriptedTerminations = new ConcurrentHashMap<>();
+    /// #4138: the nodes the lifecycle double can name no source for (the interface default: the reap terminates by node id alone).
+    private final AtomicReference<Set<NodeId>> sourcelessNodes = new AtomicReference<>(Set.of());
     private final AtomicReference<Set<NodeId>> coreCounted = new AtomicReference<>(Set.of());
+    /// #4138 (rest of the manager): the KV commits the recording writer ([#recordingWriter]) saw, by key, and the answers of the next commits, in order
+    /// (an unresolved one keeps its commit in flight; an empty queue accepts at once).
+    private final Queue<AetherKey> commitKeys = new ConcurrentLinkedQueue<>();
+    private final Queue<Promise<Unit>> pendingCommits = new ConcurrentLinkedQueue<>();
+    /// #4138 R2 (inline fences): the answers the next `provisionNode` calls take (an unresolved one keeps the create in flight) and the calls so far; the answers
+    /// the next WORKER listings take and the calls so far (both ahead of the world's other answers).
+    private final Queue<Promise<InstanceInfo>> pendingProvisions = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger provisionCalls = new AtomicInteger();
+    private final Queue<Promise<List<InstanceInfo>>> pendingWorkerListings = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger workerListingCalls = new AtomicInteger();
+
+    /// Runs once, on the logging thread, when the lookup of a dropped replacement logs that it failed and will ask again: right before the absence re-check is scheduled.
+    private final AtomicReference<Runnable> atAbsenceSchedule = new AtomicReference<>(() -> {});
+
+    /// What the recording writer's commits left in the KV, by key, served to its reads.
+    private final Map<AetherKey, AetherValue> committedValues = new ConcurrentHashMap<>();
+    /// C-4186-F1: the store refuses a transaction whose mutation expects a value other than the one it holds, as the replicated store does, and keeps the
+    /// refused mutations. Armed by one row only; inert otherwise (the recording writer then accepts every commit).
+    private final AtomicBoolean compareAndSetStore = new AtomicBoolean();
+    private final Queue<KVCommand.Mutation<?, ?>> refusedMutations = new ConcurrentLinkedQueue<>();
+    /// The inventories the next worker listings answer with, in order; an empty queue answers with no instance.
+    private final Queue<List<InstanceInfo>> workerInventories = new ConcurrentLinkedQueue<>();
+    /// Whether the lifecycle double provisions (an instance of the node it was asked for) instead of refusing the operation.
+    private final AtomicBoolean provisionable = new AtomicBoolean();
+    /// The by-id provider reads (`instanceStatus`) recorded by instance id, and the answers scripted for the next read of an id (absent: unavailable).
+    private final Queue<String> statusReads = new ConcurrentLinkedQueue<>();
+    private final Map<String, Promise<InstanceInfo>> scriptedStatuses = new ConcurrentHashMap<>();
 
     private final AtomicReference<Option<ClusterConfigValue>> clusterConfig = new AtomicReference<>(Option.none());
 
@@ -113,18 +206,31 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// Set when the replacement hook of an act has run to its end: what the refusal of a reap waits for, so it is never consumed by the hook.
     private final AtomicBoolean hookDone = new AtomicBoolean();
-    private final AtomicBoolean refuseNextReap = new AtomicBoolean();
+    /// The nodes whose next act is refused, once. Armed and consumed by node, each in ONE step: the retries of a control's reap of another node ask for a
+    /// refusal too, and must not consume this one (#4170), at whatever point of the arming they ask (#4324: a flag and a node written apart let them).
+    private final Set<NodeId> armedRefusals = ConcurrentHashMap.newKeySet();
+    /// Runs once while the next refusal is being armed ([#armRefusal]): where another chain's attempt can ask for a refusal of its own (#4324).
+    private final AtomicReference<Runnable> whileArmingRefusal = new AtomicReference<>(() -> {});
     /// Holds the timer of a replacement tenure still, so the verdict is read before it acts on its own behalf; released at [#close].
     private final AtomicBoolean timerReleased = new AtomicBoolean();
+    /// The background re-check of the unconfirmed marks, held at its entry ([#parkTheRecheck]) until the row releases it; released at [#close] too.
+    private static final String RECHECK_ENTRY = "recheckUnconfirmed";
+    private final AtomicBoolean recheckParked = new AtomicBoolean();
+    private final AtomicBoolean recheckReleased = new AtomicBoolean();
+    /// A tick has begun to enter the hold, and how long the first one takes to (#4363: the gap in which another tenure's tick reaches the same entry).
+    private final AtomicBoolean recheckEntering = new AtomicBoolean();
+    private final AtomicLong holdEntryMillis = new AtomicLong();
     private final LogCapture capture;
     private final ClusterTopologyManagerRecord ctm;
 
     private CtmTenureWorld() {
         capture = LogCapture.capture(LOGGER_NAME,
-                                     Level.INFO,
+                                     Level.DEBUG,
                                      false,
-                                     event -> fireHook(event.getMessage().getFormattedMessage()));
+                                     event -> fireHook(event.getLevel(),
+                                                       event.getMessage().getFormattedMessage()));
         ctm = newCtm();
+        ctm.setTerminationRetirements(this::recordRetirement, this::recordForcedRetirement);
     }
 
     static CtmTenureWorld ctmTenureWorld() {
@@ -152,10 +258,11 @@ final class CtmTenureWorld implements AutoCloseable {
         var passesAtHook = new AtomicLong(-1);
         var tenureBefore = ctm.drainTenure();
         var tenureAfter = new AtomicLong();
+        var dropsBefore = dropLines(DEFERRED_DROP, PEER_D);
 
         betweenGuardAndCapture.set(() -> replaceTenure(passesAtHook, tenureAfter));
         ctm.onSwimFaulty(PEER_D);
-        settle();
+        awaitDrop(DEFERRED_DROP, PEER_D, dropsBefore);
         assertThat(passesAtHook.get()).as("the hook did not fire: the log line between the guard and the capture changed")
                   .isNotNegative();
         assertThat(tenureAfter.get()).as("the hook must have replaced the tenure")
@@ -167,7 +274,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// Activates the manager for the drain chains: a drain of an unremarkable node is neither refused nor held by a hierarchy write.
     void activateForDrains() {
-        ctm.setRetirementRefusal(_ -> refusalOfTheReap());
+        ctm.setRetirementRefusal(this::refusalOfTheReap);
         ctm.setHierarchyStateWriter(HierarchyStateWriter.unavailable());
         ctm.activate();
     }
@@ -182,15 +289,16 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// Chain A (G21): the tenure is replaced (`deactivate`, `activate`) right after the fence of the grace expiry read it
     /// (`reapOwned`'s `holds(entry.epoch())`) and before the act of the chain (`reapDrainedNode`). Returns the reaps of `node` logged after
-    /// the grace expiry has run and the world settled: 0 when the act stayed on the tenure the fence checked and found it gone.
+    /// the act's own fence (`reapDrainedNode`'s `holds(e)`) has dropped it: 0 when the act stayed on the tenure the fence checked and found it gone.
     long reapsAfterReplacementAtTheFence(NodeId node) {
         var tenureBefore = ctm.drainTenure();
+        var dropsBefore = dropLines(DRAINED_DROP, node);
 
         cell.arm(HookedCell.When.AFTER, this::reactivate, "reapOwned");
         assertThat(ctm.drainNode(node, DrainReason.OPERATOR_COMMAND).await().isSuccess()).as("the drain was refused")
                   .isTrue();
         await().atMost(Duration.ofSeconds(10)).until(cell::fired);
-        settle();
+        awaitDrop(DRAINED_DROP, node, dropsBefore);
         assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
                   .isPositive()
                   .isNotEqualTo(tenureBefore);
@@ -214,6 +322,7 @@ final class CtmTenureWorld implements AutoCloseable {
         swimAlive.set(Set.of(node));
 
         return actsAfterReplacement(node,
+                                    DEPARTED_DROP,
                                     this::swimClearedAndReactivated,
                                     () -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                     "recheckDeferredReap");
@@ -234,6 +343,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         return actsAfterReplacement(node,
                                     HookedCell.Scope.ARMING_THREAD,
+                                    LISTING_DROP,
                                     this::reactivate,
                                     () -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                     "confirmedReap");
@@ -248,6 +358,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
         return actsAfterReplacement(node,
                                     HookedCell.Scope.ARMING_THREAD,
+                                    LISTING_DROP,
                                     this::reactivate,
                                     () -> rivalReadsFenceThenChainRuns(node, rival),
                                     "confirmedReap");
@@ -287,6 +398,7 @@ final class CtmTenureWorld implements AutoCloseable {
         swimAlive.set(Set.of());
         ctm.setUnconfirmedMarks(() -> markLoan.getAndSet(Map.of()));
         var recorded = actsAfterReplacement(node,
+                                            LISTING_DROP,
                                             () -> reactivateLendingMark(node),
                                             () -> {},
                                             "recheckUnconfirmed");
@@ -310,10 +422,12 @@ final class CtmTenureWorld implements AutoCloseable {
     /// replay finds the inventory empty and is not the subject. Returns the lifecycle calls recorded for `node`: 0 when the act stayed on the tenure
     /// the guard checked and found gone.
     long actsAfterReplacementAtOrphanGuard(NodeId node) {
+        var dropsBefore = dropLines(DEPARTED_DROP, node);
+
         lendOrphan(node, this::armReplacementAtTheGuard);
         reactivate();
         await().atMost(Duration.ofSeconds(10)).until(cell::fired);
-        settle();
+        awaitDrop(DEPARTED_DROP, node, dropsBefore);
         assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
                   .isPositive()
                   .isNotEqualTo(tenureAtArming.get());
@@ -444,43 +558,1350 @@ final class CtmTenureWorld implements AutoCloseable {
     /// The fences of the F3 pairs: a tenure read on the FIRST line of a method, and the act that method then performs on the epoch it read.
     enum Fence {
         /// `reapDrainedNode`: the acts are `terminateDrained` and, for a refused reap, `parkRefusedReap`.
-        DRAINED_NODE("reapDrainedNode"),
+        DRAINED_NODE("reapDrainedNode", CONFIRMED_DROP),
         /// `surplusTrimGraceExpired`: the act is `reapUnlessLive`.
-        SURPLUS_TRIM("surplusTrimGraceExpired"),
+        SURPLUS_TRIM("surplusTrimGraceExpired", DEPARTED_DROP),
         /// `terminateDeparted`: the acts are `terminateRetired` and, for a refused reap, `parkRefusedReap`.
-        DEPARTED("terminateDeparted");
+        DEPARTED("terminateDeparted", CONFIRMED_DROP);
         private final String method;
-        Fence(String method) {
+        private final String drop;
+        Fence(String method, String drop) {
             this.method = method;
+            this.drop = drop;
+        }
+
+        /// The drop line of the fence the stale act meets next: `drop`, or, for a refused act, the fence of the refused-reap retry.
+        private String drop(boolean refused) {
+            return refused
+                   ? REFUSED_DROP
+                   : drop;
         }
     }
 
     /// The control of an F3 pair: the hook of `fence` fires and replaces nothing, and the act that follows it reaches the node's instance (a lifecycle
     /// call is recorded; a refused reap is retried first). Proves the probe can answer the act, so an absence asserted later is an absence of the act.
     void reapRunsToTheAct(Fence fence, NodeId node, boolean refused) {
-        refuseNextReap.set(refused);
+        armRefusal(node, refused);
         hookDone.set(false);
         cell.arm(HookedCell.When.AFTER, () -> hookDone.set(true), fence.method);
         triggerReap(fence, node);
         await().atMost(Duration.ofSeconds(10)).until(cell::fired);
         awaitActsOn(node);
-        assertThat(refuseNextReap.get()).as("the refusal arm of the act was not reached").isFalse();
+        assertThat(armedRefusals).as("the refusal arm of the act was not reached").isEmpty();
     }
 
     /// An F3 pair (G21): the tenure is replaced right after the fence of `fence` and before its act. Returns the lifecycle calls recorded for `node`:
     /// 0 when the act used the epoch the fence checked, instead of reading the tenure again.
     long actsAfterReplacementAt(Fence fence, NodeId node, boolean refused) {
-        refuseNextReap.set(refused);
-        var recorded = actsAfterReplacement(node, this::reactivate, () -> triggerReap(fence, node), fence.method);
+        armRefusal(node, refused);
+        var recorded = actsAfterReplacement(node, fence.drop(refused), this::reactivate, () -> triggerReap(fence, node), fence.method);
 
-        assertThat(refuseNextReap.get()).as("the refusal arm of the act was not reached").isFalse();
+        assertThat(armedRefusals).as("the refusal arm of the act was not reached").isEmpty();
 
         return recorded;
+    }
+
+    /// As [#actsAfterReplacementAt] for a refused act, with a reap attempt of `rival` asking for its own refusal while the refusal of `node` is being armed
+    /// (#4324): the control's reap of `rival` is never confirmed (the double lists nothing), so its retries keep asking on the scheduler thread, and one of
+    /// them can ask at that point. The refusal is for the act on `node` alone; an attempt of `rival` that took it would leave the act on `node` unrefused,
+    /// so nothing would be parked and the drop line of the refused-reap retry could never come.
+    long actsAfterReplacementAtWhileRivalAsks(Fence fence, NodeId node, NodeId rival) {
+        var rivalAnswer = new AtomicReference<>("the rival never asked: refused");
+
+        whileArmingRefusal.set(() -> rivalAnswer.set(answerOfTheReap(rival)));
+        var recorded = actsAfterReplacementAt(fence, node, true);
+
+        assertThat(rivalAnswer.get()).as("the attempt of the rival's reap must run and must not take the refusal of the act under test")
+                  .doesNotContain("refused");
+
+        return recorded;
+    }
+
+    private String answerOfTheReap(NodeId node) {
+        return ctm.reapRetired(node, SourceName.DEFAULT, false)
+                  .await(timeSpan(10).seconds())
+                  .fold(Cause::message, _ -> "confirmed");
+    }
+
+    @Contract
+    private void armRefusal(NodeId node, boolean refused) {
+        if (refused) {
+            armedRefusals.add(node);
+        }
+
+        whileArmingRefusal.getAndSet(() -> {}).run();
+    }
+
+    /// Chain F1 (#4138), the control: `node` is removed with no evidence of life, the confirmed reap lists a RUNNING instance of it and terminates it.
+    /// Proves the probe can answer the act, so an absence asserted later is an absence of the act.
+    void confirmedReapTerminates(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> countOf(terminations, node) > 0);
+    }
+
+    /// Chain F1 (#4138): the confirmed reap of `node` issues its first listing (`reapRetiredIn`'s `instancesForNode`) under tenure e, the tenure is
+    /// replaced (`deactivate`, `activate`) while the listing is pending, and the listing then answers with a RUNNING instance. Returns the
+    /// terminations recorded for `node`: 0 when the chain re-checked the tenure after the listing and stopped.
+    long terminationsAfterReplacementDuringListing(NodeId node) {
+        swimAlive.set(Set.of());
+        var listing = scriptPendingListing(node);
+
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(listings, node) >= 1);
+        var dropsBefore = dropsOf(node);
+
+        listing.succeed(List.of(orphanInstance(node)));
+        awaitDropsOf(node, dropsBefore, 2);
+
+        return countOf(terminations, node);
+    }
+
+    /// Chain F2 (#4138), the control: the confirmed reap lists a RUNNING instance, terminates it, lists again, finds it gone and confirms the reap (a
+    /// confirmed-reap retirement is recorded).
+    void confirmedReapRetires(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> countOf(retirements, node) > 0);
+    }
+
+    /// Chain F2 (#4138): the confirmed reap lists a RUNNING instance and terminates it under tenure e; the tenure is replaced while the listing after
+    /// the terminate (`terminateThenConfirm`'s `instancesForNode`) is pending, and that listing then shows the instance gone. Returns the
+    /// confirmed-reap retirements recorded for `node` (`reapConfirmed` from `confirmedByIncarnation` and from `reapOf`'s success handler): 0 when
+    /// the chain re-checked the tenure after the listing and confirmed nothing under e+1.
+    long retirementsAfterReplacementDuringRelisting(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
+        var relisting = scriptPendingListing(node);
+
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(terminations, node) >= 1 && countOf(listings, node) >= 2);
+        var dropsBefore = dropsOf(node);
+
+        relisting.succeed(List.of());
+        awaitDropsOf(node, dropsBefore, 2);
+
+        return countOf(retirements, node);
+    }
+
+    /// Chain F3 (#4138), the control: `node` is EXTERNAL and removed with no evidence of life; the reap releases its capacity and confirms the reap (a
+    /// confirmed-reap retirement is recorded).
+    void externalReapRetires(NodeId node) {
+        swimAlive.set(Set.of());
+        externalNodes.set(Set.of(node));
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> countOf(retirements, node) > 0);
+    }
+
+    /// Chain F3 (#4138): the reap of the EXTERNAL `node` issues its release (`reapRetiredIn`'s `releaseExternal`) under tenure e, the tenure is
+    /// replaced while the release is pending, and the release then succeeds. Returns the confirmed-reap retirements recorded for `node`: 0 when the
+    /// chain re-checked the tenure after the release and confirmed nothing under e+1.
+    long retirementsAfterReplacementDuringRelease(NodeId node) {
+        swimAlive.set(Set.of());
+        externalNodes.set(Set.of(node));
+        var release = Promise.<Unit> promise();
+
+        scriptedReleases.put(node, release);
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(releases, node) >= 1);
+        var dropsBefore = dropsOf(node);
+
+        release.succeed(Unit.unit());
+        awaitDropsOf(node, dropsBefore, 2);
+
+        return countOf(retirements, node);
+    }
+
+    /// Chain F4 (#4138), the control: every listing of `node` fails, the confirmed reap spends its bounded retries, and the last failure marks the
+    /// termination unconfirmed (the operator event is logged).
+    void reapSpendsItsRetriesAndMarks(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptFailedListings(node, ClusterTopologyManagerRecord.FAILED_REAP_RETRIES + 1);
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) > 0);
+    }
+
+    /// Chain F4 (#4138): every listing of `node` but the last attempt's fails; the tenure is replaced while the LAST attempt's listing (the one whose
+    /// failure spends the bound) is pending under tenure e, and that listing then fails. Returns the unconfirmed-termination events logged for
+    /// `node`: 0 when `reapOf`'s failure handler (`reapUnconfirmed`) re-checked the tenure after the chain and marked nothing under e+1.
+    long unconfirmedMarksAfterReplacementDuringLastAttempt(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptFailedListings(node, ClusterTopologyManagerRecord.FAILED_REAP_RETRIES);
+        var last = scriptPendingListing(node);
+
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(listings, node) >= ClusterTopologyManagerRecord.FAILED_REAP_RETRIES + 1);
+        var dropsBefore = dropsOf(node);
+
+        last.fail(Causes.cause("test listing failure"));
+        // The failure of the last attempt reaches `reapUnconfirmed`'s fence directly: that is the chain's only answer.
+        awaitDropsOf(node, dropsBefore, 1);
+
+        return unconfirmedEventsOf(node);
+    }
+
+    /// Chain F5 (#4138): the confirmed reap lists a RUNNING instance of `node` and issues its termination under tenure e; the tenure is replaced
+    /// while the termination is pending, and the termination then succeeds. Returns the listings of `node` issued after the replacement
+    /// (`terminateThenConfirm`'s listing after the terminate): 0 when the chain re-checked the tenure after the termination and asked the provider
+    /// nothing under e+1, a read included.
+    long listingsAfterReplacementDuringTermination(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
+        var termination = Promise.<Unit> promise();
+
+        scriptedTerminations.put(node, termination);
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(terminations, node) >= 1);
+        var before = countOf(listings, node);
+        var dropsBefore = dropsOf(node);
+
+        termination.succeed(Unit.unit());
+        awaitDropsOf(node, dropsBefore, 2);
+
+        return countOf(listings, node) - before;
+    }
+
+    /// Chain F7 (#4138), the control: the lifecycle names no source for `node`, so the reap terminates it by id alone (`reapOf`'s `terminateNode(nodeId)`
+    /// branch) and confirms (a confirmed-reap retirement is recorded).
+    void sourcelessReapRetires(NodeId node) {
+        swimAlive.set(Set.of());
+        sourcelessNodes.set(Set.of(node));
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> countOf(retirements, node) > 0);
+    }
+
+    /// Chain F7 (#4138): the sourceless reap of `node` issues its termination under tenure e, the tenure is replaced while it is pending, and it then
+    /// succeeds. Returns the confirmed-reap retirements recorded for `node` (`reapOf`'s success answer, the only confirmation of this branch): 0 when
+    /// the answer re-checked the tenure and confirmed nothing under e+1.
+    long retirementsAfterReplacementDuringSourcelessTermination(NodeId node) {
+        swimAlive.set(Set.of());
+        sourcelessNodes.set(Set.of(node));
+        var termination = Promise.<Unit> promise();
+
+        scriptedTerminations.put(node, termination);
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(terminations, node) >= 1);
+        var dropsBefore = dropsOf(node);
+
+        termination.succeed(Unit.unit());
+        // The sourceless branch has no chain of steps: the success answer's fence in `reapOf` is its only one.
+        awaitDropsOf(node, dropsBefore, 1);
+
+        return countOf(retirements, node);
+    }
+
+    /// Chain F6 (#4138), the control: `node` carries a replicated mark that neither saw an instance nor listed none; the activation adopts it, the
+    /// re-check lists no instance of it, and the operator warning of an absent instance is raised (an unconfirmed-termination event is logged).
+    void adoptedMarkIsWarnedOnceAbsent(NodeId node) {
+        swimAlive.set(Set.of());
+        ctm.setUnconfirmedMarks(() -> Map.of(node, unseenMark()));
+        reactivate();
+        await().atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) > 0);
+        ctm.setUnconfirmedMarks(Map::of);
+    }
+
+    /// Chain F6 (#4138): the activation adopts the mark and its re-check lists `node` under tenure e (`recheckMarked`'s `reapRetiredIn`); the tenure
+    /// is replaced while that listing is pending (the new tenure adopts the mark too and its own re-check lists no instance: its one warning), and
+    /// the pending listing then shows no instance as well. Returns the unconfirmed-termination events logged for `node`: 1 when only the new tenure
+    /// warned, 2 when the chain of e warned under e+1 as well (`operatorOnlyOnceAbsent`, the re-check's failure handler).
+    long unconfirmedEventsAfterReplacementDuringMarkRecheck(NodeId node) {
+        swimAlive.set(Set.of());
+        ctm.setUnconfirmedMarks(() -> Map.of(node, unseenMark()));
+        var listing = scriptPendingListing(node);
+
+        replaceTenureWhilePending(this::reactivate, () -> countOf(listings, node) >= 1);
+        await().atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) >= 1);
+        var dropsBefore = dropsOf(node);
+
+        listing.succeed(List.of());
+        awaitDropsOf(node, dropsBefore, 2);
+        ctm.setUnconfirmedMarks(Map::of);
+
+        return unconfirmedEventsOf(node);
+    }
+
+    /// Chain G1 (#4138), the control: the worker pass lists an instance of `node` and records its placement (the manager remembers it).
+    void workerPlacementIsRecorded(NodeId node) {
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        clusterConfig.set(Option.some(workerConfig()));
+        workerInventories.add(List.of(orphanInstance(node)));
+        ctm.reconcileWorkerTopology();
+        await().atMost(Duration.ofSeconds(10)).until(() -> ctm.recordedPlacements()
+                                                              .containsKey(node));
+    }
+
+    /// Chain G1 (#4138): the worker pass lists an instance of `node` under tenure e and commits its placement; the tenure is replaced while the commit
+    /// is pending, and the commit then answers. Returns 1 when the manager remembered the placement (`recordedPlacements`, which the new activation had
+    /// cleared), 0 when the continuation of the commit re-checked the tenure and stopped.
+    long placementsRememberedAfterReplacementDuringCommit(NodeId node) {
+        var commit = scriptPendingCommit();
+        var key = new AetherKey.NodePlacementKey(node);
+
+        workerInventories.add(List.of(orphanInstance(node)));
+
+        return effectsAfterReplacement(ctm::reconcileWorkerTopology,
+                                       () -> commitsOf(key) >= 1,
+                                       () -> commit.succeed(Unit.unit()),
+                                       dropLine("worker placement record of", WORKER_ENTRY),
+                                       () -> ctm.recordedPlacements()
+                                                .containsKey(node)
+                                             ? 1
+                                             : 0);
+    }
+
+    /// Chain G2 (#4138), the control: a placement provision of `node` writes its placement and the manager records the billable instance and the
+    /// role intent.
+    void placementProvisionIsRecorded(NodeId node) {
+        provisionable.set(true);
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        ctm.provisionPlacementNode(placementOperation(node));
+        await().atMost(Duration.ofSeconds(10)).until(() -> provisionEffectsOf(node) > 0);
+    }
+
+    /// Chain G2 (#4138): a placement provision of `node` is created under tenure e and its placement write is pending; the tenure is replaced, and the
+    /// write then answers. Returns the effects of the answer (the billable-instance warning for `node` and the role intent), 0 when the continuation
+    /// of the write re-checked the tenure and stopped.
+    long provisionEffectsAfterReplacementDuringWrite(NodeId node) {
+        var write = scriptPendingCommit();
+        var key = new AetherKey.NodePlacementKey(node);
+
+        return effectsAfterReplacement(() -> ctm.provisionPlacementNode(placementOperation(node)),
+                                       () -> commitsOf(key) >= 1,
+                                       () -> write.succeed(Unit.unit()),
+                                       dropLine("placement provision of", node),
+                                       () -> provisionEffectsOf(node));
+    }
+
+    /// Chain G3 (#4138), the control: the lookup of a dropped replacement of `node` lists its instance and the reap goes on (the lookup's warning, and
+    /// the reap's own, are logged for it).
+    void droppedReplacementIsLookedUp(NodeId node) {
+        swimAlive.set(Set.of(node));
+        ctm.activate();
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
+        ctm.reapDroppedReplacement(node, "test", ClusterTopologyManager.DroppedInstance.LISTED);
+        await().atMost(Duration.ofSeconds(10)).until(() -> lookupEffectsOf(node) >= 2);
+    }
+
+    /// Chain G3 (#4138): the lookup of a dropped replacement of `node` is issued under tenure e; the tenure is replaced while it is pending, and it then
+    /// lists an instance. Returns the lines the answer's handler logged for the node (its warning and the reap's deferral), 0 when the answer re-checked
+    /// the tenure and stopped.
+    long lookupEffectsAfterReplacementDuringLookup(NodeId node) {
+        swimAlive.set(Set.of(node));
+        var listing = scriptPendingListing(node);
+
+        return effectsAfterReplacement(() -> ctm.reapDroppedReplacement(node,
+                                                                        "test",
+                                                                        ClusterTopologyManager.DroppedInstance.LISTED),
+                                       () -> countOf(listings, node) >= 1,
+                                       () -> listing.succeed(List.of(orphanInstance(node))),
+                                       dropLine("reap of", node),
+                                       () -> lookupEffectsOf(node));
+    }
+
+    /// Chains G4-G6 (#4138), the control: the operator's clear of the mark on `node` reads the provider (labels, then the instance by id), deletes the mark
+    /// and is audited (the CLEARED event).
+    void operatorClearCompletes(NodeId node) {
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        lendMark(node);
+        ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+        assertThat(countOf(listings, node)).as("the clear read the labels").isPositive();
+        assertThat(statusReads.stream().filter(attestedInstance(node)::equals).count()).as("the clear read the instance by id")
+                  .isPositive();
+        assertThat(commitsOf(new AetherKey.UnconfirmedTerminationKey(node))).as("the clear deleted the mark")
+                  .isPositive();
+        assertThat(clearedEventsOf(node)).as("the clear was audited").isPositive();
+    }
+
+    /// Chain G4 (#4138): the clear's read of the labels is issued under tenure e and pending; the tenure is replaced, and the read then answers. Returns the
+    /// by-id reads of the attested instance that followed, 0 when the answer re-checked the tenure and stopped.
+    long statusReadsAfterReplacementDuringLabelRead(NodeId node) {
+        var labels = scriptPendingListing(node);
+
+        lendMark(node);
+
+        return effectsAfterReplacement(() -> ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true),
+                                       () -> countOf(listings, node) >= 1,
+                                       () -> labels.succeed(List.of()),
+                                       dropLine("operator clear of", node),
+                                       () -> statusReads.stream()
+                                                        .filter(attestedInstance(node)::equals)
+                                                        .count());
+    }
+
+    /// Chain G5 (#4138): the clear's read of the instance by id is pending under tenure e; the tenure is replaced, and the read then answers. Returns the
+    /// commits that deleted the mark afterwards, 0 when the answer re-checked the tenure and stopped.
+    long markDeletesAfterReplacementDuringStatusRead(NodeId node) {
+        var status = Promise.<InstanceInfo> promise();
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        scriptedStatuses.put(attestedInstance(node), status);
+        lendMark(node);
+
+        return effectsAfterReplacement(() -> ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true),
+                                       () -> statusReads.stream()
+                                                        .anyMatch(attestedInstance(node)::equals),
+                                       () -> status.fail(Causes.cause("test status read failure")),
+                                       dropLine("operator clear of", node),
+                                       () -> commitsOf(mark));
+    }
+
+    /// Chain G6 (#4138): the clear's delete of the mark is pending under tenure e; the tenure is replaced, and the delete then commits. Returns the CLEARED
+    /// events logged for the node: 1 under W1 (the replaced tenure's one event after its own committed delete).
+    long clearedEventsAfterReplacementDuringMarkDelete(NodeId node) {
+        var delete = scriptPendingCommit();
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        lendMark(node);
+
+        return effectsAfterReplacement(() -> ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true),
+                                       () -> commitsOf(mark) >= 1,
+                                       () -> delete.succeed(Unit.unit()),
+                                       dropLine("operator clear of", node),
+                                       () -> clearedEventsOf(node));
+    }
+
+    /// What an operator's FORCED clear leaves behind (#4138, am1/am2): the capacity returns and the identity retirements recorded for the node, the CLEARED
+    /// events logged for it, and whether the manager still holds it as unconfirmed (the set its re-checks read). Equal across runs for equal outcomes.
+    record ClearOutcome(long capacityReturns, long identityRetirements, long clearedEvents, boolean stillUnconfirmed) {
+        static ClearOutcome clearOutcome(long capacityReturns,
+                                         long identityRetirements,
+                                         long clearedEvents,
+                                         boolean stillUnconfirmed) {
+            return new ClearOutcome(capacityReturns, identityRetirements, clearedEvents, stillUnconfirmed);
+        }
+    }
+
+    /// Chain G6 (#4138, am1), the baseline: the node is held as unconfirmed with a mark, the provider shows no instance (the by-id read is a not-found, an
+    /// answer), and the operator's forced clear runs with no tenure change. Returns what it left behind.
+    ClearOutcome undisturbedForcedClear(NodeId node) {
+        markedForAForcedClear(node);
+        ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+
+        return clearOutcomeOf(node);
+    }
+
+    /// Chain G6 (#4138, am1): as the baseline, but the tenure is replaced while the delete of the mark is pending, the delete then commits, and e+1 is
+    /// active. The mark is gone after that commit, so there is nothing for an operator to retry. Returns what the whole run left behind, read once the
+    /// clear has answered.
+    ClearOutcome forcedClearOutcomeAfterReplacementDuringMarkDelete(NodeId node) {
+        var delete = scriptPendingCommit();
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        markedForAForcedClear(node);
+        var answer = clearIssuedAndTenureReplaced(node, () -> commitsOf(mark) >= 1);
+
+        delete.succeed(Unit.unit());
+        awaitAnswered(answer);
+
+        return clearOutcomeOf(node);
+    }
+
+    /// What an operator's forced clear answered (its failure, or a stand-in cause saying it succeeded) and left when its capacity return failed once while the
+    /// background re-check was held, and then when the operator retried (am2 (5), am4 schedule 1).
+    record FailedReturnThenRetry(Cause failedAnswer,
+                                 long markDeletesAfterFailure,
+                                 boolean unconfirmedAfterFailure,
+                                 Result<Unit> retryAnswer,
+                                 long capacityReturnsAfterRetry) {
+        static FailedReturnThenRetry failedReturnThenRetry(Cause failedAnswer,
+                                                           long markDeletesAfterFailure,
+                                                           boolean unconfirmedAfterFailure,
+                                                           Result<Unit> retryAnswer,
+                                                           long capacityReturnsAfterRetry) {
+            return new FailedReturnThenRetry(failedAnswer,
+                                             markDeletesAfterFailure,
+                                             unconfirmedAfterFailure,
+                                             retryAnswer,
+                                             capacityReturnsAfterRetry);
+        }
+    }
+
+    /// A2-1 (#4186 round 3, am2 (5)): a FORCED clear whose capacity return succeeded and whose identity retirement failed once, then retried.
+    record FailedRetireThenRetry(Cause failedAnswer,
+                                 long markDeletesAfterFailure,
+                                 boolean unconfirmedAfterFailure,
+                                 long capacityReturnsAfterFailure,
+                                 Result<Unit> retryAnswer,
+                                 long capacityReturnsAfterRetry,
+                                 long identityRetirementsAfterRetry) {
+        static FailedRetireThenRetry failedRetireThenRetry(Cause failedAnswer,
+                                                           long markDeletesAfterFailure,
+                                                           boolean unconfirmedAfterFailure,
+                                                           long capacityReturnsAfterFailure,
+                                                           Result<Unit> retryAnswer,
+                                                           long capacityReturnsAfterRetry,
+                                                           long identityRetirementsAfterRetry) {
+            return new FailedRetireThenRetry(failedAnswer,
+                                             markDeletesAfterFailure,
+                                             unconfirmedAfterFailure,
+                                             capacityReturnsAfterFailure,
+                                             retryAnswer,
+                                             capacityReturnsAfterRetry,
+                                             identityRetirementsAfterRetry);
+        }
+    }
+
+    /// Chain G6, A2-1 (#4138, am2 (5)): as [#recheckHeldWhileAForcedClearFailsAndIsRetried], but the capacity return SUCCEEDS and the identity retirement of the
+    /// forced clear fails once. The clear stops before the mark delete; the retry, after the fault clears, retires the identity and deletes the mark and asks no
+    /// second capacity return (the lifecycle holds a reservation only until its capacity was returned).
+    FailedRetireThenRetry recheckHeldWhileAForcedClearFailsItsIdentityRetireAndIsRetried(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        reservationFollowsReturns.set(true);
+        markedForAForcedClearWithTheRecheckHeld(node);
+        identityRetireFailsOnce.set(true);
+
+        var failed = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)
+                        .await()
+                        .fold(cause -> cause,
+                              _ -> Causes.cause("the clear answered with success"));
+        var deletes = commitsOf(mark);
+        var unconfirmed = ctm.unconfirmedReaps().contains(node);
+        var returnsAfterFailure = countOf(capacityReturns, node);
+
+        providerShowsNoInstance(node);
+
+        var retried = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+
+        recheckReleased.set(true);
+
+        return FailedRetireThenRetry.failedRetireThenRetry(failed,
+                                                           deletes,
+                                                           unconfirmed,
+                                                           returnsAfterFailure,
+                                                           retried,
+                                                           countOf(capacityReturns, node),
+                                                           countOf(forcedRetirements, node));
+    }
+
+    /// C-4186-R3.am1: what a committed delete of a mark key did to an entry the tenure ADOPTED (the control: it drops) and to one it RAISED itself, whose own mark
+    /// write is still in flight (it stays).
+    record CommittedMarkDelete(boolean adopted, boolean adoptedEntryDropped, boolean raisedEntryKept) {}
+
+    CommittedMarkDelete committedMarkDeleteOfAnAdoptedAndOfARaisedEntry(NodeId adopted, NodeId raised) {
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.setUnconfirmedMarks(() -> Map.of(adopted, mark()));
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
+        // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed mark, so the control below
+        // reads a drop of a real adopted entry, not one that was never there.
+        reactivate();
+        await().atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        var adoptedBefore = ctm.adoptedMarks().contains(adopted);
+
+        scriptPendingCommit();
+        ctm.markUnconfirmed(raised, "listing failed");
+        ctm.onUnconfirmedMarkRemove(committedDeleteOf(adopted));
+        ctm.onUnconfirmedMarkRemove(committedDeleteOf(raised));
+
+        var outcome = new CommittedMarkDelete(adoptedBefore, !ctm.unconfirmedReaps().contains(adopted), ctm.unconfirmedReaps().contains(raised));
+
+        recheckReleased.set(true);
+
+        return outcome;
+    }
+
+    /// C-4186-F1: what the re-check of a tenure did to a node it ADOPTED whose mark's delete has COMMITTED in the store while the delete's ValueRemove is not
+    /// delivered (the manager's `onUnconfirmedMarkRemove` is never called), the provider's listing showing no instance.
+    record UndeliveredMarkDelete(boolean adopted, boolean storeEmpty, long recheckTicks, long markCommits, long unconfirmedEvents) {}
+
+    UndeliveredMarkDelete recheckAfterAnUndeliveredDeleteOfAnAdoptedMark(NodeId node) {
+        return recheckAfterAnUndeliveredDelete(node, this::reactivate);
+    }
+
+    /// #4363: as above, with a re-check of an OLDER tenure still entering the hold when the adopting tenure schedules its own. Both must be held: a tick of the
+    /// adopting tenure that passes the hold reads the mark before its delete, and its write and warning are then counted as acts after the delete.
+    UndeliveredMarkDelete recheckAfterAnUndeliveredDeleteWhileAnOlderTickEntersTheHold(NodeId node) {
+        holdEntryMillis.set(300);
+
+        return recheckAfterAnUndeliveredDelete(node, this::reactivateWhileAnOlderTickEntersTheHold);
+    }
+
+    @Contract
+    private void reactivateWhileAnOlderTickEntersTheHold() {
+        reactivate();
+        await("a re-check of the older tenure entered the hold").atMost(Duration.ofSeconds(10)).until(recheckEntering::get);
+        reactivate();
+    }
+
+    private UndeliveredMarkDelete recheckAfterAnUndeliveredDelete(NodeId node, Runnable adoption) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var deleted = new AtomicBoolean();
+        var markReads = new AtomicLong();
+        var tickEnds = new AtomicLong();
+        var neverSeen = new UnconfirmedTerminationValue("listing failed", false, false);
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        // The drain-ledger read is the last act of a re-check tick (`e4AfterTick`): counting it tells the tick has run to its end.
+        ctm.setDrainLedgerReader(() -> tickEnded(tickEnds));
+        ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && deleted.get()
+                                      ? Map.of()
+                                      : Map.of(node, neverSeen));
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
+        // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
+        adoption.run();
+        await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        var adopted = ctm.adoptedMarks().contains(node);
+
+        providerShowsNoInstance(node);
+        deleted.set(true);
+        var storeEmpty = ctm.persistedMarks().get().get().isEmpty();
+        var readsBefore = markReads.get();
+        var endsBefore = tickEnds.get();
+        // A tick of the set-up tenure may have listed the node before the hold was set: only the listings after this point are the held ticks'.
+        var listingsBefore = countOf(listings, node);
+
+        recheckReleased.set(true);
+        await("the re-check read the marks and ran to its last act").atMost(Duration.ofSeconds(10))
+                                                                      .until(() -> markReads.get() > readsBefore && tickEnds.get() > endsBefore);
+        // A listing the tick issued is answered at once; its effect (the event, the mark write) follows. No listing: nothing follows.
+        await("a listing of the node, if any, has had its effect").atMost(Duration.ofSeconds(10))
+                                                                  .until(() -> countOf(listings, node) == listingsBefore
+                                                                               || unconfirmedEventsOf(node) > 0
+                                                                               || commitsOf(mark) > 0);
+
+        return new UndeliveredMarkDelete(adopted, storeEmpty, tickEnds.get() - endsBefore, commitsOf(mark), unconfirmedEventsOf(node));
+    }
+
+    private static Option<DrainLedger> tickEnded(AtomicLong tickEnds) {
+        tickEnds.incrementAndGet();
+
+        return Option.none();
+    }
+
+    /// R4-1 (#4186): what one re-check tick did to a node it ADOPTED whose mark the tick's read still held, when the mark's delete commits and its
+    /// ValueRemove is delivered DURING that tick, after the filter and before the per-node act (inside the liveness call for the node), the provider's
+    /// listing showing no instance.
+    record DroppedMidTick(boolean adopted, boolean handlerRanInTheTick, boolean entryDropped, long recheckTicks, long listings, long terminations) {}
+
+    DroppedMidTick recheckAfterTheHandlerDropsAnAdoptedEntryMidTick(NodeId node) {
+        var deleted = new AtomicBoolean();
+        var markReads = new AtomicLong();
+        var tickEnds = new AtomicLong();
+        var handlerRanInTheTick = new AtomicBoolean();
+        var neverSeen = new UnconfirmedTerminationValue("listing failed", false, false);
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        // The drain-ledger read is the last act of a re-check tick (`e4AfterTick`): counting it tells the tick has run to its end.
+        ctm.setDrainLedgerReader(() -> tickEnded(tickEnds));
+        ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && deleted.get()
+                                      ? Map.of()
+                                      : Map.of(node, neverSeen));
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
+        // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
+        reactivate();
+        await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        var adopted = ctm.adoptedMarks().contains(node);
+
+        providerShowsNoInstance(node);
+        var readsBefore = markReads.get();
+        var endsBefore = tickEnds.get();
+        var listingsBefore = countOf(listings, node);
+        var terminationsBefore = countOf(terminations, node);
+
+        atLivenessCheck.put(node, () -> deliverTheDeleteMidTick(node, deleted, handlerRanInTheTick, () -> markReads.get() > readsBefore
+                                                                                                           && tickEnds.get() == endsBefore));
+        recheckReleased.set(true);
+        // The listing of a re-checked node is issued inside the tick, before its last act: once the tick has ended, a listing it issued is counted.
+        await("the re-check read the marks and ran to its last act").atMost(Duration.ofSeconds(10))
+                                                                      .until(() -> markReads.get() > readsBefore && tickEnds.get() > endsBefore);
+
+        return new DroppedMidTick(adopted,
+                                  handlerRanInTheTick.get(),
+                                  !ctm.unconfirmedReaps().contains(node),
+                                  tickEnds.get() - endsBefore,
+                                  countOf(listings, node) - listingsBefore,
+                                  countOf(terminations, node) - terminationsBefore);
+    }
+
+    /// The delete of the node's mark commits in the store and its ValueRemove reaches the manager's handler, from inside the tick; `inTheTick` says whether
+    /// the tick had read the marks and not yet ended when it ran.
+    @Contract
+    private void deliverTheDeleteMidTick(NodeId node, AtomicBoolean deleted, AtomicBoolean ranInTheTick, BooleanSupplier inTheTick) {
+        ranInTheTick.set(inTheTick.getAsBoolean());
+        deleted.set(true);
+        ctm.onUnconfirmedMarkRemove(committedDeleteOf(node));
+    }
+
+    /// C-4186-F1 condition 1: the rewrite of an ADOPTED mark against a store whose value changed right after the re-check read it. The store compares each
+    /// mutation's expected value with what it holds ([#compareAndSetStore], armed by this row only).
+    record AdoptedMarkRewrite(boolean adopted,
+                              UnconfirmedTerminationValue adoptedValue,
+                              UnconfirmedTerminationValue otherValue,
+                              List<Option<?>> refusedExpected,
+                              long markCommits,
+                              Option<AetherValue> storedAfter) {}
+
+    AdoptedMarkRewrite rewriteOfAnAdoptedMarkReplacedAfterTheRecheckRead(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var adoptedValue = new UnconfirmedTerminationValue("listing failed", false, false);
+        var otherValue = new UnconfirmedTerminationValue("written by another leader", true, false);
+        var replaceOnRead = new AtomicBoolean();
+
+        compareAndSetStore.set(true);
+        committedValues.put(mark, adoptedValue);
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.setUnconfirmedMarks(() -> markReadThenReplaced(replaceOnRead, node, adoptedValue, otherValue));
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
+        // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
+        reactivate();
+        await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        var adopted = ctm.adoptedMarks().contains(node);
+
+        providerShowsNoInstance(node);
+        replaceOnRead.set(true);
+        recheckReleased.set(true);
+        await("the rewrite of the adopted mark reached the store").atMost(Duration.ofSeconds(10))
+                                                                    .until(() -> refusedMutations.stream().anyMatch(mutation -> mark.equals(mutation.key()))
+                                                                                 || commitsOf(mark) > 0);
+
+        return new AdoptedMarkRewrite(adopted,
+                                      adoptedValue,
+                                      otherValue,
+                                      refusedMutations.stream()
+                                                      .filter(mutation -> mark.equals(mutation.key()))
+                                                      .<Option<?>> map(KVCommand.Mutation::expected)
+                                                      .toList(),
+                                      commitsOf(mark),
+                                      Option.option(committedValues.get(mark)));
+    }
+
+    /// The re-check reads the adopted value; another leader's write then replaces it in the store before the re-check's own write arrives.
+    private Map<NodeId, UnconfirmedTerminationValue> markReadThenReplaced(AtomicBoolean replaceOnRead,
+                                                                          NodeId node,
+                                                                          UnconfirmedTerminationValue adoptedValue,
+                                                                          UnconfirmedTerminationValue otherValue) {
+        if (replaceOnRead.getAndSet(false)) {
+            committedValues.put(new AetherKey.UnconfirmedTerminationKey(node), otherValue);
+        }
+
+        return Map.of(node, adoptedValue);
+    }
+
+    private static ValueRemove<AetherKey.UnconfirmedTerminationKey, UnconfirmedTerminationValue> committedDeleteOf(NodeId node) {
+        return new ValueRemove<>(new KVCommand.Remove<>(new AetherKey.UnconfirmedTerminationKey(node)), Option.some(mark()));
+    }
+
+    /// v4186c probe (attack 1, the adoption race): the KV serves a never-seen mark until the clear's delete is ANSWERED; the tenure is replaced while that
+    /// delete is pending, so e+1 adopts the mark; the delete then commits; the held re-check is released and e+1 re-checks with an empty successful listing.
+    record AdoptionRace(long markCommits, long unconfirmedEventsAfterClear, boolean stillUnconfirmed, boolean adopted) {}
+
+    AdoptionRace adoptionRaceAfterReplacementDuringMarkDelete(NodeId node) {
+        var delete = scriptPendingCommit();
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var answered = new AtomicBoolean();
+        var neverSeen = new UnconfirmedTerminationValue("listing failed", false, false);
+        var markReads = new AtomicLong();
+
+        markedForAForcedClearWithTheRecheckHeld(node);
+        ctm.setUnconfirmedMarks(() -> markReads.incrementAndGet() > 0 && answered.get()
+                                      ? Map.of()
+                                      : Map.of(node, neverSeen));
+        var answer = clearIssuedAndTenureReplaced(node, () -> commitsOf(mark) >= 1);
+        var adopted = ctm.unconfirmedReaps().contains(node);
+
+        answered.set(true);
+        // The committed apply notifies the node's ValueRemove route (C-4186-R3.am1) before the commit's answer reaches the clear.
+        ctm.onUnconfirmedMarkRemove(new ValueRemove<>(new KVCommand.Remove<>(mark), Option.some(neverSeen)));
+        delete.succeed(Unit.unit());
+        awaitAnswered(answer);
+        var eventsBefore = unconfirmedEventsOf(node);
+        var listingsBefore = countOf(listings, node);
+        var readsBefore = markReads.get();
+        var tickEnds = new AtomicLong();
+
+        // The drain-ledger read is the last act of a re-check tick (`e4AfterTick`): counting it tells the tick has run to its end. The ticks are parked at
+        // their entry until the release below, so a counted end is of a tick that read the marks after the delete committed.
+        ctm.setDrainLedgerReader(() -> tickEnded(tickEnds));
+        recheckReleased.set(true);
+        // The tick settles on its last act whether it kept the entry or not: the assertions then read what it did (a kept entry fails `stillUnconfirmed`).
+        await("e+1 re-check read the committed marks and ran to its last act").atMost(Duration.ofSeconds(10))
+                                                                              .until(() -> markReads.get() > readsBefore && tickEnds.get() > 0);
+        // A listing the tick issued is answered at once; its effect (the event, or a second mark commit) follows. No listing: nothing follows.
+        await("a listing of the node, if any, has had its effect").atMost(Duration.ofSeconds(10))
+                                                                  .until(() -> countOf(listings, node) == listingsBefore
+                                                                               || unconfirmedEventsOf(node) > eventsBefore || commitsOf(mark) >= 2);
+
+        return new AdoptionRace(commitsOf(mark), unconfirmedEventsOf(node) - eventsBefore, ctm.unconfirmedReaps().contains(node), adopted);
+    }
+
+    /// What the same failed clear and its retry left when the held background re-check then confirmed the node gone (am4 schedule 2).
+    record ClosedByTheRecheck(Cause failedAnswer,
+                              long markDeletes,
+                              boolean unconfirmed,
+                              long confirmedEvents,
+                              Cause retryAnswer,
+                              long capacityReturns,
+                              long clearedEvents) {
+        static ClosedByTheRecheck closedByTheRecheck(Cause failedAnswer,
+                                                     long markDeletes,
+                                                     boolean unconfirmed,
+                                                     long confirmedEvents,
+                                                     Cause retryAnswer,
+                                                     long capacityReturns,
+                                                     long clearedEvents) {
+            return new ClosedByTheRecheck(failedAnswer,
+                                          markDeletes,
+                                          unconfirmed,
+                                          confirmedEvents,
+                                          retryAnswer,
+                                          capacityReturns,
+                                          clearedEvents);
+        }
+    }
+
+    /// Chain G6, schedule 1 (#4138, am2 (5), C-CTM4138-1.am4): the node is held as unconfirmed with a mark, the provider shows no instance, the background
+    /// re-check is HELD at its entry, and the capacity return of the operator's forced clear fails once. No delete of the mark was committed and the manager
+    /// still holds the node as unconfirmed. The operator then retries (the provider answers again; the KV still holds the mark) and the re-check is released last.
+    FailedReturnThenRetry recheckHeldWhileAForcedClearFailsAndIsRetried(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var failed = forcedClearFailingOnCapacityWithTheRecheckHeld(node);
+        var deletes = commitsOf(mark);
+        var unconfirmed = ctm.unconfirmedReaps().contains(node);
+
+        providerShowsNoInstance(node);
+
+        var retried = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+
+        recheckReleased.set(true);
+
+        return FailedReturnThenRetry.failedReturnThenRetry(failed, deletes, unconfirmed, retried, countOf(capacityReturns, node));
+    }
+
+    /// Chain G6, schedule 2 (#4138, C-CTM4138-1.am4): as schedule 1, but the held re-check is released after the clear failed and confirms the node gone
+    /// (its listing is empty and the mark says the instance was seen), and the operator retries only then.
+    ClosedByTheRecheck recheckConfirmsGoneAfterAForcedClearFailed(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var failed = forcedClearFailingOnCapacityWithTheRecheckHeld(node);
+
+        recheckReleased.set(true);
+        await().atMost(Duration.ofSeconds(10)).until(() -> confirmedEventsOf(node) >= 1);
+
+        var retried = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)
+                         .await()
+                         .fold(cause -> cause,
+                               _ -> Causes.cause("the retry answered with success"));
+
+        return ClosedByTheRecheck.closedByTheRecheck(failed,
+                                                     commitsOf(mark),
+                                                     ctm.unconfirmedReaps().contains(node),
+                                                     confirmedEventsOf(node),
+                                                     retried,
+                                                     countOf(capacityReturns, node),
+                                                     clearedEventsOf(node));
+    }
+
+    private Cause forcedClearFailingOnCapacityWithTheRecheckHeld(NodeId node) {
+        markedForAForcedClearWithTheRecheckHeld(node);
+        capacityReturnFailsOnce.set(true);
+
+        return ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)
+                  .await()
+                  .fold(cause -> cause,
+                        _ -> Causes.cause("the clear answered with success"));
+    }
+
+    /// As [#markedForAForcedClear], with the KV serving the mark to every reader until its delete commits (the re-check reads it from its own thread), and the
+    /// background re-check parked at its entry before the node is marked: [#parkTheRecheck] holds the one an activation schedules (and any later tick).
+    private void markedForAForcedClearWithTheRecheckHeld(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
+        ctm.activate();
+        await().atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        ctm.unconfirmedReaps().add(node);
+        providerShowsNoInstance(node);
+        ctm.setUnconfirmedMarks(() -> commitsOf(mark) == 0
+                                      ? Map.of(node, mark())
+                                      : Map.of());
+    }
+
+    @Contract
+    private void parkTheRecheck() {
+        recheckEntering.set(true);
+        Pause.pause(Duration.ofMillis(holdEntryMillis.getAndSet(0)));
+        recheckParked.set(true);
+        await().atMost(Duration.ofSeconds(60)).until(recheckReleased::get);
+    }
+
+    /// Chain G4 (#4138, am1 floor): the REST-facing answer of the clear whose label read is pending under tenure e when the tenure is replaced and the
+    /// read then answers. A failed answer is returned as its cause; any other answer as a stand-in cause saying so.
+    Cause clearAnswerAfterReplacementDuringLabelRead(NodeId node) {
+        var labels = scriptPendingListing(node);
+
+        lendMark(node);
+
+        return answerOfTheReplacedClear(node,
+                                        () -> countOf(listings, node) >= 1,
+                                        () -> labels.succeed(List.of()));
+    }
+
+    /// Chain G5 (#4138, am1 floor): as above, for the clear whose by-id read is pending.
+    Cause clearAnswerAfterReplacementDuringStatusRead(NodeId node) {
+        var status = Promise.<InstanceInfo> promise();
+
+        scriptedStatuses.put(attestedInstance(node), status);
+        lendMark(node);
+
+        return answerOfTheReplacedClear(node,
+                                        () -> statusReads.stream()
+                                                         .anyMatch(attestedInstance(node)::equals),
+                                        () -> status.fail(Causes.cause("test status read failure")));
+    }
+
+    /// Chain G6 (#4138, am2 clarification): the whole answer of the clear whose delete of the mark committed under e+1 after the tenure was replaced.
+    /// Every durable effect ran before the delete, so the answer is a success.
+    Result<Unit> clearWholeAnswerAfterReplacementDuringMarkDelete(NodeId node) {
+        var delete = scriptPendingCommit();
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        lendMark(node);
+
+        return wholeAnswerOfTheReplacedClear(node,
+                                             () -> commitsOf(mark) >= 1,
+                                             () -> delete.succeed(Unit.unit()));
+    }
+
+    private Cause answerOfTheReplacedClear(NodeId node, Callable<Boolean> issued, Runnable answer) {
+        return wholeAnswerOfTheReplacedClear(node, issued, answer).fold(cause -> cause,
+                                                                        _ -> Causes.cause("the clear answered with success"));
+    }
+
+    private Result<Unit> wholeAnswerOfTheReplacedClear(NodeId node, Callable<Boolean> issued, Runnable answer) {
+        var clear = clearIssuedAndTenureReplaced(node, issued);
+
+        answer.run();
+        awaitAnswered(clear);
+
+        return clear.await();
+    }
+
+    private Promise<Unit> clearIssuedAndTenureReplaced(NodeId node, Callable<Boolean> issued) {
+        var clear = new AtomicReference<Promise<Unit>>();
+
+        replaceTenureWhilePending(() -> clear.set(ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)),
+                                  issued);
+
+        return clear.get();
+    }
+
+    private static void awaitAnswered(Promise<Unit> clear) {
+        await("the answer of the operator's clear").atMost(Duration.ofSeconds(10)).until(clear::isResolved);
+    }
+
+    private void markedForAForcedClear(NodeId node) {
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        ctm.unconfirmedReaps().add(node);
+        providerShowsNoInstance(node);
+        lendMark(node);
+    }
+
+    private void providerShowsNoInstance(NodeId node) {
+        scriptedStatuses.put(attestedInstance(node),
+                             EnvironmentError.InstanceNotFound.instanceNotFound(new InstanceId(attestedInstance(node)))
+                                                              .unwrap()
+                                                              .<InstanceInfo> promise());
+    }
+
+    private ClearOutcome clearOutcomeOf(NodeId node) {
+        return ClearOutcome.clearOutcome(countOf(capacityReturns, node),
+                                         countOf(forcedRetirements, node),
+                                         clearedEventsOf(node),
+                                         ctm.unconfirmedReaps().contains(node));
+    }
+
+    /// What the new tenure says about a placement provision whose write was pending when the tenure was replaced: the provisioned-replacement warnings
+    /// carrying the activation re-derivation as their source, and the role-mismatch warnings a join of the node advertising a core role then logs.
+    record RederivedProvision(long reDerivedWarnings, long roleMismatchWarnings) {
+        static RederivedProvision rederivedProvision(long reDerivedWarnings, long roleMismatchWarnings) {
+            return new RederivedProvision(reDerivedWarnings, roleMismatchWarnings);
+        }
+    }
+
+    /// Chain G2 (#4138, am1 + am2 (3)): a placement provision of `node` is created under tenure e and its `NodePlacementKey` write is pending; the tenure
+    /// is replaced, the write then commits, and e+1's activation pass lists the instance of `node` and records its placement (the world's writer serves
+    /// what was committed). Waits for the stale continuation's drop line and for e+1's own pass to remember the placement, then joins `node` advertising
+    /// a core role. Returns what e+1 logged.
+    RederivedProvision provisionAfterReplacementDuringWrite(NodeId node) {
+        provisionable.set(true);
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        var write = scriptPendingCommit();
+        var key = new AetherKey.NodePlacementKey(node);
+
+        replaceTenureWhilePending(() -> ctm.provisionPlacementNode(placementOperation(node)),
+                                  () -> placementWriteIssuedThenWorkersListed(key, node));
+        var dropText = dropLine("placement provision of", node);
+        var dropsBefore = dropsOfLine(dropText);
+
+        write.succeed(Unit.unit());
+        await("the fence's drop line \"" + dropText + "\" and e+1's own placement record").atMost(Duration.ofSeconds(10))
+             .until(() -> dropsOfLine(dropText) > dropsBefore && ctm.recordedPlacements()
+                                                                    .containsKey(node));
+        ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(node,
+                                                               "core",
+                                                               new HlcTimestamp(HlcTimestamp.pack(1L, 0), SELF)));
+
+        return RederivedProvision.rederivedProvision(reDerivedProvisionWarningsOf(node), roleMismatchWarningsOf(node));
+    }
+
+    /// True once the placement write of `key` is in flight; then (only then, so the provision itself ran with no worker topology) the new tenure's
+    /// activation pass is given a worker topology and a listing of `node`'s instance to record.
+    private boolean placementWriteIssuedThenWorkersListed(AetherKey key, NodeId node) {
+        var issued = commitsOf(key) >= 1;
+
+        if (issued) {
+            clusterConfig.set(Option.some(workerConfig()));
+            workerInventories.add(List.of(orphanInstance(node)));
+        }
+
+        return issued;
+    }
+
+    private long reDerivedProvisionWarningsOf(NodeId node) {
+        return infoMessages().stream()
+                           .filter(message -> message.contains("PROVISIONED a billable instance")
+                                              && message.contains("nodeId=" + node.id() + ",")
+                                              && message.contains("origin=" + RE_DERIVED_ORIGIN))
+                           .count();
+    }
+
+    private long roleMismatchWarningsOf(NodeId node) {
+        return infoMessages().stream()
+                           .filter(message -> message.contains("node " + node.id()
+                                                              + " was provisioned with intended role 'worker'"))
+                           .count();
+    }
+
+    /// Row R2-1 (#4138), the positive control (A8-1): the same world, undisturbed: the create is pending, answers under the SAME tenure, and the provision's
+    /// own answer ends the chain. Returns the `NodePlacementKey` commits recorded for `node`: positive when the chain writes the placement at all.
+    long placementPutsOfAnUndisturbedProvision(NodeId node) {
+        var create = Promise.<InstanceInfo> promise();
+        var callsBefore = provisionCalls.get();
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        pendingProvisions.add(create);
+        var answer = ctm.provisionPlacementNode(placementOperation(node));
+
+        await().atMost(Duration.ofSeconds(10)).until(() -> provisionCalls.get() > callsBefore);
+        create.succeed(orphanInstance(node));
+        awaitAnswered(answer);
+
+        return commitsOf(new AetherKey.NodePlacementKey(node));
+    }
+
+    /// Row R2-1 (#4138, the inline fence of `recordPlacementProvision`): a placement provision of `node` issues its create under tenure e; the tenure is
+    /// replaced while the create is pending, and the create then answers. Waits for the provision's own answer (the chain ends there, fenced or not).
+    /// Returns the `NodePlacementKey` commits recorded for `node`: 0 when the continuation re-checked the tenure and put nothing under e.
+    long placementPutsAfterReplacementDuringProvision(NodeId node) {
+        var create = Promise.<InstanceInfo> promise();
+        var answer = new AtomicReference<Promise<Unit>>();
+        var callsBefore = provisionCalls.get();
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        pendingProvisions.add(create);
+        replaceTenureWhilePending(() -> answer.set(ctm.provisionPlacementNode(placementOperation(node))),
+                                  () -> provisionCalls.get() > callsBefore);
+        create.succeed(orphanInstance(node));
+        awaitAnswered(answer.get());
+
+        return commitsOf(new AetherKey.NodePlacementKey(node));
+    }
+
+    /// Row R2-3 (#4138, the inline fence of the worker listing's continuation): a worker pass issues its listing under tenure e; the tenure is replaced
+    /// while the listing is pending, and the listing then shows an instance of `node`. The fence ends the stale pass silently, so the row waits for a
+    /// pass of e+1 over an instance of `sentinel` to record it (the same writer, started after the stale answer). Returns the `NodePlacementKey` commits
+    /// recorded for `node`: 0 when the stale continuation re-checked the tenure and committed nothing under e.
+    long placementCommitsAfterReplacementDuringWorkerListing(NodeId node, NodeId sentinel) {
+        var listing = Promise.<List<InstanceInfo>> promise();
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        clusterConfig.set(Option.some(workerConfig()));
+        pendingWorkerListings.add(listing);
+        replaceTenureWhilePending(ctm::reconcileWorkerTopology, () -> workerListingCalls.get() >= 1);
+        listing.succeed(List.of(orphanInstance(node)));
+        workerInventories.add(List.of(orphanInstance(sentinel)));
+        ctm.reconcileWorkerTopology();
+        await("the pass of e+1 recording the placement of " + sentinel.id()).atMost(Duration.ofSeconds(10))
+             .until(() -> ctm.recordedPlacements()
+                             .containsKey(sentinel));
+
+        return commitsOf(new AetherKey.NodePlacementKey(node));
+    }
+
+    /// Row R2-9 (#4138, the inline fence of `recheckAbsence`): the first lookup of a dropped replacement of `node` (a create that may never have existed)
+    /// fails; the world replaces the tenure right before the absence re-check is scheduled (the WARN of the failed lookup), and the re-check fires under
+    /// e+1. Waits for the re-check's stop line or for a listing of `node` after the first. Returns the listings of `node` after the first: 0 when the
+    /// re-check's fence stopped it and asked the provider nothing under e.
+    long absenceListingsAfterReplacementBetweenScheduleAndFire(NodeId node) {
+        var stopText = "absence check of dropped replacement " + node + " stopped";
+        var stopsBefore = dropsOfLine(stopText);
+        var tenureBefore = ctm.drainTenure();
+
+        scriptListing(node,
+                      Causes.cause("test listing failure").promise());
+        atAbsenceSchedule.set(this::reactivate);
+        ctm.reapDroppedReplacement(node, "test", ClusterTopologyManager.DroppedInstance.MAYBE);
+        assertThat(ctm.drainTenure()).as("the tenure must have been replaced between the schedule and the fire of the absence re-check")
+                  .isPositive()
+                  .isNotEqualTo(tenureBefore);
+        await("the re-check's stop line \"" + stopText + "\" or a listing of the stale re-check").atMost(Duration.ofSeconds(10))
+             .until(() -> dropsOfLine(stopText) > stopsBefore || countOf(listings, node) >= 2);
+
+        return countOf(listings, node) - 1;
+    }
+
+    /// The confirmed-reap identity retirements recorded for `node` (the directive and departure record the reap deletes): the baseline of an undisturbed
+    /// reap, and what a disturbed one is compared with.
+    long retirementsOf(NodeId node) {
+        return countOf(retirements, node);
+    }
+
+    /// Runs `trigger` under tenure e until `issued` (the async step is in flight), replaces the tenure, lets `answer` answer the step, and returns what
+    /// `effects` counts once the stale continuation has either reached the fence (its drop line, `dropText`, is logged) or acted (`effects` is positive).
+    /// A fence that is missing leaves the chain acting, so the row fails on the count it read, not on a timeout; a fence that is there ends the chain at
+    /// its drop line, after which nothing of it runs.
+    private long effectsAfterReplacement(Runnable trigger,
+                                         Callable<Boolean> issued,
+                                         Runnable answer,
+                                         String dropText,
+                                         LongSupplier effects) {
+        replaceTenureWhilePending(trigger, issued);
+        var dropsBefore = dropsOfLine(dropText);
+
+        answer.run();
+        await("the fence's drop line \"" + dropText + "\" or the effect of the stale continuation").atMost(Duration.ofSeconds(10))
+             .until(() -> dropsOfLine(dropText) > dropsBefore || effects.getAsLong() > 0);
+
+        return effects.getAsLong();
+    }
+
+    private static String dropLine(String chain, Object subject) {
+        return "continuation of the " + chain + " " + subject + " dropped";
+    }
+
+    /// The writer of the world: it carries a leader's authority, reads nothing, and records the keys of every mutation it is asked to commit. A commit is
+    /// accepted at once unless a pending answer was scripted for it ([#scriptPendingCommit]).
+    private HierarchyStateWriter recordingWriter() {
+        return HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF, 1)),
+                                                         key -> Option.option(committedValues.get(key)),
+                                                         this::applyCommands);
+    }
+
+    private Promise<List<Object>> applyCommands(List<KVCommand<AetherKey>> commands) {
+        var accepted = commands.stream()
+                               .filter(KVCommand.LeaderTransaction.class::isInstance)
+                               .map(KVCommand.LeaderTransaction.class::cast)
+                               .map(this::appliedOrRefused)
+                               .toList();
+
+        return Option.option(pendingCommits.poll()).fold(() -> Promise.success(accepted),
+                                                         gate -> gate.map(_ -> accepted));
+    }
+
+    private Object appliedOrRefused(KVCommand.LeaderTransaction<?, ?> transaction) {
+        var accepted = !compareAndSetStore.get() || transaction.mutations().stream().allMatch(this::expectedHolds);
+
+        if (accepted) {
+            recordCommit(transaction);
+        } else {
+            refusedMutations.addAll(transaction.mutations());
+        }
+
+        return new KVCommand.TransactionResult(transaction.transactionId(), accepted);
+    }
+
+    private boolean expectedHolds(KVCommand.Mutation<?, ?> mutation) {
+        return mutation.expected().equals(Option.option(committedValues.get((AetherKey) mutation.key())));
+    }
+
+    @Contract
+    private void recordCommit(KVCommand.LeaderTransaction<?, ?> transaction) {
+        transaction.mutations().forEach(this::commitMutation);
+    }
+
+    /// A commit is durable the moment it is applied (a pending answer only delays the answer): the writer's reads serve what was committed, as a new
+    /// tenure's reads of the KV do.
+    @Contract
+    private void commitMutation(KVCommand.Mutation<?, ?> mutation) {
+        var key = (AetherKey) mutation.key();
+
+        commitKeys.add(key);
+        mutation.replacement()
+                .onPresent(value -> committedValues.put(key,
+                                                        (AetherValue) value))
+                .onEmpty(() -> committedValues.remove(key));
+    }
+
+    private Promise<Unit> scriptPendingCommit() {
+        var pending = Promise.<Unit> promise();
+
+        pendingCommits.add(pending);
+
+        return pending;
+    }
+
+    private long commitsOf(AetherKey key) {
+        return commitKeys.stream()
+                         .filter(key::equals)
+                         .count();
+    }
+
+    private static final AetherValue.TopologyEntry WORKER_ENTRY = AetherValue.TopologyEntry.topologyEntry("default",
+                                                                                                          "worker",
+                                                                                                          1);
+
+    private static ClusterConfigValue workerConfig() {
+        return new ClusterConfigValue(Option.none(), "c4138", "1.0.0", List.of(WORKER_ENTRY), 3, 9, "test", 1L, 0L);
+    }
+
+    private static AetherValue.CommunityPlacementOperationValue placementOperation(NodeId node) {
+        return new AetherValue.CommunityPlacementOperationValue("operation",
+                                                                "community",
+                                                                node,
+                                                                "default",
+                                                                Option.none(),
+                                                                "binding",
+                                                                Option.none(),
+                                                                "",
+                                                                AetherValue.PlacementOperationPhase.CREATE_REQUESTED,
+                                                                new LeaderValue(SELF, 1),
+                                                                1L,
+                                                                1L,
+                                                                "");
+    }
+
+    /// What a placement provision does after its write: the billable-instance warning for the node, and the role intent the manager remembers for it.
+    private long provisionEffectsOf(NodeId node) {
+        var warned = infoMessages().stream()
+                                 .filter(message -> message.contains("PROVISIONED a billable instance") && message.contains("nodeId=" + node.id()
+                                                                                                                           + ","))
+                                 .count();
+
+        return warned + (ctm.provisionedRoleIntents()
+                            .containsKey(node)
+                         ? 1
+                         : 0);
+    }
+
+    /// What the answer of a dropped replacement's lookup does: its warning, and the reap's deferral (SWIM shows the node alive).
+    private long lookupEffectsOf(NodeId node) {
+        return infoMessages().stream()
+                           .filter(message -> message.contains(node.toString()) && (message.contains("in-flight replacement") || message.contains("DEFERRED")))
+                           .count();
+    }
+
+    private long confirmedEventsOf(NodeId node) {
+        return infoMessages().stream()
+                           .filter(message -> message.contains("Termination of the instance of retired node " + node.id() + " is now confirmed"))
+                           .count();
+    }
+
+    private long clearedEventsOf(NodeId node) {
+        return infoMessages().stream()
+                           .filter(message -> message.contains("cleared the unconfirmed termination of retired node " + node.id()))
+                           .count();
+    }
+
+    private static String attestedInstance(NodeId node) {
+        return "instance-" + node.id();
+    }
+
+    /// The mark of `node` is lent ONCE, to the first read of the calling thread, which is the entry of the clear: the periodic re-check and the
+    /// activations of the world read from other threads or after the loan, and find none (a re-check that took the loan would list the node itself).
+    private void lendMark(NodeId node) {
+        var lender = Thread.currentThread();
+
+        markLoan.set(Map.of(node, mark()));
+        ctm.setUnconfirmedMarks(() -> Thread.currentThread() == lender
+                                      ? markLoan.getAndSet(Map.of())
+                                      : Map.of());
+    }
+
+    /// Runs `trigger`, waits until `issued` (the async step is in flight under tenure e), and replaces the tenure. Asserts the tenure was replaced.
+    private void replaceTenureWhilePending(Runnable trigger, Callable<Boolean> issued) {
+        var tenureBefore = ctm.drainTenure();
+
+        trigger.run();
+        await().atMost(Duration.ofSeconds(10)).until(issued);
+        reactivate();
+        assertThat(ctm.drainTenure()).as("the tenure must have been replaced while the step was pending")
+                  .isPositive()
+                  .isNotEqualTo(tenureBefore);
+    }
+
+    private void scriptListing(NodeId node, Promise<List<InstanceInfo>> answer) {
+        scriptedListings.computeIfAbsent(node, _ -> new ConcurrentLinkedQueue<>()).add(answer);
+    }
+
+    private Promise<List<InstanceInfo>> scriptPendingListing(NodeId node) {
+        var pending = Promise.<List<InstanceInfo>> promise();
+
+        scriptListing(node, pending);
+
+        return pending;
+    }
+
+    private void scriptFailedListings(NodeId node, int count) {
+        for (int i = 0; i < count; i++) {
+            scriptListing(node,
+                          Causes.cause("test listing failure").promise());
+        }
+    }
+
+    private Promise<List<InstanceInfo>> nextListing(NodeId node) {
+        return Option.option(scriptedListings.get(node))
+                     .flatMap(script -> Option.option(script.poll()))
+                     .or(() -> Promise.success(List.of()));
+    }
+
+    private Promise<Unit> recordRetirement(NodeId node) {
+        retirements.add(node);
+
+        return Promise.unitPromise();
+    }
+
+    private Promise<Unit> recordForcedRetirement(NodeId node) {
+        if (identityRetireFailsOnce.compareAndSet(true, false)) {
+            return Causes.cause("test identity retirement failure").promise();
+        }
+
+        forcedRetirements.add(node);
+
+        return Promise.unitPromise();
+    }
+
+    private long unconfirmedEventsOf(NodeId node) {
+        return infoMessages().stream()
+                           .filter(message -> message.contains(node.id()) && message.contains(UNCONFIRMED_EVENT))
+                           .count();
+    }
+
+    private static long countOf(Queue<NodeId> recorded, NodeId node) {
+        return recorded.stream()
+                       .filter(node::equals)
+                       .count();
     }
 
     @Override
     public void close() {
         timerReleased.set(true);
+        recheckReleased.set(true);
         ctm.deactivate();
         capture.close();
     }
@@ -507,10 +1928,12 @@ final class CtmTenureWorld implements AutoCloseable {
         atHookEnd.set(workerPasses.get());
     }
 
-    /// Waits for the worker hook, lets the world settle and asserts, before the verdict, that the hook ran to its end and replaced the tenure.
+    /// Waits for the worker hook and for the stale pass to be dropped at `reconcileWorkerTopologyIn`'s fence (the terminal event of the chain on the
+    /// replaced tenure; no tenure's drop line precedes its replacement, so none is counted before), and asserts, before the verdict, that the hook ran
+    /// to its end and replaced the tenure.
     private long passesAfterTheHook(AtomicLong tenureAtHook, AtomicInteger atHookEnd) {
         await().atMost(Duration.ofSeconds(10)).until(() -> atHookEnd.get() >= 0);
-        settle();
+        awaitDrop(WORKER_DROP, tenureAtHook.get(), 0);
         assertThat(cell.fired()).as("the hook did not fire").isTrue();
         assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
                   .isPositive()
@@ -533,10 +1956,9 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long formationLines() {
-        return capture.messages()
-                      .stream()
-                      .filter(message -> message.contains(FORMATION_EXPIRED_LINE) || message.contains(FORMATION_COMPLETE_LINE))
-                      .count();
+        return infoMessages().stream()
+                           .filter(message -> message.contains(FORMATION_EXPIRED_LINE) || message.contains(FORMATION_COMPLETE_LINE))
+                           .count();
     }
 
     private static MembershipView viewOfDesiredSize(int desired) {
@@ -595,22 +2017,28 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.activate();
     }
 
-    /// Arms the one-shot hook at `methods`, runs `trigger`, and returns the lifecycle calls recorded for `node` once the hook has fired and the world
-    /// settled. Asserts, before returning, that the tenure was replaced (the hook cannot fire without a read, and cannot replace without the change).
-    private long actsAfterReplacement(NodeId node, Runnable hook, Runnable trigger, String... methods) {
-        return actsAfterReplacement(node, HookedCell.Scope.ANY_THREAD, hook, trigger, methods);
+    /// Arms the one-shot hook at `methods`, runs `trigger`, and returns the lifecycle calls recorded for `node` once the hook has fired and the fence
+    /// whose drop line is `drop` has dropped the stale act ([#awaitDrop]). Asserts, before returning, that the tenure was replaced (the hook cannot fire without a read, and cannot replace without the change).
+    private long actsAfterReplacement(NodeId node, String drop, Runnable hook, Runnable trigger, String... methods) {
+        return actsAfterReplacement(node, HookedCell.Scope.ANY_THREAD, drop, hook, trigger, methods);
     }
 
     /// As above, with the hook fired only by reads of `scope`: a chain the arming thread runs itself ([HookedCell.Scope#ARMING_THREAD]) is not interleaved by
     /// the read of another chain's retry on a timer thread (#4054), which the control of the chain leaves behind.
-    private long actsAfterReplacement(NodeId node, HookedCell.Scope scope, Runnable hook, Runnable trigger, String... methods) {
+    private long actsAfterReplacement(NodeId node,
+                                      HookedCell.Scope scope,
+                                      String drop,
+                                      Runnable hook,
+                                      Runnable trigger,
+                                      String... methods) {
         var tenureBefore = ctm.drainTenure();
+        var dropsBefore = dropLines(drop, node);
 
         hookDone.set(false);
         cell.arm(scope, HookedCell.When.AFTER, () -> runThenMark(hook), methods);
         trigger.run();
         await().atMost(Duration.ofSeconds(10)).until(cell::fired);
-        settle();
+        awaitDrop(drop, node, dropsBefore);
         assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
                   .isPositive()
                   .isNotEqualTo(tenureBefore);
@@ -624,9 +2052,10 @@ final class CtmTenureWorld implements AutoCloseable {
         hookDone.set(true);
     }
 
-    /// The refusal of a reap, once, and only to the act that follows the replacement hook (never to the drain's own check before it).
-    private Option<String> refusalOfTheReap() {
-        return hookDone.get() && refuseNextReap.getAndSet(false)
+    /// The refusal of a reap, once, and only to the act on `node` that follows the replacement hook (never to the drain's own check before it, nor
+    /// to a retry of another node's reap).
+    private Option<String> refusalOfTheReap(NodeId node) {
+        return hookDone.get() && armedRefusals.remove(node)
                ? Option.some("test refusal")
                : Option.none();
     }
@@ -682,6 +2111,11 @@ final class CtmTenureWorld implements AutoCloseable {
         markLoan.set(Map.of(node, mark()));
     }
 
+    /// A mark whose instance was neither seen nor listed absent: the re-check of its node is the first to learn either.
+    private static UnconfirmedTerminationValue unseenMark() {
+        return new UnconfirmedTerminationValue("test mark", false, false);
+    }
+
     private static UnconfirmedTerminationValue mark() {
         return new UnconfirmedTerminationValue("test mark", true, false);
     }
@@ -709,10 +2143,9 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long reapsOf(NodeId node) {
-        return capture.messages()
-                      .stream()
-                      .filter(message -> message.contains(REAPING_LINE + node) && message.contains(REAPING_ACT))
-                      .count();
+        return infoMessages().stream()
+                           .filter(message -> message.contains(REAPING_LINE + node) && message.contains(REAPING_ACT))
+                           .count();
     }
 
     private long abandonedLines() {
@@ -725,31 +2158,96 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long linesContaining(String text) {
-        return capture.messages()
+        return infoMessages().stream()
+                           .filter(message -> message.contains(text))
+                           .count();
+    }
+
+    /// The captured messages at INFO and more severe: the capture also holds the DEBUG line of the fence ([#dropsOf]), which no count of the world reads.
+    private List<String> infoMessages() {
+        return capture.entries()
                       .stream()
-                      .filter(message -> message.contains(text))
+                      .filter(entry -> isInfoOrMore(entry.level()))
+                      .map(LogCapture.Entry::message)
+                      .toList();
+    }
+
+    private static boolean isInfoOrMore(Level level) {
+        return level.isMoreSpecificThan(Level.INFO);
+    }
+
+    /// The drop lines of the fence ([#DROP_LINE]) logged for the reap of `node`: a stale continuation of its chain reached the fence and was dropped.
+    private long dropsOf(NodeId node) {
+        return dropsOfLine(DROP_LINE + node + DROP_LINE_TAIL);
+    }
+
+    /// The drop lines of the fence that contain `text`: a stale continuation of the chain it names reached the fence and was dropped.
+    private long dropsOfLine(String text) {
+        return capture.entries()
+                      .stream()
+                      .filter(entry -> entry.level() == Level.DEBUG)
+                      .filter(entry -> entry.message()
+                                            .contains(text))
                       .count();
     }
 
-    private static void settle() {
-        await().pollDelay(SETTLE).atMost(SETTLE.plusSeconds(5)).until(() -> true);
+    /// Waits until the stale chain of `node` has run out of fences: `expected` drop lines beyond the `before` already logged. A chain that began
+    /// under a replaced tenure meets the fence once per answer it still has to act on, so what it logs is fixed by its shape: the step's own
+    /// answer, and, when that answer is the failure the first drop makes, the failure handler's ([#reapUnconfirmed]). Nothing of the chain acts
+    /// after its last drop, so the count a row reads then is the count AFTER the fence, not after a fixed pause. A fence that is missing leaves the
+    /// chain short of that count, and the row fails here, naming the node and the drops seen, not on a count read too early.
+    private void awaitDropsOf(NodeId node, long before, int expected) {
+        await("the fence's drop lines for the reap of " + node.id()
+             + " (" + expected
+             + " expected after the step answered)").atMost(Duration.ofSeconds(10))
+             .untilAsserted(() -> assertThat(dropsOf(node) - before).as("drop lines of the reap of " + node.id()
+                                                                       + " (\"" + DROP_LINE + node + DROP_LINE_TAIL
+                                                                       + "\")")
+                                            .isGreaterThanOrEqualTo(expected));
     }
 
-    private void fireHook(String message) {
-        if (message.contains(REARMING_LINE)) {
+    /// The drop lines of the fence `chain` logged for `subject` ([#dropsOfLine]).
+    private long dropLines(String chain, Object subject) {
+        return dropsOfLine(chain + subject + DROP_LINE_TAIL);
+    }
+
+    /// Waits until the fence `chain` has dropped the stale act of `subject`: one drop line beyond the `before` already logged. Nothing of the chain
+    /// acts after that fence, so the count a row reads then is the count AFTER the fence, not after a fixed pause. A fence that is missing or never
+    /// runs logs no line, and the row fails here, naming the subject, not on a count read too early (#4170).
+    private void awaitDrop(String chain, Object subject, long before) {
+        await("the fence's drop line \"" + chain + subject + DROP_LINE_TAIL + "\"").atMost(Duration.ofSeconds(10))
+             .untilAsserted(() -> assertThat(dropLines(chain, subject) - before).as("drop lines \""
+                                                                                   + chain + subject + DROP_LINE_TAIL
+                                                                                   + "\" of " + subject)
+                                            .isPositive());
+    }
+
+    private void fireHook(Level level, String message) {
+        if (isInfoOrMore(level) && message.contains(REARMING_LINE)) {
             betweenGuardAndCapture.getAndSet(() -> {}).run();
+        }
+
+        if (isInfoOrMore(level) && message.contains(ABSENCE_RETRY_LINE)) {
+            atAbsenceSchedule.getAndSet(() -> {}).run();
         }
     }
 
     private MembershipLiveness evidence() {
         return MembershipLiveness.membershipLiveness(coreCounted::get,
                                                      Set::of,
-                                                     node -> swimAlive.get()
-                                                                      .contains(node),
+                                                     this::swimAliveOf,
                                                      _ -> false,
                                                      Set::of,
                                                      () -> 5,
                                                      _ -> Option.none());
+    }
+
+    private boolean swimAliveOf(NodeId node) {
+        Option.option(atLivenessCheck.remove(node))
+              .onPresent(Runnable::run);
+
+        return swimAlive.get()
+                        .contains(node);
     }
 
     private ClusterTopologyManagerRecord newCtm() {
@@ -768,7 +2266,11 @@ final class CtmTenureWorld implements AutoCloseable {
                                      NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var config = new TopologyConfig(SELF, 1, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(info));
         var router = MessageRouter.mutable();
-        var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
+        var observer = TopologyObserver.topologyObserver(config,
+                                                         router,
+                                                         snapshotSource,
+                                                         TopologyObserver.NEVER_DECOMMISSIONED,
+                                                         router).unwrap();
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(150).millis()).unwrap();
 
         return ClusterTopologyManagerRecord.clusterTopologyManagerRecord(observer,
@@ -824,34 +2326,110 @@ final class CtmTenureWorld implements AutoCloseable {
         }
 
         @Override
+        public Promise<InstanceInfo> provisionNode(ProvisionSpec spec, String expectedBinding) {
+            provisionCalls.incrementAndGet();
+
+            return Option.option(pendingProvisions.poll()).or(() -> provisioned(spec));
+        }
+
+        private Promise<InstanceInfo> provisioned(ProvisionSpec spec) {
+            return provisionable.get()
+                   ? Promise.success(provisionedInstance(spec))
+                   : EnvironmentError.operationNotSupported("provisionNode").promise();
+        }
+
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
+            statusReads.add(instanceId.value());
+
+            return Option.option(scriptedStatuses.remove(instanceId.value())).or(() -> Causes.cause("test status unavailable").promise());
+        }
+
+        @Override
         public Promise<Unit> terminateNode(NodeId nodeId) {
             acts.add(nodeId);
+            terminations.add(nodeId);
 
-            return Promise.success(Unit.unit());
+            return Option.option(scriptedTerminations.remove(nodeId)).or(Promise::unitPromise);
         }
 
         @Override
         public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId) {
             acts.add(nodeId);
+            listings.add(nodeId);
 
-            return Promise.success(List.of());
+            return nextListing(nodeId);
+        }
+
+        @Override
+        public boolean holdsReservation(NodeId nodeId) {
+            return !reservationFollowsReturns.get() || !capacityReturns.contains(nodeId);
+        }
+
+        @Override
+        public boolean externalNode(NodeId nodeId) {
+            return externalNodes.get()
+                                .contains(nodeId);
+        }
+
+        @Override
+        public Promise<Unit> releaseExternal(NodeId nodeId) {
+            releases.add(nodeId);
+
+            return Option.option(scriptedReleases.remove(nodeId)).or(Promise::unitPromise);
+        }
+
+        @Override
+        public Promise<Unit> releaseAfterOperatorClear(NodeId nodeId, SourceName source) {
+            if (capacityReturnFailsOnce.compareAndSet(true, false)) {
+                return Causes.cause("test capacity return failure").promise();
+            }
+
+            capacityReturns.add(nodeId);
+
+            return Promise.unitPromise();
         }
 
         @Override
         public Promise<List<InstanceInfo>> listInstances(Map<String, String> tagFilter) {
             return isCoreSweep(tagFilter)
                    ? Promise.success(coreListing())
-                   : EnvironmentError.operationNotSupported("listInstances").promise();
+                   : isWorkerListing(tagFilter)
+                     ? workerListing()
+                     : EnvironmentError.operationNotSupported("listInstances").promise();
+        }
+
+        private Promise<List<InstanceInfo>> workerListing() {
+            workerListingCalls.incrementAndGet();
+
+            return Option.option(pendingWorkerListings.poll()).or(() -> Promise.success(Option.option(workerInventories.poll()).or(List.of())));
         }
 
         @Override
         public Option<SourceName> sourceOf(NodeId nodeId) {
-            return Option.some(SourceName.DEFAULT);
+            return sourcelessNodes.get()
+                                  .contains(nodeId)
+                   ? Option.none()
+                   : Option.some(SourceName.DEFAULT);
         }
 
         @Override
         public boolean isCloudManaged() {
             return false;
+        }
+
+        private static boolean isWorkerListing(Map<String, String> tagFilter) {
+            return "worker".equals(tagFilter.get("aether-role"));
+        }
+
+        private static InstanceInfo provisionedInstance(ProvisionSpec spec) {
+            return new InstanceInfo(new InstanceId("provisioned-" + spec.hashCode()),
+                                    InstanceStatus.RUNNING,
+                                    List.of(),
+                                    InstanceType.ON_DEMAND,
+                                    Map.of(),
+                                    Option.none(),
+                                    Option.none());
         }
 
         private static boolean isCoreSweep(Map<String, String> tagFilter) {

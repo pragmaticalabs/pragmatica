@@ -4,6 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.committed;
 
+import java.util.Map;
+import java.util.Set;
+
 import org.pragmatica.consensus.NodeId;
 
 
@@ -58,6 +61,93 @@ public sealed interface Input {
     record HeartbeatTick() implements Input {
         public static HeartbeatTick heartbeatTick() {
             return new HeartbeatTick();
+        }
+    }
+
+    /// `LeaderRequestDrain(n)`: a COMMANDED or MOVEMENT drain of an ACTIVE node is requested (membership.md row
+    /// `RequestDrain`, cause other than REPLACE).
+    record RequestDrain(NodeId node) implements Input {
+        public static RequestDrain requestDrain(NodeId node) {
+            return new RequestDrain(node);
+        }
+    }
+
+    /// `LeaderStartReplacementDrain(n)`: the REPLACE drain of an ACTIVE node whose replacement is recorded in
+    /// `replacedBy`.
+    record StartReplacementDrain(NodeId node) implements Input {
+        public static StartReplacementDrain startReplacementDrain(NodeId node) {
+            return new StartReplacementDrain(node);
+        }
+    }
+
+    /// `LeaderCancelQueuedDrain(n)`: cancel a queued drain (membership.md row `CancelDrain`).
+    record CancelQueuedDrain(NodeId node) implements Input {
+        public static CancelQueuedDrain cancelQueuedDrain(NodeId node) {
+            return new CancelQueuedDrain(node);
+        }
+    }
+
+    /// The `DrainReport` message `[from |-> n, boot |-> procBoot[n], ep |-> procAppliedEp[n], drainSeq |->
+    /// procDrainSeq[n], outcome |-> o]`.
+    record DrainReport(NodeId from, long boot, long ep, long drainSeq, DrainOutcome outcome) implements Input {
+        public static DrainReport drainReport(NodeId from, long boot, long ep, long drainSeq, DrainOutcome outcome) {
+            return new DrainReport(from, boot, ep, drainSeq, outcome);
+        }
+    }
+
+    /// `LeaderDrainHeadTimeout(n)`: the ring head's `drain_timeout` elapsed, or its failure was confirmed.
+    record DrainHeadTimeout(NodeId node) implements Input {
+        public static DrainHeadTimeout drainHeadTimeout(NodeId node) {
+            return new DrainHeadTimeout(node);
+        }
+    }
+
+    /// The `LeaseWindowElapsed` message `[ring |-> r, node |-> n, boot |-> b, drainSeq |-> s]`: the push-lease window
+    /// of the fenced, deposed head has expired.
+    record LeaseWindowElapsed(RingId ring, NodeId node, long boot, long drainSeq) implements Input {
+        public static LeaseWindowElapsed leaseWindowElapsed(RingId ring, NodeId node, long boot, long drainSeq) {
+            return new LeaseWindowElapsed(ring, node, boot, drainSeq);
+        }
+    }
+
+    /// `LeaderQueuedDrainFail(n)`: `ConfirmedFailure(n)` of a queued (non-head) DRAINING node.
+    record QueuedDrainFail(NodeId node) implements Input {
+        public static QueuedDrainFail queuedDrainFail(NodeId node) {
+            return new QueuedDrainFail(node);
+        }
+    }
+
+    /// The `ReplicaReadyReport` message `[from |-> n, boot |-> procBoot[n]]`: a replacement holds its copies.
+    record ReplicaReadyReport(NodeId from, long boot) implements Input {
+        public static ReplicaReadyReport replicaReadyReport(NodeId from, long boot) {
+            return new ReplicaReadyReport(from, boot);
+        }
+    }
+
+    /// `LeaderElectReplacement(newL)`: the leader is no longer a committed voter and `newLeader` takes over.
+    record ElectReplacement(NodeId newLeader) implements Input {
+        public static ElectReplacement electReplacement(NodeId newLeader) {
+            return new ElectReplacement(newLeader);
+        }
+    }
+
+    /// `LeaderGenesisAttempt(agreeSet)` in `GenesisMode = "full"` (C-W1-GENESIS, #4268): the leader's attempt to commit the
+    /// first voter records. `roster` is the `agreeSet`, the Rabia epoch-0 voter roster read from the consensus layer's
+    /// installed configuration, and `rabiaEpoch` that configuration's epoch; membership never computes a roster of its own.
+    /// `bootTokens` holds the live boot token the attempting node `self` knows for each node, absent while unknown. The
+    /// model's `NodeVoteGenesis` is Rabia's own epoch-0 install: no message, no KV write, so it has no input here.
+    record GenesisAttempt(NodeId self, long rabiaEpoch, Set<NodeId> roster, Map<NodeId, Long> bootTokens, RingId ring) implements Input {
+        public GenesisAttempt {
+            roster = Set.copyOf(roster);
+            bootTokens = Map.copyOf(bootTokens);
+        }
+
+        public static GenesisAttempt genesisAttempt(NodeId self,
+                                                    long rabiaEpoch,
+                                                    Set<NodeId> roster,
+                                                    Map<NodeId, Long> bootTokens,
+                                                    RingId ring) {
+            return new GenesisAttempt(self, rabiaEpoch, roster, bootTokens, ring);
         }
     }
 }

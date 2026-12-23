@@ -29,7 +29,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AlertThresholdValue;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
@@ -66,7 +66,7 @@ public class AlertManager {
     /// the most recent entries, preserving the effective shape of the 100-entry deque it replaces.
     private static final int DEFAULT_HISTORY_LIMIT = 100;
 
-    private final RabiaNode<KVCommand<AetherKey>> clusterNode;
+    private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final Map<String, Threshold> thresholds = new ConcurrentHashMap<>();
     /// The MAINTAINED VIEW of what is firing now — and it is deliberately NOT the durable record.
@@ -115,7 +115,7 @@ public class AlertManager {
     /// Optional outbound hop for raised threshold alerts. See [#bindAlertForwarder].
     private volatile Option<AlertForwarder> alertForwarder = Option.none();
 
-    private AlertManager(RabiaNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
+    private AlertManager(ClusterNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
         this.clusterNode = clusterNode;
         this.kvStore = kvStore;
     }
@@ -181,7 +181,7 @@ public class AlertManager {
         return this;
     }
 
-    public static AlertManager alertManager(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    public static AlertManager alertManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                             KVStore<AetherKey, AetherValue> kvStore) {
         var manager = new AlertManager(clusterNode, kvStore);
 
@@ -970,7 +970,7 @@ public class AlertManager {
                                                  event.artifact().asString(),
                                                  event.method().name(),
                                                  event.attemptedNodes().stream().map(NodeId::id).toList(),
-                                                 event.lastError().map(Cause::message).or("unknown"));
+                                                 event.lastError().map(Cause::clientMessage).or("unknown"));
 
         while (!sliceFailureHistory.offerLast(entry)) {
             sliceFailureHistory.pollFirst();
@@ -1285,7 +1285,7 @@ public class AlertManager {
 
             sb.append("],");
             sb.append("\"lastError\":\"")
-              .append(escapeJson(alert.lastError.map(Cause::message).or("unknown")))
+              .append(escapeJson(alert.lastError.map(Cause::clientMessage).or("unknown")))
               .append("\",");
             sb.append("\"timestamp\":").append(alert.triggeredAt);
             sb.append("}");

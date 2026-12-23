@@ -366,14 +366,22 @@ public interface HttpForwarder {
             private static final TimeSpan BUDGET_FLOOR = timeSpan(200).millis();
             private static final Cause BUDGET_EXHAUSTED = Causes.cause("Request budget exhausted before a node answered");
 
-            /// RFC 9110 §9.2.2. Every other method, and any method this node cannot name, is treated as
-            /// non-idempotent: a forwarded attempt that may have been delivered is never re-sent for it.
+            /// RFC 9110 §9.2.2, for application requests. Every other method, and any method this node cannot name, is
+            /// treated as non-idempotent: a forwarded attempt that may have been delivered is never re-sent for it.
             private static final Set<HttpMethod> IDEMPOTENT_METHODS = EnumSet.of(HttpMethod.GET,
                                                                                  HttpMethod.HEAD,
                                                                                  HttpMethod.OPTIONS,
                                                                                  HttpMethod.TRACE,
                                                                                  HttpMethod.PUT,
                                                                                  HttpMethod.DELETE);
+
+            /// #4353: what a MANAGEMENT forward may send again after a possible delivery. Narrower than the idempotent
+            /// set because the receiver submits every attempt as a new command, so a re-sent PUT or DELETE can undo a
+            /// write made between the two attempts.
+            private static final Set<HttpMethod> SAFE_METHODS = EnumSet.of(HttpMethod.GET,
+                                                                           HttpMethod.HEAD,
+                                                                           HttpMethod.OPTIONS,
+                                                                           HttpMethod.TRACE);
 
             /// A hop failure that PROVES the request was not applied on the target: the frame never left this node,
             /// or the target refused it before dispatch. Re-sending it elsewhere cannot run it twice, whatever its
@@ -711,8 +719,8 @@ public interface HttpForwarder {
                                                                                    cause));
             }
 
-            /// A terminal [ForwardError] is final (A1: a non-idempotent attempt that may have been delivered, or a
-            /// request no frame can carry), so this outer loop must not re-send it to the same or a re-resolved owner.
+            /// A terminal [ForwardError] is final (A1: an attempt that may have been delivered and may not be repeated,
+            /// or a request no frame can carry), so this outer loop must not re-send it to the same or a re-resolved owner.
             private void onTaskGroupForwardFailure(TaskGroup group,
                                                    NodeId owner,
                                                    HttpRequestContext requestContext,
@@ -1197,8 +1205,8 @@ public interface HttpForwarder {
                                                 Cause failure) {
                 var deliveredSoFar = delivered || mayHaveBeenDelivered(failure);
 
-                if (mustNotResend(requestContext.method(), failure)) {
-                    log.warn("Forward of non-idempotent {} [{}] failed after it may have been delivered, not retrying: {}",
+                if (mustNotResend(requestContext.method(), pipeline, failure)) {
+                    log.warn("Forward of {} [{}] failed after it may have been delivered, not retrying: {}",
                              requestContext.method(),
                              requestId,
                              failure.message());
@@ -1252,17 +1260,24 @@ public interface HttpForwarder {
                 return ! (failure instanceof Undelivered);
             }
 
-            /// A1: re-sending is safe when the method is idempotent, or when the failure proves the frame never
-            /// left. A non-idempotent request whose attempt may have reached the target is not re-sent, because a
-            /// second node would process it a second time while the first may still be processing it.
-            private static boolean mustNotResend(String method, Cause failure) {
-                return ! isIdempotent(method) && mayHaveBeenDelivered(failure);
+            /// A1: re-sending is safe when the failure proves the frame never left or was never dispatched, or when the
+            /// method may be repeated on this pipeline. Otherwise it is not re-sent, because a second node would process
+            /// it a second time. This one decision serves both loops: it answers with the terminal
+            /// [ForwardError.NotRetried], which the task-group loop does not re-send either.
+            private static boolean mustNotResend(String method, Pipeline pipeline, Cause failure) {
+                return mayHaveBeenDelivered(failure) && !isRepeatable(method, pipeline);
             }
 
-            private static boolean isIdempotent(String method) {
+            private static boolean isRepeatable(String method, Pipeline pipeline) {
                 return HttpMethod.fromString(method)
-                                 .filter(IDEMPOTENT_METHODS::contains)
+                                 .filter(repeatableMethods(pipeline)::contains)
                                  .isPresent();
+            }
+
+            private static Set<HttpMethod> repeatableMethods(Pipeline pipeline) {
+                return pipeline == Pipeline.APP
+                       ? IDEMPOTENT_METHODS
+                       : SAFE_METHODS;
             }
 
             private void forwardToNode(HttpRequestContext requestContext,
@@ -1399,7 +1414,7 @@ public interface HttpForwarder {
                     log.trace("Completed forward request [{}]", pending.requestId());
                 } catch (Exception e) {
                     log.error("Failed to deserialize forward response [{}]: {}", pending.requestId(), e.getMessage());
-                    pending.promise().fail(Causes.cause("Response deserialization failed: " + e.getMessage()));
+                    pending.promise().fail(Causes.cause("Response deserialization failed"));
                 }
             }
 

@@ -6,6 +6,7 @@ package org.pragmatica.http;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -156,5 +157,26 @@ class HttpErrorClientMessageTest {
         assertThat(one.source().isPresent()).isFalse();
         assertThat(one.isTerminal()).isFalse();
         assertThat(one.isTransient()).isFalse();
+    }
+
+    private static final String HELD = "SENTINEL-4081-held-exception-message";
+
+    /// #4081 (O-1219-4081): a cause that carries an exception hides the exception's message from the client; the log text keeps it.
+    @Test
+    void problemDetail_ofCauseHoldingAnException_doesNotCarryTheExceptionMessage() {
+        var held = new CoreError.Exception(new IllegalStateException(HELD));
+        var detail = ProblemDetail.fromCause(held, "/x", "req").detail().or("");
+
+        assertThat(held.message()).contains(HELD);
+        assertThat(HttpError.clientMessage(held)).doesNotContain(HELD);
+        assertThat(detail).doesNotContain(HELD);
+    }
+
+    @Test
+    void problemDetail_ofHttpErrorOverCauseHoldingAnException_doesNotCarryTheExceptionMessage() {
+        var wrapped = HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, new CoreError.Exception(new IllegalStateException(HELD)));
+
+        assertThat(wrapped.message()).contains(HELD);
+        assertThat(ProblemDetail.fromHttpError(wrapped, "/x", "req").detail().or("")).doesNotContain(HELD);
     }
 }

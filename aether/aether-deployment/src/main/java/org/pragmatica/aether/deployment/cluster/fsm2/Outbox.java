@@ -23,12 +23,15 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.GoalIntent;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.GoalMode;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.GoalWrite;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.PendingGoal;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.Provenance;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.Submitted;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.TxDraft;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
@@ -284,13 +287,17 @@ public sealed interface Outbox {
         return m;
     }
 
+    /// The one counter site of `submissions_total{fsm=cluster}` at submit: a draft is counted under its own provenance (R-5.7.2, C-4152-1), `submitted`
+    /// for a first submission (the 7.1 budget) and `resubmitted_witness_stale` for the unbudgeted resubmission of a stale-witness refusal. The submission
+    /// in flight records the draft as [Provenance#DERIVED]: whatever is resubmitted from it later (a re-derivation, a failure) is budgeted again,
+    /// unless it is refused under a stale witness once more.
     private static ClusterModel submitOne(ClusterModel m, Ctx ctx, TxDraft draft, LeaderValue leader) {
         var correlation = correlationId(m, ctx);
 
         m.submitted = m.submitted.put(correlation,
                                       new Submitted(correlation,
                                                     draft.kind(),
-                                                    List.of(draft),
+                                                    List.of(draft.withProvenance(Provenance.DERIVED)),
                                                     m.incarnation,
                                                     leader,
                                                     ctx.monoNs()));
@@ -304,7 +311,7 @@ public sealed interface Outbox {
                           "kind",
                           draft.kind().name(),
                           "outcome",
-                          "submitted"));
+                          draft.provenance().outcome()));
 
         return m;
     }
@@ -707,7 +714,8 @@ public sealed interface Outbox {
 
     /// 5.7.2: re-read, then re-derive. Deposed (the committed leader is another node): suspend, nothing is
     /// resubmitted. Own witness stale (the committed value moved but still names this node): take the new witness and
-    /// resubmit unchanged, unbudgeted. Otherwise re-derive per pair: pairs whose keys moved are split out, the rest are
+    /// resubmit unchanged, unbudgeted (requeued as [Provenance#WITNESS_STALE], counted `resubmitted_witness_stale` by
+    /// [#submitOne], C-4152-1). Otherwise re-derive per pair: pairs whose keys moved are split out, the rest are
     /// resubmitted at once, at most [#GOAL_RESUBMISSIONS] times per pair intent, then the tick.
     private static ClusterModel refused(ClusterModel m, Ctx ctx, Submitted submission, Settlement.Refused refused) {
         var mirrorBefore = mirrorFingerprint(m, refused);
@@ -719,7 +727,8 @@ public sealed interface Outbox {
         return routeRefusal(m, ctx, submission, refused, !mirrorBefore.equals(mirrorFingerprint(m, refused)));
     }
 
-    /// The refusal carries the values the applier saw: the ones the mirror lags behind are indexed again.
+    /// The refusal carries the values the applier saw: the ones the mirror lags behind are indexed again. A blueprint attempt the mirror learns here
+    /// has had no put notification, so it is noted for [Routes#classify] (#3864).
     private static ClusterModel reindex(ClusterModel m, Ctx ctx, Settlement.Refused refused) {
         refused.values()
                .entrySet()
@@ -730,10 +739,27 @@ public sealed interface Outbox {
                                       .fold(() -> Indexer.indexRemove(m,
                                                                       ctx,
                                                                       entry.getKey()),
-                                            present -> Indexer.indexPut(m,
-                                                                        ctx,
-                                                                        entry.getKey(),
-                                                                        present)));
+                                            present -> indexRefused(m,
+                                                                    ctx,
+                                                                    entry.getKey(),
+                                                                    present)));
+
+        return m;
+    }
+
+    private static ClusterModel indexRefused(ClusterModel m, Ctx ctx, AetherKey key, AetherValue value) {
+        if (key instanceof AetherKey.AppBlueprintKey k && value instanceof AppBlueprintValue blueprint) {
+            noteUnnotified(m, k.blueprintId(), blueprint);
+        }
+
+        return Indexer.indexPut(m, ctx, key, value);
+    }
+
+    private static ClusterModel noteUnnotified(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        if (m.blueprints.get(id).filter(before -> before.attemptId()
+                                                        .equals(value.attemptId())).isEmpty()) {
+            m.unnotifiedAttempts = m.unnotifiedAttempts.put(id, value.attemptId());
+        }
 
         return m;
     }
@@ -754,7 +780,7 @@ public sealed interface Outbox {
 
         if (!refused.leader().equals(Option.some(submission.leader()))) {
             metric(ctx, submission, "refused_witness_stale");
-            submission.drafts().forEach(draft -> Outbox.direct(m, draft));
+            submission.drafts().forEach(draft -> Outbox.direct(m, draft.withProvenance(Provenance.WITNESS_STALE)));
 
             return m;
         }
@@ -797,6 +823,9 @@ public sealed interface Outbox {
             case AetherKey.TopicSubscriptionKey k -> m.topicRows.get(k);
             case AetherKey.TopicPublisherKey k -> m.topicRows.get(k);
             case AetherKey.FsmWarningKey k -> m.warningRows.get(k).map(v -> (AetherValue) v);
+            case AetherKey.NodeRecordKey k -> m.membership.committed(k.nodeId()).map(v -> (AetherValue) v);
+            case AetherKey.RingStateKey k -> m.membership.committedRing(k).map(v -> (AetherValue) v);
+            case AetherKey.AdmissionEpochKey _ -> m.highWater.map(v -> (AetherValue) v);
             default -> Option.none();
         };
     }
@@ -859,6 +888,9 @@ public sealed interface Outbox {
             // #2834: the next flush drafts the difference between the family sets and the mirror the refusal corrected.
             case WARNINGS -> Warnings.unlanded(m, draft);
             case DIRECTIVE -> rederiveAssignment(m, ctx, draft);
+            // Lane L5a: a refused record CAS is not resubmitted. The record moved; its put re-projected the slice, and the step's next input
+            // derives the write again from what the KV now holds (an expected value is never re-derived from the refused draft).
+            case MEMBERSHIP -> m;
             default -> rederiveByPair(m, ctx, draft);
         };
     }

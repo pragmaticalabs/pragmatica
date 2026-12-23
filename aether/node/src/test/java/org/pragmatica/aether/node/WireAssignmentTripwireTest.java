@@ -128,11 +128,16 @@ class WireAssignmentTripwireTest {
     /// The types this tripwire CANNOT pin structurally, named rather than left as an unwritten
     /// limitation (#1450).
     ///
-    /// A `SHAPE` line is derivable only from a record's components. The 16 types below are neither
+    /// A `SHAPE` line is derivable only from a record's components. The 18 types below are neither
     /// records nor enums — JDK types and two Pragmatica classes — so their bodies live in
     /// hand-written `FrameworkCodecs`/`@CodecFor` codecs that reflection cannot read. For them this
     /// test pins the TAG and nothing else, and saying so here is the point: a limitation a reader
     /// has to infer from a MISSING line is a limitation that gets skipped.
+    ///
+    /// `java.math.BigDecimal` and `java.time.Instant` (#4140) are listed with their hand-written pin:
+    /// `FrameworkCodecsInstantBigDecimalTest` (integrations/serialization/api) asserts the exact body
+    /// bytes of both (tag, then scale/length-prefixed two's-complement and epochSecond/nano), so a
+    /// layout change fails there by name even though no SHAPE line can state it here.
     ///
     /// Encoded as an assertion rather than prose so that the blind spot cannot GROW quietly. A new
     /// non-record registered type reddens `theStructuralBlindSpot_didNotGrow` by name, instead of
@@ -147,7 +152,9 @@ class WireAssignmentTripwireTest {
                                                                         "java.lang.Long",
                                                                         "java.lang.Short",
                                                                         "java.lang.String",
+                                                                        "java.math.BigDecimal",
                                                                         "java.net.InetSocketAddress",
+                                                                        "java.time.Instant",
                                                                         "java.util.List",
                                                                         "java.util.Map",
                                                                         "java.util.Set",
@@ -500,8 +507,10 @@ class WireAssignmentTripwireTest {
         // `Option.None`), so the discriminating assertion is that the empty ones stay a handful.
         var emptyShapes = current.stream().filter(line -> line.startsWith("SHAPE ") && line.endsWith(" ()")).count();
 
-        assertTrue(emptyShapes <= 20,
-                   ("%d of %d pinned shapes have no components. 5 do legitimately; a jump means the"
+        // Ceiling raised 20 -> 25 by DHT Wave 1 D3: `GlobalGcSweepKey` is a marker key (the 21st component-less record). A derivation that returns
+        // nothing pins every one of the 271+ records as `()`, so any ceiling far below that stays discriminating.
+        assertTrue(emptyShapes <= 25,
+                   ("%d of %d pinned shapes have no components. Marker keys do legitimately; a jump means the"
                    + " component derivation returned nothing and the SHAPE column is pinning air.").formatted(emptyShapes,
                                                                                                               pinnedShapes));
     }

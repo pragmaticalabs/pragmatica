@@ -545,10 +545,6 @@ class CapacityLifecycleGoldenTest {
                 r.listed = List.of("x");
                 r.step("terminateNode(node)", () -> r.lc.terminateNode(X));
             });
-            run("executeAction/StopNode/OBSERVED", lead, r -> {
-                r.start(Start.OBSERVED);
-                r.step("executeAction(StopNode)", () -> r.lc.executeAction(new NodeAction.StopNode(X)));
-            });
             run("executeAction/StartNode/ABSENT", lead, r -> {
                 r.create = Create.SUCCESS;
                 r.step("executeAction(StartNode)", () -> r.lc.executeAction(new NodeAction.StartNode(r.spec(X, "worker"))));
@@ -746,6 +742,10 @@ class CapacityLifecycleGoldenTest {
                 run("externalNode/" + start, lead, r -> {
                     r.start(start);
                     r.step("externalNode(node)", () -> r.lc.externalNode(X));
+                });
+                run("holdsReservation/" + start, lead, r -> {
+                    r.start(start);
+                    r.step("holdsReservation(node)", () -> r.lc.holdsReservation(X));
                 });
                 run("sourceOf/" + start, lead, r -> {
                     r.start(start);
@@ -1190,7 +1190,6 @@ class CapacityLifecycleGoldenTest {
                 case Unit _ -> "";
                 case InstanceInfo info -> "(" + info.nodeId().or("?") + ")";
                 case ActionResult.NodeStarted started -> "(NodeStarted:" + started.instance().nodeId().or("?") + ")";
-                case ActionResult.NodeStopped stopped -> "(NodeStopped:" + stopped.nodeId().id() + ")";
                 case List<?> list -> list.stream().map(Rig::describe).toList().toString();
                 case Map<?, ?> map -> new TreeMap<>(map.entrySet().stream().collect(java.util.stream.Collectors.toMap(e -> String.valueOf(e.getKey()), e -> String.valueOf(e.getValue())))).toString();
                 case Option<?> option -> option.fold(() -> "(none)", inner -> "(some " + describe(inner) + ")");

@@ -7,6 +7,11 @@ import org.pragmatica.lang.Cause;
 public sealed interface StreamError extends Cause {
     record ReadFailed(String detail) implements StreamError {
         @Override
+        public String clientMessage() {
+            return "Stream read failed";
+        }
+
+        @Override
         public String message() {
             return "Failed to read stream: " + detail;
         }
@@ -20,6 +25,11 @@ public sealed interface StreamError extends Cause {
     }
 
     record ResourceReadFailed(String resourcePath, String detail) implements StreamError {
+        @Override
+        public String clientMessage() {
+            return "Resource read failed";
+        }
+
         @Override
         public String message() {
             return "Failed to read classpath resource " + resourcePath + ": " + detail;

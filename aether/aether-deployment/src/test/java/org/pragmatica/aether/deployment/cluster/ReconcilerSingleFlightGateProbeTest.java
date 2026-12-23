@@ -69,12 +69,16 @@ class ReconcilerSingleFlightGateProbeTest {
         var calls = new AtomicInteger();
         var reconciler = CoreVoterReconciler.coreVoterReconciler(A,
                                                                  () -> true,
+                                                                 () -> true,
                                                                  () -> Option.some(CURRENT),
                                                                  () -> Option.some(CURRENT),
                                                                  () -> 3,
                                                                  () -> Set.of(A, B, D),
                                                                  Map::of,
+                                                                 Set::of,
                                                                  () -> Set.of(C),
+                                                                 Set::of,
+                                                                 () -> 3,
                                                                  roster -> {
                                                                      calls.incrementAndGet();
 

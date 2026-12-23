@@ -1,5 +1,6 @@
 package org.pragmatica.jbct.format;
 
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.shared.SourceFile;
 
 import java.io.IOException;
@@ -22,12 +23,13 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// The golden examples are the source of truth for JBCT formatting style.
 class GoldenFormatterTest {
     private static final Path EXAMPLES_DIR = Path.of("src/test/resources/format-examples");
+    private static final Path RECORDED_DIR = Path.of("src/test/resources/format-recorded");
 
-    private JbctFormatter formatter;
+    private FlowFormatter formatter;
 
     @BeforeEach
     void setUp() {
-        formatter = JbctFormatter.jbctFormatter();
+        formatter = FlowFormatter.flowFormatter();
     }
 
     @ParameterizedTest
@@ -55,7 +57,8 @@ class GoldenFormatterTest {
     "LambdaBlockArgs.java",
     "WrappedArgsChain.java",
     "StatementChains.java",
-    "ShiftOperatorsAndNestedBlocks.java"})
+    "ShiftOperatorsAndNestedBlocks.java",
+    "ClassLiterals.java"})
     void formatter_isIdempotent_onGoldenExamples(String fileName) throws IOException {
         var path = EXAMPLES_DIR.resolve(fileName);
         var content = Files.readString(path);
@@ -98,6 +101,16 @@ class GoldenFormatterTest {
                                                                    .length() + ", Diff at: " + diffPos);
                                 }
                             });
+    }
+
+    /// The examples that are not in formatted form: the output is compared with the one recorded before #4336.
+    @ParameterizedTest
+    @ValueSource(strings = {"Enums.java", "CompoundAssignments.java"})
+    void formatter_outputEqualsRecorded_onUnformattedExamples(String fileName) throws IOException {
+        var source = new SourceFile(EXAMPLES_DIR.resolve(fileName), Files.readString(EXAMPLES_DIR.resolve(fileName)));
+        var recorded = Files.readString(RECORDED_DIR.resolve(fileName));
+
+        assertThat(formatter.format(source).unwrap().content()).isEqualTo(recorded);
     }
 
     @Test

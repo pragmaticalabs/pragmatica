@@ -65,6 +65,11 @@ public interface Analytics {
 
         record StorageError(String operation, Throwable cause) implements AnalyticsError {
             @Override
+            public String clientMessage() {
+                return "Analytics storage error";
+            }
+
+            @Override
             public String message() {
                 return "Analytics storage error during " + operation + ": " + cause.getMessage();
             }

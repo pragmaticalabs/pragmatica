@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.blueprint.DeploymentConfig.CanaryStageConfig;
@@ -41,16 +42,17 @@ public interface BlueprintParser {
         return option(dsl).filter(s -> !s.isBlank())
                      .toResult(MISSING_ID)
                      .flatMap(content -> TomlParser.parse(content)
-                                                   .mapError(cause -> cause("TOML parse error: " + cause.message()))
+                                                   .mapError(cause -> cause("TOML parse error: " + cause.clientMessage()))
                                                    .flatMap(BlueprintParser::parseDocument));
     }
 
     static Result<Blueprint> parseFile(Path path) {
-        return readString(path).mapError(e -> FILE_ERROR.apply(e.message()))
+        return readString(path).mapError(e -> FILE_ERROR.apply(e.clientMessage()))
                          .flatMap(BlueprintParser::parse);
     }
 
-    private static Result<Blueprint> parseDocument(TomlDocument doc) {
+    private static Result<Blueprint> parseDocument(TomlDocument written) {
+        var doc = expandDeploymentInlineTables(written);
         var idOpt = doc.getString("", "id");
 
         if (idOpt.isEmpty()) {
@@ -69,22 +71,58 @@ public interface BlueprintParser {
                                                    .map(_ -> blueprint));
     }
 
+    /// #4397: rewrites the inline spellings of the deployment table and of its `canary` table into the sections the
+    /// header and dotted-key spellings produce, so one set of reads covers them all. Runs before any typed read: the
+    /// rewritten document records its own type mismatches.
+    private static TomlDocument expandDeploymentInlineTables(TomlDocument doc) {
+        return expandInlineTable(expandInlineTable(doc, "", "deployment", "deployment"),
+                                 "deployment",
+                                 "canary",
+                                 "deployment.canary");
+    }
+
+    private static TomlDocument expandInlineTable(TomlDocument doc, String section, String key, String target) {
+        return doc.getInlineTable(section, key)
+                  .map(table -> withEntries(doc, target, table))
+                  .or(doc);
+    }
+
+    private static TomlDocument withEntries(TomlDocument doc, String section, Map<String, Object> table) {
+        var result = doc;
+
+        for (var entry : table.entrySet()) {
+            result = withEntry(result, section, entry.getKey(), entry.getValue());
+        }
+
+        return result;
+    }
+
+    /// A dotted key inside an inline table (`canary.stages`) names a sub-section.
+    private static TomlDocument withEntry(TomlDocument doc, String section, String key, Object value) {
+        var dot = key.lastIndexOf('.');
+
+        return dot < 0
+               ? doc.with(section, key, value)
+               : doc.with(section + "." + key.substring(0, dot), key.substring(dot + 1), value);
+    }
+
     private static Option<DeploymentConfig> parseDeploymentConfig(TomlDocument doc) {
         var strategyOpt = doc.getParsed("deployment",
                                         "strategy",
                                         "one of: rolling, canary, blue-green",
                                         BlueprintParser::parseStrategy);
-
-        if (strategyOpt.isEmpty()) {
+        var declaredSchemaRequired = doc.getBoolean("deployment", "schema_required");
+        // #4397: `schema_required` is in force on its own; a table with neither key is ignored.
+        if (strategyOpt.isEmpty() && declaredSchemaRequired.isEmpty()) {
             return none();
         }
 
-        var strategy = strategyOpt.unwrap();
+        var strategy = strategyOpt.or(Strategy.ROLLING);
         var maxErrorRate = doc.getDouble("deployment", "max_error_rate").or(0.01);
         var maxLatencyMs = doc.getLong("deployment", "max_latency_ms").or(500L);
         var drainTimeoutMs = doc.getLong("deployment", "drain_timeout_ms").or(300_000L);
         var stages = parseCanaryStages(doc);
-        var schemaRequired = doc.getBoolean("deployment", "schema_required").or(true);
+        var schemaRequired = declaredSchemaRequired.or(true);
 
         return some(DeploymentConfig.deploymentConfig(strategy,
                                                       stages,
@@ -105,8 +143,17 @@ public interface BlueprintParser {
 
     private static List<CanaryStageConfig> parseCanaryStages(TomlDocument doc) {
         return doc.getTableArray("deployment.canary.stages")
+                  .orElse(() -> inlineCanaryStages(doc))
                   .map(BlueprintParser::toCanaryStageConfigs)
                   .or(DeploymentConfig.defaultCanaryStages());
+    }
+
+    /// `stages = [{...}, {...}]`, the inline spelling of `[[deployment.canary.stages]]`.
+    @SuppressWarnings("unchecked")
+    private static Option<List<Map<String, Object>>> inlineCanaryStages(TomlDocument doc) {
+        return doc.rawValue("deployment.canary", "stages")
+                  .filter(value -> value instanceof List<?>)
+                  .map(value -> (List<Map<String, Object>>) value);
     }
 
     private static List<CanaryStageConfig> toCanaryStageConfigs(List<Map<String, Object>> entries) {
@@ -200,6 +247,20 @@ public interface BlueprintParser {
                                         "deployment");
 
     Set<String> KNOWN_TABLE_ARRAYS = Set.of("slices", "deployment.canary.stages");
+
+    /// Whether `toml` holds a `[deployment]` table in any form. Text that does not parse holds none.
+    static boolean declaresDeploymentTable(String toml) {
+        return TomlParser.parse(toml)
+                         .map(BlueprintParser::hasDeploymentTable)
+                         .or(false);
+    }
+
+    private static boolean hasDeploymentTable(TomlDocument doc) {
+        return doc.getInlineTable("", "deployment")
+                  .isPresent() || Stream.concat(doc.sectionNames().stream(),
+                                                doc.tableArrayNames().stream())
+                                        .anyMatch(name -> name.equals("deployment") || name.startsWith("deployment."));
+    }
 
     static List<String> detectUnrecognizedSections(String dsl) {
         var parseResult = option(dsl).filter(s -> !s.isBlank())

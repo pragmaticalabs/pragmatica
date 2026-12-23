@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -222,6 +223,33 @@ class StorageFactoryS3SharedTierTest {
                                                                                                   .isEqualTo("AEC1");
     }
 
+    /// O-1219-ENC-B.am1/am2: an encrypted S3 instance keeps its marker in the bucket beside its blocks, so a DHT client on
+    /// the node and no `[backup]` do not refuse it; the backup requirement covers namespaces on a DHT tier only. It carries
+    /// no Core KV marker check.
+    @Test
+    void encryptedS3_withDhtClient_withoutBackup_boots() throws IOException {
+        var dht = Option.<DHTClient> some(new InMemoryDHTClient());
+        var ring = keyring("k1");
+        var configs = new LinkedHashMap<>(StorageFactory.withDerivedPaths(Map.of("content",
+                                                                                 StorageConfig.sharedOnly(s3Config(ACCESS_KEY,
+                                                                                                                   SECRET_KEY))),
+                                                                          defaults(),
+                                                                          true));
+        configs.put("artifacts", plainAt(tempDir.resolve("artifacts-disk"), false));
+
+        StorageFactory.createAll(configs,
+                                 NODE_ID,
+                                 dht,
+                                 Option.some(ring),
+                                 new StorageFactory.StreamSetupRequest(dht, tempDir.resolve("streams"), NODE_ID, Option.none()),
+                                 defaults(),
+                                 Runtime.getRuntime()::maxMemory,
+                                 StorageFactory.backupWithRemote(Option.none()))
+                      .onFailure(cause -> fail("an encrypted S3 instance must boot without [backup]: " + cause.message()))
+                      .onSuccess(setups -> assertThat(setups.get("content").dhtMarkerCheck().isEmpty()).isTrue());
+        assertThat(markerPresent()).as("its marker is in the bucket").isTrue();
+    }
+
     /// #249/#2268 (owner ruling): a boot the post-formation DHT check refuses rolls back the disk markers it stamped,
     /// but never the S3 bucket's marker, because the bucket is shared by the cluster. `plain` was marked encrypted in
     /// the DHT by a prior boot and is now booted without encryption, which is the refusal; `content` is shared-only
@@ -230,13 +258,15 @@ class StorageFactoryS3SharedTierTest {
     @Test
     void dhtRefusedBoot_rollsBackTheDiskMarker_andKeepsTheBucketMarker() throws IOException {
         var dht = new InMemoryDHTClient();
+        var markers = ScriptedMarkerKv.scriptedMarkerKv()
+                                      .attestingCoverage();
         var ring = keyring("k1");
         var plainDisk = tempDir.resolve("plain-disk");
         Files.writeString(plainDisk, "a plain file here forces LocalDiskTier construction to fail");
         var prior = StorageFactory.createAll(Map.of("plain", plainAt(plainDisk, true)), NODE_ID, Option.some(dht), Option.some(ring),
                                              defaultsInFreshDir())
                                   .fold(cause -> fail(cause.message()), setups -> setups);
-        prior.get("plain").dhtMarkerCheck().onPresent(check -> StorageFactory.verifyDhtMarker(dht, check)
+        prior.get("plain").dhtMarkerCheck().onPresent(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                                              .await()
                                                                              .onFailure(cause -> fail(cause.message())));
         var derived = StorageFactory.withDerivedPaths(Map.of("plain", plainAt(plainDisk, false),
@@ -250,7 +280,7 @@ class StorageFactoryS3SharedTierTest {
         assertThat(Files.exists(contentDiskMarker)).as("precondition: the boot stamped content's disk").isTrue();
         assertThat(markerPresent()).as("precondition: the boot stamped the bucket").isTrue();
 
-        StorageFactory.admitDhtMarkers(dht, boot, () -> false)
+        StorageFactory.admitKvMarkers(markers.core(), boot, () -> false)
                       .await()
                       .onSuccess(_ -> fail("the DHT check must refuse an unencrypted boot over an encrypted namespace"))
                       .onFailure(cause -> assertThat(chainHas(cause, EncryptionError.EncryptedTierRequiresKeyring.class)).as(cause.message())

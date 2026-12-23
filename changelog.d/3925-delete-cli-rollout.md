@@ -1,0 +1,2 @@
+### Removed (2026-12-22 — #3925, #686: client-side CLI rollout deleted)
+- **`aether cluster apply` no longer accepts `--resume` or `--rollback`** (#3925, #686, #1182). The client-side wave rollout behind them (apply orchestrator, wave executor, pool gate, apply ledger) is deleted; the flags are now unknown-option errors. Plain `apply` was already scale-only and is unchanged. A ledger file left by an earlier release is ignored.

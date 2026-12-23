@@ -5,12 +5,11 @@ package org.pragmatica.aether.cli.cluster;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.concurrent.Callable;
 
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
-import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -44,12 +43,6 @@ class ClusterApplyCommand implements Callable<Integer> {
     @CommandLine.Option(names = "--yes", description = "Skip confirmation prompt")
     private boolean skipConfirmation;
 
-    @CommandLine.Option(names = "--resume", description = "Resume a halted apply from first unfinished wave")
-    private boolean resume;
-
-    @CommandLine.Option(names = "--rollback", description = "Terminate the VMs a halted apply created (from its ledger), newest first; exits non-zero and keeps the ledger if any is left")
-    private boolean rollback;
-
     @CommandLine.Option(names = "--full-check", description = "Run full network pre-flight checks before apply")
     private boolean fullCheck;
 
@@ -61,97 +54,14 @@ class ClusterApplyCommand implements Callable<Integer> {
 
     @Override
     public Integer call() {
-        return rollback
-               ? rollbackWithTarget()
-               : applyWithTarget();
-    }
-
-    private Integer applyWithTarget() {
         return clusterTarget.applyOverrides()
                             .map(_ -> dispatch())
                             .fold(ClusterApplyCommand::onFailure, v -> v);
     }
 
     private int dispatch() {
-        if (resume) {
-            return handleResume();
-        }
-
         return readConfigFile().flatMap(this::executeApply)
                              .fold(ClusterApplyCommand::onFailure, v -> v);
-    }
-
-    private int handleResume() {
-        return readAndResolveConfig().flatMap(this::resumeApply)
-                                   .fold(ClusterApplyCommand::onFailure, v -> v);
-    }
-
-    private Integer rollbackWithTarget() {
-        return clusterTarget.applyOverrides()
-                            .map(_ -> handleRollback())
-                            .fold(ClusterApplyCommand::onFailure, v -> v);
-    }
-
-    /// Only the cluster's name is needed from the config file: the VMs to terminate are the ledger's, not the plan's.
-    private int handleRollback() {
-        return readAndParseConfig().flatMap(config -> ApplyOrchestrator.rollback(config.cluster().name()))
-                                 .map(_ -> printRollbackComplete())
-                                 .fold(ClusterApplyCommand::onFailure, v -> v);
-    }
-
-    private int printRollbackComplete() {
-        System.out.println("Rollback complete: every VM the apply recorded is gone.");
-
-        return ExitCode.SUCCESS;
-    }
-
-    private Result<Integer> resumeApply(ClusterBootstrapConfig desired) {
-        return fetchAndParseStoredConfig().flatMap(stored -> ApplyOrchestrator.resume(desired, stored))
-                                        .map(this::printApplyResult);
-    }
-
-    private int printApplyResult(ApplyResult result) {
-        System.out.printf("Apply complete: %d added, %d modified, %d removed%n",
-                          result.nodesAdded(),
-                          result.nodesModified(),
-                          result.nodesRemoved());
-
-        return ExitCode.SUCCESS;
-    }
-
-    /// As written, `${env:...}` / `${secrets:...}` references left in place. Enough where only structure is read (`--rollback`
-    /// needs the cluster's name and nothing else, so it must not fail on a reference it does not use).
-    private Result<ClusterBootstrapConfig> readAndParseConfig() {
-        return readConfigFile().flatMap(ClusterBootstrapConfigParser::parse);
-    }
-
-    /// The config the wave ACTS on: references resolved from the operator's environment, exactly as `aether cluster bootstrap`
-    /// resolves them. The scalar `credentials` is the provider's `api_token` verbatim, so an unresolved reference would be sent
-    /// to the provider as the token (a 401 at the first call of `--resume`).
-    private Result<ClusterBootstrapConfig> readAndResolveConfig() {
-        return readConfigFile().flatMap(ClusterApplyCommand::parseResolved);
-    }
-
-    static Result<ClusterBootstrapConfig> parseResolved(String rawToml) {
-        return ConfigReferenceResolver.resolveAll(rawToml).flatMap(ClusterBootstrapConfigParser::parse);
-    }
-
-    /// The cluster stores the TOML as the operator sent it, references unresolved (resolved values are never sent to or kept by the
-    /// cluster), so the stored config is resolved the same way as the desired one: the diff must compare like with like, and a
-    /// stored source the wave removes is reached with its own credentials.
-    private Result<ClusterBootstrapConfig> fetchAndParseStoredConfig() {
-        return ClusterHttpClient.fetch(CLUSTER_CONFIG_GET)
-                                .flatMap(MAPPER::readTree)
-                                .flatMap(ClusterApplyCommand::extractStoredToml)
-                                .flatMap(ClusterApplyCommand::parseResolved);
-    }
-
-    private static Result<String> extractStoredToml(JsonNode node) {
-        var toml = node.path("tomlContent").asText("");
-
-        return toml.isEmpty()
-               ? new ApplyOrchestrator.ApplyAborted("No stored config found on cluster").result()
-               : Result.success(toml);
     }
 
     private Result<String> readConfigFile() {
@@ -161,7 +71,7 @@ class ClusterApplyCommand implements Callable<Integer> {
 
     /// #1487 — `--cluster <name>` (from [ClusterTargetMixin]) both selects the target cluster and, mirroring
     /// `aether cluster bootstrap --cluster`, rewrites the TOML's `[cluster] name` to it before the config is sent
-    /// (default path) or parsed and diffed (`--resume`). A cluster bootstrapped with `--cluster X`
+    /// (the only path). A cluster bootstrapped with `--cluster X`
     /// persists `X`; `cluster.name` is immutable, so applying the unmodified file (named `Y`) would otherwise be
     /// refused. Without `--cluster` (or with a blank one) the file is used unchanged.
     static Result<String> withClusterNameOverride(String rawToml, Option<String> override) {
@@ -182,12 +92,12 @@ class ClusterApplyCommand implements Callable<Integer> {
     }
 
     private Result<Integer> sendApplyRequest(String tomlContent, long expectedVersion) {
-        var jsonBody = buildApplyJson(tomlContent,
-                                      dryRun
-                                      ? 0
-                                      : expectedVersion);
-
-        return ClusterHttpClient.post(CLUSTER_CONFIG_APPLY, jsonBody).map(this::printResult);
+        return buildApplyJson(tomlContent,
+                              dryRun
+                              ? 0
+                              : expectedVersion).flatMap(jsonBody -> ClusterHttpClient.post(CLUSTER_CONFIG_APPLY,
+                                                                                            jsonBody))
+                             .map(this::printResult);
     }
 
     private int printResult(String json) {
@@ -198,18 +108,9 @@ class ClusterApplyCommand implements Callable<Integer> {
                                            : "Applied successfully.");
     }
 
-    private static String buildApplyJson(String tomlContent, long expectedVersion) {
-        var escapedToml = escapeJsonString(tomlContent);
-
-        return "{\"tomlContent\":\"" + escapedToml + "\",\"expectedVersion\":" + expectedVersion + "}";
-    }
-
-    private static String escapeJsonString(String value) {
-        return value.replace("\\", "\\\\")
-                    .replace("\"", "\\\"")
-                    .replace("\n", "\\n")
-                    .replace("\r", "\\r")
-                    .replace("\t", "\\t");
+    /// R-WIRE (TS PR0): serialised by `JsonMapper`, so the cluster stores exactly the text read from the file.
+    private static Result<String> buildApplyJson(String tomlContent, long expectedVersion) {
+        return MAPPER.writeAsString(Map.of("tomlContent", tomlContent, "expectedVersion", expectedVersion));
     }
 
     private static int onFailure(Cause cause) {

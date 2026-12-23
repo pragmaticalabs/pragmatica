@@ -209,17 +209,17 @@ class ManagementStatusCoverageTest {
         assertThat(HierarchyStateWriter.Refusal.CONFLICT.message()).contains("retry");
     }
 
-    /// #2944: a fenced slice-target write refused (ab-test, rolling update, scale) reaches the funnel raw: every refusal is a 409 (the request lost to a
+    /// #2944: a fenced slice-target write refused (rolling update, scale) reaches the funnel raw: every refusal is a 409 (the request lost to a
     /// state of the cluster), except an election in progress (503). Contention carries the retry hint the CLI retries on.
     @Test
     void sliceTargetFenceRefusals_answer409_andAnElectionAnswers503() {
         var base = ArtifactBase.artifactBase("org.example:slice").unwrap();
 
-        assertThat(ManagementStatus.statusOf(new SliceTargetFenceError.Contended("ab-test-conclude t1", 6))).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ManagementStatus.statusOf(new SliceTargetFenceError.Contended("rolling-update d1", 6))).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ManagementStatus.statusOf(new SliceTargetFenceError.TargetMoved(base))).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ManagementStatus.statusOf(new SliceTargetFenceError.TargetAbsent(base))).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ManagementStatus.statusOf(SliceTargetFenceError.NoCommittedLeader.INSTANCE)).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-        assertThat(new SliceTargetFenceError.Contended("ab-test-conclude t1", 6).message()).contains("retry the request");
+        assertThat(new SliceTargetFenceError.Contended("rolling-update d1", 6).message()).contains("retry the request");
     }
 
     @Test

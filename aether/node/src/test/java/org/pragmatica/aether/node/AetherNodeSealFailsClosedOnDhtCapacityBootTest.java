@@ -102,6 +102,9 @@ class AetherNodeSealFailsClosedOnDhtCapacityBootTest {
             .await(START_BOUND)
             .onFailure(cause -> fail("start must succeed: " + cause.message()));
 
+        // #4288: the DHT marker check's stop signal is periodicTasks' cancellation (production cancels only in stop());
+        // settle the check before cancelling, or it abandons (C-D6-1.am4) and the DHT tier stays refused.
+        node.dhtMarkerCheck().await(START_BOUND).onFailure(cause -> fail("the DHT marker check must open: " + cause.message()));
         node.periodicTasks().cancel();
 
         var instance = node.storageSetups().get(StorageFactory.STREAMS_NAME).instance();
@@ -147,7 +150,7 @@ class AetherNodeSealFailsClosedOnDhtCapacityBootTest {
         var manager = node.streamPartitionManager();
         var sealer = node.streamSegmentSealer();
 
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         createStream(manager);
         IntStream.range(0, EVENTS).forEach(i -> publish(manager, i));
         awaitCondition(() -> sealer.sealFailureCount() > 0, "the sealer attempts a seal and it fails");

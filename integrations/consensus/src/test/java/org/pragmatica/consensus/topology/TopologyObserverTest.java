@@ -267,8 +267,8 @@ class TopologyObserverTest {
         @Test
         void construction_withPartiallyWiredDelegateRouter_doesNotNpe() {
             // Regression for HEAD 3c66e9e65 NPE: production wiring uses a
-            // `MessageRouter.DelegateRouter` whose `delegate` field is null at
-            // construction time and is populated by node bootstrap before `start()`.
+            // `MessageRouter.DelegateRouter` that is unwired at construction time
+            // (a route then is a logged drop, #4280) and is wired by node bootstrap before `start()`.
             // RC1-9 audit Step 5: snapshot must be seeded for ESTABLISHED edge to fire.
             var delegate = MessageRouter.DelegateRouter.delegate();
             var notifications = new CopyOnWriteArrayList<ClusterStateNotification>();

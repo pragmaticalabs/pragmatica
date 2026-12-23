@@ -77,7 +77,7 @@ Roles are hierarchical: ADMIN has all OPERATOR permissions, and OPERATOR has all
 | Drain attestation | OPERATOR | `POST /api/v1/nodes/drain-attest/{id}` |
 | Scaling | OPERATOR | `POST /api/v1/scale` |
 | Schema operations | OPERATOR | `POST /api/v1/schema/*` |
-| Deployment strategies | OPERATOR | `POST /api/v1/deploy`, `POST /api/v1/deploy/promote/*`, `POST /api/v1/deploy/rollback/*`, `POST /api/v1/deploy/complete/*`, `POST /api/v1/ab-tests/*` |
+| Deployment strategies | OPERATOR | `POST /api/v1/deploy`, `POST /api/v1/deploy/promote/*`, `POST /api/v1/deploy/rollback/*`, `POST /api/v1/deploy/complete/*` |
 | Config overrides | OPERATOR | `PUT /api/v1/config/*` |
 | Alert management | OPERATOR | `POST /api/v1/alerts/inject` |
 | Scheduled tasks | OPERATOR | `POST /api/v1/scheduled-tasks/*` |
@@ -609,7 +609,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `observer-consensus-resumed` (INFO — the recovery: the observer applies committed decisions again, or left the lagging state by being promoted to a voter, removed from the cluster or shut down (the message says which); published only after a published `observer-consensus-lagging` for the same `subject`, so an observer that never lagged shows none)
 - `core-voter-syncing-stuck` (WARNING — raised by the leader, once per episode: a core voter stayed in one SYNCING episode for the stuck bound (5 minutes, a guess, not measured) while this leader led without interruption, its own consensus was active and the voter's reports kept arriving; it now counts as failed for the core voter reconciler: at most one such voter at a time, only while no voter has other failure evidence, replaced only by an admitted READY candidate, one seat per settled roster change; with no candidate nothing is removed; `subject` is the voter, the message names the elapsed time; recovery action: none when a candidate exists, otherwise restart or replace the voter or add core capacity; issue #2136)
 - `core-voter-syncing-ended` (INFO — the recovery: the voter's SYNCING episode ended (a READY, missing or stale report, the raising node lost leadership (raised by that node on the loss itself) or its own consensus went inactive, the voter left the roster, for example by being healed, or the raising node did not evaluate for more than 5 seconds, for example during a reconfiguration: then the voter may still be stuck and a new episode starts from zero); exactly one per `core-voter-syncing-stuck`, from the node that raised it; published only after a published `core-voter-syncing-stuck` for the same `subject`)
-- `genesis-seat-unreachable` (WARNING — genesis formed with a seat of the agreed roster that was not a connected peer when the roster was installed and was still not connected when checked once, 5 seconds after the install (a seat that is connected at that check is never named; the check needs no activation, so a node that installed genesis and never activates names its dead seat too): the seat reported the view earlier and is probably gone; formation is not blocked and auto-heal is expected to replace the seat; `subject` is the seat's node id. The seat that is named stays open until the node sees it connected or out of the roster on a consensus tick, which an activated node runs)
+- `genesis-seat-unreachable` (WARNING — genesis formed with a seat of the agreed roster that was not a connected peer when the roster was installed and was still not connected when checked once, 5 seconds after the install (a seat that is connected at that check is never named; the check needs no activation, so a node that installed genesis and never activates names its dead seat too): the seat reported the view earlier and is probably gone; formation is not blocked and auto-heal is expected to replace the seat; `subject` is the seat's node id. The seat that is named stays open until the node sees it connected or out of the roster on a consensus tick, which an activated node runs. Membership genesis raises the same code under two subjects of its own, from the committed leader only, while no node record is committed, once per entry into the condition: `membership-genesis-epoch` when the installed Rabia configuration is past epoch 0, so genesis refuses (a later epoch is never a genesis roster), and `membership-genesis-tokens` when the leader has waited longer than 3 genesis rounds (a provisional bound) for the live boot token of an epoch-0 roster member, the message naming those members. Neither is closed by `genesis-seat-reachable`: the exit is genesis committing or the genesis reset (stop every core and every connected worker or governor, then start the cores; see `operators/durable-control-recovery.md`))
 - `genesis-seat-reachable` (INFO — the recovery: the seat is a connected peer again, or it left the voter roster (replaced); the message says which; published only after a published `genesis-seat-unreachable` for the same `subject`)
 - `topic-tier-mismatch` (WARNING — an ephemeral-tier publisher delivered to a subscriber whose handler takes the delivery context (a durable-topic handler, which needs an envelope an ephemeral delivery does not carry); the delivery was refused and that event was NOT delivered to the subscriber, while the publish itself still succeeds (the ephemeral tier is at-most-once). Raised once per subscriber until a delivery to it succeeds; every refusal is counted on `aether.topic.delivery.undelivered` (tags `topic`, `address`, `slice`, `reason=tier-mismatch`). `subject` is `<topic address>/<subscriber artifact>:<method>`; declare the topic `durable` in the publisher slice's `resources.toml`, or drop the `MessageContext` parameter from the subscriber, issue #1337)
 - `topic-tier-mismatch-resolved` (INFO — the recovery: a later delivery from the same publisher reached the same subscriber; published only after a published `topic-tier-mismatch` for the same `subject`)
@@ -702,6 +702,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `dht-departure-sole-copy-delivered` (INFO — recovery of `dht-departure-sole-copy-at-risk`, same subject: every sole-copy key was acknowledged by a target in its post-departure responsible set before the draining node halted)
 - `dht-departure-hold-ended` (INFO — the other recovery of `dht-departure-sole-copy-at-risk`, same subject: a held drain ended without every sole-copy key acknowledged, because an operator accepted the loss or because the node was declared dead while held. The message names the keys owed as of the last report and their digest; they may be lost: restore them from their source of truth. Raised by the leader, which opens the at-risk warning on its own event layer first when it has not seen it, so the log may show that warning twice for one episode. Not raised yet: the drain hold that raises it is later work of #3345)
 - `dht-departure-loss-accepted` (INFO — standalone, closes nothing: an operator accepted the loss of a held drain's unacknowledged DHT keys. Subject is the drain episode; the event carries the key count, the digest the operator confirmed, a sample of the keys and the time of the report they were read from. The at-risk warning stays open until `dht-departure-hold-ended`. Not raised yet: the drain hold that raises it is later work of #3345)
+- `backup-restore-orphan-cursor-dropped` (INFO — standalone, closes nothing: a whole-cluster restore withheld a stream cursor whose consumer group the backup does not hold, because no group can admit it; the restore completes and that consumer position is lost. One event per cursor; subject `kv-backup`, the message names the cursor key)
 
 Best-effort like every per-node event: during a partition or bootstrap the publish can be dropped, and the log line is then the only record.
 
@@ -3043,12 +3044,13 @@ List all active deployments across all strategies.
   "deployments": [
     {
       "deploymentId": "2bKyJE8yxxxxxxxxxxx",
-      "strategy": "ROLLING",
-      "artifactBase": "org.example:my-slice",
+      "blueprintId": "org.example:my-service:2.0.0",
       "oldVersion": "1.0.0",
       "newVersion": "2.0.0",
-      "state": "ROUTING",
-      "newInstances": 3,
+      "state": "DEPLOYED",
+      "strategy": "ROLLING",
+      "routingNewWeight": 0,
+      "routingOldWeight": 1,
       "createdAt": 1704067200000,
       "updatedAt": 1704067200000
     }
@@ -3060,26 +3062,7 @@ List all active deployments across all strategies.
 
 Get a single deployment by ID. Use `current` as the ID to resolve to the first active deployment.
 
-**Response:**
-```json
-{
-  "deploymentId": "2bKyJE8yxxxxxxxxxxx",
-  "strategy": "ROLLING",
-  "artifactBase": "org.example:my-slice",
-  "oldVersion": "1.0.0",
-  "newVersion": "2.0.0",
-  "state": "ROUTING",
-  "routing": "1:3",
-  "newInstances": 3,
-  "createdAt": 1704067200000,
-  "updatedAt": 1704067200000
-}
-```
-
-Strategy-specific fields vary:
-- **ROLLING**: includes `routing` (traffic ratio)
-- **CANARY**: includes `currentStage`, `trafficPercent`, `stages`
-- **BLUE_GREEN**: includes `activeSlot` (`BLUE` or `GREEN`)
+**Response:** one element of the list above. `routingNewWeight` and `routingOldWeight` are the rollout's recorded routing value; no traffic is split according to them.
 
 ### POST /api/v1/deploy
 
@@ -3088,36 +3071,39 @@ Start a new deployment. Requires leader node.
 **Request:**
 ```json
 {
-  "artifactBase": "org.example:my-slice",
-  "version": "2.0.0",
-  "strategy": "ROLLING",
+  "blueprint": "org.example:my-service:2.0.0",
+  "strategy": "CANARY",
   "instances": 3,
-  "maxErrorRate": 0.01,
-  "maxLatencyMs": 500,
-  "requireManualApproval": false,
-  "cleanupPolicy": "GRACE_PERIOD"
+  "thresholds": {"maxErrorRate": 0.01, "maxLatencyMs": 500},
+  "cleanupPolicy": "GRACE_PERIOD",
+  "canary": {
+    "stages": [
+      {"trafficPercent": 5, "observationMinutes": 10},
+      {"trafficPercent": 50, "observationMinutes": 10}
+    ]
+  }
 }
 ```
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `artifactBase` | string | Yes | Artifact coordinates (group:artifact) |
-| `version` | string | Yes | Target version |
-| `strategy` | string | No | `IMMEDIATE` (default), `CANARY`, `BLUE_GREEN`, `ROLLING` |
-| `instances` | integer | No | Number of new version instances (default: 3). Values below 3 are refused with `400` — the rollout writes this count onto every slice of the blueprint, so it carries the blueprint floor (#1495) |
-| `maxErrorRate` | float | No | Max error rate threshold (default: 0.01) |
-| `maxLatencyMs` | integer | No | Max latency threshold in ms (default: 500) |
-| `requireManualApproval` | boolean | No | Require manual approval (default: false) |
-| `cleanupPolicy` | string | No | `IMMEDIATE`, `GRACE_PERIOD` (default), `MANUAL` |
+| `blueprint` | string | Yes | Blueprint coordinates (group:artifact:version) |
+| `strategy` | string | Yes | `CANARY`, `BLUE_GREEN`, `ROLLING` |
+| `instances` | integer | No | Number of new version instances (default: 3). Values below 3 are refused with `400` — the rollout writes this count onto every slice of the blueprint, so it carries the same floor as the blueprint's own `instances` (#1495) |
+| `thresholds` | object | No | `maxErrorRate` (default: 0.01), `maxLatencyMs` (default: 500). Stored, not evaluated |
+| `cleanupPolicy` | string | No | `IMMEDIATE`, `GRACE_PERIOD` (default), `MANUAL`. Stored, not acted on |
+| `canary` | object | For `CANARY` | `stages`, a non-empty list of `trafficPercent` and `observationMinutes`. No percentage of traffic is split off, and no observation period is enforced |
+| `blueGreen` | object | No | `drainTimeoutMs` (default: 30000). Nothing acts on it |
+| `rolling` | object | No | `requireManualApproval` (default: false). No effect: every promote is manual |
 
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
 ### POST /api/v1/deploy/promote/{id}
 
-Advance a deployment to its next stage. The behavior depends on the strategy:
-- **ROLLING**: Shifts traffic to the next routing ratio
-- **CANARY**: Promotes to the next traffic stage (e.g., 1% to 5%)
-- **BLUE_GREEN**: Switches all traffic to the new version
+Advance a deployment to its next stage. It changes the rollout's recorded routing value (`routingNewWeight`/`routingOldWeight`), and no request body field is read. **It does not split or switch traffic by percentage** (see [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)). The value depends on the strategy:
+- **ROLLING**: records 100 % new
+- **CANARY**: records the next stage's percentage; the first call records the second stage's, and after the last stage, 100 % new
+- **BLUE_GREEN**: records 100 % new
 
 Requires leader node.
 
@@ -4503,120 +4489,6 @@ subcommand was removed in #525.
 
 ---
 
-## A/B Testing
-
-All A/B test mutation endpoints require the requesting node to be the cluster leader.
-A mutation reaching a node that is not the leader answers `409 Conflict` (`This operation requires the leader node.`, with the current leader named when known), not `500` (#833). Create answers `400` when `artifactBase` or `variants` is missing or empty, or when an artifact base or a variant version cannot be parsed.
-
-### GET /api/v1/ab-tests
-
-List all active A/B tests.
-
-**Response:**
-```json
-{
-  "tests": [
-    {
-      "testId": "ab-001",
-      "artifactBase": "org.example:my-service",
-      "variants": {
-        "control": {"version": "1.0.0", "weight": 50},
-        "experiment": {"version": "2.0.0", "weight": 50}
-      },
-      "state": "RUNNING",
-      "createdAt": 1704067200000
-    }
-  ]
-}
-```
-
-### GET /api/v1/ab-tests/{id}
-
-Get A/B test status.
-
-**Response:**
-```json
-{
-  "testId": "ab-001",
-  "artifactBase": "org.example:my-service",
-  "variants": {
-    "control": {"version": "1.0.0", "weight": 50},
-    "experiment": {"version": "2.0.0", "weight": 50}
-  },
-  "splitStrategy": "HEADER_HASH",
-  "state": "RUNNING",
-  "createdAt": 1704067200000,
-  "updatedAt": 1704067230000
-}
-```
-
-### GET /api/v1/ab-tests/metrics/{id}
-
-Get per-variant metrics for an A/B test.
-
-**Response:**
-```json
-{
-  "testId": "ab-001",
-  "variants": {
-    "control": {
-      "version": "1.0.0",
-      "requestCount": 5000,
-      "errorRate": 0.001,
-      "avgLatencyMs": 45.0
-    },
-    "experiment": {
-      "version": "2.0.0",
-      "requestCount": 5100,
-      "errorRate": 0.002,
-      "avgLatencyMs": 42.0
-    }
-  },
-  "collectedAt": 1704067230000
-}
-```
-
-### POST /api/v1/ab-tests/create
-
-Create a new A/B test. Requires leader node.
-
-**Request:**
-```json
-{
-  "artifactBase": "org.example:my-service",
-  "variants": {
-    "control": {"version": "1.0.0", "weight": 50},
-    "experiment": {"version": "2.0.0", "weight": 50}
-  },
-  "splitStrategy": "HEADER_HASH",
-  "instances": 3
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `artifactBase` | string | Yes | Base artifact coordinates (group:artifact) |
-| `variants` | object | Yes | Map of variant name to version + weight |
-| `splitStrategy` | string | No | `HEADER_HASH`, `COOKIE_HASH`, `HEADER_MATCH`, `PERCENTAGE` (default: `PERCENTAGE`) |
-| `instances` | integer | No | Instances per variant (default: 1) |
-
-**Response:** Same as `GET /api/v1/ab-tests/{id}`.
-
-### POST /api/v1/ab-tests/conclude/{id}
-
-Conclude the A/B test and promote the winning variant. Requires leader node.
-
-**Request:**
-```json
-{
-  "winner": "experiment"
-}
-```
-
-**Response:** Same as `GET /api/v1/ab-tests/{id}`.
-
----
-
 ## Endpoint Summary
 
 Every route below is served under the `/api/v1/v1` prefix (landed 2026-08-28, #300), composed at one
@@ -4717,11 +4589,6 @@ separate, still in-flight consolidation effort (spec §3.2–§3.3) owns that su
 | POST | `/api/v1/deploy/promote/{id}` | Deployments |
 | POST | `/api/v1/deploy/rollback/{id}` | Deployments |
 | POST | `/api/v1/deploy/complete/{id}` | Deployments |
-| GET | `/api/v1/ab-tests` | A/B Testing |
-| GET | `/api/v1/ab-tests/{id}` | A/B Testing |
-| GET | `/api/v1/ab-tests/metrics/{id}` | A/B Testing |
-| POST | `/api/v1/ab-tests/create` | A/B Testing |
-| POST | `/api/v1/ab-tests/conclude/{id}` | A/B Testing |
 <!-- Rolling update endpoints replaced by unified /api/v1/deploy above -->
 | GET | `/api/v1/slices/topology` | Topology |
 | GET | `/repository/info/{group}/{artifact}/{version}` | Artifact Repository |
@@ -5339,9 +5206,9 @@ A management `POST` whose body omits a required field, or carries one that canno
 and names the field in `detail`; `500` is reserved for genuine server faults (#954). This holds for
 `/api/v1/deploy`, `/api/v1/scale`, `/api/v1/config`, `/api/v1/logging/levels`, `/api/v1/cluster/keys` and
 `/api/v1/cluster/keys/revoke/{id}` (an unknown key is `404`; a key declared in node configuration is `409`),
-`/api/v1/ab-tests/create`, `/api/v1/blueprints/deploy` and `/api/v1/blueprints/publish`.
+`/api/v1/blueprints/deploy` and `/api/v1/blueprints/publish`.
 
-The same applies to the read and operate routes' own refusals: an unknown A/B test, blueprint or unloaded slice
+The same applies to the read and operate routes' own refusals: an unknown blueprint or unloaded slice
 is `404`; scaling a slice that belongs to no active blueprint, and applying a cluster config while the committed core leader
 is another node, are `409` (with no leader committed yet, an election in progress, the config route answers `503`); a missing stream name on a consumer-group join or leave, an unknown `layer` on
 `/api/v1/cluster/journal`, and a missing or malformed `epoch` or `timeout` on `/api/v1/cluster/await-quiesced`
@@ -5358,7 +5225,7 @@ A malformed integer path or query parameter (`partition=abc`, `max=abc`) and a m
 | `404` | unknown to this node's engine | `StreamNotFound`, `CONSUMER_NOT_FOUND` |
 | `409` | conflicts with what exists | `STREAM_ALREADY_EXISTS`, `CONSUMER_ALREADY_SUBSCRIBED`, `ReplicationRefused`, `ImmutableKeyChanged`, `EpochDiverged` (a cursor from a replaced owner lineage) |
 | `410` | the cursor's offset was reclaimed by retention (a judgement call: the offset was valid) | `CursorExpired` |
-| `503` | retry later or elsewhere | `PARTITION_NOT_LOCAL`, `PartitionHeldNotMaterialized`, `MaterializeBudgetExceeded`, `ReshufflePaced`, `STREAM_MEMORY_EXCEEDED`, `SEGMENT_TIER_FULL`, `SEALING_BEHIND`, `BUFFER_FULL`, `StreamConfigNotYetVisible`, the ownership and epoch refusals (`NotOwnerAppend`, `OwnerNotActivated`, `NotCurrentOwner`, `StaleEpochAppend`, `StaleEpochRead`, `OwnerCatchupPending`, `LinearizableRoundTimeout`, `ReplicaQuarantined`, `ReplicaNotVerified`, `RepairNotAuthorized`, `RepairWitnessFailed`), the closed and stalled signals, `CONSENSUS_PATH_UNAVAILABLE` |
+| `503` | retry later or elsewhere | `PARTITION_NOT_LOCAL`, `PartitionHeldNotMaterialized`, `MaterializeBudgetExceeded`, `ReshufflePaced`, `STREAM_MEMORY_EXCEEDED`, `SEGMENT_TIER_FULL`, `SEALING_BEHIND`, `BUFFER_FULL`, `StreamConfigNotYetVisible`, the ownership and epoch refusals (`NotOwnerAppend`, `OwnerNotActivated`, `NotCurrentOwner`, `StaleEpochAppend`, `PresentedEpochNotAdmitted`, `StaleEpochRead`, `OwnerCatchupPending`, `LinearizableRoundTimeout`, `ReplicaQuarantined`, `ReplicaNotVerified`, `RepairNotAuthorized`, `RepairWitnessFailed`), the closed and stalled signals, `CONSENSUS_PATH_UNAVAILABLE` |
 | `500` | engine integrity or an internal signal | `WalReplayMismatch`, `WalHeadLost`, `STREAM_CONFIG_COMMIT_FAILED`, `RingIndexCorrupted`, `EventProcessingFailed`, `SeedRejected`, `ProvenanceRegression`, `ProvenanceMismatch`, `ReplicaOffsetGap`, `ReplicaEntryConflict`, `UNREADABLE_CONSISTENCY_MODE`, `BUFFER_EMPTY`, `RUN_DOES_NOT_FIT`, `DivergenceNotEstablished`, `TruncateBelowRetained` |
 
 On `STREAM_PARTITION`, `STREAM_GET`, `STREAM_CONSUMERS`, `STREAM_READ` and `STREAMS_EVENTS` the `404` comes from the catalog alone (registry entry or committed stream config), decided before the engine is asked (#1753, #1963). An engine `StreamNotFound` for a stream the catalog knows means this node has not materialized it yet and answers `503`, retry; a partition the stream does not declare is `400` at whichever node answers.

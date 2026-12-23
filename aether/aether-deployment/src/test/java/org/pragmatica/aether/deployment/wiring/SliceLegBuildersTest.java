@@ -6,6 +6,8 @@ package org.pragmatica.aether.deployment.wiring;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,6 +46,7 @@ import org.pragmatica.config.source.TomlConfigSource;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -82,6 +85,7 @@ class SliceLegBuildersTest {
     private final FakeSliceStore sliceStore = new FakeSliceStore();
     private final StubCluster cluster = new StubCluster();
     private final List<OperatorWarning> adapterWarnings = new CopyOnWriteArrayList<>();
+    private final CountDownLatch resolveReachedPublisher = new CountDownLatch(1);
     private SliceLegBuilders builders;
 
     @BeforeEach
@@ -95,8 +99,30 @@ class SliceLegBuildersTest {
         ConfigService.clear();
     }
 
+    /// One sink for the builders, as AetherNode wires one per node: its single FIFO drain is what keeps a pair in raise order.
     private SliceLegBuilders newBuilders() {
-        return new SliceLegBuilders(new SliceLegBuilders.Sources(SELF, sliceStore, kv, () -> cluster, () -> CLOCK, () -> OperatorWarningSink.handingOffTo(adapterWarnings::add)));
+        var adapterSink = OperatorWarningSink.handingOffTo(this::publishHoldingTheRaiseUntilTheResolveArrives);
+
+        return new SliceLegBuilders(new SliceLegBuilders.Sources(SELF, sliceStore, kv, () -> cluster, () -> CLOCK, () -> adapterSink));
+    }
+
+    /// Forces the hazard #4144 only hit by luck: the first raise of a pair is held until the resolve has reached the publisher (or the bound passes), so a
+    /// harness whose sinks do not share one FIFO publishes the resolve first. With one sink the resolve queues behind the held raise and the bound passes.
+    private void publishHoldingTheRaiseUntilTheResolveArrives(OperatorWarning warning) {
+        if (warning.code() == OperatorWarningCode.STREAM_CONSUMER_REGISTERED_AGAIN) {
+            resolveReachedPublisher.countDown();
+        } else if (warning.code() == OperatorWarningCode.STREAM_CONSUMER_NOT_REGISTERED) {
+            awaitResolveOrBound();
+        }
+        adapterWarnings.add(warning);
+    }
+
+    private void awaitResolveOrBound() {
+        try {
+            resolveReachedPublisher.await(300, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static ConfigService realBinderOver(String toml) {

@@ -137,7 +137,7 @@ public final class ConfigValidator {
     }
 
     private static Option<ConfigError> unusableJwksUrl(String jwksUrl) {
-        return JwksUrl.jwksUrl(jwksUrl).fold(cause -> Option.some(ConfigError.securityMisconfigured("[app-http] security_mode = \"jwt\" but " + cause.message()
+        return JwksUrl.jwksUrl(jwksUrl).fold(cause -> Option.some(ConfigError.securityMisconfigured("[app-http] security_mode = \"jwt\" but " + cause.clientMessage()
                                                                                                    + ". " + JWKS_URL_RULE)),
                                              _ -> Option.empty());
     }

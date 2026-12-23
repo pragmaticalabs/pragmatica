@@ -140,7 +140,7 @@ LeaderAdmission	integrations/consensus/src/main/java	local	pass	-	NodeCount=2,En
 LeaderAdmission	integrations/consensus/src/main/java	noentrypull	fail	PassiveLearns	-	#3414: no entry pull, a worker entering Passive after the push never learns the leader
 LeaderAdmission	integrations/consensus/src/main/java	pushnoview	fail	PassiveInView	-	78e44f01a8: the Passive push adopted into an empty or leader-less view (FIX 1 on an observer)
 LeaderAdmission	integrations/consensus/src/main/java	pullnoview	fail	PassiveInView	-	#3581: the pull re-adopts a leader holdLeaderToView dropped
-LeaderAdmission	integrations/consensus/src/main/java	norepull	fail	PassiveLearns	-	78e44f01a8: without the re-pull a refused push never heals
+LeaderAdmission	integrations/consensus/src/main/java	norepull	fail	PassiveLearns	-	78e44f01a8, restated for C-RV-LE-1: without the re-pull a leader a removal named failed is never re-admitted once an applied view clears the suspicion (a view no longer refuses a push)
 LeaderAdmission	integrations/consensus/src/main/java	removalpull	fail	NotNamedFailed	-	5f412d7cdb: a re-pull after a view-free removal re-admits the held leader it named failed
 LeaderAdmission	integrations/consensus/src/main/java	mutdropempty	fail	I1	-	vacuity control (mutant): an empty view is not stored
 LeaderAdmission	integrations/consensus/src/main/java	mutnostale	fail	I1	-	vacuity control (mutant): a stale view is applied
@@ -148,7 +148,7 @@ LeaderAdmission	integrations/consensus/src/main/java	mutnohold	fail	VotingInView
 LeaderAdmission	integrations/consensus/src/main/java	mutnoholdp	fail	PassiveInView	-	vacuity control (mutant): the I2 site holds nothing (Passive)
 LeaderAdmission	integrations/consensus/src/main/java	mutnoholdr	fail	NotNamedFailed	-	vacuity control (mutant): a removal's named node is kept (voting)
 LeaderAdmission	integrations/consensus/src/main/java	mutseqgate	fail	LocalProgress	-	vacuity control (mutant): a local commit behind the cluster sequence gate
-LeaderAdmission	integrations/consensus/src/main/java	interleave	fail	PassiveInView	-	known-bad of #3587 (know 45a9e2fdd9, fixed by #3605): without serial, Passive's push admission check and write are split by a concurrent view write (before #3605 Fsm.dispatch ran on the caller thread; the KV and QUIC threads both dispatched): PassiveInView, PassiveLearns and AdSeqMono (a lost update) all break, each pinned by its own row (interleave, interleavelearns, interleavemono: run.sh accepts any one property of a list, so one row cannot pin three), and a re-check at the write alone still breaks the last two
+LeaderAdmission	integrations/consensus/src/main/java	interleave	fail	PassiveInView	-	known-bad of #3587 (know 45a9e2fdd9, fixed by #3605): without serial, Passive's push admission check and write are split by a concurrent view write or PassiveDirectory entry installing another roster (before #3605 Fsm.dispatch ran on the caller thread; the KV and QUIC threads both dispatched): PassiveInView, PassiveLearns and AdSeqMono (a lost update) all break, each pinned by its own row (interleave, interleavelearns, interleavemono: run.sh accepts any one property of a list, so one row cannot pin three), and a re-check at the write alone still breaks the last two
 LeaderAdmission	integrations/consensus/src/main/java	interleavelearns	fail	PassiveLearns	-	known-bad of #3587 (fixed by #3605): without serial the split admission check and write leave the worker holding the older leader forever (same window as interleave)
 LeaderAdmission	integrations/consensus/src/main/java	interleavemono	fail	AdSeqMono	-	known-bad of #3587 (fixed by #3605): without serial the split admission check and write move adSeq backwards, a lost update (same window as interleave)
 LeaderAdmission	integrations/consensus/src/main/java	interleavefixed	pass	-	-	Fixed twin of interleave, interleavelearns and interleavemono (#3587, fixed by #3605): the same constants and environment with the fix serial ON (every leader event, the push and every view write, is delivered through LeaderElectionContext.submit onto one serial drainer [verified: LeaderElectionContext.submit/dispatchConfined, LeaderManager serially calls]; the P_Push fragment sits on submit, which ties the model's atomic step to that delivery and nothing else: the view-write entries and the drainer itself are not fragment-tied [unverified by the model: submit's confinement is checked by LeaderSerialDispatchCensusTest and PassiveAdmissionInterleaveTest, not by touched.py]): PassiveInView, PassiveLearns and AdSeqMono all hold; the known-bad rows are the same config with serial removed
@@ -213,13 +213,18 @@ DirectiveReceipt	aether/aether-deployment/src/main/java	e7_admit_foreign	pass	-	
 DirectiveReceipt	aether/aether-deployment/src/main/java	receipt_composed	pass	-	heavy	COMPOSED, the config nearest the code (FACT receipt, #3884): the redesign with EVERY writer of the three keys on together (depart, infer, admit, retire, the termination retirement, operator removal, foreign put, both arms of join), both roles, at the largest constants that finish: ONE leader, H_max 4 (E_max 1, MaxRet 2). TypeOK, StepInv, Safety, RetiredWhole, FactWithholds, the stability properties. Off are only the steps that write no key (process steps, leader change, lose; W13 and W14 are W12 there). With every step on, or with two leaders, or at H_max 5, the run does not finish: those are bounds, not passes
 DirectiveReceipt	aether/aether-deployment/src/main/java	e7_composed_worker	pass	-	heavy	COMPOSED liveness, WORKER: Live1 and Live2 PASS with EVERY release authority on together (depart, infer, admit, retire, the termination retirement) beside the join and the operator removal, at the largest constants a liveness run finishes: ONE leader, H_max 4, MaxRet 1, no foreign put, no leader change, no process restart. It is the composed run beside the e7_* parts; what it leaves off is not covered by any composed liveness run
 DirectiveReceipt	aether/aether-deployment/src/main/java	e7_composed_core	pass	-	heavy	COMPOSED liveness, CORE: Live1 and Live2 PASS with EVERY release authority on together (depart, infer, admit, retire, the termination retirement) beside the join and the operator removal, at the largest constants a liveness run finishes: ONE leader, H_max 4, MaxRet 1, no foreign put, no leader change, no process restart. It is the composed run beside the e7_* parts; what it leaves off is not covered by any composed liveness run
+DirectiveReceipt	aether/aether-deployment/src/main/java	epochreset	fail	TrRemovesOnlyDecided	-	known-bad of #4226 (design 3.5): ADMIT_EPOCH "committed" (Joins:405 at 455e2a3b), TOKENS "ghost" (gt tracked, p 0), MaxToken 2, one termination retirement that stays pinned, a re-admission with p 0: the epoch restarts at 1, and a second termination retirement pinned at the old DEPARTED(1, 0) answers REMOVE beside the new incarnation and removes it
+DirectiveReceipt	aether/aether-deployment/src/main/java	epochhw	pass	-	-	control of epochreset (#4226, design 3.5): same bounds, TOKENS "ghost", ADMIT_EPOCH "highwater" (the target code, C-4226-R10(1)): the re-admission takes epoch 2, the pinned retirement ENDs, TrRemovesOnlyDecided holds
+DirectiveReceipt	aether/aether-deployment/src/main/java	epochtoken	pass	-	-	control of epochreset (#4226, design 3.5): ADMIT_EPOCH "committed" as epochreset, TOKENS "known" (every admission writes its process's token): with a departure that keeps the record's token, the token clause of SameInc alone keeps TrRemovesOnlyDecided; without the clause this row goes red
 # DirectiveReceipt (#3828): FACT receipt is the code at this commit (#3884; `receipt_composed` is the config nearest it); FACT none is the code before #3884, and every other FACT, and MUT, model a rejected round of the redesign (design-3828, fix rounds 1 and 2) or a defect probe, none of which is code.
 # The lanes that implement the redesign move the two fragments and keep these rows. The fixed rows model option (a) of ruling request R10 (no second arm); if (c) is chosen, arm2 becomes the design and its rows declared intervals.
-# CommittedMembership (#3944): the accepted membership model (Round 012, 0a4a0894), embedded in the committed package; lane L3a codes the
-# join/departure leader actions, the rest are marked PENDING-CODE / NO-CODE / ENVIRONMENT in its package-info. Every row is a clean pass.
+# CommittedMembership (#3944): the accepted membership model (Round 012, 0a4a0894; synced to A-6, 4b2c07bc, by lane L5b1), embedded in the committed package; lane L3a codes the
+# join/departure leader actions, the rest are marked PENDING-CODE / NO-CODE / ENVIRONMENT in its package-info. Every row is a clean pass, except code_leader_fence, a bounded hand-run config (dropped from the schedule, C-L5B-4.am2); code_leader_fence_d1 is its exhaustive reduced companion, the scheduled fence check.
 CommittedMembership	aether/aether-deployment/src/main/java	code_cancel	pass	-	-	queued non-head drain cancellation and CancelActiveHead
 CommittedMembership	aether/aether-deployment/src/main/java	code_crash	pass	-	-	NodeCrash plus PeerDeadNotice (INV-P F2 NeverCommandDeadLife), crashDroppedCopy, at-risk drain report, timeout
 CommittedMembership	aether/aether-deployment/src/main/java	code_drain	pass	-	heavy	single-ring INV-L1, addressed PushReq, timeout lease fence, NoLastCopyLoss, NoNodeLeaseStop and PromoteNoLeaseWait; heavy: measured 1,688 s on cloudbb-tla, over the 1,500 s small job budget
+CommittedMembership	aether/aether-deployment/src/main/java	code_leader_fence	pass	-	dropped:bounded, C-L5B-4/am2, not scheduled; code_leader_fence_d1 is the scheduled check	A-6 (Q-L5B-2), the GLOBAL config (the model is ring-label agnostic): leader failover with a head timeout and a 2-deep drain queue, NodeSeedCopy enabled under failover, so the push-lease fence, nextDrainSeq and ringEpoch survive an activation (AtMostOnePusherPerRing, NextDrainSeqAboveAccepted, RingEpochIndexesHistory). BOUNDED, NOT EXHAUSTIVE: the Architect's run 20261218T190409Z-mem-ql5b2-fence reached depth 26, 148M distinct states, no violation, and stopped at its 6000 s cap (C-L5B-4); not scheduled (C-L5B-4.am2): it ends in ERROR at its state bound, so it runs only by hand (check.sh CommittedMembership code_leader_fence <root>); code_leader_fence_d1 is the scheduled fence check
+CommittedMembership	aether/aether-deployment/src/main/java	code_leader_fence_d1	pass	-	heavy	C-L5B-4 merge-gate config, the REDUCED EXHAUSTIVE companion of code_leader_fence (oss 3a0bba4b3): every action and flag kept, MaxDrainSeq 1 (1-deep queue, C-L5B-4.am1); the Architect's run arch-20261218T215249Z-mem-cl5b4-reduced found no violation, 7,063,752 distinct, 0 states left on the queue, depth 32, 1,100 s on 7 workers, and CMmutDrainSeqFromAllRecords_d1 RED on it; heavy (CTO 12-18): never in the per-push small profile, heavy and full run it as written; count pinned (pinned-counts.tsv)
 CommittedMembership	aether/aether-deployment/src/main/java	code_fences	pass	-	-	KV applier NodeLeaseKey (NoLeaseForDepartedNode) and persistent kvOwned (NoEffectOwnedByDeparted) fences
 CommittedMembership	aether/aether-deployment/src/main/java	code_genesis	pass	-	-	message-based genesis majority pruning and durable seed votes, static admit, StaleNodeReady
 CommittedMembership	aether/aether-deployment/src/main/java	code_leader	pass	-	-	3-term leader failover (L1->L2->L1), stagedTx term fence (StaleStagedCommit), INV-P re-projection (StalePinLeaderChange)
@@ -233,3 +238,125 @@ CommittedMembership	aether/aether-deployment/src/main/java	code_two_unplanned	pa
 CommittedMembership	aether/aether-deployment/src/main/java	live_drain	pass	-	-	GenesisEventuallyCommits, DrainEventuallyCompletes with head timeouts, lease expiry and replacement leader election
 CommittedMembership	aether/aether-deployment/src/main/java	live_quorum	pass	-	-	heartbeat-only NoServingWithoutQuorum plus non-vacuous MinorityEventuallyHalts
 CommittedMembership	aether/aether-deployment/src/main/java	live_safedrain	pass	-	-	SafeDrainEventuallySafeHalt at MaxDrainSeq=2 with addressed PushReq
+DhtDataPlane	integrations/dht/src/main/java	code_crash_collect	pass	-	-	removing a crashed holder from the write view unblocks tombstone collection (RF=3, no puts); checks NoAckedWriteLost, DeleteOnlyUnreferenced, NoResurrection, ContentIntegrity (Spec + SYMMETRY HolderSym); the design run: 06s, 218048 distinct
+DhtDataPlane	integrations/dht/src/main/java	code_crash_restore	pass	-	-	holder crash combined with incarnation restore (obligation 8), RF=W=2; no digest gossip; checks NoAckedWriteLost, DeleteOnlyUnreferenced, NoResurrection, ContentIntegrity (Spec + SYMMETRY HolderSym); the design run: 41s, 2885334 distinct
+DhtDataPlane	integrations/dht/src/main/java	code_crash_view	pass	-	-	holder crash/restart and removal from the write view on RF=3, W=2; no digest gossip; checks NoAckedWriteLost, DeleteOnlyUnreferenced, NoResurrection, ContentIntegrity (Spec + SYMMETRY HolderSym); the design run: 10s, 375498 distinct
+DhtDataPlane	integrations/dht/src/main/java	code_deep_inc	pass	-	heavy	two deletes per incarnation, two sweeps, partial truncation (1 of 2) on restore crossed by a holder that applied the truncated delete, re-put; one holder (RF=W=1: with DigestSlots=0 holders never read each other); no digest gossip; checks NoAckedWriteLost, DeleteOnlyUnreferenced, NoResurrection, ContentIntegrity (Spec + SYMMETRY HolderSym); the design run: 06min 10s, 28944838 distinct; heavy: over the small budget on a hosted runner (about 4x the host time)
+DhtDataPlane	integrations/dht/src/main/java	code_gc_roots	pass	-	heavy	two clients race one block against one sweep and delete on RF=3, W=2; corrupt put injected; no digest gossip; checks NoAckedWriteLost, DeleteOnlyUnreferenced, NoResurrection, ContentIntegrity (Spec + SYMMETRY HolderSym); the design run: 04min 28s, 8212764 distinct; heavy: over the small budget on a hosted runner (about 4x the host time)
+DhtDataPlane	integrations/dht/src/main/java	code_inc_blocks	pass	-	-	lossless and lossy restore across IncarnationClose with two blocks on RF=W=2; no digest gossip; checks NoAckedWriteLost, DeleteOnlyUnreferenced, NoResurrection, ContentIntegrity (Spec + SYMMETRY HolderSym); the design run: 57s, 5440930 distinct
+DhtDataPlane	integrations/dht/src/main/java	code_incarnation	pass	-	-	lossless and lossy restore across IncarnationClose on RF=W=2, two puts (re-put after delete or restore); no digest gossip; checks NoAckedWriteLost, DeleteOnlyUnreferenced, NoResurrection, ContentIntegrity (Spec + SYMMETRY HolderSym); the design run: 01min 03s, 5646038 distinct
+DhtDataPlane	integrations/dht/src/main/java	code_repair_gc	pass	-	-	digest repair of a partial put against sweep, delete and tombstone collection on RF=3, W=2; checks NoAckedWriteLost, DeleteOnlyUnreferenced, NoResurrection, ContentIntegrity (Spec + SYMMETRY HolderSym); the design run: 01min 04s, 3231572 distinct
+DhtDataPlane	integrations/dht/src/main/java	code_stale_digest	pass	-	-	a stale and a fresh digest of one sender coexist (DigestSlots=2, RF=W=2): collect, then stale digest; re-put; checks NoAckedWriteLost, DeleteOnlyUnreferenced, NoResurrection, ContentIntegrity (Spec + SYMMETRY HolderSym); the design run: 17s, 1255514 distinct
+DhtDataPlane	integrations/dht/src/main/java	live_collect	pass	-	-	committed delete collected by every holder (RF=3, no puts); checks CollectionEventuallyReclaims (FairSpec); the design run: 03s, 9218 distinct
+DhtDataPlane	integrations/dht/src/main/java	live_repair	pass	-	-	partial put repaired to all RF holders; checks RepairRestoresRF (FairSpec); the design run: 01s, 824 distinct
+DhtDataPlane	integrations/dht/src/main/java	live_restore_collect	pass	-	-	collection completes in incarnation 2 after a lossless or lossy restore (RF=W=2, no puts); checks CollectionAfterRestore (FairSpec); the design run: 01min 11s, 466954 distinct
+DhtDataPlane	integrations/dht/src/main/java	bad_delete_marked	fail	DeleteOnlyUnreferenced	-	paired mutant of code_gc_roots (MutDeleteMarked=TRUE), R9: a delete of a block in the mark snapshot (DP:271); the design run: 01s, 289 distinct
+DhtDataPlane	integrations/dht/src/main/java	bad_eq_inc_close	fail	CollectionAfterRestore	-	paired mutant of live_restore_collect (MutStrictEqIncClose=TRUE), D4-N1: IncarnationClose crossed at appliedIdx = lastIdx only (DP:359, GlobalHolder.closable); the design run: 57s, 293616 distinct
+DhtDataPlane	integrations/dht/src/main/java	bad_no_already_present_bump	fail	NoAckedWriteLost	-	paired mutant of code_gc_roots (MutSkipAlreadyPresentBump=TRUE), D2-N1: the AlreadyPresent stamp bump skipped (DP:386-394, GlobalHolder.alreadyPresent); the design run: 21s, 1050283 distinct
+DhtDataPlane	integrations/dht/src/main/java	bad_no_gcfloor_check	fail	NoResurrection	-	paired mutant of code_stale_digest (MutDropGcFloorCheck=TRUE), A-05c: a repair adopts from a sender below the local GC floor (DP:451, GlobalHolder.repairPlan); the design run: 02s, 40251 distinct
+DhtDataPlane	integrations/dht/src/main/java	bad_no_hash_check	fail	ContentIntegrity	-	paired mutant of code_gc_roots (MutDropHashCheck=TRUE), D-I8: the put content hash check dropped (DP:375, GlobalHolder.verifyBlockPayload); the design run: 01s, 406 distinct
+DhtDataPlane	integrations/dht/src/main/java	bad_skip_collect	fail	CollectionEventuallyReclaims	-	paired mutant of live_collect (MutSkipCollect=TRUE), R9: HolderCollectTombstones disabled (DP:473); the design run: 03s, 8592 distinct
+DhtDataPlane	integrations/dht/src/main/java	bad_skip_inc_close	fail	NoResurrection	-	paired mutant of code_incarnation (MutSkipIncClose=TRUE), D3-N2: a RingView of a later incarnation resets the applied prefix without IncarnationClose (DP:345); the design run: 01s, 1923 distinct
+DhtDataPlane	integrations/dht/src/main/java	bad_skip_repair	fail	RepairRestoresRF	-	paired mutant of live_repair (MutSkipRepair=TRUE), R9: HolderApplyRepair disabled (DP:441); the design run: 01s, 392 distinct
+DhtDataPlane	integrations/dht/src/main/java	bad_stale_root_commit	fail	NoAckedWriteLost	-	paired mutant of code_gc_roots (MutDropRootCommitGuard=TRUE), D3-N1: the root commit guard putGcStamp >= authSweepStart dropped; the design run: 04s, 141269 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_acked	fail	ProbeNeverAcked	-	reach probe of code_gc_roots: red proves code_gc_roots reaches its scenario; the design run: 00s, 907 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_collect	fail	ProbeNeverCollected	-	reach probe of live_collect: red proves live_collect reaches its scenario; the design run: 01s, 6372 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_crash_collect	fail	ProbeNeverCollectedWithReducedView	-	reach probe of code_crash_collect: red proves code_crash_collect reaches its scenario; the design run: 01s, 23255 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_crash_restore	fail	ProbeNeverCrashedAcrossRestore	-	reach probe of code_crash_restore: red proves code_crash_restore reaches its scenario; the design run: 00s, 803 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_crash_view	fail	ProbeNeverViewRemoval	-	reach probe of code_crash_view: red proves code_crash_view reaches its scenario; the design run: 00s, 284 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_deep_inc	fail	ProbeNeverPartialTruncation	-	reach probe of code_deep_inc: red proves code_deep_inc reaches its scenario; the design run: 01s, 15583 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_inc_blocks	fail	ProbeNeverLossyRestore	-	reach probe of code_inc_blocks: red proves code_inc_blocks reaches its scenario; the design run: 00s, 825 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_lossy_restore	fail	ProbeNeverLossyRestore	-	reach probe of code_incarnation: red proves code_incarnation reaches its scenario; the design run: 00s, 660 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_repair	fail	ProbeNeverRepairedAllRF	-	reach probe of live_repair: red proves live_repair reaches its scenario; the design run: 00s, 345 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_repair_gc	fail	ProbeNeverRepairedAllRF	-	reach probe of code_repair_gc: red proves code_repair_gc reaches its scenario; the design run: 00s, 1302 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_restore_collect	fail	ProbeNeverCollectedAfterRestore	-	reach probe of live_restore_collect: red proves live_restore_collect reaches its scenario; the design run: 02s, 77951 distinct
+DhtDataPlane	integrations/dht/src/main/java	reach_stale_digest	fail	ProbeNeverCollected	-	reach probe of code_stale_digest: red proves code_stale_digest reaches its scenario; the design run: 01s, 7707 distinct
+StreamCursorRetention	aether/aether-stream/src/main/java	code	pass	-	-	the code: until_consumed with the entity floor, backup, S-6(b), P-7(a) and cold restart
+StreamCursorRetention	aether/aether-stream/src/main/java	code_time	pass	-	-	time retention: R1, R2 and the P-6/R-2 CursorExpiredReported property
+StreamCursorRetention	aether/aether-stream/src/main/java	code_count	pass	-	-	count retention: R3, never blocked by a backup outage
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_until_consumed	fail	BackupIntervalProtected	-	R4: until_consumed ignores the unbacked interval [backedUp, committed)
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_until_consumed_cold	fail	ColdRestartNoSilentSkip	-	S-10 / R4: the same mutant, the config lists only ColdRestartNoSilentSkip
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_no_entity_floor	fail	EntityCheckpointProtected	-	S-10: the reclaim floor ignores the entity checkpoint
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_no_rewind_fence	fail	NoStaleAssignmentOrRewindCommit	-	a stale old-rewindGen commit overwrites ResetCursor
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_count_yields	fail	CountSizeNotBlockedByOutage	-	R3: count retention yields to the backup floor during an outage
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_stalled_pins	fail	TimeReclaimsPastStalled	-	R2: a stalled group (backedUp == committed) pins time retention
+StreamCursorRetention	aether/aether-stream/src/main/java	bad_silent_skip	fail	CursorExpiredReported	-	N-11 / P-6: the consumer silently advances past lowOffset
+# StreamPartition (#2981): embedded in the stream engine package. The root is the repository root: the fragments span aether/aether-stream, aether/slice and integrations/storage.
+StreamPartition	.	code_cf1	pass	-	-	the model: (single-member ISR, AgreedPrefixLen, RestartEpochBump)
+StreamPartition	.	code_crash	pass	-	-	the model: 3-node CF=2 crash/restart + failover + lease clock InvariantR verification; two values so a re-appended offset is distinguishable
+StreamPartition	.	code_crash_deep	pass	-	-	the model: 3-node CF=2 crash/restart at two offsets, two values, RestartEpochBump reachable, no failover, lease clock off
+StreamPartition	.	code_damage	pass	-	-	the model: 3-node CF=2 lost copies (MaxDamage=2) + recorded ISR removal below CF + discard after removal + failover probing any CF-sized live ISR subset
+StreamPartition	.	code_destroy	pass	-	-	the model: 3-node CF=2 destroy/recreate cross-life isolation
+StreamPartition	.	code_destroy_lease	pass	-	-	the model: 3-node CF=2 destroy/recreate + move single lease-grant site
+StreamPartition	.	code_failover_cut	pass	-	-	the model: 2-offset CF=2 failover + cutGeneration read fence + stale append fence
+StreamPartition	.	code_failover_read	pass	-	-	the model: 3-node CF=2 failover promotion + committed-prefix read gate (InvariantR)
+StreamPartition	.	code_isr	pass	-	-	the model: 3-node CF=2 ISR shrink + two-phase pendingIsr expand + lease margin
+StreamPartition	.	code_move	pass	-	-	the model: 3-node CF=2 planned moves, fencing (#2981), CommitEpochStart owner CAS
+StreamPartition	.	code_move_ep	pass	-	-	the model: 2-node CF=1 planned moves with append verifying NonDecreasingEpochStarts
+StreamPartition	.	code_resume_align	pass	-	-	the model: 3-node CF=2 failover with divergent uncommitted follower aligned by AgreedPrefixLen
+StreamPartition	.	live	pass	-	-	the model: (CF=2): PromotionCompletes + RestartedOwnerReachesOwner under LiveSpec
+StreamPartition	.	live_cf1	pass	-	-	the model: (CF=1): PromotionCompletes + RestartedOwnerReachesOwner under fair RestartNode
+StreamPartition	.	code_abandon_three	pass	-	-	the model: 3-node expand given up while its finish may still commit
+StreamPartition	.	code_cf_raise	pass	-	-	the model: 2-node cf raise 1 to 2, finish proposals that commit late or twice, abandoned expands
+StreamPartition	.	code_cf_raise_failover	pass	-	-	the model: cf raise with a failover between the expand and the raise
+StreamPartition	.	code_cf_raise_three	pass	-	-	the model: 3-node cf raise with late finish proposals
+StreamPartition	.	code_deposed	pass	-	-	the model: replaced owner that still believes it is the owner, lost promises, from the prepared start DeposedStart
+StreamPartition	.	code_deposed_failover	pass	-	-	the model: renewed promise followed by a failover, from the prepared start LateStart
+StreamPartition	.	code_discard	pass	-	-	the model: lost and discarded copies that keep their promise and rejoin
+StreamPartition	.	code_discard_failover	pass	-	-	the model: lost and discarded copies that keep their promise, with failover
+StreamPartition	.	code_discard_three	pass	-	-	the model: 3-node lost and discarded copies that keep their promise
+StreamPartition	.	code_isr_restart	pass	-	-	the model: expand across a restart and an epoch change: only the aligned length of a candidate counts
+StreamPartition	.	code_own_history	pass	-	-	the model: a copy aligns against its own applied history: 2 nodes, cf raise, failover, late finish
+StreamPartition	.	code_own_history_three	pass	-	-	the model: a copy aligns against its own applied history: 3 nodes CF=2, shrink, restart, expand
+StreamPartition	.	live_abandon	pass	-	-	the model: ExpandSettles: no candidate stays pending forever
+StreamPartition	.	live_complete_copy_joins	pass	-	-	the model: CompleteCopyJoins: a copy with nothing left to fetch does not stay outside the in-sync set
+StreamPartition	.	bad_cf1nolease	fail	AckedUnderValidLease	-	mutant cf1_nolease of code_cf1
+StreamPartition	.	bad_commit_no_owner_check	fail	LeaseExclusion	-	mutant commit_no_owner_check of code_move
+StreamPartition	.	bad_discard_before_isr_removal	fail	AckedNeverLost	-	mutant discard_before_isr_removal of code_damage
+StreamPartition	.	bad_expand_no_pending	fail	IsrHoldsAcked	-	mutant expand_no_pending of code_isr
+StreamPartition	.	bad_no_cut_check	fail	NoStaleCutRead	-	mutant no_cut_check of code_failover_cut
+StreamPartition	.	bad_no_margin	fail	AckedUnderValidLease	-	mutant no_margin of code_isr
+StreamPartition	.	bad_no_restart_bump	fail	RestartedOwnerReachesOwner	-	mutant no_restart_bump of live_cf1
+StreamPartition	.	bad_no_restart_bump_live	fail	RestartedOwnerReachesOwner	-	mutant no_restart_bump of live
+StreamPartition	.	bad_no_restart_fair	fail	PromotionCompletes	-	mutant no_restart_fair of live_cf1
+StreamPartition	.	bad_nofence	fail	LeaseExclusion	-	mutant no_fence of code_move
+StreamPartition	.	bad_noinvr	fail	InvariantR	-	mutant no_invr of code_crash
+StreamPartition	.	bad_noinvr_acked	fail	AckedNeverLost	-	mutant no_invr of code_crash
+StreamPartition	.	bad_noinvr_deep	fail	InvariantR	-	mutant no_invr of code_crash_deep
+StreamPartition	.	bad_nolife	fail	NoCrossLifeContamination	-	mutant no_uid of code_destroy
+StreamPartition	.	bad_nonmono_ep	fail	NonDecreasingEpochStarts	-	mutant no_mono_ep of code_move_ep
+StreamPartition	.	bad_probe_trusts_candidate_view	fail	AckedNeverLost	-	mutant probe_trusts_candidate_view of code_damage
+StreamPartition	.	bad_resolve_below_cf	fail	AckedAtCF	-	mutant resolve_below_cf of code_damage
+StreamPartition	.	bad_resume_from_durable	fail	IsrHoldsAcked	-	mutant resume_from_durable of code_resume_align
+StreamPartition	.	bad_stale_append	fail	IsrHoldsAcked	-	mutant stale_append of code_failover_cut
+StreamPartition	.	bad_stale_lease_grant	fail	LeaseExclusion	-	mutant stale_lease_grant of code_destroy_lease
+StreamPartition	.	bad_uncommitted_read	fail	InvariantR	-	mutant uncommitted_read of code_failover_read
+StreamPartition	.	bad_abandon_in_flight	fail	IsrHoldsAcked	-	mutant abandon_in_flight of code_cf_raise
+StreamPartition	.	bad_ack_before_epoch_start	fail	IsrHoldsAcked	-	mutant ack_before_epoch_start of code_own_history_three
+StreamPartition	.	bad_ack_before_epoch_start_raise	fail	AckedWithCfCopies	-	mutant ack_before_epoch_start of code_own_history
+StreamPartition	.	bad_cf1_no_peers	fail	AckedWithCfCopies	-	mutant cf1_no_peers of code_cf_raise
+StreamPartition	.	bad_cf1_no_peers_isr	fail	IsrHoldsAcked	-	mutant cf1_no_peers of code_cf_raise
+StreamPartition	.	bad_discard_forgets_promise	fail	IsrHoldsAcked	-	mutant discard_forgets_promise of code_discard
+StreamPartition	.	bad_discard_forgets_promise_acked	fail	AckedNeverLost	-	mutant discard_forgets_promise of code_discard_failover
+StreamPartition	.	bad_finish_by_length	fail	IsrHoldsAcked	-	mutant finish_by_length of code_isr_restart
+StreamPartition	.	bad_finish_by_length_raise	fail	AckedWithCfCopies	-	mutant finish_by_length of code_cf_raise_failover
+StreamPartition	.	bad_finish_by_value	fail	IsrHoldsAcked	-	mutant finish_by_value of code_cf_raise
+StreamPartition	.	bad_missing_promise_zero	fail	AckedNeverLost	-	mutant missing_promise_zero of code_discard_failover
+StreamPartition	.	bad_missing_promise_zero_flag	fail	LostIsFlagged	-	mutant missing_promise_zero of code_discard_failover
+StreamPartition	.	bad_no_abandon	fail	ExpandSettles	-	mutant no_abandon of live_abandon
+StreamPartition	.	bad_no_empty_ack	fail	CompleteCopyJoins	-	mutant no_empty_ack of live_complete_copy_joins
+StreamPartition	.	bad_promise_by_length	fail	LostIsFlagged	-	mutant promise_by_length of code_discard_failover
+StreamPartition	.	bad_raise_ignores_isr	fail	IsrAtLeastCf	-	mutant raise_ignores_isr of code_cf_raise
+StreamPartition	.	bad_renew_from_deposed	fail	IsrHoldsAcked	-	mutant renew_from_deposed of code_deposed
+StreamPartition	.	bad_renew_from_deposed_acked	fail	AckedNeverLost	-	mutant renew_from_deposed of code_deposed_failover
+StreamPartition	.	finding_discard_then_finish	fail	IsrHoldsAcked	-	known-bad: without a kept promise (TrackPromise = FALSE) a discarded copy is finished into the in-sync set on an old acknowledgement
+StreamPartition	.	reach_acked_before_raise	fail	ProbeAckedBeforeRaise	-	reachability: an append is published before the cf raise
+StreamPartition	.	reach_complete_in_epoch2	fail	ProbeCompleteInEpoch2	-	reachability: a complete copy with a record is outside the in-sync set in epoch 2
+StreamPartition	.	reach_cut_then_joined	fail	ProbeCutThenJoined	-	reachability: a copy cuts an old record, joins, and holds a published one
+StreamPartition	.	reach_deposed_start	fail	ProbeDeposedStart	-	reachability: Init reaches the prepared start DeposedStart
+StreamPartition	.	reach_found_itself_lost	fail	ProbeFoundItselfLost	-	reachability: a discarded copy finds itself below its promise
+StreamPartition	.	reach_late_start	fail	ProbeLateStart	-	reachability: DeposedStart reaches the prepared start LateStart
+StreamPartition	.	reach_parked_across_raise	fail	ProbeParkedAcrossRaise	-	reachability: an append is parked while cf is raised
+StreamPartition	.	reach_rejoined_after_discard	fail	ProbeRejoinedAfterDiscard	-	reachability: a discarded copy rejoins the in-sync set
+StreamPartition	.	reach_renewed_promise	fail	ProbeRenewedPromise	-	reachability: a copy rejoins on a renewed promise
+StreamPartition	.	reach_void_finish	fail	ProbeVoidFinish	-	reachability: a proposed finish becomes void because the owner applied a later revision

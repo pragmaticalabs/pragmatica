@@ -28,6 +28,13 @@ import static org.pragmatica.lang.Option.some;
 /// - `ringFenceHolder`: `ringFenceHolder`; a ring with no entry is `NoFence`.
 /// - `ringEpoch`: `ringEpoch`; a ring with no entry is at epoch 0.
 /// - `committedSlot`: `committedSlot`.
+/// - `nextDrainSeq`: `nextDrainSeq`; a ring with no entry is at 1 (the model's `Init`). `MaxDrainSeq` bounds the model's
+///   state space only; the code has no such limit.
+/// - `replicaReported`: the NodeIds whose `replicaReported[n]` is TRUE.
+///
+/// `ringFenceHolder`, `nextDrainSeq` and `ringEpoch` are leader-only state the model keeps across a leader change. A new
+/// leader process reads the first two from the committed `RingStateKey` (A-6, Q-L5B-2): `MembershipSlice` projects them
+/// from it. GLOBAL's `ringEpoch` is `GlobalRingAuthority`'s (C-L5B-3 am.1), so the one held here is not committed.
 public record MembershipState(Map<NodeId, NodeRecord> records,
                               Set<Life> deadLives,
                               Option<NodeId> leader,
@@ -35,13 +42,17 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
                               Map<RingId, Set<Life>> commanded,
                               Map<RingId, FenceRecord> ringFenceHolder,
                               Map<RingId, Long> ringEpoch,
-                              long committedSlot) {
+                              long committedSlot,
+                              Map<RingId, Long> nextDrainSeq,
+                              Set<NodeId> replicaReported) {
     public MembershipState {
         records = Map.copyOf(records);
         deadLives = Set.copyOf(deadLives);
         commanded = Map.copyOf(commanded);
         ringFenceHolder = Map.copyOf(ringFenceHolder);
         ringEpoch = Map.copyOf(ringEpoch);
+        nextDrainSeq = Map.copyOf(nextDrainSeq);
+        replicaReported = Set.copyOf(replicaReported);
     }
 
     public static MembershipState membershipState(Map<NodeId, NodeRecord> records,
@@ -51,7 +62,9 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
                                                   Map<RingId, Set<Life>> commanded,
                                                   Map<RingId, FenceRecord> ringFenceHolder,
                                                   Map<RingId, Long> ringEpoch,
-                                                  long committedSlot) {
+                                                  long committedSlot,
+                                                  Map<RingId, Long> nextDrainSeq,
+                                                  Set<NodeId> replicaReported) {
         return new MembershipState(records,
                                    deadLives,
                                    leader,
@@ -59,7 +72,9 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
                                    commanded,
                                    ringFenceHolder,
                                    ringEpoch,
-                                   committedSlot);
+                                   committedSlot,
+                                   nextDrainSeq,
+                                   replicaReported);
     }
 
     /// `rec[n]`, absent for `EmptyRecord`.
@@ -97,13 +112,62 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
         return ringEpoch.getOrDefault(ring, 0L);
     }
 
+    /// `nextDrainSeq[r]`: the drainSeq the ring's next queued drain takes.
+    public long nextDrainSeqOf(RingId ring) {
+        return nextDrainSeq.getOrDefault(ring, 1L);
+    }
+
+    /// `RingDrainHead(rec, r)`, absent for the model's `0` (no DRAINING member).
+    public Option<NodeId> drainHead(RingId ring) {
+        return RingDrainQueue.drainHead(records, ring).map(Life::node);
+    }
+
+    /// `life \in leaderPins[leader][r]`.
+    public boolean isCommanded(RingId ring, Life life) {
+        return commanded.getOrDefault(ring,
+                                      Set.of())
+                        .contains(life);
+    }
+
+    /// `ringFenceHolder[r]`, absent for `NoFence`.
+    public Option<FenceRecord> fenceOf(RingId ring) {
+        return option(ringFenceHolder.get(ring));
+    }
+
     /// `[rec EXCEPT ![n] = record]`.
     public MembershipState withRecord(NodeId node, NodeRecord record) {
         var next = new HashMap<>(records);
 
         next.put(node, record);
 
-        return membershipState(next, deadLives, leader, leaderTerm, commanded, ringFenceHolder, ringEpoch, committedSlot);
+        return membershipState(next,
+                               deadLives,
+                               leader,
+                               leaderTerm,
+                               commanded,
+                               ringFenceHolder,
+                               ringEpoch,
+                               committedSlot,
+                               nextDrainSeq,
+                               replicaReported);
+    }
+
+    /// `[rec EXCEPT ![n] = added[n]]` for every `n` of `added`.
+    public MembershipState withRecords(Map<NodeId, NodeRecord> added) {
+        var next = new HashMap<>(records);
+
+        next.putAll(added);
+
+        return membershipState(next,
+                               deadLives,
+                               leader,
+                               leaderTerm,
+                               commanded,
+                               ringFenceHolder,
+                               ringEpoch,
+                               committedSlot,
+                               nextDrainSeq,
+                               replicaReported);
     }
 
     /// `deadLives \cup {life}`.
@@ -117,16 +181,32 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
                                commanded,
                                ringFenceHolder,
                                ringEpoch,
-                               committedSlot);
+                               committedSlot,
+                               nextDrainSeq,
+                               replicaReported);
     }
 
     /// `[ringEpoch EXCEPT ![r] = @ + 1]`.
     public MembershipState withRingEpochBumped(RingId ring) {
+        return withRingEpoch(ring, ringEpochOf(ring) + 1);
+    }
+
+    /// `[ringEpoch EXCEPT ![r] = epoch]`.
+    public MembershipState withRingEpoch(RingId ring, long epoch) {
         var next = new HashMap<>(ringEpoch);
 
-        next.put(ring, ringEpochOf(ring) + 1);
+        next.put(ring, epoch);
 
-        return membershipState(records, deadLives, leader, leaderTerm, commanded, ringFenceHolder, next, committedSlot);
+        return membershipState(records,
+                               deadLives,
+                               leader,
+                               leaderTerm,
+                               commanded,
+                               ringFenceHolder,
+                               next,
+                               committedSlot,
+                               nextDrainSeq,
+                               replicaReported);
     }
 
     /// `leader' = newLeader /\ leaderTerm' = term`.
@@ -138,12 +218,75 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
                                commanded,
                                ringFenceHolder,
                                ringEpoch,
-                               committedSlot);
+                               committedSlot,
+                               nextDrainSeq,
+                               replicaReported);
     }
 
     /// `committedSlot' = slot`.
     public MembershipState withCommittedSlot(long slot) {
-        return membershipState(records, deadLives, leader, leaderTerm, commanded, ringFenceHolder, ringEpoch, slot);
+        return membershipState(records,
+                               deadLives,
+                               leader,
+                               leaderTerm,
+                               commanded,
+                               ringFenceHolder,
+                               ringEpoch,
+                               slot,
+                               nextDrainSeq,
+                               replicaReported);
+    }
+
+    /// `[nextDrainSeq EXCEPT ![r] = seq + 1]`, `seq` being the ring's current `nextDrainSeq`.
+    public MembershipState withDrainSeqIssued(RingId ring) {
+        var next = new HashMap<>(nextDrainSeq);
+
+        next.put(ring, nextDrainSeqOf(ring) + 1);
+
+        return membershipState(records,
+                               deadLives,
+                               leader,
+                               leaderTerm,
+                               commanded,
+                               ringFenceHolder,
+                               ringEpoch,
+                               committedSlot,
+                               next,
+                               replicaReported);
+    }
+
+    /// `[ringFenceHolder EXCEPT ![r] = fence]`.
+    public MembershipState withFence(RingId ring, FenceRecord fence) {
+        var next = new HashMap<>(ringFenceHolder);
+
+        next.put(ring, fence);
+
+        return withFences(next);
+    }
+
+    /// `[ringFenceHolder EXCEPT ![r] = NoFence]`.
+    public MembershipState withoutFence(RingId ring) {
+        var next = new HashMap<>(ringFenceHolder);
+
+        next.remove(ring);
+
+        return withFences(next);
+    }
+
+    /// `[replicaReported EXCEPT ![n] = TRUE]`.
+    public MembershipState withReplicaReported(NodeId node) {
+        return membershipState(records,
+                               deadLives,
+                               leader,
+                               leaderTerm,
+                               commanded,
+                               ringFenceHolder,
+                               ringEpoch,
+                               committedSlot,
+                               nextDrainSeq,
+                               Stream.concat(replicaReported.stream(),
+                                             Stream.of(node))
+                                     .collect(Collectors.toUnmodifiableSet()));
     }
 
     /// `leaderPins' = [leaderPins EXCEPT ![leader] = ProjectAllCommanded(rec', deadLives', ringFenceHolder')]`: the one
@@ -156,7 +299,22 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
                                RingDrainQueue.projectAllCommanded(records, deadLives, ringFenceHolder),
                                ringFenceHolder,
                                ringEpoch,
-                               committedSlot);
+                               committedSlot,
+                               nextDrainSeq,
+                               replicaReported);
+    }
+
+    private MembershipState withFences(Map<RingId, FenceRecord> fences) {
+        return membershipState(records,
+                               deadLives,
+                               leader,
+                               leaderTerm,
+                               commanded,
+                               fences,
+                               ringEpoch,
+                               committedSlot,
+                               nextDrainSeq,
+                               replicaReported);
     }
 
     private Set<NodeId> nodesWhere(Predicate<NodeRecord> test) {

@@ -15,6 +15,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -60,6 +61,11 @@ class WorkerRuntimeCommitWiringTest {
             public TopologyManager topologyManager() { return direct.topologyManager(); }
             public Promise<Unit> start() { return Promise.unitPromise(); }
             public Promise<Unit> stop() { return Promise.unitPromise(); }
+            @Override
+            public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+                return apply(commands);
+            }
+
             public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
                 committed.add(commands);
                 return Promise.success(List.of());

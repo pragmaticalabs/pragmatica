@@ -3,6 +3,7 @@ package org.pragmatica.statemachine;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -58,6 +59,23 @@ class StateMachineTest {
                .onFailure(cause -> assertThat(cause).isInstanceOf(StateMachineError.AlreadyStarted.class));
     }
 
+    /// Pins `create` as `putIfAbsent`: a plain `put` still answers `AlreadyStarted` but overwrites the winner's instance.
+    @Test
+    void create_whenAlreadyStarted_keepsTheExistingInstance() {
+        var second = machine.create("order-1", "user-123")
+                            .flatMap(_ -> machine.send("order-1", OrderEvent.PAY))
+                            .flatMap(_ -> machine.create("order-1", "user-456"))
+                            .await();
+
+        assertThat(second.isFailure()).as("the second create is refused").isTrue();
+        second.onFailure(cause -> assertThat(cause).isInstanceOf(StateMachineError.AlreadyStarted.class));
+
+        var kept = machine.state("order-1").await().unwrap();
+
+        assertThat(kept.map(StateInfo::currentState)).as("the refused create recorded nothing").isEqualTo(Option.some(OrderState.PAID));
+        assertThat(kept.map(StateInfo::transitionCount)).as("the winner's transition is kept").isEqualTo(Option.some(1L));
+    }
+
     // ========== Send Event Tests ==========
 
     @Test
@@ -106,10 +124,10 @@ class StateMachineTest {
     // ========== State Query Tests ==========
 
     @Test
-    void getState_returnsCurrentState() {
+    void state_returnsCurrentState() {
         machine.create("order-1", "user-123")
                .flatMap(info -> machine.send("order-1", OrderEvent.PAY))
-               .flatMap(info -> machine.getState("order-1"))
+               .flatMap(info -> machine.state("order-1"))
                .await()
                .onFailureRun(Assertions::fail)
                .onSuccess(opt -> {
@@ -119,8 +137,8 @@ class StateMachineTest {
     }
 
     @Test
-    void getState_returnsEmpty_whenNotExists() {
-        machine.getState("nonexistent")
+    void state_returnsEmpty_whenNotExists() {
+        machine.state("nonexistent")
                .await()
                .onFailureRun(Assertions::fail)
                .onSuccess(opt -> assertThat(opt.isPresent()).isFalse());
@@ -167,17 +185,17 @@ class StateMachineTest {
     // ========== Available Events Tests ==========
 
     @Test
-    void getAvailableEvents_returnsValidEvents() {
+    void availableEvents_returnsValidEvents() {
         machine.create("order-1", "user-123")
-               .flatMap(info -> machine.getAvailableEvents("order-1"))
+               .flatMap(info -> machine.availableEvents("order-1"))
                .await()
                .onFailureRun(Assertions::fail)
                .onSuccess(events -> assertThat(events).containsExactlyInAnyOrder(OrderEvent.PAY, OrderEvent.CANCEL));
     }
 
     @Test
-    void getAvailableEvents_returnsEmpty_whenNotExists() {
-        machine.getAvailableEvents("nonexistent")
+    void availableEvents_returnsEmpty_whenNotExists() {
+        machine.availableEvents("nonexistent")
                .await()
                .onFailureRun(Assertions::fail)
                .onSuccess(events -> assertThat(events).isEmpty());
@@ -280,7 +298,7 @@ class StateMachineTest {
                       .flatMap(info -> guardedMachine.send("order-1", OrderEvent.PAY))
                       .await()
                       .onSuccessRun(Assertions::fail)
-                      .onFailure(cause -> assertThat(cause).isInstanceOf(StateMachineError.InvalidTransition.class));
+                      .onFailure(cause -> assertThat(cause).isInstanceOf(StateMachineError.EventNotHandled.class));
     }
 
     @Test

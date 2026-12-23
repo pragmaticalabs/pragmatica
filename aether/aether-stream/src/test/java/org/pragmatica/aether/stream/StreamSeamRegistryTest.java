@@ -126,7 +126,7 @@ class StreamSeamRegistryTest {
         manager.replicaCatchupSource((_, _) -> new CatchupView(Integer.MAX_VALUE, true));
         manager.ownerReleaseGuard((_, _) -> true);
         manager.ownerWriteAdmission((_, _) -> Option.none());
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         manager.ownerBlockSource((_, _) -> Option.none());
         manager.streamFootprint(StreamFootprint.NONE);
         manager.segmentTierPressure(SegmentTierPressure.NONE);

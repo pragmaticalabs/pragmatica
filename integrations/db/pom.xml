@@ -16,15 +16,8 @@
     <description>Database access integrations</description>
 
     <modules>
-        <module>jooq</module>
-        <module>jdbc</module>
         <module>postgres-async</module>
     </modules>
-
-    <properties>
-        <jooq.version>3.21.1</jooq.version>
-        <hikari.version>7.0.2</hikari.version>
-    </properties>
 
     <dependencyManagement>
         <dependencies>

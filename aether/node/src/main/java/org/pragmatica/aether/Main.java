@@ -795,10 +795,17 @@ public record Main(String[] args) {
                  cfg.node().heap());
     }
 
-    /// #749: a shutdown hook with no bound at all parks forever if `node.stop()` never settles. 30s is
-    /// generous relative to `EmberCluster`'s 10s-per-node test bound (this covers ONE node, not N in
-    /// parallel) while still failing the container's stop/restart grace period loudly instead of silently.
-    private static final TimeSpan SHUTDOWN_TIMEOUT = TimeSpan.timeSpan(30).seconds();
+    /// #749: a shutdown hook with no bound at all parks forever if `node.stop()` never settles. #4232 (C-4232-1.am1): the bound DERIVES from
+    /// the node's declared worst-case stop ([AetherNode#STOP_BUDGET]) plus [#SHUTDOWN_MARGIN], so a stop that stays inside its own bounds is
+    /// never cut by this one; `StopBudgetTest` pins that it stays within [#SHUTDOWN_ENVELOPE], the 30 s operators size their grace periods to.
+    /// This covers ONE node, not N in parallel, and still fails the container's stop/restart grace period loudly instead of silently.
+    static final TimeSpan SHUTDOWN_ENVELOPE = TimeSpan.timeSpan(30).seconds();
+    /// Slack on top of the stop budget, for the hop onto the hook thread and the stop's synchronous, in-memory prologue and FSM2 close
+    /// (`StopBudget` counts none of them). [guess: 2 s, nothing measured it]
+    static final TimeSpan SHUTDOWN_MARGIN = TimeSpan.timeSpan(2).seconds();
+
+    static final TimeSpan SHUTDOWN_TIMEOUT = TimeSpan.timeSpan(AetherNode.STOP_BUDGET.millis() + SHUTDOWN_MARGIN.millis()).millis();
+
     /// #838 review round 1, BLOCKING 1 (owner-confirmed): `System.exit()` from inside a shutdown hook
     /// DEADLOCKS -- `Shutdown.exit()` blocks on the `Shutdown` class monitor already held by the thread
     /// running `runHooks()`, which is the very thread executing this hook, so it joins itself. Proven by
@@ -912,6 +919,7 @@ public record Main(String[] args) {
 
     private void startNodeAndWait(AetherNode node, NodeId nodeId) {
         armOwnRestoreWatchdog(node);
+        failStopOnRefusal(node.dhtMarkerCheck(), this::exitWithError);
         node.start()
             .onSuccess(_ -> log.info("Node {} is running. Press Ctrl+C to stop.", nodeId))
             .onFailure(cause -> onStartFailure(cause, this::exitWithError))
@@ -919,26 +927,24 @@ public record Main(String[] args) {
         waitForInterrupt();
     }
 
-    /// #1468: `start()` does not resolve while the node cannot restore its own persisted consensus history, so the
-    /// bound on that stop has to be armed BEFORE `start()` is awaited. Production only; in-JVM hosts own their nodes.
+    /// #1516, ruling C-RHa-2 (a) on #4115: `start()` does not resolve while the node cannot persist a restored or adopted
+    /// state, so the bound on that stop has to be armed BEFORE `start()` is awaited. Production only; in-JVM hosts own
+    /// their nodes. Deleted with the re-persist fence in RHc.
     @Contract
     private static void armOwnRestoreWatchdog(AetherNode node) {
-        ownRestoreWatchdog(node::ownRestoreFailure,
-                           node::restoredStateSaveFailure,
-                           Main::flushLogs,
-                           Runtime.getRuntime()::halt).arm(OwnRestoreWatchdog.CHECK_INTERVAL);
+        ownRestoreWatchdog(node::restoredStateSaveFailure, Main::flushLogs, Runtime.getRuntime()::halt).arm(OwnRestoreWatchdog.CHECK_INTERVAL);
     }
 
     /// The production watchdog with the flush and halt injected, so a test can read its bound and drive its exit
-    /// without killing the JVM. Package-private for that reason only.
-    static OwnRestoreWatchdog ownRestoreWatchdog(Supplier<Option<Cause>> ownRestore,
-                                                 Supplier<Option<Cause>> statePersist,
+    /// without killing the JVM. Package-private for that reason only. Deleted with the re-persist fence in RHc
+    /// (C-RHa-2).
+    static OwnRestoreWatchdog ownRestoreWatchdog(Supplier<Option<Cause>> statePersist,
                                                  Runnable flushLogs,
                                                  IntConsumer haltFn) {
-        return OwnRestoreWatchdog.ownRestoreWatchdog(OwnRestoreWatchdog.fence(ownRestore, statePersist),
+        return OwnRestoreWatchdog.ownRestoreWatchdog(statePersist,
                                                      Main::monotonicMillis,
                                                      OwnRestoreWatchdog.BOUND,
-                                                     cause -> exitFenced(cause, flushLogs, haltFn));
+                                                     cause -> exitConsensusStatePersistFailed(cause, flushLogs, haltFn));
     }
 
     static long monotonicMillis() {
@@ -949,25 +955,18 @@ public record Main(String[] args) {
         return nanos / 1_000_000L;
     }
 
-    /// The exit for either fence: the type of the failure picks the FATAL text and the code. Anything that is not
-    /// the re-persist fence takes the own-restore exit, as before.
-    @Contract
-    static void exitFenced(Cause cause, Runnable flushLogs, IntConsumer haltFn) {
-        switch (cause) {
-            case OwnRestoreWatchdog.Fence.StatePersistFailed persist -> exitConsensusStatePersistFailed(persist,
-                                                                                                        flushLogs,
-                                                                                                        haltFn);
-            default -> exitConsensusRestoreFailed(cause, flushLogs, haltFn);
-        }
-    }
-
-    /// Same shape as [#exitConsensusRestoreFailed]: FATAL first, flush, halt in `finally`. The text differs because the
-    /// guidance does: the fault is the node's storage, and a restart after it is fixed can succeed (code 75).
+    /// FATAL first, flush, halt in `finally`, the shape of [#exitKvDispatcherFailed]. `halt`, not `exit`: the node is
+    /// fenced and holds nothing worth a graceful stop, and `System.exit` from a scheduler thread can park on the
+    /// shutdown hooks (#838). `halt` flushes no appender of its own (see [#registerShutdownHook]), so the FATAL line is
+    /// flushed explicitly first, bounded by [#FLUSH_TIMEOUT]; the halt is in `finally` so a throwing flush cannot keep
+    /// the process alive. The cause is in-memory: `KVStore.makeSnapshot` failed, so there is no storage to repair.
+    /// Deleted with the re-persist fence in RHc (C-RHa-2).
     @Contract
     static void exitConsensusStatePersistFailed(Cause cause, Runnable flushLogs, IntConsumer haltFn) {
         log.error("FATAL: this node restored consensus state but could not persist it, and stayed JOINING for {}: {}. "
-                 + "It never started on state its disk does not hold. Exiting with code {}; fix the node's storage "
-                 + "(space, permissions, I/O errors) before restarting, and the node will sync again.",
+                 + "The KVStore.makeSnapshot of the restored state failed (an encode error or an out-of-memory while "
+                 + "encoding a large store). It never started on state it did not persist. Exiting with code {}; "
+                 + "restarting re-syncs the node from its peers.",
                   OwnRestoreWatchdog.BOUND,
                   cause.message(),
                   AetherNode.EXIT_CONSENSUS_STATE_PERSIST_FAILED);
@@ -975,24 +974,6 @@ public record Main(String[] args) {
             flushLogs.run();
         } finally {
             haltFn.accept(AetherNode.EXIT_CONSENSUS_STATE_PERSIST_FAILED);
-        }
-    }
-
-    /// `halt`, not `exit`: the node is fenced and holds nothing worth a graceful stop, and `System.exit` from a
-    /// scheduler thread can park on the shutdown hooks (#838). `halt` flushes no appender of its own (see
-    /// [#registerShutdownHook]), so the FATAL line is flushed explicitly first, bounded by [#FLUSH_TIMEOUT]; the halt
-    /// is in `finally` so a throwing flush cannot keep the process alive. The FATAL line names the cause and the exit code.
-    @Contract
-    static void exitConsensusRestoreFailed(Cause cause, Runnable flushLogs, IntConsumer haltFn) {
-        log.error("FATAL: this node could not restore its own persisted consensus history and stayed JOINING for {}: {}. "
-                 + "It never started with partial state. Exiting with code {}; restarting unchanged reads the same snapshot.",
-                  OwnRestoreWatchdog.BOUND,
-                  cause.message(),
-                  AetherNode.EXIT_CONSENSUS_RESTORE_FAILED);
-        try {
-            flushLogs.run();
-        } finally {
-            haltFn.accept(AetherNode.EXIT_CONSENSUS_RESTORE_FAILED);
         }
     }
 
@@ -1010,7 +991,7 @@ public record Main(String[] args) {
     }
 
     /// The production KV dispatcher failure sink (KVStore dispatcher design §3.2 step 3, exit (s)): the
-    /// [#exitConsensusRestoreFailed] shape with its own code, [AetherNode#EXIT_KV_DISPATCHER_FAILED].
+    /// [#exitKvDispatcherFailed] shape with its own code, [AetherNode#EXIT_KV_DISPATCHER_FAILED].
     static DispatcherFailureSink kvDispatcherSink(Runnable flushLogs, IntConsumer haltFn) {
         return (reason, cause) -> exitKvDispatcherFailed(reason, cause, flushLogs, haltFn);
     }
@@ -1045,6 +1026,18 @@ public record Main(String[] args) {
                                                                              stopped.message());
             default -> exitWithError.accept(cause.message());
         }
+    }
+
+    /// #4216, C-D6-1.am4: `start()` launches the DHT encryption-marker check and does not await it (C-D6-1.am2), so a
+    /// terminal refusal (`EncryptedTierRequiresKeyring`, and any other terminal cause the check ends with) no longer fails
+    /// `start()`. It reaches [#exitWithError] through this observer instead: a non-zero exit with the refusal text, never
+    /// a node left `JOINING` forever. The check's promise resolves only on a terminal cause, so a retryable one (restore
+    /// pending, `NodeInactive`, an attempt timing out) never exits and the node stays not ready. A stop's
+    /// `DhtMarkerCheckAbandoned` takes [#onStartFailure]'s INFO branch, as on the old `start()` path. Package-private with
+    /// the exit injected so `MainShutdownTest` pins it without a `System.exit`.
+    @Contract
+    static void failStopOnRefusal(Promise<Unit> dhtMarkerCheck, Consumer<String> exitWithError) {
+        dhtMarkerCheck.onFailure(cause -> onStartFailure(cause, exitWithError));
     }
 
     private void exitWithError(String message) {

@@ -16,7 +16,8 @@ import java.util.stream.Collectors;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.rabia.ClusterConfig;
 import org.pragmatica.consensus.rabia.ReconfigurationError;
-import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.node.TransportRoutes;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -32,28 +33,13 @@ import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.JoinGenerationGuard;
 import org.pragmatica.consensus.net.LabelAgreement;
-import org.pragmatica.consensus.net.NetworkMessage;
-import org.pragmatica.consensus.net.NetworkMessage.DiscoverNodes;
-import org.pragmatica.consensus.net.NetworkMessage.DiscoveredNodes;
-import org.pragmatica.consensus.net.NetworkMessage.Hello;
-import org.pragmatica.consensus.net.NetworkMessage.KeepAlive;
 import org.pragmatica.consensus.net.NetworkMessage.KVSyncRequest;
-import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteRequest;
-import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteResponse;
 import org.pragmatica.consensus.net.NetworkMessage.KVSyncResponse;
-import org.pragmatica.consensus.net.NetworkServiceMessage;
-import org.pragmatica.consensus.net.NetworkServiceMessage.Broadcast;
-import org.pragmatica.consensus.net.NetworkServiceMessage.ConnectedNodesList;
-import org.pragmatica.consensus.net.NetworkServiceMessage.ConnectNode;
-import org.pragmatica.consensus.net.NetworkServiceMessage.ConnectionEstablished;
-import org.pragmatica.consensus.net.NetworkServiceMessage.ConnectionFailed;
-import org.pragmatica.consensus.net.NetworkServiceMessage.DisconnectNode;
-import org.pragmatica.consensus.net.NetworkServiceMessage.ListConnectedNodes;
-import org.pragmatica.consensus.net.NetworkServiceMessage.OfflineFramesExpired;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
 import org.pragmatica.consensus.net.quic.QuicClusterNetwork;
 import org.pragmatica.consensus.net.quic.QuicTlsProvider;
 import org.pragmatica.consensus.rabia.ConsensusMetrics;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.rabia.RabiaEngine;
 import org.pragmatica.consensus.rabia.RabiaPersistence;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous;
@@ -64,6 +50,11 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.RoundReq
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncRejected;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.ReconfigurationRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.GenesisAnnouncement;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp;
+import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Decision;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
@@ -74,11 +65,6 @@ import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.hlc.HlcTimestamp;
-import org.pragmatica.consensus.topology.TransportObservation;
-import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
-import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
-import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
-import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn0;
@@ -108,7 +94,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.messaging.MessageRouter.Entry.route;
 
 
-public interface RabiaNode<C extends Command> extends ClusterNode<C> {
+public interface RabiaNode<C extends Command> extends WorkerNode<C> {
     Logger log = LoggerFactory.getLogger(RabiaNode.class);
     ClusterNetwork network();
     LeaderManager leaderManager();
@@ -632,77 +618,18 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
             // #3047: a node SWIM removed while its transport link stayed up returns via the transport's own view.
             leaderManager.installTransportView(network::sequencedView);
         }
-        // Collect sealed hierarchy entries
-        var networkMsgRoutes = SealedBuilder.from(NetworkMessage.class).route(route(DiscoverNodes.class,
-                                                                                    topologyManager::handleDiscoverNodes),
-                                                                              route(DiscoveredNodes.class,
-                                                                                    topologyManager::handleDiscoveredNodes),
-                                                                              route(Hello.class,
-                                                                                    _ -> {}),
-        // HelloRefused answers a refused handshake on the CONTROL stream and is consumed by the
-        // dialer's Hello handler, never routed; the route satisfies sealed-hierarchy completeness.
-                                                                              route(NetworkMessage.HelloRefused.class,
-                                                                                    _ -> {}),
-        // Transport-internal liveness beacon (Wave 5): swallowed by the
-        // QuicClusterNetwork inbound funnel BEFORE routing (it only refreshes
-        // the per-peer receipt clock). This route exists solely to satisfy
-        // sealed-hierarchy startup completeness — it must never receive traffic.
-                                                                              route(KeepAlive.class,
-                                                                                    _ -> {}),
-                                                                              route(KVSyncRequest.class,
-                                                                                    request -> handleKVSyncRequest(stateMachine,
-                                                                                                                   delegateRouter,
-                                                                                                                   config,
-                                                                                                                   request,
-                                                                                                                   syncHoldRegistry,
-                                                                                                                   syncHoldConfig)),
-                                                                              route(KVSyncResponse.class,
-                                                                                    _ -> onSyncResponseReceived.run()),
-                                                                              route(LeaderPreVoteRequest.class,
-                                                                                    leaderManager::leaderPreVoteRequest),
-                                                                              route(LeaderPreVoteResponse.class,
-                                                                                    leaderManager::leaderPreVoteResponse));
-        var networkServiceRoutes = SealedBuilder.from(NetworkServiceMessage.class).route(route(ConnectedNodesList.class,
-                                                                                               topologyManager::reconcile),
-                                                                                         route(ConnectNode.class,
-                                                                                               network::connect),
-                                                                                         route(DisconnectNode.class,
-                                                                                               network::disconnect),
-                                                                                         route(ListConnectedNodes.class,
-                                                                                               network::listNodes),
-        // R5: transport never mutates topology projection. ConnectionFailed/Established
-        // are forwarded to SWIM via QuicClusterNetwork's peer-state listener
-        // (MembershipAssembly.attachQuicPeerStateListener -> swimDetector.recordTransportHint).
-        // The router routes are retained only to satisfy sealed-hierarchy coverage.
-                                                                                         route(ConnectionFailed.class,
-                                                                                               _ -> {}),
-        // #1996: a dropped-frame notification is an operator event, delivered by the node's own route to its event
-        // aggregator; here the route only satisfies sealed-hierarchy coverage.
-                                                                                         route(OfflineFramesExpired.class,
-                                                                                               _ -> {}),
-                                                                                         route(ConnectionEstablished.class,
-                                                                                               _ -> {}),
-                                                                                         route(Send.class,
-                                                                                               network::handleSend),
-                                                                                         route(Broadcast.class,
-                                                                                               network::handleBroadcast));
-        // Audit item 5 (cluster-topology-overhaul §Wave 8.5) — NAMED DEFERRAL: leader election
-        // stays fed from raw TransportObservation rather than the MembershipDecision delta
-        // stream. The MembershipDecision TYPE lives in the consensus module, but its only
-        // producer (aether-deployment's MembershipDeltaProjector) lives a layer above — rewiring
-        // here would make this module's election liveness depend on an upper-layer feed that
-        // does not exist for non-Aether users of integrations/cluster, and would couple
-        // election-after-leader-kill latency to membership-decision convergence. The
-        // minority-flap WRITE path that rewiring targeted is closed at the applier instead:
-        // H4 fences LeaderKey writes by viewSequence (KVStore.handlePut + LeaderValue).
-        var transportObservationRoutes = SealedBuilder.from(TransportObservation.class).route(route(PeerJoined.class,
-                                                                                                    leaderManager::peerJoined),
-                                                                                              route(PeerDisconnected.class,
-                                                                                                    leaderManager::peerDisconnected),
-                                                                                              route(PeerObservedFaulty.class,
-                                                                                                    leaderManager::peerObservedFaulty),
-                                                                                              route(PeerReconnected.class,
-                                                                                                    leaderManager::peerReconnected));
+
+        var networkMsgRoutes = TransportRoutes.networkMessages(topologyManager,
+                                                               leaderManager,
+                                                               request -> handleKVSyncRequest(stateMachine,
+                                                                                              delegateRouter,
+                                                                                              config,
+                                                                                              request,
+                                                                                              syncHoldRegistry,
+                                                                                              syncHoldConfig),
+                                                               _ -> onSyncResponseReceived.run());
+        var networkServiceRoutes = TransportRoutes.networkServiceMessages(topologyManager, network);
+        var transportObservationRoutes = TransportRoutes.transportObservations(leaderManager);
         var syncRoutes = SealedBuilder.from(Synchronous.class).route(route(Propose.class, consensus::processPropose),
                                                                      route(VoteRound1.class,
                                                                            consensus::processVoteRound1),
@@ -724,7 +651,17 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                                                                        route(NewBatch.class,
                                                                              (NewBatch b) -> consensus.handleNewBatch(b)),
                                                                        route(BatchCommitted.class,
-                                                                             consensus::handleBatchCommitted));
+                                                                             consensus::handleBatchCommitted),
+                                                                       route(VoterHeartbeat.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SyncMetaReq.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SyncMetaResp.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SnapshotReq.class,
+                                                                             RabiaNode::dropUnconsumedW1Record),
+                                                                       route(SnapshotResp.class,
+                                                                             RabiaNode::dropUnconsumedW1Record));
         // Collect all entries
         var allEntries = new ArrayList<Entry<?>>();
 
@@ -939,6 +876,11 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
             }
 
             @Override
+            public <R> Promise<List<R>> apply(CorrelationId submissionId, List<C> commands) {
+                return consensus().apply(submissionId, commands);
+            }
+
+            @Override
             public Unit installSubmitGuard(Function<List<C>, Result<Unit>> guard) {
                 return consensus().installSubmitGuard(guard);
             }
@@ -1020,6 +962,14 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
     @SuppressWarnings({"rawtypes"})
     private static void addToTable(Map<Class, List<Consumer>> table, Tuple2 tuple) {
         table.computeIfAbsent((Class) tuple.first(), _ -> new ArrayList<>()).add((Consumer) tuple.last());
+    }
+
+    /// Rabia Wave 1 records (RG, C-RAB-RG-1) are pinned on the wire and routed here, but no engine consumes them yet: the router
+    /// validates that every sealed `Asynchronous` subtype has a route, so each record lands here and is dropped loudly, never silently.
+    @Contract
+    private static void dropUnconsumedW1Record(Asynchronous message) {
+        log.warn("Rabia W1 record {} has no consumer yet",
+                 message.getClass().getSimpleName());
     }
 
     /// Leader-side KV-sync request handler. On arrival, computes a deadline-based hold via

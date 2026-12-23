@@ -7,6 +7,8 @@ on:
     # overhaul/**, rewrite/** and feature/** are long-lived integration branches (#2222; feature/** for rc6, #2703): PRs into
     # them get the same gate as release-*
     branches: [main, release-*, 'overhaul/**', 'rewrite/**', 'feature/**']
+    # the default three, plus the transition that starts the full suite a draft skips (O-1222-CI, see push-dedupe)
+    types: [opened, synchronize, reopened, ready_for_review]
   # Merge queue (rc5): every required context below is produced here and runs unfiltered on the queue's temporary branch.
   merge_group:
     branches: [main, release-*, 'overhaul/**', 'rewrite/**', 'feature/**']
@@ -14,9 +16,10 @@ on:
 
 # A newer run on the same PR supersedes the in-progress one. Pushes get a per-commit group and are never
 # cancelled; a merge_group run takes the same sha group and is likewise never cancelled. On release-* the merge_group run of a
-# commit is the evidence for the push of that same commit (see push-dedupe).
+# commit is the evidence for the push of that same commit (see push-dedupe). Draft runs of a PR get their own group: after
+# `git push && gh pr ready` the draft run can be created last, and in a shared group it would cancel the full run of that head.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}${{ github.event.pull_request.draft == true && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -42,8 +45,16 @@ jobs:
   # A skipped job still posts a check run, and a skipped check run named like a required context SATISFIES it (observed on #2657:
   # mergeStateStatus UNSTABLE, not BLOCKED, while the pull_request run's real build-and-test had not started). So every skipped
   # job must post under a name no required context uses: the single-instance required jobs (build-and-test, stub-suites, and
-  # forge-tests when skip is true) rename themselves when skipping; the matrix jobs post their unexpanded `name:` template, which
+  # forge-tests when skip is true) have a `name:` expression with an arm per skip reason; the matrix jobs have a template, which
   # matches nothing. Required contexts today: build-and-test, forge-tests, stub-suites, ember-shard-N, consensus-shard-N.
+  #
+  # Draft PRs (O-1222-CI): a pull_request run whose PR is a draft runs push-dedupe, deps-prime and static-gates only; marking the PR
+  # ready starts a new run (`ready_for_review`) with every job. Both runs have the SAME head sha, and a PR can be enqueued before
+  # the second one has posted anything, so a job skipped for a draft must not post under a required name either: that head must
+  # read as "expected, not reported". Observed on #4321: GitHub posts the UNEXPANDED `name:` expression of a job skipped by its
+  # `if:`, not the renamed form. Neither form may be a required name, so each `name:` stays an expression AND has a draft arm; the
+  # arm reads the event payload, never an output of this job (a cancelled or failed push-dedupe has none). A payload without
+  # the field (push, merge_group, workflow_dispatch) is not a draft and runs. Pinned by tools/test_ci_push_dedupe.py.
   push-dedupe:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -141,8 +152,11 @@ jobs:
       # Last-Modified (peglib-runtime-0.7.5.jar: 2026-11-25 19:31, days before the job ran), so `find -newer <marker>` kept only the
       # .sha1 and _remote.repositories files written at download time and packed no artifact at all (run 45728825982: 1658
       # entries, 0 .jar, 0 .pom); the shards then went to Central for the missing pom and met its 429.
+      # #4360: a restore that times out or misses leaves no repository directory, and an empty baseline is the right answer then.
       - name: List the restored repository
-        run: ( cd "$HOME/.m2/repository" && find . -type f | sort ) > "$RUNNER_TEMP/m2-before.list"
+        run: |
+          mkdir -p "$HOME/.m2/repository"
+          ( cd "$HOME/.m2/repository" && find . -type f | sort ) > "$RUNNER_TEMP/m2-before.list"
 
       # Resolves the dependencies and plugins of every module. Retry budget: 15 attempts, 15 s doubling to 120 s, about 25 min
       # per request at worst (the step's timeout bounds it). Failures are tolerated: whatever was fetched is still handed on.
@@ -158,7 +172,7 @@ jobs:
       - name: Pack what the cache lacked
         run: |
           repo="$HOME/.m2/repository"
-          mkdir -p "$RUNNER_TEMP/m2-delta"
+          mkdir -p "$repo" "$RUNNER_TEMP/m2-delta"
           ( cd "$repo" && find . -type f ! -name '*.lastUpdated' ! -name resolver-status.properties | sort ) > "$RUNNER_TEMP/m2-after.list"
           comm -13 "$RUNNER_TEMP/m2-before.list" "$RUNNER_TEMP/m2-after.list" | sed 's|^\./||' > "$RUNNER_TEMP/m2-delta.list"
           n=$(wc -l < "$RUNNER_TEMP/m2-delta.list")
@@ -219,6 +233,10 @@ jobs:
       # Release checksums (#2235): SHA256SUMS covers every published asset by bare name; the check goes red when one is dropped.
       - name: Release checksums pins
         run: python3 -B -m unittest discover -s tools -p test_release_checksums.py
+
+      # #3939: the installers run offline against a stub curl; a missing sums file, line, hash match or sha tool must refuse.
+      - name: Installer checksum pins
+        run: bash tools/ci/test-install-checksums.sh
 
       # The build-and-test module groups: every reactor module with tests has exactly one owner (a test group below, or the
       # ember/consensus shard job), and the test-group matrix lists exactly the groups in tools/ci-test-groups.txt.
@@ -326,7 +344,7 @@ jobs:
   # The groups are tools/ci-test-groups.txt (regenerated from a run's reports); the matrix list must name exactly its groups.
   test-group:
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
     name: test-group-${{ matrix.group }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -469,9 +487,9 @@ jobs:
   # The required check. It passes only when the static gates and every test group passed: `if: always()` is load-bearing,
   # because without it a failed group SKIPS this job, and a skipped required check counts as passing.
   build-and-test:
-    name: ${{ needs.push-dedupe.outputs.skip == 'true' && 'build-and-test (duplicate push run, skipped)' || needs.push-dedupe.outputs.skip_tests == 'true' && 'build-and-test (merge queue tested this commit, skipped)' || 'build-and-test' }}
+    name: ${{ github.event.pull_request.draft == true && 'build-and-test (draft PR, skipped)' || needs.push-dedupe.outputs.skip == 'true' && 'build-and-test (duplicate push run, skipped)' || needs.push-dedupe.outputs.skip_tests == 'true' && 'build-and-test (merge queue tested this commit, skipped)' || 'build-and-test' }}
     needs: [push-dedupe, static-gates, test-group]
-    if: always() && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
+    if: always() && github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -504,9 +522,9 @@ jobs:
           retention-days: 7
 
   forge-tests:
-    name: ${{ needs.push-dedupe.outputs.skip == 'true' && 'forge-tests (duplicate push run, skipped)' || 'forge-tests' }}
+    name: ${{ github.event.pull_request.draft == true && 'forge-tests (draft PR, skipped)' || needs.push-dedupe.outputs.skip == 'true' && 'forge-tests (duplicate push run, skipped)' || 'forge-tests' }}
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
@@ -633,7 +651,7 @@ jobs:
   # regenerate the weights from a CI run (tools/regen-shard-weights.py) to plan on measured times.
   ember-shard:
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
     name: ember-shard-${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -712,7 +730,7 @@ jobs:
   # add an entry to go from 2 shards to 3. The required check names are consensus-shard-1 .. consensus-shard-N.
   consensus-shard:
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
     name: consensus-shard-${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -791,7 +809,7 @@ jobs:
   # job excludes the tag (tools/check-quarantine.py); this job clears each exclusion and selects only the tag.
   quarantine:
     needs: push-dedupe
-    if: needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
+    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -890,9 +908,9 @@ jobs:
   # so three suites all wedged are ~15.4 min; the 25-minute job cap covers that plus setup, holds a fourth
   # suite, and still stops a runner-level hang long before GitHub's 6-hour default.
   stub-suites:
-    name: ${{ needs.push-dedupe.outputs.skip == 'true' && 'stub-suites (duplicate push run, skipped)' || needs.push-dedupe.outputs.skip_tests == 'true' && 'stub-suites (merge queue tested this commit, skipped)' || 'stub-suites' }}
+    name: ${{ github.event.pull_request.draft == true && 'stub-suites (draft PR, skipped)' || needs.push-dedupe.outputs.skip == 'true' && 'stub-suites (duplicate push run, skipped)' || needs.push-dedupe.outputs.skip_tests == 'true' && 'stub-suites (merge queue tested this commit, skipped)' || 'stub-suites' }}
     needs: push-dedupe
-    if: needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
+    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -919,10 +937,18 @@ jobs:
         if: github.event_name == 'pull_request'
         run: tools/ci/check-flake-allowlist-growth.sh "origin/${{ github.base_ref }}" "${{ github.event.pull_request.head.sha }}"
 
+      # .temper/mutants.json is a lane's local mutant spec: committed only on a throwaway detached worktree commit, never pushed
+      # (ruling C-MUT-BRANCH, #4269). A PR diff touching .temper/ is a defect; deletions pass.
+      - name: No .temper paths in the PR
+        if: github.event_name == 'pull_request'
+        run: tools/ci/check-no-temper-paths.sh "origin/${{ github.base_ref }}" "${{ github.event.pull_request.head.sha }}"
+
       - name: Run harness stub suites
         env:
           STUB_SUITE_PGID_FILE: ${{ runner.temp }}/stub-suite-pgids.txt
-        run: bash aether/tests/integration/test/run-stub-suites.sh
+        run: |
+          bash aether/tests/integration/test/selftest-run-stub-suites.sh
+          bash aether/tests/integration/test/run-stub-suites.sh
 
       # An independent check of the runner's own "none left" claim: a ps snapshot written to a file,
       # matched against the process group of every suite the runner recorded.
@@ -931,15 +957,16 @@ jobs:
         run: |
           pgids="${RUNNER_TEMP}/stub-suite-pgids.txt"
           snap="${RUNNER_TEMP}/ps-after-stub-suites.txt"
-          ps -eo pid=,pgid=,etime=,args= > "$snap"
+          ps -eo pid=,ppid=,pgid=,stat=,etime=,args= > "$snap"
           if [ ! -s "$pgids" ]; then
             echo "no suite process groups were recorded, so this check examined nothing" >&2
             exit 1
           fi
           echo "recorded suites: $(wc -l < "$pgids"); processes in snapshot: $(wc -l < "$snap")"
+          # Same rule as run-stub-suites.sh (#4240): a zombie (state Z) is an exited, unreaped process and is not a survivor.
           awk 'NR == FNR { suite[$2] = $1; next }
-               ($2 in suite) { print "SURVIVOR of " suite[$2] ": " $0; n++ }
-               END { print (n + 0) " processes survive in recorded suite groups"; exit (n > 0) }' "$pgids" "$snap"
+               ($3 in suite) && $4 !~ /^Z/ { print "SURVIVOR of " suite[$3] ": " $0; n++ }
+               END { print (n + 0) " live processes survive in recorded suite groups"; exit (n > 0) }' "$pgids" "$snap"
 
   # Heavy forge tests run in heavy-forge.yml (nightly, on demand, or on a PR labelled run-heavy).
 

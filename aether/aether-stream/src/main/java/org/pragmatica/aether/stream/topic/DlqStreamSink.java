@@ -201,6 +201,11 @@ public record DlqStreamSink(Deserializer deserializer,
     public record UndecodableDeadLetter(long dlqOffset, String detail, String message) implements Cause {
         static final Fn2<UndecodableDeadLetter, Long, String> FACTORY = Causes.forTwoValues("DLQ record at offset %s does not decode as a DlqEnvelope: %s",
                                                                                             UndecodableDeadLetter::new);
+
+        @Override
+        public String clientMessage() {
+            return "A DLQ record does not decode as a DlqEnvelope";
+        }
     }
 
     private DeadLetterEntry toEntry(String streamName, byte[] rawDlqEvent) {

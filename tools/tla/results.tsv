@@ -333,3 +333,13 @@ b3be7a226d8447bcb5ba7be06f46c8c0a630fee8	clean	2026-11-24T07:19:03Z	full	LeaderA
 0f8df2ff8d67e75f568a2412f5947778b37484f1	clean	2026-11-27T20:21:04Z	heavy	DirectiveReceipt	e7_composed_worker	pass	pass		1871396	2026.11.06.222357	OK	
 0f8df2ff8d67e75f568a2412f5947778b37484f1	clean	2026-11-27T22:21:06Z	heavy	DirectiveReceipt	receipt_composed	pass	error				ERROR	
 0f8df2ff8d67e75f568a2412f5947778b37484f1	clean	2026-11-27T23:24:08Z	heavy	DirectiveReceipt	receipt_composed	pass	pass		146773952	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:49:38Z	small	StreamCursorRetention	code	pass	pass		3403008	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:51:19Z	small	StreamCursorRetention	code_time	pass	pass		6875668	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:51:22Z	small	StreamCursorRetention	code_count	pass	pass		8576	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:51:24Z	small	StreamCursorRetention	bad_until_consumed	fail	fail	BackupIntervalProtected	10823	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:51:26Z	small	StreamCursorRetention	bad_until_consumed_cold	fail	fail	ColdRestartNoSilentSkip	23972	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:51:27Z	small	StreamCursorRetention	bad_no_entity_floor	fail	fail	EntityCheckpointProtected	1963	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:51:28Z	small	StreamCursorRetention	bad_no_rewind_fence	fail	fail	NoStaleAssignmentOrRewindCommit	740	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:51:29Z	small	StreamCursorRetention	bad_count_yields	fail	fail	CountSizeNotBlockedByOutage	241	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:51:30Z	small	StreamCursorRetention	bad_stalled_pins	fail	fail	TimeReclaimsPastStalled	157	2026.11.06.222357	OK	
+0fbbbdd71765ad2c6cfc1ea828c496ae38585db0	clean	2026-12-21T13:51:31Z	small	StreamCursorRetention	bad_silent_skip	fail	fail	CursorExpiredReported	411	2026.11.06.222357	OK	

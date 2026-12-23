@@ -104,16 +104,19 @@ class NodeReplacementIndexTest {
         assertThat(index.voterSwaps()).isEmpty();
     }
 
-    /// #1543 E: a pairing being REVERTED after a failed canary swaps the seat BACK: the replacement leaves, the original
-    /// returns, and both stay protected until the swap-back is installed.
+    /// Was `reverting_reversesTheSwap_andProtectsBoth` (#1543 E: a REVERTING pairing swapped the seat back), ruled out by
+    /// C-RV-2: a core revert exists only before the original's removal, so a REVERTING pairing authorizes no reverse swap
+    /// (nor the forward one). The original is reported only as a replaced original, which refuses its re-add once it holds
+    /// no seat; both nodes stay retirement-protected while the pairing is live.
     @Test
-    void reverting_reversesTheSwap_andProtectsBoth() {
+    void reverting_authorizesNoReverseSwap_andTheOriginalIsReportedAsReplaced() {
         var index = NodeReplacementIndex.nodeReplacementIndex();
 
         index.put(new NodeReplacementKey(OLD), new NodeReplacementValue(NEW, "core", NodeReplacementPhase.REVERTING, 0L));
 
-        assertThat(index.voterSwaps()).containsExactly(Map.entry(NEW, OLD));
-        assertThat(index.retirementProtected()).contains(OLD, NEW);
+        assertThat(index.voterSwaps()).as("no reverse pairing after C-RV-2").isEmpty();
+        assertThat(index.replacedOriginals()).containsExactly(OLD);
+        assertThat(index.retirementProtected()).containsExactlyInAnyOrder(OLD, NEW);
     }
 
     /// B3: a transition is seen exactly as committed, with the record it replaced, on every node that applies it.

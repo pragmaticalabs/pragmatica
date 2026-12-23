@@ -40,9 +40,13 @@ class StopSequencePinTest {
     private static final Pattern RECORDED = Pattern.compile("MessageRouter\\.Entry\\.route\\(LeaderNotification\\.LeaderChange\\.class,\\s*leaderDeactivation::onLeaderChange\\)");
     private static final Pattern CHAIN_HEAD = Pattern.compile("return NodeStopSequence\\.run\\(NodeStopSequence\\.Steps\\.steps\\(\\(\\) -> quorumLeft,\\s*this::stopDeploymentWiring,\\s*\\(\\) -> stopNodeComponents\\(backupFlushed\\),\\s*this::releaseWatchesThenDeactivate,");
     private static final String STOP = "public Promise<StopReport> stop() {";
-    private static final String FSM2_CLOSE = "private Unit stopDeploymentWiring() {";
+    private static final String FSM2_CLOSE = "private Promise<Unit> stopDeploymentWiring() {";
     private static final String COMPONENTS = "private Promise<Unit> stopNodeComponents(Promise<Unit> backupFlushed) {";
-    private static final String COMPONENTS_END = "return backupFlushed.flatMap(() -> streamsStopped);";
+    /// #4273: the deployment wiring's start, whose teardown stops the wiring when the FSM2 close found it starting (that step is the only
+    /// one that defers the wiring's stop, and it runs after leaveQuorum, so the teardown keeps R-3776-1's order).
+    private static final String WIRING_START = "private Promise<Unit> armPeriodicTasks(Unit unit) {";
+    private static final String WIRING_START_END = "private void startSnapshotCollector() {";
+    private static final String COMPONENTS_END = "return NodeStopSequence.allSettled(List.of(backupFlushed.flatMap(() -> streamsStopped),";
     /// The whole stop, in the order the ruling fixes (route(passive) -> drained -> quiesce -> FSM2 close -> the remaining teardown ->
     /// backupFlushed -> streamsStopped -> the rest of NodeStopSequence), as the landmarks `stop()` must show, in this order, with nothing of the
     /// teardown among them. The FSM2 close and the components' statements are checked in their own methods below.
@@ -57,12 +61,13 @@ class StopSequencePinTest {
                                                                "this::stopDeploymentWiring,",
                                                                "() -> stopNodeComponents(backupFlushed),",
                                                                "this::releaseWatchesThenDeactivate,",
-                                                               "managementServer.map(ManagementServer::stop)",
-                                                               "appHttpServer::stop,",
+                                                               "listenerStopped(components.managementServer()",
+                                                               "listenerStopped(components.appHttpServer()",
                                                                "sliceInvoker::stop,",
                                                                "this::closeSharedResources,",
                                                                "this::shutdownStorage,",
-                                                               "clusterNode::stop))");
+                                                               "this::stopClusterNodeWithinBound))",
+                                                               ".withResult(_ -> closeKvStore())");
 
     /// The occurrences of `quiesce` in `source` and of the sanctioned form of the stop.
     private record Scan(long length, long quiesces, long sanctioned) {}
@@ -182,20 +187,29 @@ class StopSequencePinTest {
     void theFsm2Close_isTheNodesStepBetweenTheQuiesceAndTheComponents() {
         var source = read(NODE_SOURCE);
 
-        assertThat(fsm2Close(source)).isEqualTo(FSM2_CLOSE + " deploymentWiring.stop(); return Unit.unit(); }");
+        assertThat(fsm2Close(source)).as("the close runs off the stop's thread and is cut at its own bound (#4232)")
+                                     .isEqualTo(FSM2_CLOSE
+                                                + " return NodeStopSequence.settledWithin(\"deployment wiring\", DEPLOYMENT_WIRING_STOP_BOUND,"
+                                                + " Promise.promise(this::closeDeploymentWiring)); }"
+                                                + " @Contract private void closeDeploymentWiring(Promise<Unit> closed) {"
+                                                + " awaitStopHold(StopStage.DEPLOYMENT_WIRING);"
+                                                + " components.deploymentWiring().stoppedNow(deploymentWiring::stop).onResult(closed::resolve); }");
     }
 
     /// b06 (#3776 review): `deploymentWiring.stop()` ends the FSM2 interpreters and runs the legacy node FSM's stop, and the ruled order puts it AFTER `leaveQuorum` (R-3776-1):
-    /// the FSM must be left Dormant by the quorum leave before `Shutdown` reaches it. The call appears exactly once in the node, in the FSM2 close, which
-    /// `theWholeStop_runsInTheRuledOrder...` places after the quiesce; a second call anywhere else (before `leaveQuorum`, say) is not that order. Mutant: an extra
+    /// the FSM must be left Dormant by the quorum leave before `Shutdown` reaches it. The call appears in the FSM2 close, which
+    /// `theWholeStop_runsInTheRuledOrder...` places after the quiesce, and (#4273) as the start's teardown, run only for a stop that FSM2 close
+    /// deferred; a third call anywhere else (before `leaveQuorum`, say) is not that order. Mutant: an extra
     /// `deploymentWiring.stop();` ahead of `leaveQuorum` goes red here.
     @Test
     void theWiringsStop_isCalledOnce_andOnlyByTheFsm2Close() {
         var source = read(NODE_SOURCE);
-        var calls = Pattern.compile(Pattern.quote("deploymentWiring.stop()"));
+        var calls = Pattern.compile("deploymentWiring(?:\\.stop\\(\\)|::stop)\\b");
 
-        assertThat(count(calls, source)).as("the node calls the wiring's stop once").isEqualTo(1L);
-        assertThat(count(calls, fsm2Close(source))).as("and that call is the FSM2 close, which the stop sequence runs after leaveQuorum").isEqualTo(1L);
+        assertThat(count(calls, source)).as("the node names the wiring's stop twice: the FSM2 close and the start's teardown (#4273)").isEqualTo(2L);
+        assertThat(count(calls, fsm2Close(source))).as("one is the FSM2 close, which the stop sequence runs after leaveQuorum").isEqualTo(1L);
+        assertThat(count(calls, between(source, WIRING_START, WIRING_START_END)))
+            .as("the other is the start's teardown, run only for a stop the FSM2 close deferred, so after leaveQuorum too").isEqualTo(1L);
     }
 
     /// #3557: the node's stop closes the membership FSM, once, among the components' stops. Without it the FSM's per-member timers
@@ -208,14 +222,30 @@ class StopSequencePinTest {
         assertThat(count(Pattern.compile(Pattern.quote("membershipFsm.close();")), source)).isEqualTo(1L);
     }
 
-    /// The joins at the end of the components' stop: the backup's flush, then the sealer's (rc5's order), and nothing after them.
+    /// The joins at the end of the components' stop: the backup's flush, then the sealer's (rc5's order), and beside them, nothing after
+    /// them, the settlement of each component stopped there (C-LC-R1). Mutant: drop one of the six and this goes red.
     @Test
     void theFlushes_areJoinedBackupFirstThenStreams_asTheLastStepOfTheComponents() {
         var source = read(NODE_SOURCE);
         var tail = code(source.substring(source.indexOf(COMPONENTS_END)));
 
         assertThat(count(Pattern.compile(Pattern.quote(COMPONENTS_END)), source)).isEqualTo(1L);
-        assertThat(tail).startsWith(COMPONENTS_END + " }");
+        assertThat(tail).startsWith(COMPONENTS_END + " aggregatorStopped, collectorStopped, invokerCleared, renewalStopped, watchingStopped, formationWithdrawn)); }");
+    }
+
+    /// C-LC-R1: every stop of a component with a [ComponentLifecycle] is waited for within a bound, by name: five in the components' stop
+    /// ([AetherNode#COMPONENT_TEARDOWN_STOP_BOUND]), the listeners, the wiring's close and the cluster node at their own steps' bounds.
+    @Test
+    void everyComponentStop_isWaitedForWithinItsStepsBound() {
+        var source = code(read(NODE_SOURCE));
+
+        assertThat(count(Pattern.compile("components\\.\\w+\\(\\) ?\\.stopped(Now)?\\("), source)).as("the stops of the nine components").isEqualTo(9L);
+        assertThat(count(Pattern.compile("componentStopped\\(\"[^\"]+\", components\\."), source)).as("waited for in the components' stop").isEqualTo(5L);
+        assertThat(count(Pattern.compile("listenerStopped\\(components\\."), source)).as("the listeners, at their step's bound").isEqualTo(2L);
+        assertThat(source).contains("return NodeStopSequence.settledWithin(component, COMPONENT_TEARDOWN_STOP_BOUND, stop);")
+                          .contains("return NodeStopSequence.settledWithin(listener, HTTP_LISTENER_STOP_BOUND, stop);")
+                          .contains("return NodeStopSequence.settledWithin(\"deployment wiring\", DEPLOYMENT_WIRING_STOP_BOUND,")
+                          .contains("return NodeStopSequence.settledWithin(\"cluster node\", CLUSTER_NODE_STOP_BOUND,");
     }
 
     /// #3754: the schema orchestrator's renewal and re-dispatch tasks end with the node, after the quiesce and the FSM2 close like every other
@@ -260,7 +290,7 @@ class StopSequencePinTest {
     }
 
     private static String skeleton(String planted) {
-        return STOP + " reactors.markStopping(); " + planted + " var quorumLeft = x; return NodeStopSequence.run(y); } " + FSM2_CLOSE + " deploymentWiring.stop(); return Unit.unit(); } "
+        return STOP + " reactors.markStopping(); " + planted + " var quorumLeft = x; return NodeStopSequence.run(y); } " + FSM2_CLOSE + " return Promise.unitPromise(); } "
                + COMPONENTS + " controlLoop.stop(); metricsScheduler.stop(); " + COMPONENTS_END + " }";
     }
 

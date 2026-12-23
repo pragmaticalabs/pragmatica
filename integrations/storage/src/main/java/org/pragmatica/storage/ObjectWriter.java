@@ -19,6 +19,14 @@ import org.pragmatica.lang.Unit;
 /// took.
 public interface ObjectWriter {
     Promise<Unit> write(ByteBuffer bytes);
+
+    /// Runs `stored`, from any thread, each time one of this writer's blocks (chunk or manifest) was stored, so a caller
+    /// bounding a `write` or `commit` can tell slow storage from stopped storage. Set it before the first `write`. A writer
+    /// that does not report never runs it.
+    default Unit onBlockStored(Runnable stored) {
+        return Unit.unit();
+    }
+
     /// Not available in local mode: resolves to [ContentStoreError.NotSupported].
     Promise<WriteCheckpoint> checkpoint();
     /// Seals the object. `expected`, when present, is compared with the SHA-256 of the bytes received, and a mismatch

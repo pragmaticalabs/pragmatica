@@ -100,6 +100,18 @@ public sealed interface Indexer {
             case DirectiveReceiptKey k -> value instanceof DirectiveReceiptValue v
                                           ? indexReceipt(m, k.nodeId(), v)
                                           : m;
+            case AetherKey.NodeRecordKey k -> value instanceof AetherValue.NodeRecordValue v
+                                              ? indexNodeRecord(m, k.nodeId(), v)
+                                              : m;
+            case AetherKey.RingStateKey k -> value instanceof AetherValue.RingStateValue v
+                                             ? indexRingState(m, k, v)
+                                             : m;
+            case AetherKey.QuorumHeartbeatKey _ -> value instanceof AetherValue.QuorumHeartbeatValue v
+                                                   ? indexHeartbeat(m, v)
+                                                   : m;
+            case AetherKey.AdmissionEpochKey _ -> value instanceof AetherValue.AdmissionEpochValue v
+                                                  ? indexHighWater(m, v)
+                                                  : m;
             case ArtifactJudgmentKey k -> value instanceof ArtifactJudgmentValue v
                                           ? indexJudgment(m, ctx, k.artifact(), v)
                                           : m;
@@ -156,6 +168,10 @@ public sealed interface Indexer {
             case GovernorAnnouncementKey k -> removeAnnouncement(m, k.communityId());
             case NodeDepartureKey k -> removeRecord(m, k.nodeId());
             case DirectiveReceiptKey k -> removeReceipt(m, k.nodeId());
+            case AetherKey.NodeRecordKey k -> removeNodeRecord(m, k.nodeId());
+            case AetherKey.RingStateKey k -> removeRingState(m, k);
+            case AetherKey.QuorumHeartbeatKey _ -> removeHeartbeat(m);
+            case AetherKey.AdmissionEpochKey _ -> removeHighWater(m);
             case ArtifactJudgmentKey k -> removeJudgment(m, ctx, k.artifact());
             case DeploymentApplyKey k -> removeApply(m, k.blueprintId());
             case DeploymentOutcomeKey k -> removeOutcome(m, k.blueprintId());
@@ -483,6 +499,59 @@ public sealed interface Indexer {
         m.records = m.records.put(node, value);
 
         return refreshDeparted(m, node);
+    }
+
+    /// Lane L5a: the committed membership record of `node`, kept verbatim in the slice (see [MembershipSlice]).
+    static ClusterModel indexNodeRecord(ClusterModel m, NodeId node, AetherValue.NodeRecordValue value) {
+        m.membership = m.membership.withCommitted(node, value);
+
+        return m;
+    }
+
+    static ClusterModel removeNodeRecord(ClusterModel m, NodeId node) {
+        m.membership = m.membership.withoutCommitted(node);
+
+        return m;
+    }
+
+    /// Lane L5b2: the committed state of one ring (A-6), kept verbatim in the slice; the leader reads it at activation through
+    /// the rebuild that indexes every committed row.
+    static ClusterModel indexRingState(ClusterModel m, AetherKey.RingStateKey key, AetherValue.RingStateValue value) {
+        m.membership = m.membership.withCommittedRing(key, value);
+
+        return m;
+    }
+
+    /// Lane L9: the committed quorum heartbeat (A-3), kept verbatim in the slice; the leader's next heartbeat is a CAS on it.
+    static ClusterModel indexHeartbeat(ClusterModel m, AetherValue.QuorumHeartbeatValue value) {
+        m.membership = m.membership.withCommittedHeartbeat(value);
+
+        return m;
+    }
+
+    static ClusterModel removeHeartbeat(ClusterModel m) {
+        m.membership = m.membership.withoutCommittedHeartbeat();
+
+        return m;
+    }
+
+    /// #4226 I-EPOCH: the committed admission epoch high-water, mirrored so the next admission draft expects it.
+    static ClusterModel indexHighWater(ClusterModel m, AetherValue.AdmissionEpochValue value) {
+        m.highWater = Option.some(value);
+
+        return m;
+    }
+
+    static ClusterModel removeHighWater(ClusterModel m) {
+        m.highWater = Option.none();
+
+        return m;
+    }
+
+    static ClusterModel removeRingState(ClusterModel m, AetherKey.RingStateKey key) {
+        m.membership = m.membership.withoutCommittedRing(key);
+
+        return m;
     }
 
     static ClusterModel removeRecord(ClusterModel m, NodeId node) {

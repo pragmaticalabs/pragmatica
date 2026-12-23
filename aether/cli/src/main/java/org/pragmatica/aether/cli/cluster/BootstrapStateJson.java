@@ -207,7 +207,7 @@ sealed interface BootstrapStateJson {
     /// No schema-version field marks the file's generation (a format decision, not made here); the type
     /// name is the only discriminator the reader has.
     @SuppressWarnings("JBCT-PAT-01")
-    static CreatedResource parseSingleResourceNode(JsonNode node, ClusterName clusterName) {
+    private static CreatedResource parseSingleResourceNode(JsonNode node, ClusterName clusterName) {
         var type = node.path("type").asText("");
 
         return switch (type) {
@@ -340,7 +340,7 @@ sealed interface BootstrapStateJson {
 
     @Contract
     @SuppressWarnings("JBCT-PAT-01")
-    static void appendResourceJson(StringBuilder sb, CreatedResource resource) {
+    private static void appendResourceJson(StringBuilder sb, CreatedResource resource) {
         switch (resource) {
             case CreatedResource.ProvisionedVm vm -> appendVm(sb, vm);
             case CreatedResource.CloudFirewall firewall -> appendCloudFirewall(sb, firewall);
@@ -503,7 +503,7 @@ sealed interface BootstrapStateJson {
                                                                                         BlankResourceId::new);
     }
 
-    record ParseError(Throwable cause) implements Cause {
+    record ParseError(Throwable cause) implements Cause.HoldsThrowable {
         @Override
         public String message() {
             return "Failed to parse bootstrap state JSON: " + cause.getMessage();

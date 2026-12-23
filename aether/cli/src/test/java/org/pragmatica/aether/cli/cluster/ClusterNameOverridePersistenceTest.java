@@ -7,8 +7,9 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapCommand.ParsedConfig;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
+import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigDiff;
+import org.pragmatica.aether.config.cluster.DiffAction;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
-import org.pragmatica.aether.config.cluster.ClusterConfigError;
 
 import java.util.List;
 
@@ -152,8 +153,7 @@ class ClusterNameOverridePersistenceTest {
                                                  .unwrap();
 
             assertThat(persistedClusterName(desiredToml)).isEqualTo("cli-name");
-            ApplyOrchestrator.dryRun(config(desiredToml), config(persistedUnderOverride))
-                             .onFailure(cause -> fail("apply refused: " + cause.message()));
+            assertThat(immutableChanges(desiredToml, persistedUnderOverride)).isEmpty();
         }
 
         @Test
@@ -161,15 +161,19 @@ class ClusterNameOverridePersistenceTest {
             var desiredToml = ClusterApplyCommand.withClusterNameOverride(TOML, none()).unwrap();
 
             assertThat(desiredToml).isEqualTo(TOML);
-            ApplyOrchestrator.dryRun(config(desiredToml), config(persistedUnderOverride))
-                             .onSuccess(plan -> fail("expected the immutable-name refusal, got plan:\n" + plan))
-                             .onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigError.ImmutableFieldChange.class));
+            assertThat(immutableChanges(desiredToml, persistedUnderOverride))
+                    .containsExactly(new DiffAction.ImmutableFieldChange("cluster.name"));
         }
 
         @Test
         void withClusterNameOverride_blankClusterFlag_fileUnchanged() {
             assertThat(ClusterApplyCommand.withClusterNameOverride(TOML, some(" ")).unwrap()).isEqualTo(TOML);
         }
+    }
+
+    /// The server's apply refuses a plan with immutable changes, computed by the same diff.
+    private static List<DiffAction> immutableChanges(String desiredToml, String storedToml) {
+        return ClusterBootstrapConfigDiff.diff(config(storedToml), config(desiredToml)).immutable();
     }
 
     private static ClusterBootstrapConfig config(String toml) {
@@ -190,6 +194,6 @@ class ClusterNameOverridePersistenceTest {
 
     /// Same composition `BootstrapPhaseFormation.storeClusterConfig` applies before POSTing.
     private static String postedBody(String rawToml) {
-        return BootstrapPhaseFormation.buildConfigJson(SshAuthorizedKeysToml.withAuthorizedKeys(rawToml, List.of()));
+        return BootstrapPhaseFormation.buildConfigJson(SshAuthorizedKeysToml.withAuthorizedKeys(rawToml, List.of())).unwrap();
     }
 }
