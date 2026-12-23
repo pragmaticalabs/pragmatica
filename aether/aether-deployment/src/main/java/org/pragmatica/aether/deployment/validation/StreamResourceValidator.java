@@ -114,14 +114,14 @@ public sealed interface StreamResourceValidator {
     String RULE_INERT_STREAM_CONFIG = "inert-stream-config-key";
     String RULE_INERT_CONSUMER_CONFIG = "inert-consumer-config-key";
     /// #3334 (section 2.5): a redeploy that changes an immutable key of a stream that is already committed, by these four
-    /// ids. The guarantee is per row visibility: the change is refused at deploy validation when the committed row is
-    /// visible in the validating node's KV; otherwise (the row is not yet written, or the local KV lags its commit) it is
-    /// announced not-applied by the node backstop (`StreamConfigChangeNotApplied`). Nothing serialises validation against
-    /// the row's write.
+    /// ids. The refusal here is per row visibility: the change is refused at deploy validation when the committed row is
+    /// visible in the validating node's KV; otherwise (the row is not yet written, or the local KV lags its commit) it
+    /// passes. Nothing serialises validation against the row's write.
     ///
-    /// [#RULE_FACTORS_IMMUTABLE] (#1728) is advisory in the same way: it reads the validating node's applied state, so a
-    /// commit that state does not yet hold passes it. The guarantee is the KV applier's, which refuses a config that
-    /// changes the factors of a committed stream, whoever writes it.
+    /// The guarantee for all four (the factors, #1728, among them) is the KV applier's, which refuses a config that changes
+    /// one over a committed stream, whoever writes it. A refused write is never published, so no
+    /// `StreamConfigChangeNotApplied` is raised for it: a declared create fails naming the setting, and the management and
+    /// publish paths log a WARN on the writing node only.
     String RULE_PARTITION_COUNT_IMMUTABLE = "partition-count-immutable";
     String RULE_FACTORS_IMMUTABLE = "replication-factors-immutable";
     String RULE_TRUNCATION_POLICY_IMMUTABLE = "truncation-policy-immutable";
@@ -207,7 +207,7 @@ public sealed interface StreamResourceValidator {
     ///    [#RULE_STORAGE_KEY_IMMUTABLE] (#3334, section 2.5): a redeploy that changes an immutable key of a stream whose
     ///    config is already committed (the overload taking the committed rows) refuses the publish when the committed row
     ///    is visible in the validating node's KV, so nothing applies and the committed row stays as it is; otherwise the
-    ///    change is announced not-applied by the node backstop. The inert gate wins while a key is inert (R-12): an alias
+    ///    publish passes and the KV applier refuses the write of the changed config. The inert gate wins while a key is inert (R-12): an alias
     ///    already refused as inert is not compared.
     ///
     /// Every other rule is per-section — the parser's, one id per cause type ([#ruleFor]):
@@ -233,7 +233,7 @@ public sealed interface StreamResourceValidator {
     /// with an exact version whose row exists is compared with it ([#committedRowFailures]); an alias with no row (a first
     /// deploy) or a `latest` version (no concrete address at deploy time) is not. So an immutable-key change is refused at
     /// deploy validation when the committed row is visible in the validating node's KV; otherwise (no row visible yet, a
-    /// `latest` alias, or a local KV that lags) it is announced not-applied by the node backstop.
+    /// `latest` alias, or a local KV that lags) it passes, and the declared create or the KV applier refuses the change.
     static Result<StreamValidationPartition> partition(Option<String> resourcesConfig,
                                                        Artifact blueprintArtifact,
                                                        Map<String, String> roleHints,
@@ -391,7 +391,7 @@ public sealed interface StreamResourceValidator {
                                                                              RULE_FACTORS_IMMUTABLE,
                                                                              "stream '" + committed.name()
                                                                             + "' is committed with " + committed.replication()
-                                                                            + " and is now declared with " + declared.replication()
+                                                                            + " and the declaration now resolves to " + declared.replication()
                                                                             + "; the factors of an existing stream cannot change: destroy the stream and create it again"));
     }
 

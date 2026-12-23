@@ -53,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /// #3334 (section 2.5), deploy path: a redeploy that changes an immutable key of a COMMITTED stream is refused at deploy
 /// validation, before any command is applied, by a named rule; the committed `StreamConfigKey` row is unchanged.
-/// `StreamConfigChangeNotApplied` stays the backstop for a local KV that lags a commit.
+/// A local KV that lags a commit passes validation; the KV applier then refuses the write.
 ///
 /// The committed row is looked up by engine key (`namespace:alias:version`) in the node's KV store and threaded into
 /// [StreamResourceValidator#partition] by `BlueprintService` on BOTH publish paths: the artifact path (T-154, T-155,

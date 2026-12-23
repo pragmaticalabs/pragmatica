@@ -48,7 +48,7 @@ public sealed interface ReplicationFactorsError extends Cause {
         public String message() {
             return resource
                  + " is committed with " + committed
-                 + " and is now declared with " + declared
+                 + " and the declaration now resolves to " + declared
                  + "; the replication policy of a live resource is not changed in place: destroy the stream and create it again";
         }
     }

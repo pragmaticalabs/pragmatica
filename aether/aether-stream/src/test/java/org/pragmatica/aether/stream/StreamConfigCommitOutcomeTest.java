@@ -16,6 +16,9 @@ import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource;
 import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.StreamConfig;
+import org.pragmatica.aether.slice.StreamDeclaration;
+import org.pragmatica.aether.slice.TruncationDeclaration;
+import org.pragmatica.aether.slice.TruncationPolicy;
 import org.pragmatica.aether.slice.fence.OwnershipEpochHighWater;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
@@ -46,6 +49,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -245,6 +250,44 @@ class StreamConfigCommitOutcomeTest {
                                                                                                                                             "2"));
     }
 
+    /// One setting fixed for a stream's life, declared differently: with the committed row applied the declared create is
+    /// refused before it proposes, with the row not applied the KV applier's answer refuses it. Both name the setting.
+    @ParameterizedTest
+    @EnumSource(FixedSetting.class)
+    void declaredCreate_overTheAppliedRow_withAnotherFixedSetting_isRefusedByName(FixedSetting setting) {
+        manager.createDeclaredStream(config(COMMITTED));
+        var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+        second.onStreamConfigPut(putOf(committed()));
+
+        assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))), setting);
+    }
+
+    @ParameterizedTest
+    @EnumSource(FixedSetting.class)
+    void declaredCreate_racingTheRow_withAnotherFixedSetting_isRefusedByName(FixedSetting setting) {
+        manager.createDeclaredStream(config(COMMITTED));
+        var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+        assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))), setting);
+    }
+
+    @Test
+    void declaredCreate_overTheAppliedRow_withAnotherRetention_isAdmitted() {
+        manager.createDeclaredStream(config(COMMITTED));
+        var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+        second.onStreamConfigPut(putOf(committed()));
+
+        assertThat(StreamCreateOutcome.tolerateAlreadyExists(second.createDeclaredStream(config(COMMITTED, 2_000)))
+                                      .isSuccess()).isTrue();
+    }
+
+    private void assertRefusedNaming(Result<Unit> outcome, FixedSetting setting) {
+        assertThat(causeOf(outcome)).isInstanceOfSatisfying(StreamError.ImmutableKeyChanged.class,
+                                                            refusal -> assertThat(refusal.key()).isEqualTo(setting.key));
+    }
+
     @Test
     void secondManager_withTheSameSettings_isTheAlreadyExistsAnswer() {
         manager.createDeclaredStream(config(COMMITTED));
@@ -377,6 +420,53 @@ class StreamConfigCommitOutcomeTest {
                                          RetentionPolicy.retentionPolicy(maxCount, 8L * 1024 * 1024, 600_000),
                                          "earliest")
                            .withReplication(factors);
+    }
+
+    private enum FixedSetting {
+        PARTITIONS("partitions"),
+        MAX_EVENT_SIZE("max_event_size"),
+        ENCRYPTION_KEY("encryption_key_id"),
+        TRUNCATION("[truncation]");
+
+        private final String key;
+
+        FixedSetting(String key) {
+            this.key = key;
+        }
+
+        StreamConfig changed(StreamConfig config) {
+            return switch (this) {
+                case PARTITIONS -> config.withPartitions(2);
+                case MAX_EVENT_SIZE -> resized(config, 2_048, config.encryptionKeyId());
+                case ENCRYPTION_KEY -> resized(config, config.maxEventSizeBytes(), Option.some("another-key"));
+                case TRUNCATION -> config.withDeclaration(truncatedUntilConsumed());
+            };
+        }
+
+        private static StreamConfig resized(StreamConfig config, long maxEventSize, Option<String> encryptionKeyId) {
+            return new StreamConfig(config.name(),
+                                    config.partitions(),
+                                    config.retention(),
+                                    config.autoOffsetReset(),
+                                    maxEventSize,
+                                    config.consistencyMode(),
+                                    config.replicationFactor(),
+                                    config.confirmationFactor(),
+                                    config.compression(),
+                                    encryptionKeyId,
+                                    config.incarnation(),
+                                    config.declaration());
+        }
+
+        private static StreamDeclaration truncatedUntilConsumed() {
+            var truncation = TruncationDeclaration.truncationDeclaration(Option.some(TruncationPolicy.UNTIL_CONSUMED),
+                                                                         Option.none());
+
+            return StreamDeclaration.streamDeclaration(Option.none(),
+                                                       Option.some(truncation),
+                                                       Option.none(),
+                                                       Option.none());
+        }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

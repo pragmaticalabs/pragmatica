@@ -1756,30 +1756,21 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// #1564: create a DECLARED stream — a `[streams.X]` resource, a durable topic (and its dead-letter stream)
     /// or a durable entity's log — whose factors its caller resolved from the declaration through
     /// [org.pragmatica.aether.slice.ReplicationDeclaration]. Identical to [#createStream(StreamConfig)], except that
-    /// a stream whose committed factors differ is refused ([ReplicationFactorsError.ChangedOnLiveResource], R8): a
-    /// live resource's replication policy is not changed in place, and keeping the old one silently would leave
-    /// the operator believing the new one holds. "Committed" is the value this node has APPLIED from KV
-    /// ([StreamEntries#appliedConfigs]), else a locally committed entry — so a node that never materialized the stream, or holds
-    /// it uncommitted, refuses rather than publishing its own factors over the committed ones; equal factors
-    /// proceed and re-publish the identical value. Two nodes declaring different factors for a stream neither has yet
-    /// seen committed (#3564): the KV applier takes one and refuses the other ([StreamConfigChange#refusedChange]), and
-    /// the refused one is answered with the same typed cause ([#proposalOutcome]).
+    /// a stream whose committed config differs in a setting fixed for its life ([StreamConfigChange#refusedChange]) is
+    /// refused, naming it (the factors as [ReplicationFactorsError.ChangedOnLiveResource], R8, the others as
+    /// [StreamError.ImmutableKeyChanged]): a live resource's fixed settings are not changed in place, and keeping the
+    /// old ones silently would leave the operator believing the new ones hold. "Committed" is the value this node has
+    /// APPLIED from KV ([StreamEntries#appliedConfigs]), else a locally committed entry — so a node that never
+    /// materialized the stream, or holds it uncommitted, refuses rather than publishing its own settings over the
+    /// committed ones; equal fixed settings
+    /// proceed, whatever the other settings. Two nodes declaring different fixed settings for a stream neither has yet
+    /// seen committed (#3564): the KV applier takes one and refuses the other, and the refused one is answered with the
+    /// same typed cause ([#proposalOutcome]).
     /// The management and system create paths keep [#createStream(StreamConfig)]: they carry no declaration.
     public Result<Unit> createDeclaredStream(StreamConfig config) {
-        return committedReplication(config.name()).fold(() -> success(unit()),
-                                                        committed -> sameFactors(config, committed))
-                                   .flatMap(_ -> createStream(config, CommitMode.DECLARED));
-    }
-
-    private static Result<Unit> sameFactors(StreamConfig config, ReplicationFactors committed) {
-        return config.replication()
-                     .sameAsCommitted("stream '" + config.name() + "'",
-                                      committed)
-                     .map(_ -> unit());
-    }
-
-    private Option<ReplicationFactors> committedReplication(String streamName) {
-        return committedConfigOf(streamName).map(StreamConfig::replication);
+        return committedConfigOf(config.name()).fold(() -> success(unit()),
+                                                     committed -> sameSettings(committed, config))
+                                .flatMap(_ -> createStream(config, CommitMode.DECLARED));
     }
 
     /// The retention policy of the committed config this node has applied for `streamName`, else of a locally committed
@@ -2309,9 +2300,20 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// another life than a committed one of non-zero incarnation, which is a duplicate create. A changed setting is named
     /// first: a declared create that lost to another declaration is told what differs.
     private static Result<Unit> outcomeOver(StreamConfig committed, StreamConfig proposed) {
-        return sameFactors(proposed,
-                           committed.replication()).flatMap(_ -> sameFixedSettings(committed, proposed))
-                          .flatMap(_ -> sameLife(committed, proposed));
+        return sameSettings(committed, proposed).flatMap(_ -> sameLife(committed, proposed));
+    }
+
+    /// `proposed` keeps every fixed setting of `committed`, else the typed refusal naming the first it changes. The one
+    /// comparison of a create against a committed config, applied before the proposal and over the applier's answer.
+    private static Result<Unit> sameSettings(StreamConfig committed, StreamConfig proposed) {
+        return sameFactors(proposed, committed.replication()).flatMap(_ -> sameFixedSettings(committed, proposed));
+    }
+
+    private static Result<Unit> sameFactors(StreamConfig config, ReplicationFactors committed) {
+        return config.replication()
+                     .sameAsCommitted("stream '" + config.name() + "'",
+                                      committed)
+                     .map(_ -> unit());
     }
 
     private static Result<Unit> sameFixedSettings(StreamConfig committed, StreamConfig proposed) {

@@ -81,7 +81,7 @@ class StreamResourceValidatorCommittedRowTest {
                                                                        .asString()
                                                                        .contains("'" + ENGINE_KEY + "'")
                                                                        .contains("committed with replication_factor=3, confirmation_factor=2")
-                                                                       .contains("declared with replication_factor=3, confirmation_factor=3")
+                                                                       .contains("now resolves to replication_factor=3, confirmation_factor=3")
                                                                        .contains("destroy the stream and create it again");
         }
 
