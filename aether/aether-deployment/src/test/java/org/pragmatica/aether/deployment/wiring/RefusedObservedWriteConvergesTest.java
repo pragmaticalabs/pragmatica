@@ -130,7 +130,8 @@ class RefusedObservedWriteConvergesTest {
                    : new ConsensusError.AlreadyCommitted(SELF, submission.id().id(), CommittedOutcome.APPLIED).promise();
         }
 
-        /// The same row again, under a stamp above the submission that arrives now and below the node's next. The row is version-fenced, so an
+        /// The same row again, under a stamp above the submission that arrives now and below the node's next. Both come from the node's own
+        /// source: one minted by an unrelated source in the same millisecond sorts on either side by chance. The row is version-fenced, so an
         /// equal version is admitted only after a removal, and the removal needs its witness.
         private void stampTheRowAnew() {
             var row = store.get(ROW).unwrap();
