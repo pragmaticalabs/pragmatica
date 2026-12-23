@@ -10,8 +10,11 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
@@ -24,6 +27,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// nothing to reclaim, and a graceful shutdown gives the mount up.
 class MountClaimTest {
     private static final TimeSpan NO_WAIT = TimeSpan.timeSpan(0).millis();
+    /// Longer than the time limit of every test that uses it: a claim that waits it out fails its test.
+    private static final TimeSpan LONG_WAIT = TimeSpan.timeSpan(120).seconds();
 
     @TempDir
     Path mount;
@@ -96,6 +101,70 @@ class MountClaimTest {
         assertThat(failureOf(MountClaim.claim(mount, "node-a"))).as("one holder, the same node included").isInstanceOf(MountClaim.Held.class);
         first.release();
         assertThat(MountClaim.claim(mount, "node-a").isSuccess()).as("control: free after the release").isTrue();
+    }
+
+    /// The release comes while the second claim waits, so the wait must not hold what the release needs.
+    @Test
+    @Timeout(30)
+    void claim_sameNodeWhoseClaimIsReleasedDuringTheWait_getsTheMount() throws Exception {
+        var first = MountClaim.claim(mount, "node-a").unwrap();
+        var second = new AtomicReference<Result<MountClaim>>();
+        var claimant = Thread.ofPlatform().daemon().start(() -> second.set(MountClaim.claim(mount, "node-a", LONG_WAIT)));
+
+        awaitWaiting(claimant);
+        assertThat(second.get()).as("undecided while the first claim is held").isNull();
+        first.release();
+        claimant.join();
+
+        assertThat(second.get().isSuccess()).as("the released mount goes to the waiting claimant").isTrue();
+        assertThat(failureOf(MountClaim.claim(mount, "node-b"))).as("which holds it").isInstanceOf(MountClaim.Held.class);
+    }
+
+    @Test
+    @Timeout(30)
+    void claim_sameNodeWhoseClaimIsNeverReleased_isRefusedOnlyAfterTheWait() {
+        MountClaim.claim(mount, "node-a").unwrap();
+        var started = System.nanoTime();
+
+        var refusal = MountClaim.claim(mount, "node-a", TimeSpan.timeSpan(300).millis());
+
+        assertThat(failureOf(refusal)).isInstanceOf(MountClaim.Held.class);
+        assertThat(System.nanoTime() - started).as("the whole wait was given to the release").isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(300));
+    }
+
+    /// Only an earlier run of the same node is worth waiting for.
+    @Test
+    @Timeout(30)
+    void claim_anotherNode_isRefusedAtOnce_howeverLongItMayWait() {
+        MountClaim.claim(mount, "node-a").unwrap();
+
+        assertThat(failureOf(MountClaim.claim(mount, "node-b", LONG_WAIT))).isInstanceOf(MountClaim.Held.class);
+    }
+
+    @Test
+    @Timeout(30)
+    void claim_interruptedWhileItWaits_isRefusedAndKeepsTheInterrupt() throws Exception {
+        MountClaim.claim(mount, "node-a").unwrap();
+        var refusal = new AtomicReference<Result<MountClaim>>();
+        var interrupted = new AtomicBoolean();
+        var claimant = Thread.ofPlatform().daemon().start(() -> {
+            refusal.set(MountClaim.claim(mount, "node-a", LONG_WAIT));
+            interrupted.set(Thread.currentThread().isInterrupted());
+        });
+
+        awaitWaiting(claimant);
+        claimant.interrupt();
+        claimant.join();
+
+        assertThat(failureOf(refusal.get())).isInstanceOf(MountClaim.Held.class);
+        assertThat(interrupted).isTrue();
+    }
+
+    private static void awaitWaiting(Thread claimant) throws InterruptedException {
+        while (claimant.getState() != Thread.State.TIMED_WAITING) {
+            assertThat(claimant.isAlive()).as("the claimant waits for the release").isTrue();
+            Thread.sleep(5);
+        }
     }
 
     /// An operator who sees the refusal has to know what to wait for: the oldest writer still running, or a node nobody stopped.

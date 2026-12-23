@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -243,6 +245,45 @@ class AetherNodeStorageIdentityBootTest {
         } finally {
             other.release();
         }
+    }
+
+    /// A node restarted in one JVM while its earlier run is still stopping: the boot waits for that run to give the volume up.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void volumeHeldByAnEarlierRunOfTheNode_bootWaitsForItsRelease() {
+        var volume = freshVolume();
+        var earlier = StorageIdentityLock.acquire(volume, NODE).unwrap();
+
+        assertBootWaitsFor(volume, earlier::release);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void diskMountHeldByAnEarlierRunOfTheNode_bootWaitsForItsRelease() {
+        var volume = freshVolume();
+        var earlier = MountClaim.claim(diskMount(volume), NODE).unwrap();
+
+        assertBootWaitsFor(volume, earlier::release);
+    }
+
+    private void assertBootWaitsFor(Path volume, Supplier<Unit> release) {
+        var released = new AtomicBoolean();
+
+        Thread.ofPlatform().daemon().start(() -> releaseLater(release, released));
+        node = bootOver(volume).unwrap();
+
+        assertThat(released).as("the boot ended only after the earlier run's release").isTrue();
+    }
+
+    // The delay outlasts a boot that does not wait.
+    private static void releaseLater(Supplier<Unit> release, AtomicBoolean released) {
+        try {
+            SECONDS.sleep(8);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        released.set(true);
+        release.get();
     }
 
     /// The operator's `disk_path` may sit beside files that are not Aether's (`/var/aether`, `/srv/aether`): they are not data without an id.
