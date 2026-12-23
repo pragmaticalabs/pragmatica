@@ -2,7 +2,6 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-
 package org.pragmatica.aether.controller;
 
 import java.util.ArrayList;
@@ -13,19 +12,26 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.slice.MethodName;
+import org.pragmatica.aether.invoke.SliceFailureEvent;
 import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailed;
+import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailureEnded;
+import org.pragmatica.aether.invoke.SliceFailureEvent.Ending;
 import org.pragmatica.aether.metrics.ExecutionOutcomeKeys;
 import org.pragmatica.cluster.metrics.MetricObservation;
 import org.pragmatica.consensus.NodeId;
 
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #1573: the leader-side verdict over per-window DELTAS of the cumulative pong counters.
 class AllInstancesFailedDetectorTest {
     private static final Artifact V2 = Artifact.artifact("org.test:my-slice:2.0.0").unwrap();
+    private static final Artifact V1 = Artifact.artifact("org.test:my-slice:1.0.0").unwrap();
     private static final NodeId A = NodeId.nodeId("node-a").unwrap();
     private static final NodeId B = NodeId.nodeId("node-b").unwrap();
     private static final String METHOD = "doSomething";
@@ -35,15 +41,17 @@ class AllInstancesFailedDetectorTest {
     private final Map<NodeId, MetricObservation> observations = new HashMap<>();
     private final Map<NodeId, Long> sequences = new HashMap<>();
     private final List<AllInstancesFailed> published = new ArrayList<>();
+    private final List<AllInstancesFailureEnded> ended = new ArrayList<>();
+    private final Map<Artifact, Set<NodeId>> active = new HashMap<>(Map.of(V2, Set.of(A, B)));
     private AllInstancesFailedDetector detector;
 
     @BeforeEach
     void setUp() {
         detector = AllInstancesFailedDetector.allInstancesFailedDetector(() -> Map.copyOf(observations),
-                                                                          () -> Map.of(V2, Set.of(A, B)),
-                                                                          leader::get,
-                                                                          published::add,
-                                                                          clock::get);
+                                                                         () -> Map.copyOf(active),
+                                                                         leader::get,
+                                                                         this::capture,
+                                                                         clock::get);
     }
 
     @Test
@@ -55,7 +63,6 @@ class AllInstancesFailedDetectorTest {
         pong(B, 1, 0, 4);
         tick();
         tick();
-
         assertThat(published).hasSize(1);
         assertThat(published.getFirst().artifact()).isEqualTo(V2);
         assertThat(published.getFirst().attemptedNodes()).containsExactly(A, B);
@@ -69,7 +76,6 @@ class AllInstancesFailedDetectorTest {
         pong(A, 1, 0, 50);
         pong(B, 1, 0, 50);
         tick();
-
         assertThat(published).as("old cumulative defects are a baseline, not window activity").isEmpty();
     }
 
@@ -81,7 +87,6 @@ class AllInstancesFailedDetectorTest {
         pong(A, 1, 0, 5);
         pong(B, 1, 1, 5);
         tick();
-
         assertThat(published).isEmpty();
     }
 
@@ -93,7 +98,6 @@ class AllInstancesFailedDetectorTest {
         pong(A, 1, 0, 5);
         pong(B, 1, 0, 2);
         tick();
-
         assertThat(published).isEmpty();
     }
 
@@ -109,7 +113,6 @@ class AllInstancesFailedDetectorTest {
         advance(AllInstancesFailedDetector.FRESHNESS.millis() + 1);
         pong(A, 1, 0, 10);
         tick();
-
         assertThat(published).as("B's pong stopped advancing: undecidable, never a trigger").isEmpty();
     }
 
@@ -127,7 +130,6 @@ class AllInstancesFailedDetectorTest {
         advance(AllInstancesFailedDetector.FRESHNESS.millis() + 1);
         pong(A, 1, 0, 5);
         tick();
-
         assertThat(published).as("B is stale: its in-window defects must not complete a verdict").isEmpty();
     }
 
@@ -144,7 +146,6 @@ class AllInstancesFailedDetectorTest {
         pong(A, 1, 0, 3);
         pong(B, 1, 0, 3);
         tick();
-
         assertThat(published).as("A's earlier success is still in the window").isEmpty();
     }
 
@@ -156,7 +157,6 @@ class AllInstancesFailedDetectorTest {
         observations.put(A, new MetricObservation(2, 1, clock.get(), counts(0, 100)));
         pong(B, 1, 0, 5);
         tick();
-
         assertThat(published).as("a restarted producer's cumulative defects are not a window delta").isEmpty();
     }
 
@@ -171,7 +171,6 @@ class AllInstancesFailedDetectorTest {
         pong(A, 1, 0, 5);
         pong(B, 1, 0, 5);
         tick();
-
         assertThat(published).as("A's defects aged out before B's arrived").isEmpty();
     }
 
@@ -184,7 +183,6 @@ class AllInstancesFailedDetectorTest {
         pong(A, 1, 0, 5);
         pong(B, 1, 0, 5);
         tick();
-
         assertThat(published).isEmpty();
         leader.set(true);
         tick();
@@ -205,8 +203,142 @@ class AllInstancesFailedDetectorTest {
         pong(A, 1, 1, 10);
         pong(B, 1, 0, 10);
         tick();
-
         assertThat(published).hasSize(2);
+    }
+
+    /// #4061: the alert ends when its method serves again on a hosting node.
+    @Test
+    void methodServingAgain_endsTheEpisodeOnce() {
+        failAll();
+        pong(A, 1, 1, 5);
+        tick();
+        pong(A, 1, 2, 5);
+        tick();
+        assertThat(ended).containsExactly(endedOf(V2, Ending.SERVING_AGAIN));
+    }
+
+    @Test
+    void silenceAfterTheFailure_doesNotEndTheEpisode() {
+        failAll();
+        advance(AllInstancesFailedDetector.WINDOW.millis() + 1);
+        tick();
+        assertThat(ended).as("no traffic is not recovery").isEmpty();
+    }
+
+    @Test
+    void successAfterASilentWindow_stillEndsTheEpisode() {
+        failAll();
+        advance(AllInstancesFailedDetector.WINDOW.millis() + 1);
+        tick();
+        pong(A, 1, 1, 5);
+        tick();
+        assertThat(ended).containsExactly(endedOf(V2, Ending.SERVING_AGAIN));
+    }
+
+    @Test
+    void successOfAnotherMethod_doesNotEndTheEpisode() {
+        failAll();
+        observations.put(A,
+                         new MetricObservation(1,
+                                               sequences.merge(A, 1L, Long::sum),
+                                               clock.get(),
+                                               Map.of(ExecutionOutcomeKeys.successKey(V2, "other"), 3.0)));
+        tick();
+        observations.put(A,
+                         new MetricObservation(1,
+                                               sequences.merge(A, 1L, Long::sum),
+                                               clock.get(),
+                                               Map.of(ExecutionOutcomeKeys.successKey(V2, "other"), 6.0)));
+        tick();
+        assertThat(ended).isEmpty();
+    }
+
+    @Test
+    void successOnANodeThatHostsNothing_doesNotEndTheEpisode() {
+        var stranger = NodeId.nodeId("node-c").unwrap();
+
+        pong(stranger, 1, 0, 0);
+        failAll();
+        pong(stranger, 1, 4, 0);
+        tick();
+        assertThat(ended).isEmpty();
+    }
+
+    @Test
+    void failingAgainAfterTheEnd_publishesExactlyOneNewEpisode() {
+        failAll();
+        pong(A, 1, 1, 5);
+        tick();
+        advance(AllInstancesFailedDetector.WINDOW.millis() + 1);
+        pong(A, 1, 1, 10);
+        pong(B, 1, 0, 10);
+        tick();
+        tick();
+        assertThat(published).hasSize(2);
+        assertThat(ended).hasSize(1);
+    }
+
+    @Test
+    void leadershipLoss_endsTheEpisodeAsUnobservable_once() {
+        failAll();
+        leader.set(false);
+        tick();
+        tick();
+        assertThat(ended).containsExactly(endedOf(V2, Ending.LEADERSHIP_LOST));
+    }
+
+    /// The rollback case: the failed version has no instance left and the method serves on the previous version.
+    @Test
+    void failedVersionGone_andMethodServingOnAnotherVersion_endsTheEpisode() {
+        failAll();
+        active.clear();
+        active.put(V1, Set.of(A));
+        servedByV1(1);
+        tick();
+        servedByV1(2);
+        tick();
+        assertThat(ended).containsExactly(endedOf(V2, Ending.SERVING_AGAIN));
+    }
+
+    @Test
+    void anotherVersionServing_whileTheFailedOneIsStillHosted_doesNotEndTheEpisode() {
+        failAll();
+        active.put(V1, Set.of(A));
+        servedByV1(1);
+        tick();
+        servedByV1(2);
+        tick();
+        assertThat(ended).isEmpty();
+    }
+
+    private void capture(SliceFailureEvent event) {
+        switch (event) {
+            case AllInstancesFailed failed -> published.add(failed);
+            case AllInstancesFailureEnded end -> ended.add(end);
+        }
+    }
+
+    private void failAll() {
+        pong(A, 1, 0, 0);
+        pong(B, 1, 0, 0);
+        tick();
+        pong(A, 1, 0, 5);
+        pong(B, 1, 0, 5);
+        tick();
+    }
+
+    private void servedByV1(long successes) {
+        observations.put(A,
+                         new MetricObservation(1,
+                                               sequences.merge(A, 1L, Long::sum),
+                                               clock.get(),
+                                               Map.of(ExecutionOutcomeKeys.successKey(V1, METHOD), (double) successes)));
+    }
+
+    private static AllInstancesFailureEnded endedOf(Artifact artifact, Ending ending) {
+        return AllInstancesFailureEnded.allInstancesFailureEnded(artifact,
+                                                                 MethodName.methodName(METHOD).unwrap(),
+                                                                 ending);
     }
 
     private void tick() {

@@ -960,6 +960,9 @@ public class AlertManager {
                   event.lastError().map(Cause::message).or("unknown error"));
     }
 
+    @MessageReceiver
+    public void onAllInstancesFailureEnded(SliceFailureEvent.AllInstancesFailureEnded event) {}
+
     private final Map<String, SliceFailureAlert> activeSliceFailureAlerts = new ConcurrentHashMap<>();
 
     private final LinkedBlockingDeque<SliceFailureHistoryEntry> sliceFailureHistory = new LinkedBlockingDeque<>(MAX_SLICE_FAILURE_HISTORY);

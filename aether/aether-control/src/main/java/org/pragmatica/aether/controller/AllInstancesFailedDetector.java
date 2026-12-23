@@ -21,6 +21,7 @@ import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.invoke.SliceFailureEvent;
 import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailed;
 import org.pragmatica.aether.metrics.ExecutionOutcomeKeys;
 import org.pragmatica.aether.metrics.ExecutionOutcomeKeys.ParsedKey;
@@ -81,7 +82,7 @@ public final class AllInstancesFailedDetector {
     private final Supplier<Map<NodeId, MetricObservation>> observations;
     private final Supplier<Map<Artifact, Set<NodeId>>> activeInstances;
     private final BooleanSupplier isLeader;
-    private final Consumer<AllInstancesFailed> publisher;
+    private final Consumer<SliceFailureEvent> publisher;
     private final LongSupplier clockMs;
     private final Map<NodeId, Baseline> baselines = new HashMap<>();
     private final Map<NodeId, Long> lastAdvanceMs = new HashMap<>();
@@ -91,7 +92,7 @@ public final class AllInstancesFailedDetector {
     private AllInstancesFailedDetector(Supplier<Map<NodeId, MetricObservation>> observations,
                                        Supplier<Map<Artifact, Set<NodeId>>> activeInstances,
                                        BooleanSupplier isLeader,
-                                       Consumer<AllInstancesFailed> publisher,
+                                       Consumer<SliceFailureEvent> publisher,
                                        LongSupplier clockMs) {
         this.observations = observations;
         this.activeInstances = activeInstances;
@@ -103,7 +104,7 @@ public final class AllInstancesFailedDetector {
     public static AllInstancesFailedDetector allInstancesFailedDetector(Supplier<Map<NodeId, MetricObservation>> observations,
                                                                         Supplier<Map<Artifact, Set<NodeId>>> activeInstances,
                                                                         BooleanSupplier isLeader,
-                                                                        Consumer<AllInstancesFailed> publisher,
+                                                                        Consumer<SliceFailureEvent> publisher,
                                                                         LongSupplier clockMs) {
         return new AllInstancesFailedDetector(observations, activeInstances, isLeader, publisher, clockMs);
     }
