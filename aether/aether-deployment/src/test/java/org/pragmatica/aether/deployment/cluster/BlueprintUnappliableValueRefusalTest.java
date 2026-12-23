@@ -47,7 +47,16 @@ class BlueprintUnappliableValueRefusalTest {
 
             """;
 
-    private record Case(String sections, String key) {}
+    /// `root` holds keys written before the first header, `sections` follows the slices.
+    private record Case(String root, String sections, String key) {
+        Case(String sections, String key) {
+            this("", sections, key);
+        }
+
+        String dsl() {
+            return root + HEADER + sections;
+        }
+    }
 
     private static final List<Case> CASES = List.of(
         new Case("[deployment]\nschema_required = \"no\"", "deployment.schema_required"),
@@ -62,20 +71,24 @@ class BlueprintUnappliableValueRefusalTest {
         new Case("[[deployment.canary.stages]]\nobservation_minutes = 1.5", "deployment.canary.stages[0].observation_minutes"),
         new Case("[deployment]\nmax_error_rate = \"low\"", "deployment.max_error_rate"),
         new Case("[deployment]\nmax_latency_ms = \"slow\"", "deployment.max_latency_ms"),
-        new Case("[deployment]\ndrain_timeout_ms = \"soon\"", "deployment.drain_timeout_ms"));
+        new Case("[deployment]\ndrain_timeout_ms = \"soon\"", "deployment.drain_timeout_ms"),
+        new Case("[[deployment]]\nschema_required = false", "[[deployment]]"),
+        new Case("[[security]]\noverride_policy = \"full\"", "[[security]]"),
+        new Case("[[security.overrides]]\n\"GET /a\" = \"role:admin\"", "[[security.overrides]]"),
+        new Case("[[deployment.canary]]\nstages = 1", "[[deployment.canary]]"));
 
     @Test
     void bodyPublish_andValidate_refuseNamingTheKey() {
         var softly = new SoftAssertions();
 
         for (var refused : CASES) {
-            var service = service(HEADER + refused.sections());
+            var service = service(refused.dsl());
 
-            softly.assertThat(failureOf(service.publish(HEADER + refused.sections())))
-                  .as("publish %s", refused.sections())
+            softly.assertThat(failureOf(service.publish(refused.dsl())))
+                  .as("publish %s", refused.dsl())
                   .contains(refused.key());
-            softly.assertThat(service.validate(HEADER + refused.sections()).fold(Cause::message, _ -> "accepted"))
-                  .as("validate %s", refused.sections())
+            softly.assertThat(service.validate(refused.dsl()).fold(Cause::message, _ -> "accepted"))
+                  .as("validate %s", refused.dsl())
                   .contains(refused.key());
         }
 
@@ -87,8 +100,8 @@ class BlueprintUnappliableValueRefusalTest {
         var softly = new SoftAssertions();
 
         for (var refused : CASES) {
-            softly.assertThat(failureOf(service(HEADER + refused.sections()).publishFromArtifact(COORDS + ":blueprint")))
-                  .as("publishFromArtifact %s", refused.sections())
+            softly.assertThat(failureOf(service(refused.dsl()).publishFromArtifact(COORDS + ":blueprint")))
+                  .as("publishFromArtifact %s", refused.dsl())
                   .contains(refused.key());
         }
 

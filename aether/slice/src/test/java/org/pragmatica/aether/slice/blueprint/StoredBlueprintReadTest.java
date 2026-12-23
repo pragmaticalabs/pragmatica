@@ -27,7 +27,11 @@ class StoredBlueprintReadTest {
                                                             "[deployment.canary]\nstages = [1]",
                                                             "[deployment]\nstrategy = \"canary\"\ncanary = 5",
                                                             "[[deployment.canary.stages]]\ntraffic_percent = \"10\"",
-                                                            "[deployment]\nmax_latency_ms = \"slow\"");
+                                                            "[deployment]\nmax_latency_ms = \"slow\"",
+                                                            "[[deployment]]\nschema_required = false",
+                                                            "[[security]]\noverride_policy = \"full\"",
+                                                            "[[security.overrides]]\n\"GET /a\" = \"public\"",
+                                                            "[[deployment.canary]]\nstages = 1");
 
     @Test
     void parse_refuses_whatParseStoredStillReads() {

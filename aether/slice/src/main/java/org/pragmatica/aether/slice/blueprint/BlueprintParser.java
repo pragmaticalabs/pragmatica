@@ -89,6 +89,7 @@ public interface BlueprintParser {
         doc.rawValue("deployment", "canary")
            .filter(value -> !(value instanceof Map<?, ?>))
            .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary", "a table")));
+        collectTableArrayRefusals(written, refusals);
         doc.rawValue("deployment.canary", "stages")
            .filter(value -> !isTableList(value))
            .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary.stages", "a list of tables")));
@@ -105,6 +106,21 @@ public interface BlueprintParser {
         return Result.allOf(Stream.concat(refusals.stream().map(Cause::<Unit> result),
                                           Stream.of(doc.requireNoTypeMismatches().mapToUnit()))
                                   .toList()).mapToUnit();
+    }
+
+    /// A section written as `[[name]]` is read by nothing.
+    @Contract
+    private static void collectTableArrayRefusals(TomlDocument written, List<Cause> refusals) {
+        written.tableArrayNames()
+               .stream()
+               .filter(BlueprintParser::isSectionOnly)
+               .sorted()
+               .forEach(name -> refusals.add(UnappliableValue.unappliableValue("[[" + name + "]]",
+                                                                               "a [" + name + "] section")));
+    }
+
+    private static boolean isSectionOnly(String name) {
+        return BlueprintSections.SECTIONS.contains(name) && !BlueprintSections.TABLE_ARRAYS.contains(name);
     }
 
     @Contract
