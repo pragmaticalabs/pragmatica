@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -21,6 +22,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// A0b: a disk-tier mount belongs to one live node. The claim is an OS file lock, so the exclusion does not depend on guessing
 /// whether another process is alive: a second node is refused whatever the claim file says, a holder that is gone leaves
@@ -160,11 +162,13 @@ class MountClaimTest {
         assertThat(interrupted).isTrue();
     }
 
-    private static void awaitWaiting(Thread claimant) throws InterruptedException {
-        while (claimant.getState() != Thread.State.TIMED_WAITING) {
-            assertThat(claimant.isAlive()).as("the claimant waits for the release").isTrue();
-            Thread.sleep(5);
-        }
+    private static void awaitWaiting(Thread claimant) {
+        var state = pollUntil(claimant::getState,
+                              current -> current == Thread.State.TIMED_WAITING || current == Thread.State.TERMINATED,
+                              Duration.ofSeconds(30)).assertMet("the claimant waits for the release")
+                                                     .finalValue();
+
+        assertThat(state).as("the claimant waits for the release").isEqualTo(Thread.State.TIMED_WAITING);
     }
 
     /// An operator who sees the refusal has to know what to wait for: the oldest writer still running, or a node nobody stopped.
