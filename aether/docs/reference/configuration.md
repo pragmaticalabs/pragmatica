@@ -1061,11 +1061,11 @@ pool.max_connections = 10
 
 ### Blueprint `[deployment]`
 
-The deployment policy table in the blueprint itself (not `resources.toml`). It exists only when `strategy` is present; without it the blueprint has no deployment config.
+The deployment policy table in the blueprint itself (`blueprint.toml`, or the text submitted to publish), not `resources.toml`. It takes effect when `strategy` or `schema_required` is present; `schema_required` is resolved once at publish and stored with the blueprint. A `[deployment]` table in `resources.toml` has no effect, and publishing the artifact raises the `deployment-table-in-resources` deploy warning.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `strategy` | string | none (table ignored) | `rolling`, `canary` or `blue-green` |
+| `strategy` | string | `rolling` when `schema_required` is present; otherwise the table is ignored | `rolling`, `canary` or `blue-green` |
 | `max_error_rate` | double | `0.01` | Error-rate ceiling. Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
 | `max_latency_ms` | long | `500` | Latency ceiling (ms). Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
 | `drain_timeout_ms` | long | `300000` | Drain timeout (ms). Parsed and stored on `DeploymentConfig`; **read by no production code** today. The value given to `aether deploy` (`blueGreen.drainTimeoutMs`) is accepted, and nothing acts on it either |

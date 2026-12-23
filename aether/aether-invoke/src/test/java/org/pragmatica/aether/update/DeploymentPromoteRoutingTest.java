@@ -56,8 +56,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DeploymentPromoteRoutingTest {
     private static final Version OLD = Version.version("1.0.0").unwrap();
     private static final Version NEW = Version.version("2.0.0").unwrap();
-    private static final Artifact FIRST = Artifact.artifact("org.test:first-slice:1.0.0").unwrap();
-    private static final Artifact SECOND = Artifact.artifact("org.test:second-slice:1.0.0").unwrap();
+    private static final Artifact FIRST = Artifact.artifact("org.test:first-slice:2.0.0").unwrap();
+    private static final Artifact SECOND = Artifact.artifact("org.test:second-slice:2.0.0").unwrap();
     private static final List<ArtifactBase> BASES = List.of(FIRST.base(), SECOND.base());
     private static final String BLUEPRINT = "org.test:my-app:1.0.0";
 

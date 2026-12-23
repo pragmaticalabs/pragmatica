@@ -8,8 +8,10 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.messaging.MessageRouter;
 
@@ -43,6 +45,7 @@ class SliceTargetDefaultFloorTest {
 
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(kvStore);
         seed(kvStore, DeploymentKey.deploymentKey(DEPLOYMENT_ID), deployedValue());
+        seed(kvStore, VersionRoutingKey.versionRoutingKey(BASE), VersionRoutingValue.versionRoutingValue(V1, V2));
 
         var manager = DeploymentManager.deploymentManager(rabiaNode, kvStore);
 
