@@ -80,6 +80,7 @@ class ManagementForwardOwnerGuardWiringTest {
 
     private final RecordingClusterNetwork network = new RecordingClusterNetwork();
     private final StreamPartitionManager partitionManager = StreamPartitionManager.streamPartitionManager(Long.MAX_VALUE);
+    private Serializer serializer = new StubSerializer();
 
     @AfterEach
     void tearDown() {
@@ -121,6 +122,19 @@ class ManagementForwardOwnerGuardWiringTest {
         assertThat(response.success())
                 .as("only PartitionOwner routes are judged here; everything else dispatches untouched")
                 .isTrue();
+    }
+
+    /// The response of a dispatched request cannot be encoded: the requester still gets one answer, a failure.
+    @Test
+    void onHttpForwardRequest_responseEncodingFails_answersOneFailure() {
+        serializer = new UnencodableResponseSerializer();
+
+        server("/api/v1/no/such/route", Option.some(OTHER)).onHttpForwardRequest(forwardRequest());
+
+        var response = soleResponse();
+
+        assertThat(response.success()).isFalse();
+        assertThat(new String(response.payload())).startsWith("Response serialization failed");
     }
 
     @Test
@@ -253,7 +267,7 @@ class ManagementForwardOwnerGuardWiringTest {
                                         HttpProtocol.H1,
                                         ForwardingTimeouts.forwardingTimeouts(),
                                         Option.some(network),
-                                        Option.some(new StubSerializer()),
+                                        Option.some(serializer),
                                         Option.some(new StubDeserializer(HttpRequestContext.httpRequestContext(path,
                                                                                                                 "GET",
                                                                                                                 Map.of(),
@@ -338,6 +352,17 @@ class ManagementForwardOwnerGuardWiringTest {
         /// A response encodes to its body, so the frame check and the assertions see what the caller would.
         @Override public <T> byte[] encode(T value) {
             return value instanceof HttpResponseData data ? data.body() : new byte[] {2};
+        }
+    }
+
+    private static final class UnencodableResponseSerializer implements Serializer {
+        @Override public <T> void write(ByteBuf byteBuf, T object) {}
+
+        @Override public <T> byte[] encode(T value) {
+            if (value instanceof HttpResponseData) {
+                throw new IllegalStateException("unencodable response");
+            }
+            return new byte[] {2};
         }
     }
 

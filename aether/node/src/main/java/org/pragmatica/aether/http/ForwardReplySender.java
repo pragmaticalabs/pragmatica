@@ -57,8 +57,8 @@ import org.slf4j.LoggerFactory;
 ///   the first hold and is dropped with the reply (that is its reset on a `Sent`). A burst of replies refused in one episode
 ///   therefore all re-send after the first hold, instead of escalating one shared backoff past the requesters' windows;
 /// - [WriteOutcome.EncodeFailed]: never re-sent (it cannot succeed), one WARN;
-/// - the requester's budget cannot cover the next hold: not re-sent, one WARN. Past the budget the requester has completed
-///   or timed out, so no correlation waits for the reply.
+/// - the re-send window, min(remaining budget, 10 s) (10 s when the request carries no budget), cannot cover the next hold:
+///   not re-sent, one WARN. A requester still waiting past the window times out on its own.
 ///
 /// A re-send can reach a requester that already holds an earlier copy (a `ConnectionDead` frame may have sat in the offline
 /// buffer). The requester ignores a reply for a correlation it no longer waits on (`HttpForwarder#onHttpForwardResponse`
@@ -71,8 +71,8 @@ import org.slf4j.LoggerFactory;
 public final class ForwardReplySender {
     private static final Logger log = LoggerFactory.getLogger(ForwardReplySender.class);
     static final String RESPONSE_TOO_LARGE_DETAIL = "Response too large to forward from the node that served it";
-    /// Re-send window of a reply whose request carried no budget (`Deadline.NO_BUDGET`): the request budget a client's
-    /// management call gets by default.
+    /// Upper bound of the re-send window, which is min(remaining budget, 10 s), and the window itself when the request carried
+    /// no budget (`Deadline.NO_BUDGET`): the request budget a client's management call gets by default.
     private static final TimeSpan UNBUDGETED_REPLY_WINDOW = TimeSpan.timeSpan(10).seconds();
 
     private final Supplier<NodeId> self;
@@ -208,8 +208,8 @@ public final class ForwardReplySender {
                                                         Map.of("Content-Type", "application/problem+json"));
     }
 
-    /// The window is the budget the request arrived with, measured from this first reply send: it can only overstate what is
-    /// left, and a reply that outlives its requester is ignored there.
+    /// The window is min(remaining budget, 10 s), the budget being the one the request arrived with, measured from this first
+    /// reply send: it can only overstate what is left, and a reply that outlives its requester is ignored there.
     @Contract
     private void deliver(ClusterNetwork network, HttpForwardRequest request, HttpForwardMessage reply) {
         deliver(network,
@@ -219,7 +219,7 @@ public final class ForwardReplySender {
                 Deadline.fromWireMillis(request.remainingMillis()).bounded(UNBUDGETED_REPLY_WINDOW));
     }
 
-    /// Sends `reply` to `target` through `network`; `budget` is the requester's remaining wait, which bounds every re-send.
+    /// Sends `reply` to `target` through `network`; `budget` is the re-send window, which bounds every re-send.
     /// The reply gets its own backoff.
     @Contract
     void deliver(ClusterNetwork network, NodeId target, String requestId, HttpForwardMessage reply, TimeSpan budget) {

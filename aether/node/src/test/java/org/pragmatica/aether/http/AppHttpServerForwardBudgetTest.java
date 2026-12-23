@@ -69,11 +69,13 @@ class AppHttpServerForwardBudgetTest {
     private RecordingClusterNetwork network;
     private CountingRouter router;
     private AppHttpServer server;
+    private Serializer serializer;
 
     @BeforeEach
     void setUp() {
         network = new RecordingClusterNetwork();
         router = new CountingRouter();
+        serializer = new StubSerializer();
         server = server(new StubDeserializer(context("/local/thing")));
     }
 
@@ -88,7 +90,7 @@ class AppHttpServerForwardBudgetTest {
                                              HttpRouteRegistry.httpRouteRegistry(),
                                              Option.some(new StubRoutePublisher("GET", "/local/", SELF_NODE, router)),
                                              Option.some(network),
-                                             Option.some(new StubSerializer()),
+                                             Option.some(serializer),
                                              Option.some(deserializer),
                                              Option.none(),
                                              collector,
@@ -143,6 +145,22 @@ class AppHttpServerForwardBudgetTest {
 
         assertThat(network.sentMessages().getFirst()).isInstanceOf(HttpForwardResponse.class);
         assertThat(((HttpForwardResponse) network.sentMessages().getFirst()).success()).isFalse();
+    }
+
+    /// The response of a served request cannot be encoded: the requester still gets one answer, a failure.
+    @Test
+    void onHttpForwardRequest_responseEncodingFails_answersOneFailure() {
+        serializer = new UnencodableResponseSerializer();
+
+        server(new StubDeserializer(context("/local/thing"))).onHttpForwardRequest(forwardRequest("corr-unencodable",
+                                                                                                 Deadline.NO_BUDGET));
+
+        assertThat(network.sentMessages()).hasSize(1);
+        var response = (HttpForwardResponse) network.sentMessages().getFirst();
+
+        assertThat(response.success()).isFalse();
+        assertThat(response.correlationId()).isEqualTo("corr-unencodable");
+        assertThat(new String(response.payload())).startsWith("Response serialization failed");
     }
 
     /// #2249 F5: a response over the cluster frame limit is never sent; the ingress gets a small 502 ProblemDetail
@@ -507,6 +525,17 @@ class AppHttpServerForwardBudgetTest {
             if (value instanceof HttpResponseData data) {
                 lastEncoded = data;
                 return new byte[Math.max(1, Math.min(data.body().length, 64 * 1024))];
+            }
+            return new byte[] {2};
+        }
+    }
+
+    private static final class UnencodableResponseSerializer implements Serializer {
+        @Override public <T> void write(ByteBuf byteBuf, T object) {}
+
+        @Override public <T> byte[] encode(T value) {
+            if (value instanceof HttpResponseData) {
+                throw new IllegalStateException("unencodable response");
             }
             return new byte[] {2};
         }
