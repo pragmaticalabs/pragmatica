@@ -8,6 +8,8 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import org.pragmatica.testlogging.SourceWalk;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -164,13 +166,14 @@ class MapperSafetyTest {
 
     @Test
     void masks_equalPlainRegexScan_forEverySourceOfThisModule() throws IOException {
-        try (var files = Files.walk(Path.of("src"))) {
-            var sources = files.filter(file -> file.toString().endsWith(".java")).toList();
+        var sources = SourceWalk.files(Path.of("src"))
+                                .stream()
+                                .filter(file -> file.toString().endsWith(".java"))
+                                .toList();
 
-            assertTrue(sources.size() > 100, "walk is not vacuous");
-            for (var file : sources) {
-                assertMasksEqualPlainScan(Files.readString(file));
-            }
+        assertTrue(sources.size() > 100, "walk is not vacuous");
+        for (var file : sources) {
+            assertMasksEqualPlainScan(Files.readString(file));
         }
     }
 
