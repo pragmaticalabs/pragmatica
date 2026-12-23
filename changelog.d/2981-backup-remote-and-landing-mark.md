@@ -1,0 +1,2 @@
+### Added (2026-12-23 — #2981: committed keys for a configured remote backup and for the landing of partition metadata)
+- Two runtime keys, written only by a leader transaction: `BackupRemoteKey` records whether the cluster has a remote backup, and `Streams.LandingMarkKey` records the term and revision of a partition's metadata that the remote backup holds. Neither is part of a backup, both are replicated to workers. Nothing in production writes or reads them yet.
