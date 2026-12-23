@@ -71,7 +71,9 @@ class EmberStorageClaimRestartTest {
                                                 START_BOUND);
         assertThat(holdersOf(List.of(node(3)))).as("a held-back node holds its volume although it never started")
                   .containsExactly("held");
-        assertThat(outcomeOf(cluster.stop(), STOP_BOUND)).isEqualTo("success");
+        assertThat(cluster.stop()
+                          .await(STOP_BOUND)
+                          .fold(Cause::message, _ -> "success")).isEqualTo("success");
         assertThat(holdersOf(allInitialNodes())).as("every volume after the stop")
                   .containsExactly("free", "free", "free");
         assertThat(outcomeOf(cluster.start(),
