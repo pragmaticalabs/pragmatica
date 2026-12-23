@@ -691,6 +691,34 @@ class CrossBlueprintDependencyTest {
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
     }
 
+    /// As above, and the second publish declares one slice fewer. Red when: the refused removal is dropped whole, which leaves the target of the
+    /// slice nothing declares any more.
+    @Test
+    void refusedRemoval_ofABlueprintPublishedAgainWithFewerSlices_removesOnlyTheDroppedSlice() {
+        LcSupport.publish(h, blueprint(SHOP, false, "attempt-two", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of())));
+        h.drain();
+        assertThat(ownerOf(BILLING)).as("control: the shop runs both slices").isEqualTo(Option.some(blueprintId(SHOP)));
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.BLUEPRINT_REMOVAL);
+        h.clearLog();
+        h.seedRemove(new AppBlueprintKey(blueprintId(SHOP)));
+        h.drain();
+        var removal = h.submits(ClusterModel.SubmitKind.BLUEPRINT_REMOVAL).getFirst();
+
+        h.advanceBySeconds(1);
+        LcSupport.publish(h, blueprint(SHOP, false, "attempt-again", slice(ORDERS, 4, 2, Set.of())));
+        h.drain();
+        h.holdKinds = Set.of();
+        var refused = h.applyHeld(removal.correlationId());
+
+        assertThat(refused).as("control: the removal is refused").isInstanceOf(Settlement.Refused.class);
+        h.settle(removal, refused);
+        h.drain();
+        h.advanceBySeconds(30);
+
+        assertThat(ownerOf(ORDERS)).as("the slice declared again").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(target(BILLING)).as("the slice no blueprint declares").isEqualTo(Option.none());
+    }
+
     /// The shop's slice is in a rolling update when the refused payments blueprint, which declares it too, is deleted. Red when: the update of a
     /// slice another blueprint owns blocks the delete.
     @Test

@@ -4,9 +4,15 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.lang.Option;
 
@@ -173,5 +179,68 @@ class BlueprintsSurvivorPinsTest {
 
         assertThat(redriveStampAt(boundNs)).as("at the bound").isEqualTo(Option.some(boundNs));
         assertThat(redriveStampAt(boundNs - 1)).as("control: one ns before it").isEqualTo(Option.some(0L));
+    }
+
+    private static final BlueprintId APP_V1 = blueprintId("org.example:app:1.0.0");
+    private static final BlueprintId APP_V2 = blueprintId("org.example:app:2.0.0");
+
+    /// Both versions declare the slice, whose judgment is committed; the later one is its indexed owner.
+    private static ClusterModel withBothVersions() {
+        var m = new ClusterModel();
+
+        List.of(APP_V1, APP_V2).forEach(id -> Indexer.indexBlueprint(m, id, blueprint(id.asString(), false, "a1", slice(ORDERS, 1, 1, Set.of()))));
+        m.judgments = m.judgments.put(ORDERS, new ArtifactJudgmentValue(false, Map.of(CORE_1, 1), Map.of(), Set.of()));
+
+        return m;
+    }
+
+    private static List<AetherKey> removedWith(ClusterModel m, BlueprintId id) {
+        return Blueprints.onBlueprintRemove(m, SurvivorPinSupport.ctx(1_000L, 0L), id).outbox.stream()
+                                                                                            .filter(draft -> draft.kind() == ClusterModel.SubmitKind.BLUEPRINT_REMOVAL)
+                                                                                            .flatMap(draft -> draft.mutations().stream())
+                                                                                            .<AetherKey> map(mutation -> mutation.key())
+                                                                                            .toList();
+    }
+
+    /// Red when: a removed blueprint that does not own the slice leaves its in-flight put behind (`dropPendingTargets` does nothing).
+    @Test
+    void onBlueprintRemove_forgetsTheInFlightPutThatNamesTheBlueprint_andLeavesTheCommittedTarget() {
+        var m = withBothVersions();
+
+        m.targets = m.targets.put(ORDERS.base(), SlFixtures.ownedTarget(ORDERS, 1, 1, APP_V1));
+        m.pendingTargetPuts = m.pendingTargetPuts.put(ORDERS.base(), SlFixtures.ownedTarget(ORDERS_V2, 1, 1, APP_V2));
+
+        assertThat(removedWith(m, APP_V2)).isEmpty();
+        assertThat(m.pendingTargetPuts.containsKey(ORDERS.base())).isFalse();
+    }
+
+    /// Red when: `dropPendingTargets` forgets the put of another blueprint too.
+    @Test
+    void onBlueprintRemove_keepsTheInFlightPutThatNamesAnotherBlueprint() {
+        var m = withBothVersions();
+
+        m.targets = m.targets.put(ORDERS.base(), SlFixtures.ownedTarget(ORDERS, 1, 1, APP_V1));
+        m.pendingTargetPuts = m.pendingTargetPuts.put(ORDERS.base(), SlFixtures.ownedTarget(ORDERS_V2, 1, 1, APP_V2));
+
+        assertThat(removedWith(m, APP_V1)).isEmpty();
+        assertThat(m.pendingTargetPuts.containsKey(ORDERS.base())).isTrue();
+    }
+
+    /// Red when: without a committed target and an in-flight put, the slice does not go with its indexed owner, or goes with another blueprint.
+    @Test
+    void onBlueprintRemove_withoutAnyTarget_theIndexedOwnerDecides() {
+        assertThat(removedWith(withBothVersions(), APP_V2)).as("the indexed owner").containsExactly(new ArtifactJudgmentKey(ORDERS));
+        assertThat(removedWith(withBothVersions(), APP_V1)).as("control: the other version").isEmpty();
+    }
+
+    /// Red when: without a committed target the indexed owner wins over the blueprint the in-flight put names.
+    @Test
+    void onBlueprintRemove_withoutACommittedTarget_theInFlightPutDecides() {
+        var m = withBothVersions();
+
+        m.pendingTargetPuts = m.pendingTargetPuts.put(ORDERS.base(), SlFixtures.ownedTarget(ORDERS, 1, 1, APP_V1));
+
+        assertThat(removedWith(m, APP_V2)).as("the indexed owner, whose put is not the one in flight").isEmpty();
+        assertThat(removedWith(m, APP_V1)).as("the blueprint the put names").containsExactly(new ArtifactJudgmentKey(ORDERS));
     }
 }
