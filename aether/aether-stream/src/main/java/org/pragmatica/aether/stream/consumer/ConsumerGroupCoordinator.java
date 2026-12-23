@@ -282,8 +282,9 @@ public sealed interface ConsumerGroupCoordinator {
                 }
 
                 clusterNode.apply(removals)
-                           .onFailure(cause -> log.error("Reclaim proposal failed for stream {}: {}",
+                           .onFailure(cause -> log.error("Reclaim proposal failed for stream {}, keys {}: {}",
                                                          streamName,
+                                                         removals.stream().map(KVCommand::key).toList(),
                                                          cause.message()));
             }
 

@@ -24,6 +24,8 @@ import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 
 /// The write path of both deployment FSM interpreters (phase-3 design 4.2, 5.2): `ClusterNode.apply(List)` on the switchable cluster
@@ -57,6 +59,8 @@ import org.pragmatica.lang.Promise;
 /// **Absorption, named.** An `apply` failure is turned into a `Failed` settlement, which is translation, not absorption: the cause's
 /// text travels in the settlement and the FSM decides (retry, re-derive, give up). No failure is dropped here.
 public final class Submitter {
+    private static final Logger log = LoggerFactory.getLogger(Submitter.class);
+
     /// What the interpreter reads from the committed mirror: the leader record and any value, from the same store.
     public interface CommittedReader {
         Option<LeaderValue> leader();
@@ -160,8 +164,21 @@ public final class Submitter {
     private Promise<List<Settled>> send(List<ClusterEffect.Submit> submits) {
         return applied(submits.stream().<KVCommand<AetherKey>> map(ClusterEffect.Submit::transaction).toList()).map(results -> settled(submits,
                                                                                                                                        results))
-                      .recover(cause -> failedAll(submits,
-                                                  cause.message()));
+                      .recover(cause -> unconfirmed(submits, cause));
+    }
+
+    /// #4334: the FSM releases a step the cluster did not take and leaves it to a later reconcile, so this line is the only trace of the cause.
+    private static List<Settled> unconfirmed(List<ClusterEffect.Submit> submits, Cause cause) {
+        log.warn("Deployment write of keys {} was not confirmed: {}", mutatedKeys(submits), cause.message());
+
+        return failedAll(submits, cause.message());
+    }
+
+    private static List<AetherKey> mutatedKeys(List<ClusterEffect.Submit> submits) {
+        return submits.stream()
+                      .flatMap(submit -> submit.transaction().mutations().stream())
+                      .map(KVCommand.Mutation::key)
+                      .toList();
     }
 
     private Promise<List<Object>> applied(List<KVCommand<AetherKey>> commands) {
