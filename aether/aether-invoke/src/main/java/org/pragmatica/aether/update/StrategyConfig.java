@@ -6,6 +6,7 @@ package org.pragmatica.aether.update;
 
 import java.util.List;
 
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 
 
@@ -13,6 +14,11 @@ public sealed interface StrategyConfig {
     record CanaryConfig(List<CanaryStage> stages, CanaryAnalysisConfig analysisConfig) implements StrategyConfig {
         public CanaryConfig {
             stages = List.copyOf(stages);
+        }
+
+        /// Refuses stages that [CanaryStage#risingStages] refuses.
+        public static Result<CanaryConfig> canaryConfig(List<CanaryStage> stages, CanaryAnalysisConfig analysisConfig) {
+            return CanaryStage.risingStages(stages).map(rising -> new CanaryConfig(rising, analysisConfig));
         }
     }
 

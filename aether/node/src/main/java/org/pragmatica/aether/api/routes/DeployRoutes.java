@@ -270,7 +270,9 @@ public final class DeployRoutes implements RouteSource {
             return MISSING_CANARY_STAGES.result();
         }
 
-        return parseCanaryStages(rawStages).map(stages -> new CanaryConfig(stages, CanaryAnalysisConfig.DEFAULT));
+        return parseCanaryStages(rawStages).flatMap(stages -> CanaryConfig.canaryConfig(stages,
+                                                                                        CanaryAnalysisConfig.DEFAULT))
+                                .map(StrategyConfig.class::cast);
     }
 
     /// First-failure-wins, deliberately NOT `Result.allOf` (#569). `allOf` accumulates every stage's

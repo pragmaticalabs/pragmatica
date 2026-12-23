@@ -294,6 +294,27 @@ class DeployRouteStatusTest {
             assertThat(bodyOf(startCauseFrom(NOT_CALLED, BAD_CANARY_STAGE_REQUEST), START_INSTANCE)).contains("between 1 and 100")
                       .contains("400");
         }
+
+        /// #4411: repeated and falling stages cannot be walked, so they never reach the manager.
+        @Test
+        void startRoute_respondsBadRequest_whenStagesDoNotRise() {
+            assertThat(statusOf(startCauseFrom(NOT_CALLED, canaryRequest(5, 5)), START_INSTANCE)).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(statusOf(startCauseFrom(NOT_CALLED, canaryRequest(50, 5)), START_INSTANCE)).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(bodyOf(startCauseFrom(NOT_CALLED, canaryRequest(50, 5)), START_INSTANCE)).contains("higher traffic percent");
+        }
+
+        private static DeployRoutes.DeployRequest canaryRequest(int firstPercent, int secondPercent) {
+            return new DeployRoutes.DeployRequest(COORDS,
+                                                  "canary",
+                                                  null,
+                                                  null,
+                                                  null,
+                                                  Map.of("stages",
+                                                         List.of(Map.of("trafficPercent", firstPercent),
+                                                                 Map.of("trafficPercent", secondPercent))),
+                                                  null,
+                                                  null);
+        }
     }
 
     /// #1495: a rollout writes `instances` onto every slice target of the blueprint, so the route applies

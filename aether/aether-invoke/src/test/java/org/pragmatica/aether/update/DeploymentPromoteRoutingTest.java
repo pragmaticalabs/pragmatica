@@ -94,6 +94,7 @@ class DeploymentPromoteRoutingTest {
         void canary_storesAllNewRoutingWithTheState_andTheNextLeaderReadsIt() {
             var id = start(DeploymentStrategy.CANARY, CANARY_1_50_100);
 
+            assertStoredTogether(succeeded(manager.promote(id)), DeploymentState.ROUTING, "1:99");
             assertStoredTogether(succeeded(manager.promote(id)), DeploymentState.ROUTING, "50:50");
             assertStoredTogether(succeeded(manager.promote(id)), DeploymentState.PROMOTING, "1:0");
             assertNextLeaderReads(id, DeploymentState.PROMOTING, VersionRouting.ALL_NEW);

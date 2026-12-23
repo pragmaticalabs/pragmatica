@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.update;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -70,7 +72,8 @@ class SliceTargetDefaultFloorTest {
                                                DeploymentStrategy.ROLLING.name(),
                                                DeploymentState.DEPLOYED.name(),
                                                VersionRouting.ALL_OLD.toString(),
-                                               "",
+                                               List.of(),
+                                               List.of(),
                                                "",
                                                CleanupPolicy.GRACE_PERIOD.name(),
                                                BASE.asString(),

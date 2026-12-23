@@ -46,15 +46,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// #4401: a canary steps through the stages it was started with, whichever node serves the promote and however the deployment
-/// record was brought back. The expected step is always taken from the operator's stages, relative to the committed traffic share, so
-/// these tests say nothing about which stage the first promote takes.
+/// record was brought back. The walk starts at no traffic on the new version, takes every stage once and ends at all traffic.
 class CanaryStagesResumeTest {
     private static final List<Integer> CUSTOM_PERCENTS = CUSTOM_STAGES.stream()
                                                                       .map(CanaryStage::trafficPercent)
                                                                       .toList();
 
-    /// Enough to pass every custom stage but the last, from which any stage list leads to all traffic.
-    private static final int STEPS = CUSTOM_STAGES.size() - 1;
+    /// Every custom stage, then all traffic.
+    private static final int STEPS = CUSTOM_STAGES.size() + 1;
 
     private KVStore<AetherKey, AetherValue> store;
     private DeploymentManager manager;
@@ -67,10 +66,10 @@ class CanaryStagesResumeTest {
         deploymentId = startCanary(manager);
     }
 
-    /// Control of the instrument: while one manager serves the canary, every step is one of its own stages.
+    /// Control of the instrument: while one manager serves the canary, it takes each of its own stages once, then all traffic.
     @Test
     void promote_sameLeaderThroughout_stepsThroughTheCustomStages() {
-        assertThat(walk(UnaryOperator.identity())).isSubsetOf(CUSTOM_PERCENTS).isSorted().doesNotHaveDuplicates();
+        assertThat(walk(UnaryOperator.identity())).containsExactly(2, 3, 10, 40, 90, 100);
     }
 
     @Test

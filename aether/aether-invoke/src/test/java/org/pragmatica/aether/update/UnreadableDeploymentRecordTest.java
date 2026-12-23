@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.update;
 
+import java.util.List;
+
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -31,6 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class UnreadableDeploymentRecordTest {
     private static final String CANNOT_BE_READ = "cannot be read";
     private static final String GARBAGE = "#garbage#";
+    /// As many stages as the canary was started with, so only their order is wrong.
+    private static final List<Integer> FALLING_PERCENTS = List.of(90, 40, 10, 3, 2);
 
     private enum StoredField {
         NONE,
@@ -39,7 +43,7 @@ class UnreadableDeploymentRecordTest {
         STRATEGY,
         STATE,
         ROUTING,
-        STRATEGY_CONFIG,
+        CANARY_STAGES,
         THRESHOLDS,
         CLEANUP_POLICY,
         ARTIFACTS
@@ -102,8 +106,8 @@ class UnreadableDeploymentRecordTest {
     }
 
     @Test
-    void promoteCompleteStatus_corruptStrategyConfig_reportTheRecordUnreadable() {
-        assertReportedUnreadable(StoredField.STRATEGY_CONFIG);
+    void promoteCompleteStatus_corruptCanaryStages_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.CANARY_STAGES);
     }
 
     @Test
@@ -164,7 +168,10 @@ class UnreadableDeploymentRecordTest {
                                                stored(StoredField.STRATEGY, corrupted, value.strategy()),
                                                stored(StoredField.STATE, corrupted, value.state()),
                                                stored(StoredField.ROUTING, corrupted, value.routing()),
-                                               stored(StoredField.STRATEGY_CONFIG, corrupted, value.strategyConfig()),
+                                               corrupted == StoredField.CANARY_STAGES
+                                               ? FALLING_PERCENTS
+                                               : value.canaryStagePercents(),
+                                               value.canaryStageMinutes(),
                                                stored(StoredField.THRESHOLDS, corrupted, value.thresholds()),
                                                stored(StoredField.CLEANUP_POLICY, corrupted, value.cleanupPolicy()),
                                                stored(StoredField.ARTIFACTS, corrupted, value.artifacts()),

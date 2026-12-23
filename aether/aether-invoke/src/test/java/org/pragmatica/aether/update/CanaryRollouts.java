@@ -95,13 +95,17 @@ final class CanaryRollouts {
     }
 
     static String startCanary(DeploymentManager manager) {
-        return succeeded(manager.start(OWNER.asString(),
-                                       V2,
-                                       DeploymentStrategy.CANARY,
-                                       CUSTOM_CONFIG,
-                                       HealthThresholds.DEFAULT,
-                                       CleanupPolicy.GRACE_PERIOD,
-                                       3)).deploymentId();
+        return succeeded(startCanary(manager, CUSTOM_CONFIG)).deploymentId();
+    }
+
+    static Result<Deployment> startCanary(DeploymentManager manager, StrategyConfig config) {
+        return manager.start(OWNER.asString(),
+                             V2,
+                             DeploymentStrategy.CANARY,
+                             config,
+                             HealthThresholds.DEFAULT,
+                             CleanupPolicy.GRACE_PERIOD,
+                             3);
     }
 
     static Deployment succeeded(Result<Deployment> result) {
@@ -114,8 +118,12 @@ final class CanaryRollouts {
         return store.get(VersionRoutingKey.versionRoutingKey(BASE))
                     .filter(VersionRoutingValue.class::isInstance)
                     .map(VersionRoutingValue.class::cast)
-                    .map(VersionRoutingValue::newWeight)
+                    .map(CanaryRollouts::trafficPercent)
                     .unwrap();
+    }
+
+    private static int trafficPercent(VersionRoutingValue routing) {
+        return 100 * routing.newWeight() / (routing.newWeight() + routing.oldWeight());
     }
 
     static DeploymentValue committedRecord(KVStore<AetherKey, AetherValue> store, String deploymentId) {
@@ -129,7 +137,7 @@ final class CanaryRollouts {
         entries.forEach((key, value) -> seed(store, key, value));
     }
 
-    private static CanaryStage stage(int trafficPercent, int observationMinutes) {
+    static CanaryStage stage(int trafficPercent, int observationMinutes) {
         return CanaryStage.canaryStage(trafficPercent, observationMinutes).unwrap();
     }
 }

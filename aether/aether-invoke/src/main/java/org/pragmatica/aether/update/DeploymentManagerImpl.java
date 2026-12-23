@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -31,6 +32,7 @@ import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.TargetWrite;
 import org.pragmatica.aether.update.Deployment.SliceVersions;
+import org.pragmatica.aether.update.StrategyConfig.CanaryConfig;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
@@ -111,7 +113,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                     HealthThresholds thresholds,
                                     CleanupPolicy cleanupPolicy,
                                     int instances) {
-        return requireActive().flatMap(_ -> checkNoActiveDeployment(blueprintId))
+        return requireActive().flatMap(_ -> checkCanaryStages(strategy, config))
+                            .flatMap(_ -> checkNoActiveDeployment(blueprintId))
                             .flatMap(_ -> resolveBlueprint(blueprintId))
                             .flatMap(this::checkNoSliceBeingDeployed)
                             .flatMap(blueprint -> resolveSlices(blueprint, newVersion))
@@ -222,6 +225,17 @@ final class DeploymentManagerImpl implements DeploymentManager {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /// A canary is only started with stages that can be stored and walked: the record is what every later promote reads them from.
+    private static Result<Unit> checkCanaryStages(DeploymentStrategy strategy, StrategyConfig config) {
+        if (strategy != DeploymentStrategy.CANARY) {
+            return Result.unitResult();
+        }
+
+        return config instanceof CanaryConfig canary
+               ? CanaryStage.risingStages(canary.stages()).mapToUnit()
+               : DeploymentError.General.INVALID_STRATEGY_CONFIG.result();
     }
 
     private Result<Unit> checkNoActiveDeployment(String blueprintId) {
@@ -426,7 +440,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     private VersionRouting computeCanaryPromoteRouting(Deployment deployment) {
-        if (deployment.strategyConfig() instanceof StrategyConfig.CanaryConfig canaryConfig) {
+        if (deployment.strategyConfig() instanceof CanaryConfig canaryConfig) {
             var stages = canaryConfig.stages();
             var currentRouting = deployment.routing();
 
@@ -436,34 +450,11 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return VersionRouting.ALL_NEW;
     }
 
-    private VersionRouting advanceCanaryStage(List<CanaryStage> stages, VersionRouting current) {
-        for (int i = 0; i < stages.size(); i++) {
-            var stageRouting = stageToRouting(stages.get(i));
-
-            if (isBeforeOrEqual(current, stageRouting) && i + 1 < stages.size()) {
-                return stageToRouting(stages.get(i + 1));
-            }
-        }
-
-        return VersionRouting.ALL_NEW;
-    }
-
-    private VersionRouting stageToRouting(CanaryStage stage) {
-        int pct = stage.trafficPercent();
-
-        if (pct <= 0) {
-            return VersionRouting.ALL_OLD;
-        }
-
-        if (pct >= 100) {
-            return VersionRouting.ALL_NEW;
-        }
-
-        return VersionRouting.versionRouting(pct, 100 - pct).unwrap();
-    }
-
-    private boolean isBeforeOrEqual(VersionRouting current, VersionRouting stageRouting) {
-        return current.newVersionPercentage() <= stageRouting.newVersionPercentage();
+    /// The first stage above the traffic share the new version has now, then all traffic.
+    private static VersionRouting advanceCanaryStage(List<CanaryStage> stages, VersionRouting current) {
+        return Option.from(stages.stream().filter(stage -> stage.isAbove(current)).findFirst())
+                     .map(CanaryStage::toRouting)
+                     .or(VersionRouting.ALL_NEW);
     }
 
     /// #1068: a rollback ends the rolling update the same way `complete` does — the `VersionRoutingKey`
@@ -598,13 +589,24 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                deployment.strategy().name(),
                                                deployment.state().name(),
                                                deployment.routing().toString(),
-                                               deployment.strategyConfig().toString(),
+                                               canaryStageComponents(deployment, CanaryStage::trafficPercent),
+                                               canaryStageComponents(deployment, CanaryStage::observationMinutes),
                                                serializeThresholds(deployment.thresholds()),
                                                deployment.cleanupPolicy().name(),
                                                artifactsStr,
                                                deployment.newInstances(),
                                                deployment.createdAt(),
                                                deployment.updatedAt());
+    }
+
+    private static List<Integer> canaryStageComponents(Deployment deployment,
+                                                       Function<CanaryStage, Integer> component) {
+        return deployment.strategyConfig() instanceof CanaryConfig canary
+               ? canary.stages()
+                       .stream()
+                       .map(component)
+                       .toList()
+               : List.of();
     }
 
     private static String serializeThresholds(HealthThresholds t) {
@@ -704,6 +706,14 @@ final class DeploymentManagerImpl implements DeploymentManager {
         }
 
         var stored = names.unwrap();
+        var strategyConfig = parseStrategyConfig(stored.strategy(), dv);
+
+        if (strategyConfig.isFailure()) {
+            log.warn("Failed to restore deployment {}: invalid canary stages", dv.deploymentId());
+
+            return none();
+        }
+
         var artifacts = parseArtifacts(dv.artifacts());
         var thresholds = parseThresholds(dv.thresholds());
 
@@ -713,7 +723,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                           newVersion.unwrap(),
                                           stored.state(),
                                           stored.strategy(),
-                                          parseStrategyConfig(stored.strategy(), dv.strategyConfig()),
+                                          strategyConfig.unwrap(),
                                           routing.unwrap(),
                                           thresholds,
                                           stored.cleanupPolicy(),
@@ -778,12 +788,19 @@ final class DeploymentManagerImpl implements DeploymentManager {
                      .or(HealthThresholds.DEFAULT);
     }
 
-    private StrategyConfig parseStrategyConfig(DeploymentStrategy strategy, String configStr) {
+    private static Result<StrategyConfig> parseStrategyConfig(DeploymentStrategy strategy, DeploymentValue dv) {
         return switch (strategy) {
-            case CANARY -> new StrategyConfig.CanaryConfig(CanaryStage.defaultStages(), CanaryAnalysisConfig.DEFAULT);
-            case BLUE_GREEN -> new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds());
-            case ROLLING -> new StrategyConfig.RollingConfig(false);
+            case CANARY -> parseCanaryConfig(dv);
+            case BLUE_GREEN -> Result.success(new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()));
+            case ROLLING -> Result.success(new StrategyConfig.RollingConfig(false));
         };
+    }
+
+    private static Result<StrategyConfig> parseCanaryConfig(DeploymentValue dv) {
+        return CanaryStage.risingStages(dv.canaryStagePercents(),
+                                        dv.canaryStageMinutes())
+                          .flatMap(stages -> CanaryConfig.canaryConfig(stages, CanaryAnalysisConfig.DEFAULT))
+                          .map(StrategyConfig.class::cast);
     }
 
     private boolean containsArtifact(Deployment deployment, ArtifactBase artifactBase) {
