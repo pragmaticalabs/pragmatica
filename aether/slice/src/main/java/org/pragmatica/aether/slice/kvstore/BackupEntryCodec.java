@@ -17,7 +17,6 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
-import org.pragmatica.aether.slice.kvstore.AetherKey.AbTestKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AlertThresholdKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyAuditKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
@@ -45,7 +44,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue.AbTestValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AlertThresholdValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyAuditValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
@@ -189,9 +187,6 @@ public record BackupEntryCodec(SliceCodec codec) {
                                                              KeyBinding.keyBinding(CommunityKey.class,
                                                                                    CommunityValue.class,
                                                                                    CommunityKey::parseCommunityKey),
-                                                             KeyBinding.keyBinding(AbTestKey.class,
-                                                                                   AbTestValue.class,
-                                                                                   AbTestKey::abTestKey),
                                                              KeyBinding.keyBinding(ClusterConfigKey.class,
                                                                                    ClusterConfigValue.class,
                                                                                    ClusterConfigKey::clusterConfigKey),
