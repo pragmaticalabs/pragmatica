@@ -467,7 +467,7 @@ class StorageIdentityLockTest {
         assertThat(refused).isInstanceOf(WalDirectoryMissing.class);
         assertThat(refused.message()).contains("is not mounted",
                                                "for the first time",
-                                               "mkdir \"" + directory + "\"",
+                                               "mkdir '" + directory + "'",
                                                rootVolume().resolve("node-1").resolve("wal").toString());
         Files.createDirectory(directory);
         assertThat(StorageIdentityLock.acquire(embedded(Option.some(walDisk()))).isSuccess()).as("the command repairs it").isTrue();
@@ -491,9 +491,9 @@ class StorageIdentityLockTest {
         Files.writeString(ownWal.resolve("records"), "payload");
 
         assertThat(failureOf(StorageIdentityLock.acquire(required(walDisk()))).message())
-            .contains("sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && mkdir \"" + walDisk() + "/$id\" && sync \"" + walDisk()
-                      + "\" && printf %s \"$id\" > \"" + rootVolume() + "/storage-id\" && sync \"" + rootVolume()
-                      + "/storage-id\" && sync \"" + rootVolume() + "\"'")
+            .contains("sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && mkdir \"$3/$id\" && sync \"$3\" && "
+                      + "printf %s \"$id\" > \"$1\" && sync \"$1\" && sync \"$2\"' sh '" + rootVolume() + "/storage-id' '"
+                      + rootVolume() + "' '" + walDisk() + "'")
             .doesNotContain("delete");
         assertThat(failureOf(StorageIdentityLock.acquire(embedded(Option.some(walDisk())))).message()).contains("delete " + ownWal)
                                                                                                     .doesNotContain("sh -c");
@@ -506,9 +506,8 @@ class StorageIdentityLockTest {
         var request = Request.request(volume, "node-1", Option.none(), Option.some(wal), Option.none(), Mode.REQUIRED, false, NO_WAIT);
 
         assertThat(DataWithoutIdentity.dataWithoutIdentity(request, volume, "records").message())
-            .contains("mkdir \"" + wal.toAbsolutePath() + "/$id\" && sync \"" + wal.toAbsolutePath() + "\"")
-            .contains("> \"" + volume.toAbsolutePath().resolve(ID_FILE) + "\"")
-            .endsWith("sync \"" + volume.toAbsolutePath() + "\"'");
+            .endsWith("' sh '" + volume.toAbsolutePath().resolve(ID_FILE) + "' '" + volume.toAbsolutePath() + "' '" + wal.toAbsolutePath()
+                      + "'");
     }
 
     // The printed commands are run by `sh`, as an operator pasting them would, then the lock boots on the volume they repaired.

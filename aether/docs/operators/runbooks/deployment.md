@@ -143,12 +143,13 @@ either its own id or an empty volume. The volume, the id file and `wal_path` are
    - **Keep the files:** write an id, as the node's user, with the node stopped. Replace `<volume>` with the node's
      stream volume (`/data/aether/stream-segments` by default):
      ```bash
-     sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && printf %s "$id" > "<volume>/storage-id" && sync "<volume>/storage-id" && sync "<volume>"'
+     sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && printf %s "$id" > "$1" && sync "$1" && sync "$2"' sh '<volume>/storage-id' '<volume>'
      ```
      With an explicit `wal_path`, use this form instead:
      ```bash
-     sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && mkdir "<wal_path>/$id" && sync "<wal_path>" && printf %s "$id" > "<volume>/storage-id" && sync "<volume>/storage-id" && sync "<volume>"'
+     sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && mkdir "$3/$id" && sync "$3" && printf %s "$id" > "$1" && sync "$1" && sync "$2"' sh '<volume>/storage-id' '<volume>' '<wal_path>'
      ```
+     Keep the single quotes around each path; a single quote inside a path is written `'\''`.
      The command never replaces an existing id. Never copy one id to two nodes. A refused production node prints the
      same command with its own paths.
    - **Forge:** delete the directory named in the refusal message.

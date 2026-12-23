@@ -15,6 +15,13 @@ import org.pragmatica.lang.Cause;
 /// [Unavailable] is the only case a node may boot from without an id; every other case is a refusal, and it leaves the volume's
 /// data as it found it: no id is minted, none is rewritten.
 public sealed interface StorageIdentityError extends Cause {
+    /// `path`, absolute, as one word of a POSIX shell command: inside single quotes only a single quote is special.
+    private static String shellWord(Path path) {
+        return "'" + path.toAbsolutePath()
+                         .toString()
+                         .replace("'", "'\\''") + "'";
+    }
+
     /// The volume's id file exists but does not hold exactly one canonical UUID (not a UUID, empty, trailing garbage, a
     /// torn write). The file is never re-minted or overwritten: an operator who knows the volume's identity repairs it.
     record Malformed(Path file, Cause reason, String message) implements StorageIdentityError {
@@ -104,10 +111,10 @@ public sealed interface StorageIdentityError extends Cause {
                                           + " is missing or unreadable (" + origin.message()
                                           + "). Either the WAL disk was replaced, is not mounted, or was not mounted when the id was"
                                           + " minted: mount the right disk; records not yet sealed may be lost. Or wal_path was set for"
-                                          + " the first time on this volume: create the directory with: mkdir \"" + directory.toAbsolutePath()
-                                          + "\" ; unsealed records in the derived WAL, " + request.volume()
-                                                                                                  .resolve(request.nodeId())
-                                                                                                  .resolve("wal")
+                                          + " the first time on this volume: create the directory with: mkdir " + shellWord(directory)
+                                          + " ; unsealed records in the derived WAL, " + request.volume()
+                                                                                                .resolve(request.nodeId())
+                                                                                                .resolve("wal")
                                           + ", are not read after this step");
         }
     }
@@ -133,24 +140,16 @@ public sealed interface StorageIdentityError extends Cause {
         }
 
         // `set -C` refuses to replace an existing id; the file and its directory are both forced. The paths are absolute: the
-        // operator's shell need not start where the node does.
+        // operator's shell need not start where the node does. They are passed as positional arguments, never spliced into
+        // the script, so no character in a path is read as shell syntax.
         private static String mintCommand(Request request) {
-            var idFile = request.idFile().toAbsolutePath();
-
             return "sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && " + request.walPath()
-                                                                                        .map(DataWithoutIdentity::walStep)
+                                                                                        .map(_ -> "mkdir \"$3/$id\" && sync \"$3\" && ")
                                                                                         .or("")
-                 + "printf %s \"$id\" > \"" + idFile
-                 + "\" && sync \"" + idFile
-                 + "\" && sync \"" + request.volume()
-                                            .toAbsolutePath()
-                 + "\"'";
-        }
-
-        private static String walStep(Path configured) {
-            var walPath = configured.toAbsolutePath();
-
-            return "mkdir \"" + walPath + "/$id\" && sync \"" + walPath + "\" && ";
+                 + "printf %s \"$id\" > \"$1\" && sync \"$1\" && sync \"$2\"' sh " + shellWord(request.idFile())
+                 + " " + shellWord(request.volume()) + request.walPath()
+                                                              .map(walPath -> " " + shellWord(walPath))
+                                                              .or("");
         }
     }
 }
