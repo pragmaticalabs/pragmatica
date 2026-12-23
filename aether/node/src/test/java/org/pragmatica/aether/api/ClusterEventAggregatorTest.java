@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.controller.RollbackEvent;
+import org.pragmatica.aether.controller.ScalingEvent;
 import org.pragmatica.aether.invoke.SliceFailureEvent;
 import org.pragmatica.aether.metrics.deployment.ReconciliationAdjustment;
 import org.pragmatica.aether.node.NodeCodecs;
@@ -635,6 +636,21 @@ class ClusterEventAggregatorTest {
         // (Cluster-canonical events — membership/leader/quorum/generation/lifecycle — are LEADER-gated;
         //  covered by the leader-gate tests below.)
         assertThat(h.events()).isEmpty();
+    }
+
+    /// Scaling and reconciliation are decided on the leader and routed in process there, so no other node raises them:
+    /// an owner gate drops them whenever the leader does not own the events partition. Red on that gate.
+    @Test
+    void scalingFacts_raisedByLeaderThatDoesNotOwnEventsPartition_reachLogOnce() {
+        var h = Harness.create(Harness.defaultRetention(), NOT_OWNER);
+
+        h.aggregator().onScaledUp(ScalingEvent.ScaledUp.scaledUp(ROLLBACK_ARTIFACT, 1, 2));
+        h.aggregator().onScaledDown(ScalingEvent.ScaledDown.scaledDown(ROLLBACK_ARTIFACT, 2, 1));
+        h.aggregator().onScaleCapped(ScalingEvent.ScaleCapped.scaleCapped(ROLLBACK_ARTIFACT, 5, 3, "max-instances"));
+        h.aggregator().onReconciliationAdjustment(ReconciliationAdjustment.reconciliationAdjustment(ROLLBACK_ARTIFACT, 1, 3));
+
+        assertThat(h.events()).extracting(event -> event.getClass().getSimpleName())
+                              .containsExactlyInAnyOrder("ScaleUp", "ScaleDown", "ScaleCapped", "ScaleUp");
     }
 
     // --- #2503: a fact raised only on the serving node is published by that node, owner or not ----
