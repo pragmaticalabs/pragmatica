@@ -22,7 +22,7 @@ class LineIndexCacheConcurrencyTest {
     private static final int TREES_PER_BATCH = 400;
 
     @Test
-    @Timeout(value = 90, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 15, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void lineIndexCache_returnsOwnLines_underConcurrentUse() throws InterruptedException, ExecutionException {
         // Daemon threads: a worker caught in a broken map never returns and must not keep the JVM alive.
         var pool = Executors.newFixedThreadPool(THREADS, Thread.ofPlatform().daemon().factory());
