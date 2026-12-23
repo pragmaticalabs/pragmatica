@@ -146,6 +146,55 @@ class StreamConfigCommitOutcomeTest {
         assertEveryNodeEnforces(committed());
     }
 
+    /// The hole of the adoption rule: the first create's `Put` is lost for good, so the retry's factors are the first committed
+    /// ones of the life. The holder built the stream from the first proposal and must take them, as every other node does.
+    @Test
+    void retryAfterALostProposal_withOtherFactors_commits_andTheHolderTakesThem() {
+        for (var factors : List.of(LOWER, HIGHER)) {
+            var proposal = lostCreate();
+
+            assertThat(causeOf(manager.createDeclaredStream(config(factors)))).isEqualTo(StreamError.General.STREAM_ALREADY_EXISTS);
+            assertEveryNodeEnforces(proposal.withReplication(factors));
+            assertThat(manager.confirmationFactorFor(STREAM)).isEqualTo(factors.confirmationFactor());
+            manager.destroyStream(STREAM);
+            assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
+        }
+    }
+
+    /// The announcer asks before the config is applied: over a proposal the answer is the committed factor, and there is no
+    /// committed config yet that the incoming one could fail to change.
+    @Test
+    void overAProposal_theCommittedFactorIsPredicted_andNothingCommittedIsEnforcedYet() {
+        for (var factors : List.of(LOWER, HIGHER)) {
+            var incoming = lostCreate().withReplication(factors);
+
+            assertThat(manager.confirmationFactorAfter(incoming)).as("predicted").isEqualTo(factors.confirmationFactor());
+            assertThat(manager.enforcedCommittedConfig(STREAM)).as("a proposal").isEqualTo(Option.none());
+            manager.onStreamConfigPut(putOf(incoming));
+            assertThat(manager.confirmationFactorFor(STREAM)).as("enforced").isEqualTo(factors.confirmationFactor());
+            assertThat(manager.enforcedCommittedConfig(STREAM)).as("committed").isEqualTo(Option.some(incoming));
+            manager.destroyStream(STREAM);
+        }
+    }
+
+    /// A committed stream offered other factors, past every check of the manager: the applier keeps the committed config, and
+    /// the holder asked directly gives the same answer.
+    @Test
+    void committedStream_offeredOtherFactors_keepsItsOwn_onEveryNode() {
+        assertThat(manager.createDeclaredStream(config(COMMITTED)).isSuccess()).as("fixture: created").isTrue();
+        var life = committed();
+
+        for (var factors : List.of(LOWER, HIGHER)) {
+            var offered = life.withReplication(factors);
+
+            commit(offered);
+            assertEveryNodeEnforces(life);
+            assertThat(manager.confirmationFactorAfter(offered)).as("predicted").isEqualTo(COMMITTED.confirmationFactor());
+            manager.onStreamConfigPut(putOf(offered));
+            assertThat(manager.enforcedConfig(STREAM)).as("the holder alone").isEqualTo(Option.some(life));
+        }
+    }
+
     /// P1 race (b): two nodes declare one stream with different factors, and neither has seen the other's commit.
     @Test
     void secondManager_withOtherFactors_isRefusedByName_andAdoptsTheCommittedLife() {
@@ -215,6 +264,20 @@ class StreamConfigCommitOutcomeTest {
 
         return manager.enforcedConfig(STREAM)
                       .unwrap();
+    }
+
+    /// The first create's `Put` never reaches the cluster: the manager holds an uncommitted entry of its own life.
+    private StreamConfig lostCreate() {
+        node.loseNextCommand();
+        assertThat(causeOf(manager.createDeclaredStream(config(COMMITTED)))).isEqualTo(StreamError.General.STREAM_CONFIG_COMMIT_FAILED);
+
+        return manager.enforcedConfig(STREAM)
+                      .unwrap();
+    }
+
+    /// Submits `config` as a peer without the manager's checks would.
+    private void commit(StreamConfig config) {
+        node.apply(List.of(new KVCommand.Put<>(KEY, StreamConfigValue.streamConfigValue(config))));
     }
 
     /// The committed config is `expected`; the node that holds the stream and a node that starts from the KV store enforce it.
@@ -305,11 +368,12 @@ class StreamConfigCommitOutcomeTest {
     };
 
     /// Commits into the shared store at once. A submission whose answer is lost fails to its caller and commits right before
-    /// the next one, as a `Put` that outlived its caller's timeout does.
+    /// the next one, as a `Put` that outlived its caller's timeout does. A lost command fails to its caller and never commits.
     private static final class LateNode implements ClusterNode<KVCommand<AetherKey>> {
         private final KVStore<AetherKey, AetherValue> store;
         private final List<List<KVCommand<AetherKey>>> late = new ArrayList<>();
         private boolean loseNext;
+        private boolean loseNextCommand;
 
         LateNode(KVStore<AetherKey, AetherValue> store) {
             this.store = store;
@@ -319,9 +383,19 @@ class StreamConfigCommitOutcomeTest {
             loseNext = true;
         }
 
+        synchronized void loseNextCommand() {
+            loseNextCommand = true;
+        }
+
         @SuppressWarnings("unchecked")
         @Override
         public synchronized <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
+            if (loseNextCommand) {
+                loseNextCommand = false;
+
+                return Causes.cause("never submitted").promise();
+            }
+
             if (loseNext) {
                 loseNext = false;
                 late.add(commands);

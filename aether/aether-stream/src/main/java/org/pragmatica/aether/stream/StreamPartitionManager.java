@@ -46,7 +46,6 @@ import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.StreamConfigChange;
 import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.StreamStorage;
-import org.pragmatica.aether.slice.TruncationDeclaration;
 import org.pragmatica.aether.slice.fence.OwnershipDomain;
 import org.pragmatica.aether.slice.fence.OwnershipEpochHighWater;
 import org.pragmatica.aether.slice.generation.Epoch;
@@ -2317,10 +2316,8 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     private static Result<Unit> sameFixedSettings(StreamConfig committed, StreamConfig proposed) {
         return StreamConfigChange.refusedChange(committed, proposed).fold(() -> success(unit()),
-                                                                          change -> new StreamError.ImmutableKeyChanged(proposed.name(),
-                                                                                                                        change.key(),
-                                                                                                                        change.committed(),
-                                                                                                                        change.requested()).result());
+                                                                          change -> immutableKeyChanged(proposed.name(),
+                                                                                                        change).result());
     }
 
     private static Result<Unit> sameLife(StreamConfig committed, StreamConfig proposed) {
@@ -2536,8 +2533,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// Reconcile a committed `StreamConfigKey` Put against the local map. Absent locally — hydrate the
     /// follower entry (unchanged materialization path; a native-OOM hydrate returns `null` so the
     /// [java.util.Map#compute] contract leaves no entry, exactly as the former `computeIfAbsent` did).
-    /// Present — let a genuinely committed app/blueprint config become authoritative over a prior REST
-    /// management default (see {@link #adoptIfMoreDurable}).
+    /// Present — reconcile the entry with it ([#reconcileExisting]).
     /// `adopted` is told the config an adoption replaced ([#adoptConfig]); a hydration or a new life replaces no enforced
     /// config of the same life and tells nothing.
     @NullReturn
@@ -2556,10 +2552,13 @@ public final class StreamPartitionManager implements AutoCloseable {
         if (config.incarnation() != existing.config().incarnation()) {
             return replaceLosingLife(config, existing);
         }
+        // Adopted first, latched second (#3564): [#adopts] asks whether the entry was committed BEFORE this Put. The entry an
+        // adoption returns shares the latch of the one it replaces.
+        var reconciled = adoptOrKeep(config, existing, adopted);
 
-        commitOwnLife(config, existing);
+        commitOwnLife(config, reconciled);
 
-        return adoptIfMoreDurable(config, existing, adopted);
+        return reconciled;
     }
 
     @Contract
@@ -2603,18 +2602,10 @@ public final class StreamPartitionManager implements AutoCloseable {
         return hydrateEntry(committed);
     }
 
-    /// A committed config for an ALREADY-materialized stream. The publish auto-create path
-    /// (`StreamRoutes.ensureStreamExists`) can win a race and materialize a management DEFAULT (the cluster's
-    /// replication defaults, #1564) before this committed app/blueprint config's notification is applied here;
-    /// when the incoming config carries STRICTLY STRONGER durability (a higher replication factor or a higher
-    /// confirmation factor) AND the same partition count, its replication factors are adopted onto the SAME
-    /// partition rings / WALs — no data drop, no re-allocation. The comparison is monotonic-up so a stray
-    /// later default never re-weakens an adopted app config (no ping-pong), and a live partition-count
-    /// change — which cannot be re-shaped onto existing rings — is never adopted (the current entry is
-    /// kept). Equal or weaker configs keep the existing entry (the `computeIfAbsent` idempotence this
-    /// replaces).
-    private StreamEntry adoptIfMoreDurable(StreamConfig config, StreamEntry existing, Consumer<StreamConfig> adopted) {
-        return adopts(config, existing.config())
+    /// A committed config for an ALREADY-materialized stream of the same life: adopted onto the SAME partition rings / WALs
+    /// (no data drop, no re-allocation) when [#adopts] allows it, otherwise the entry keeps the config it enforces.
+    private StreamEntry adoptOrKeep(StreamConfig config, StreamEntry existing, Consumer<StreamConfig> adopted) {
+        return adopts(config, existing)
                ? adoptConfig(config, existing, adopted)
                : keepEnforced(config, existing);
     }
@@ -2629,64 +2620,48 @@ public final class StreamPartitionManager implements AutoCloseable {
         return existing;
     }
 
-    /// The one rule that decides whether a committed config of the SAME life replaces the local one (ST 2.5 L251, #3334):
-    /// the same partition count, durability not weaker (neither the replication factor nor the confirmation factor
-    /// lowers), no immutable key changed (`[truncation]`, `max_event_size`, `encryption_key_id`), and either stronger
-    /// durability or a changed storage key (`[retention]`, `[hot]`, `expected_ingress`). Adoption swaps the whole config,
-    /// so an immutable change would ride along with a storage change; it is not adopted (the deploy validation refuses
-    /// it before commit). [#confirmationFactorAfter] reads it too, so what is announced about a factor change cannot
-    /// differ from what [#confirmationFactorFor] then enforces.
+    /// The one rule that decides whether a committed config of the SAME life replaces the local one (ST 2.5 L251, #3334,
+    /// #3564): no fixed setting changes ([#keepsFixedSettings]), and a factor or a storage key (`[retention]`, `[hot]`,
+    /// `expected_ingress`) does. Adoption swaps the whole config, so a fixed setting would ride along with a storage change.
+    /// [#confirmationFactorAfter] reads it too, so what is announced about a factor change cannot differ from what
+    /// [#confirmationFactorFor] then enforces.
     ///
     /// #3390 F1: a config the ring invariant refuses ([#checkRetentionCapacity]) is never adopted either; the entry keeps the
-    /// config it enforces, and [#adoptIfMoreDurable] names the refusal.
-    private static boolean adopts(StreamConfig incoming, StreamConfig existing) {
-        return incoming.partitions() == existing.partitions()
-               && notWeaker(incoming, existing)
-               && immutableUnchanged(incoming, existing)
-               && (strongerDurability(incoming, existing) || storageChanged(incoming, existing))
+    /// config it enforces, and [#adoptOrKeep] names the refusal.
+    private static boolean adopts(StreamConfig incoming, StreamEntry existing) {
+        return keepsFixedSettings(incoming, existing)
+               && (!keepsFactors(incoming, existing.config()) || storageChanged(incoming, existing.config()))
                && checkRetentionCapacity(incoming).isSuccess();
     }
 
-    private static boolean notWeaker(StreamConfig incoming, StreamConfig existing) {
-        return incoming.replicationFactor() >= existing.replicationFactor() && incoming.confirmationFactor() >= existing.confirmationFactor();
+    /// Over a COMMITTED entry this is the applier's own rule ([StreamConfigChange#refusedChange]), so a holder adopts what a
+    /// fresh node hydrates. An entry not committed yet is only this node's proposal: when a retry of it commits with other
+    /// factors, those are the first factors of the life, higher or lower, and every other node takes them. Its rings and WALs
+    /// are already built, so the settings they are built under stay.
+    private static boolean keepsFixedSettings(StreamConfig incoming, StreamEntry existing) {
+        return existing.isCommitted()
+               ? StreamConfigChange.refusedChange(existing.config(),
+                                                  incoming)
+                                   .isEmpty()
+               : incoming.partitions() == existing.config()
+                                                  .partitions() && immutableChange(incoming, existing.config()).isEmpty();
     }
 
-    private static boolean immutableUnchanged(StreamConfig incoming, StreamConfig existing) {
-        return immutableChange(incoming, existing).isEmpty();
+    private static boolean keepsFactors(StreamConfig incoming, StreamConfig existing) {
+        return incoming.replication()
+                       .equals(existing.replication());
     }
 
     /// The first immutable key `incoming` changes against `existing`, if any: the one rule [#adopts] (do not adopt) and
     /// [#checkLifeImmutables] (do not commit) both read.
     private static Option<StreamError.ImmutableKeyChanged> immutableChange(StreamConfig incoming,
                                                                            StreamConfig existing) {
-        return keyChange(incoming.name(),
-                         "max_event_size",
-                         existing.maxEventSizeBytes(),
-                         incoming.maxEventSizeBytes()).orElse(() -> keyChange(incoming.name(),
-                                                                              "encryption_key_id",
-                                                                              existing.encryptionKeyId(),
-                                                                              incoming.encryptionKeyId()))
-                        .orElse(() -> keyChange(incoming.name(),
-                                                "[truncation]",
-                                                truncationOf(existing),
-                                                truncationOf(incoming)));
+        return StreamConfigChange.immutableKeyChange(existing, incoming).map(change -> immutableKeyChanged(incoming.name(),
+                                                                                                           change));
     }
 
-    private static <T> Option<StreamError.ImmutableKeyChanged> keyChange(String streamName,
-                                                                         String key,
-                                                                         T enforced,
-                                                                         T requested) {
-        return enforced.equals(requested)
-               ? none()
-               : some(new StreamError.ImmutableKeyChanged(streamName,
-                                                          key,
-                                                          String.valueOf(enforced),
-                                                          String.valueOf(requested)));
-    }
-
-    private static Option<TruncationDeclaration> truncationOf(StreamConfig config) {
-        return config.declaration()
-                     .flatMap(StreamDeclaration::truncation);
+    private static StreamError.ImmutableKeyChanged immutableKeyChanged(String streamName, StreamConfigChange change) {
+        return new StreamError.ImmutableKeyChanged(streamName, change.key(), change.committed(), change.requested());
     }
 
     private static boolean storageChanged(StreamConfig incoming, StreamConfig existing) {
@@ -2709,14 +2684,21 @@ public final class StreamPartitionManager implements AutoCloseable {
         return option(streams.get(streamName)).map(entry -> entry.config());
     }
 
-    /// Why a committed config of the SAME life does not take effect over the one this node enforces, or none when it
-    /// takes effect or asks for nothing durable to change. The operator asked for something the system will not do:
-    /// a different partition count cannot be re-shaped onto the existing rings and WALs (whatever else the config
-    /// changes), and, with the same partition count, a config with either factor lowered is not adopted (durability only
-    /// increases online); a storage-key change at equal durability asks for nothing durable to refuse and so is none
-    /// here, and so is an immutable-key change (the deploy validation refuses it before commit) (#3334). The same rule
-    /// as [#adopts] decides durability, so what is announced cannot differ from what [#confirmationFactorFor] then
-    /// enforces.
+    /// The config this node enforces for `streamName` if the stream is committed here, none for a proposal whose config has not
+    /// applied yet (#3564). A committed config is compared with this one to tell whether it takes effect
+    /// ([#notAppliedReason]): a proposal has no factors yet that a committed config could fail to change.
+    public Option<StreamConfig> enforcedCommittedConfig(String streamName) {
+        return option(streams.get(streamName)).filter(StreamEntry::isCommitted)
+                     .map(StreamEntry::config);
+    }
+
+    /// Why a committed config of the SAME life does not take effect over the committed one this node enforces
+    /// ([#enforcedCommittedConfig]), or none when it takes effect or asks for nothing durable to change. The operator asked for
+    /// something the system will not do: a different partition count cannot be re-shaped onto the existing rings and WALs
+    /// (whatever else the config changes), and the replication factors of an existing stream cannot change, higher or lower
+    /// (#3564). A storage-key change at equal factors is adopted and so is none here, and so is an immutable-key change (the
+    /// deploy validation refuses it before commit) (#3334). [#adopts] refuses the same changes, so what is announced cannot
+    /// differ from what [#confirmationFactorFor] then enforces.
     public static Option<String> notAppliedReason(StreamConfig incoming, StreamConfig enforced) {
         if (incoming.incarnation() != enforced.incarnation()) {
             return Option.none();
@@ -2728,9 +2710,9 @@ public final class StreamPartitionManager implements AutoCloseable {
                               + ")");
         }
 
-        return notWeaker(incoming, enforced)
+        return keepsFactors(incoming, enforced)
                ? Option.none()
-               : Option.some("durability only increases online (requested replication/confirmation factor " + incoming.replicationFactor()
+               : Option.some("replication factors of an existing stream cannot change (requested replication/confirmation factor " + incoming.replicationFactor()
                             + "/" + incoming.confirmationFactor()
                             + ", enforced " + enforced.replicationFactor()
                             + "/" + enforced.confirmationFactor()
@@ -2739,15 +2721,21 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// The confirmation factor [#confirmationFactorFor] will report for `incoming.name()` once the committed
     /// `incoming` has been applied here ([#onStreamConfigPut]); call it BEFORE that handler runs. A config that is not
-    /// adopted (weaker, or another partition count) and a different life (a recreate, not a factor change) leave the
-    /// factor as it is, so a plain lowering announces nothing: acks keep being refused at the old factor. `0` for a
-    /// stream this node does not hold yet.
+    /// adopted (other factors over a committed entry, or another partition count) and a different life (a recreate, not a
+    /// factor change) leave the factor as it is, so a refused change announces nothing: acks keep the old factor. Over an
+    /// entry not committed yet the committed factors are the ones enforced from then on. `0` for a stream this node does not
+    /// hold yet.
     public int confirmationFactorAfter(StreamConfig incoming) {
-        return option(streams.get(incoming.name())).map(entry -> entry.config())
-                     .map(existing -> existing.incarnation() == incoming.incarnation() && adopts(incoming, existing)
-                                      ? incoming.confirmationFactor()
-                                      : existing.confirmationFactor())
+        return option(streams.get(incoming.name())).map(existing -> confirmationFactorOver(incoming, existing))
                      .or(0);
+    }
+
+    private static int confirmationFactorOver(StreamConfig incoming, StreamEntry existing) {
+        return existing.config()
+                       .incarnation() == incoming.incarnation() && adopts(incoming, existing)
+               ? incoming.confirmationFactor()
+               : existing.config()
+                         .confirmationFactor();
     }
 
     /// THE adopt site: the one call that replaces the config this node enforces for a life (#3554). `adopted` is told the
@@ -2764,10 +2752,6 @@ public final class StreamPartitionManager implements AutoCloseable {
         adopted.accept(existing.config());
 
         return existing.withConfig(config);
-    }
-
-    private static boolean strongerDurability(StreamConfig incoming, StreamConfig existing) {
-        return incoming.replicationFactor() > existing.replicationFactor() || incoming.confirmationFactor() > existing.confirmationFactor();
     }
 
     @Contract
@@ -9629,7 +9613,7 @@ public final class StreamPartitionManager implements AutoCloseable {
             lastActivityRef.set(System.currentTimeMillis());
         }
 
-        /// Adopt a stronger committed config onto THIS entry's live rings / WALs and durability state: a
+        /// Adopt a committed config onto THIS entry's live rings / WALs and durability state: a
         /// copy that swaps ONLY the [StreamConfig], reusing the SAME materialized-partition map, declared
         /// count, commit latch and activity clock so no buffered data is dropped and no off-heap bytes are
         /// re-reserved. Called only from the notification-thread config reconcile
