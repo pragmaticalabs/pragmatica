@@ -6118,7 +6118,8 @@ Outcomes, by status:
 | Outcome | Status | Body |
 |---|---|---|
 | Created — config and catalog entry both committed | `200` | `{"name", "partitions", "status": "created"}` |
-| Already in the catalog (idempotent repeat) | `200` | `{"name", "partitions": <the existing count>, "status": "exists"}` |
+| Already in the catalog (idempotent repeat, naming no partition count or the existing one) | `200` | `{"name", "partitions": <the existing count>, "status": "exists"}` |
+| `partitions` differs from the existing stream's, whether the catalog holds it or only the engine does (a publish created it) | `409` | names `partitions` and both counts; nothing is registered. A body without `partitions` takes the existing count |
 | `name` missing | `400` | `Missing stream name` |
 | `name` is not a catalog address (a bare name such as `my-stream`) | `400` | names the `namespace:stream:version` form to retype — a bare name has no catalog address, so nothing could list, read or delete the stream it would mint |
 | `name` carries a reserved stream-kind prefix (`system:`, `topic:`, `entity:`) | `400` | `ReservedStreamName`, naming the prefix; nothing is created — see [Reserved stream-name prefixes](#reserved-stream-name-prefixes-400). Runs before the existence check, so a reserved name is never answered `"exists"`. |
@@ -6399,7 +6400,9 @@ POST /api/v1/streams/{namespace}/{stream}/{version}
 
 **Auth:** OPERATOR_AND_ABOVE. Materializes the stream under the address's engine key and registers
 an `OPERATOR` catalog entry (`aether stream create`). Idempotent: an already-registered address
-reports `"exists"`. Optional body `{"partitions": <int>}`. An address whose engine key carries a
+reports `"exists"`. Optional body `{"partitions": <int>}`: a count other than the existing stream's is refused with
+`409 Conflict` naming both, also when the engine holds the stream and the catalog does not yet (a publish created it), and
+nothing is registered; a body without it takes the existing count. An address whose engine key carries a
 reserved stream-kind prefix — a `topic` or `entity` namespace — is refused with `400 Bad Request`
 before anything is materialized or registered; see
 [Reserved stream-name prefixes](#reserved-stream-name-prefixes-400). A `system`-namespace address

@@ -1709,7 +1709,8 @@ aether stream tail orders:order-events:1.0.0 --no-follow   # one-shot drain, the
 ### `aether stream create <namespace:stream:version> [--partitions N]`
 
 Create a stream at a catalog address and register it in the catalog. Idempotent: an address that
-already exists reports `exists`. `--partitions N` overrides the server-side default partition count.
+already exists reports `exists`. `--partitions N` overrides the server-side default partition count; on a stream that
+already exists with another count the command is refused (`409`), naming both.
 Wraps `POST /api/v1/streams/{namespace}/{stream}/{version}`.
 There is no replication option: the stream takes the committed cluster `[replication]` defaults (#1564;
 built-in `replication_factor` 3, `confirmation_factor` 2), so a publish to it needs one registered peer.

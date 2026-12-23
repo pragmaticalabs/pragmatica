@@ -1796,6 +1796,15 @@ public final class StreamPartitionManager implements AutoCloseable {
         return committedConfigOf(streamName).map(StreamConfig::partitions);
     }
 
+    /// The fixed-settings rule for a create that names a partition count and nothing else (#3564): refused with
+    /// [StreamError.ImmutableKeyChanged], naming both counts, when the committed stream holds another one. A stream
+    /// with no committed config admits any count.
+    public Result<Unit> requireCommittedPartitions(String streamName, int requested) {
+        return committedConfigOf(streamName).map(committed -> sameFixedSettings(committed,
+                                                                                committed.withPartitions(requested)))
+                                .or(Result.unitResult());
+    }
+
     private Option<StreamConfig> committedConfigOf(String streamName) {
         return option(entries.appliedConfigs().get(streamName)).orElse(() -> option(streams.get(streamName)).filter(StreamEntry::isCommitted)
                                                                                    .map(StreamEntry::config));
