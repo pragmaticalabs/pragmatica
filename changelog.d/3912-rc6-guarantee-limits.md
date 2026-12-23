@@ -4,3 +4,4 @@
 - `SECURITY.md` describes recovery after a `cluster_secret` leak and marks it as not tested (#2474).
 - Shipped rows left the feature catalog's Planned section, and `scripts/catalog-stats.sh --check` now rejects such a row (#955).
 - The Hetzner end-to-end spec's node unit now shows `Restart=no` (#1434).
+- The node operations reference says to replace a node under a fresh NodeId after exit codes 3, 70 and 75 instead of restarting it (#1434). `[mechanism: boot-token gate]`
