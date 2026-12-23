@@ -198,9 +198,7 @@ public sealed interface Blueprints {
         return expanded.loadOrder()
                        .stream()
                        .anyMatch(slice -> m.targets.get(slice.artifact().base())
-                                                   .flatMap(SliceTargetValue::owningBlueprint)
-                                                   .map(owner -> owner.base()
-                                                                      .equals(id.base()))
+                                                   .map(target -> SliceOwnership.mayRemove(target, id))
                                                    .or(false));
     }
 
