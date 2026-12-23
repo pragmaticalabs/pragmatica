@@ -72,9 +72,15 @@ sealed interface ServerShutdown {
         return second.fold(secondOutcome -> resolved(first.flatMap(_ -> secondOutcome)));
     }
 
-    /// A Netty future as a promise: success, or its failure cause.
+    /// A Netty future as a promise: success, or its failure cause. The listener is attached on the calling thread, never
+    /// inside `Promise.promise(consumer)`: that runs on a virtual thread, so with no free carrier a finished close would be
+    /// reported as timed out (#4362).
     private static Promise<Unit> completion(Future<?> future) {
-        return promise(settled -> future.addListener(done -> settled.resolve(outcomeOf(done))));
+        Promise<Unit> settled = promise();
+
+        future.addListener(done -> settled.resolve(outcomeOf(done)));
+
+        return settled;
     }
 
     private static Result<Unit> outcomeOf(Future<?> done) {
