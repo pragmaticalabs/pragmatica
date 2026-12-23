@@ -42,7 +42,7 @@ public class DeployCommand implements Callable<Integer> {
     @CommandLine.Option(names = "--rolling", description = "Use rolling deployment strategy")
     private boolean rolling;
 
-    @CommandLine.Option(names = "--traffic", description = "Initial canary traffic percentage (0-100)", defaultValue = "5")
+    @CommandLine.Option(names = "--traffic", description = "Canary stage percentage (0-100); no effect yet: rollouts do not split traffic", defaultValue = "5")
     private int trafficPercent;
 
     // Default mirrors SliceSpec.DEFAULT_INSTANCES (#1495); the server refuses fewer than 3.
@@ -168,7 +168,7 @@ public class DeployCommand implements Callable<Integer> {
         }
     }
 
-    @Command(name = "promote", description = "Advance deployment (increase traffic or switch environment)")
+    @Command(name = "promote", description = "Advance the recorded rollout stage (does not split or switch traffic)")
     static class PromoteCommand implements Callable<Integer> {
         @CommandLine.ParentCommand
         private DeployCommand deployParent;
@@ -176,7 +176,7 @@ public class DeployCommand implements Callable<Integer> {
         @Parameters(index = "0", description = "Deployment ID")
         private String deploymentId;
 
-        @CommandLine.Option(names = "--traffic", description = "New traffic percentage for canary (0-100)")
+        @CommandLine.Option(names = "--traffic", description = "Ignored: promote follows the stages set at start")
         private Integer trafficPercent;
 
         @Override
