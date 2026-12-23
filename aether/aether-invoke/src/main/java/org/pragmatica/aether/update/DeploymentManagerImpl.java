@@ -648,16 +648,16 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// #2662: a fenced write, rebuilt by `build` from a fresh read while refused (bounded by [SliceTargetFence#MAX_REBUILDS]). A fence
-    /// refusal is reported as itself; any other failure is the consensus apply's.
+    /// refusal and a refusal `build` decides are reported as themselves; any other failure is the consensus apply's.
     @SuppressWarnings("JBCT-RET-01")
     private Result<Unit> applyFenced(String write, Fn0<Result<LeaderTransaction<AetherKey, AetherValue>>> build) {
         return SliceTargetFence.submit(write, clusterNode::apply, build)
                                .await()
-                               .mapError(DeploymentManagerImpl::fenceOrConsensusFailure);
+                               .mapError(DeploymentManagerImpl::refusalOrConsensusFailure);
     }
 
-    private static Cause fenceOrConsensusFailure(Cause cause) {
-        return cause instanceof SliceTargetFenceError
+    private static Cause refusalOrConsensusFailure(Cause cause) {
+        return cause instanceof SliceTargetFenceError || cause instanceof DeploymentError
                ? cause
                : DeploymentError.ConsensusFailure.consensusFailure(cause);
     }
