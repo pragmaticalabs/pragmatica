@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -17,10 +18,13 @@ import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.update.CleanupPolicy;
@@ -147,6 +151,23 @@ class DisjointRolloutsTest {
         start(rollout);
         settle();
         assertRunning(rollout);
+    }
+
+    /// The replaced version answers requests through the whole rollback, so no instance of it may be ordered to unload on the way. The
+    /// settled state does not show that: an instance that was unloaded is placed again once the target names its version.
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("rollouts")
+    void rolledBack_neverOrdersTheReplacedVersionToUnload(Rollout rollout) {
+        runVersionOne();
+        start(rollout);
+        settle();
+        h.clearLog();
+        succeeded(manager.rollback(ids.get(rollout)));
+        settle();
+        assertThat(orderedToUnload()).as("the new version is unloaded, the replaced one never")
+                  .contains(rollout.after)
+                  .doesNotContain(rollout.before);
+        assertEnded(rollout, End.ROLLBACK);
     }
 
     @ParameterizedTest(name = "{0} commits first; {1} ends first by {2}, the other by {3}; new leader before each end: {4}")
@@ -345,6 +366,23 @@ class DisjointRolloutsTest {
         }
 
         return running;
+    }
+
+    /// The versions the engine ordered some node to unload since the log was cleared.
+    private Set<Artifact> orderedToUnload() {
+        return h.mutations(SliceDesiredKey.class)
+                .stream()
+                .filter(DisjointRolloutsTest::isUnloadGoal)
+                .map(mutation -> ((SliceDesiredKey) mutation.key()).artifact())
+                .collect(Collectors.toSet());
+    }
+
+    private static boolean isUnloadGoal(KVCommand.Mutation<AetherKey, AetherValue> mutation) {
+        return mutation.replacement()
+                       .filter(SliceDesiredValue.class::isInstance)
+                       .map(SliceDesiredValue.class::cast)
+                       .filter(desired -> desired.goal() == SliceGoal.UNLOADED)
+                       .isPresent();
     }
 
     // -- the manager ---------------------------------------------------------------------------------------------
