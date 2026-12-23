@@ -5,6 +5,7 @@
 package org.pragmatica.aether.update;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
@@ -45,6 +46,12 @@ class DeploymentStartTargetsTest {
     private static final Version SECOND_RUNNING = Version.version("3.3.0").unwrap();
     private static final Artifact FIRST = artifact("org.test:first-slice:1.1.0");
     private static final Artifact SECOND = artifact("org.test:second-slice:3.4.0");
+    private static final String NEXT_BLUEPRINT = "org.test:my-app:3.0.0";
+    private static final String OTHER_BLUEPRINT = "org.test:other-app:1.0.0";
+    private static final Artifact NEXT_FIRST = artifact("org.test:first-slice:1.2.0");
+    private static final Artifact NEXT_SECOND = artifact("org.test:second-slice:3.5.0");
+    private static final Artifact THIRD = artifact("org.test:third-slice:5.1.0");
+    private static final Version THIRD_RUNNING = Version.version("5.0.0").unwrap();
     private static final StrategyConfig BLUE_GREEN = new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds());
     private static final StrategyConfig CANARY = new StrategyConfig.CanaryConfig(CanaryStage.defaultStages(),
                                                                                  CanaryAnalysisConfig.DEFAULT);
@@ -142,6 +149,107 @@ class DeploymentStartTargetsTest {
                                                .onFailure(cause -> assertThat(cause).isInstanceOf(DeploymentError.SameVersionDeployment.class));
     }
 
+    /// A slice base has one committed version routing, so a second rollout over it would overwrite what the first one's rollback needs.
+    @Test
+    void start_isRefused_whileAnotherVersionOfTheBlueprintIsRolledOut() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+
+        started(manager, BLUE_GREEN);
+        publish(store, NEXT_BLUEPRINT, NEXT_FIRST, NEXT_SECOND);
+
+        assertOverlappingStartRefused(store, manager, NEXT_BLUEPRINT);
+    }
+
+    @Test
+    void start_isRefused_whileAnotherVersionOfTheBlueprintIsRolledOut_afterLeaderChange() {
+        var store = storeRunning(FIRST, SECOND);
+
+        started(activeManager(store), BLUE_GREEN);
+        publish(store, NEXT_BLUEPRINT, NEXT_FIRST, NEXT_SECOND);
+
+        assertOverlappingStartRefused(store, activeManager(store), NEXT_BLUEPRINT);
+    }
+
+    /// The shared slice is neither blueprint's only one, and it is the last one the refused blueprint names.
+    @Test
+    void start_isRefused_whileAnotherBlueprintSharingOneSliceIsRolledOut() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+
+        started(manager, BLUE_GREEN);
+        publishWithThirdSliceRunning(store, THIRD, NEXT_SECOND);
+
+        assertOverlappingStartRefused(store, manager, OTHER_BLUEPRINT);
+        assertThat(committedArtifact(store, THIRD)).isEqualTo("org.test:third-slice:5.0.0");
+    }
+
+    @Test
+    void start_isAccepted_whileABlueprintSharingNoSliceIsRolledOut() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+
+        started(manager, BLUE_GREEN);
+        publishWithThirdSliceRunning(store, THIRD);
+        started(manager, OTHER_BLUEPRINT, BLUE_GREEN);
+
+        assertThat(committedArtifact(store, THIRD)).isEqualTo(THIRD.asString());
+        assertRoutingsNameEachSlicesOwnVersions(store);
+    }
+
+    @Test
+    void start_isAccepted_afterTheOverlappingRolloutCompleted() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        publish(store, NEXT_BLUEPRINT, NEXT_FIRST, NEXT_SECOND);
+        manager.promote(deployment.deploymentId()).onFailure(cause -> Assertions.fail("promote refused: " + cause.message()));
+        manager.complete(deployment.deploymentId()).onFailure(cause -> Assertions.fail("complete refused: " + cause.message()));
+        started(manager, NEXT_BLUEPRINT, BLUE_GREEN);
+
+        assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly(NEXT_FIRST.asString(), NEXT_SECOND.asString());
+    }
+
+    @Test
+    void start_isAccepted_afterTheOverlappingRolloutWasRolledBack() {
+        var store = storeRunning(FIRST, SECOND);
+        var manager = activeManager(store);
+        var deployment = started(manager, BLUE_GREEN);
+
+        publish(store, NEXT_BLUEPRINT, NEXT_FIRST, NEXT_SECOND);
+        assertRollbackRestoresTheRunningVersions(store, manager, deployment);
+        started(manager, NEXT_BLUEPRINT, BLUE_GREEN);
+
+        assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly(NEXT_FIRST.asString(), NEXT_SECOND.asString());
+    }
+
+    /// The new leader has no old version to restore for the second slice, so the rollback leaves it alone and still ends the rollout.
+    @Test
+    void rollback_withoutCommittedRouting_neverWritesAnotherVersion() {
+        var store = storeRunning(FIRST, SECOND);
+        var deployment = started(activeManager(store), BLUE_GREEN);
+
+        DeploymentManagerImplStatusTest.commit(store,
+                                               List.of(new KVCommand.Remove<AetherKey>(VersionRoutingKey.versionRoutingKey(SECOND.base()))));
+
+        assertThat(activeManager(store).rollback(deployment.deploymentId())
+                                .map(Deployment::state)
+                                .onFailure(cause -> Assertions.fail("rollback refused: " + cause.message()))
+                                .unwrap()).isEqualTo(DeploymentState.ROLLED_BACK);
+        assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly("org.test:first-slice:1.0.0", SECOND.asString());
+    }
+
+    private static void assertOverlappingStartRefused(KVStore<AetherKey, AetherValue> store,
+                                                      DeploymentManager manager,
+                                                      String blueprintId) {
+        start(manager, blueprintId, BLUE_GREEN).onSuccess(_ -> Assertions.fail("a second rollout over the same slice was started"))
+             .onFailure(cause -> assertThat(cause).isEqualTo(DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(BLUEPRINT)));
+
+        assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly(FIRST.asString(), SECOND.asString());
+        assertRoutingsNameEachSlicesOwnVersions(store);
+    }
+
     private static void assertStartCommitsBlueprintArtifacts(Artifact first, Artifact second) {
         var store = storeRunning(first, second);
 
@@ -184,8 +292,12 @@ class DeploymentStartTargetsTest {
     }
 
     private static Result<Deployment> start(DeploymentManager manager, StrategyConfig config) {
-        return manager.start(BLUEPRINT,
-                             BLUEPRINT_VERSION,
+        return start(manager, BLUEPRINT, config);
+    }
+
+    private static Result<Deployment> start(DeploymentManager manager, String blueprintId, StrategyConfig config) {
+        return manager.start(blueprintId,
+                             artifact(blueprintId).version(),
                              config instanceof StrategyConfig.CanaryConfig
                              ? DeploymentStrategy.CANARY
                              : DeploymentStrategy.BLUE_GREEN,
@@ -196,8 +308,26 @@ class DeploymentStartTargetsTest {
     }
 
     private static Deployment started(DeploymentManager manager, StrategyConfig config) {
-        return start(manager, config).fold(cause -> Assertions.<Deployment> fail("start refused: " + cause.message()),
+        return started(manager, BLUEPRINT, config);
+    }
+
+    private static Deployment started(DeploymentManager manager, String blueprintId, StrategyConfig config) {
+        return start(manager, blueprintId, config).fold(cause -> Assertions.<Deployment> fail("start refused: " + cause.message()),
                                            deployment -> deployment);
+    }
+
+    private static void publishWithThirdSliceRunning(KVStore<AetherKey, AetherValue> store, Artifact... named) {
+        DeploymentManagerImplStatusTest.commit(store, List.of(runningTarget(THIRD, THIRD_RUNNING)));
+        publish(store, OTHER_BLUEPRINT, named);
+    }
+
+    private static void publish(KVStore<AetherKey, AetherValue> store, String blueprintId, Artifact... named) {
+        var blueprint = ExpandedBlueprint.expandedBlueprint(BlueprintId.blueprintId(blueprintId).unwrap(),
+                                                            Stream.of(named).map(DeploymentStartTargetsTest::slice).toList());
+
+        DeploymentManagerImplStatusTest.commit(store,
+                                               List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
+                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint))));
     }
 
     private static KVStore<AetherKey, AetherValue> storeRunning(Artifact first, Artifact second) {
