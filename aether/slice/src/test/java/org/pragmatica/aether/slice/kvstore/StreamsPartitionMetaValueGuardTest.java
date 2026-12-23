@@ -207,6 +207,9 @@ class StreamsPartitionMetaValueGuardTest {
         var other = meta(C, C, E3, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 9)), Option.none(), 2);
 
         assertRefused(from, other, "P-1: the start names an owner that is not the committed one");
+        assertRefused(from,
+                      meta(C, B, E3, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 9)), Option.none(), 2),
+                      "a start changes no owner, whichever node is the active one");
     }
 
     @Test
@@ -215,6 +218,9 @@ class StreamsPartitionMetaValueGuardTest {
         var other = meta(B, B, E4, ABC, List.of(start(E1, 0), start(E2, 5), start(E4, 9)), Option.none(), 2);
 
         assertRefused(from, other, "P-1: the start names an epoch that is not the committed one");
+        assertRefused(from,
+                      meta(B, B, E4, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 9)), Option.none(), 2),
+                      "a start raises no epoch, although the added start is of the committed one");
     }
 
     @Test
@@ -527,7 +533,9 @@ class StreamsPartitionMetaValueGuardTest {
 
         assertRefused(from, meta(C, B, T2, ABC, starts, fence(B), 2), "activeOwner becomes the owner");
         assertRefused(from, meta(A, A, T2, ABC, starts, fence(B), 2), "the owner is the committed one");
+        assertRefused(from, meta(A, C, T2, ABC, starts, fence(B), 2), "the owner stays, whichever node is the active one");
         assertRefused(from, meta(C, C, T2_NEXT, ABC, List.of(start(E1, 0), start(E2, 5), start(T2_NEXT, 5)), fence(B), 2), "the epoch is the committed one");
+        assertRefused(from, meta(C, C, T2_NEXT, ABC, starts, fence(B), 2), "the epoch stays, although the added start is of the committed one");
         assertRefused(from, meta(C, C, T2, ABC, starts, Option.none(), 2), "the fence stays");
         assertRefused(from, meta(C, C, T2, ABC, starts, fence(B), 3), "cf stays");
         assertRefused(from,
