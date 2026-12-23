@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
@@ -216,6 +217,9 @@ final class CtmTenureWorld implements AutoCloseable {
     private static final String RECHECK_ENTRY = "recheckUnconfirmed";
     private final AtomicBoolean recheckParked = new AtomicBoolean();
     private final AtomicBoolean recheckReleased = new AtomicBoolean();
+    /// A tick has begun to enter the hold, and how long the first one takes to (#4363: the gap in which another tenure's tick reaches the same entry).
+    private final AtomicBoolean recheckEntering = new AtomicBoolean();
+    private final AtomicLong holdEntryMillis = new AtomicLong();
     private final LogCapture capture;
     private final ClusterTopologyManagerRecord ctm;
 
@@ -1111,6 +1115,25 @@ final class CtmTenureWorld implements AutoCloseable {
     record UndeliveredMarkDelete(boolean adopted, boolean storeEmpty, long recheckTicks, long markCommits, long unconfirmedEvents) {}
 
     UndeliveredMarkDelete recheckAfterAnUndeliveredDeleteOfAnAdoptedMark(NodeId node) {
+        return recheckAfterAnUndeliveredDelete(node, this::reactivate);
+    }
+
+    /// #4363: as above, with a re-check of an OLDER tenure still entering the hold when the adopting tenure schedules its own. Both must be held: a tick of the
+    /// adopting tenure that passes the hold reads the mark before its delete, and its write and warning are then counted as acts after the delete.
+    UndeliveredMarkDelete recheckAfterAnUndeliveredDeleteWhileAnOlderTickEntersTheHold(NodeId node) {
+        holdEntryMillis.set(300);
+
+        return recheckAfterAnUndeliveredDelete(node, this::reactivateWhileAnOlderTickEntersTheHold);
+    }
+
+    @Contract
+    private void reactivateWhileAnOlderTickEntersTheHold() {
+        reactivate();
+        await("a re-check of the older tenure entered the hold").atMost(Duration.ofSeconds(10)).until(recheckEntering::get);
+        reactivate();
+    }
+
+    private UndeliveredMarkDelete recheckAfterAnUndeliveredDelete(NodeId node, Runnable adoption) {
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
         var deleted = new AtomicBoolean();
         var markReads = new AtomicLong();
@@ -1125,7 +1148,7 @@ final class CtmTenureWorld implements AutoCloseable {
                                       : Map.of(node, neverSeen));
         cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
         // The rows' set-up has activated the manager already (`activateForDrains`): a new tenure is what adopts the committed marks.
-        reactivate();
+        adoption.run();
         await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
         var adopted = ctm.adoptedMarks().contains(node);
 
@@ -1143,6 +1166,130 @@ final class CtmTenureWorld implements AutoCloseable {
                                                                   .until(() -> countOf(listings, node) == 0 || unconfirmedEventsOf(node) > 0 || commitsOf(mark) > 0);
 
         return new UndeliveredMarkDelete(adopted, storeEmpty, tickEnds.get() - endsBefore, commitsOf(mark), unconfirmedEventsOf(node));
+    }
+
+    /// #4363: what a re-check did to a node whose mark's delete commits at a forced point of the tenure's work, against a store that compares every mutation's
+    /// expected value with what it holds.
+    record DeleteRace(boolean unconfirmedAtTheDelete, boolean storeEmpty, long markCommits, long unconfirmedEvents, List<Option<?>> refusedExpected) {}
+
+    /// #4363: the re-check read the ADOPTED mark and its provider listing is pending when the mark's delete commits; the ValueRemove is not delivered, and the
+    /// listing then shows no instance. Returns once the rewrite of the mark has reached the store.
+    DeleteRace recheckWhoseMarkIsDeletedDuringItsListing(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        serveTheMarkFromTheStore(node);
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.setUnconfirmedMarks(() -> storedMarkOf(node));
+        var listing = scriptPendingListing(node);
+
+        reactivate();
+        await("the re-check issued its listing").atMost(Duration.ofSeconds(10)).until(() -> countOf(listings, node) >= 1);
+        var unconfirmed = ctm.unconfirmedReaps().contains(node);
+
+        committedValues.remove(mark);
+        listing.succeed(List.of());
+        await("the rewrite of the mark reached the store").atMost(Duration.ofSeconds(10))
+                                                          .until(() -> !refusedExpectedOf(mark).isEmpty() || commitsOf(mark) > 0);
+
+        return deleteRaceOf(node, unconfirmed);
+    }
+
+    /// #4363: this manager raised the mark under an earlier tenure and is activated again; the mark's delete commits right after the FIRST read of the marks that
+    /// the adoption makes, its ValueRemove is delivered after the adoption, and the re-check then runs, the provider's listing showing no instance.
+    DeleteRace recheckAfterADeleteDuringTheAdoption(NodeId node) {
+        var deleteOnRead = new AtomicBoolean();
+        var tickEnds = new AtomicLong();
+
+        serveTheMarkFromTheStore(node);
+        ctm.deactivate();
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.setDrainLedgerReader(() -> tickEnded(tickEnds));
+        ctm.setUnconfirmedMarks(() -> markReadThenDeleted(deleteOnRead, node));
+        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        ctm.unconfirmedReaps().add(node);
+        deleteOnRead.set(true);
+        ctm.activate();
+        var unconfirmed = !deleteOnRead.get();
+
+        await("the adoption's re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        ctm.onUnconfirmedMarkRemove(committedDeleteOf(node));
+        var endsBefore = tickEnds.get();
+
+        recheckReleased.set(true);
+        await("the re-check ran to its last act").atMost(Duration.ofSeconds(10)).until(() -> tickEnds.get() > endsBefore);
+        await("a listing of the node, if any, has had its effect").atMost(Duration.ofSeconds(10))
+                                                                  .until(() -> countOf(listings, node) == 0 || commitsOf(new AetherKey.UnconfirmedTerminationKey(node)) > 0);
+
+        return deleteRaceOf(node, unconfirmed);
+    }
+
+    /// #4363: what the operator-only warning of an adopted mark does while its rewrite is refused (no authority), and once the writer accepts again.
+    record RefusedRewrite(long eventsWhileRefused, long eventsAfter, long markCommits) {}
+
+    RefusedRewrite rewriteRefusedOnceThenAccepted(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var refusals = new AtomicLong();
+
+        serveTheMarkFromTheStore(node);
+        ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> noAuthority(refusals),
+                                                                              key -> Option.option(committedValues.get(key)),
+                                                                              this::applyCommands));
+        ctm.setUnconfirmedMarks(() -> storedMarkOf(node));
+        reactivate();
+        await("a rewrite was refused").atMost(Duration.ofSeconds(10)).until(() -> refusals.get() > 0);
+        var whileRefused = unconfirmedEventsOf(node);
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        await("a later re-check rewrote the mark").atMost(Duration.ofSeconds(10)).until(() -> commitsOf(mark) > 0 && unconfirmedEventsOf(node) > 0);
+
+        return new RefusedRewrite(whileRefused, unconfirmedEventsOf(node), commitsOf(mark));
+    }
+
+    private static Option<LeaderValue> noAuthority(AtomicLong refusals) {
+        refusals.incrementAndGet();
+
+        return Option.none();
+    }
+
+    @Contract
+    private void serveTheMarkFromTheStore(NodeId node) {
+        swimAlive.set(Set.of());
+        compareAndSetStore.set(true);
+        committedValues.put(new AetherKey.UnconfirmedTerminationKey(node), unseenMark());
+    }
+
+    private Map<NodeId, UnconfirmedTerminationValue> storedMarkOf(NodeId node) {
+        return Option.option(committedValues.get(new AetherKey.UnconfirmedTerminationKey(node)))
+                     .map(UnconfirmedTerminationValue.class::cast)
+                     .map(value -> Map.of(node, value))
+                     .or(Map.of());
+    }
+
+    private Map<NodeId, UnconfirmedTerminationValue> markReadThenDeleted(AtomicBoolean deleteOnRead, NodeId node) {
+        var read = storedMarkOf(node);
+
+        if (deleteOnRead.getAndSet(false)) {
+            committedValues.remove(new AetherKey.UnconfirmedTerminationKey(node));
+        }
+
+        return read;
+    }
+
+    private List<Option<?>> refusedExpectedOf(AetherKey mark) {
+        return refusedMutations.stream()
+                               .filter(mutation -> mark.equals(mutation.key()))
+                               .<Option<?>> map(KVCommand.Mutation::expected)
+                               .toList();
+    }
+
+    private DeleteRace deleteRaceOf(NodeId node, boolean unconfirmedAtTheDelete) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        return new DeleteRace(unconfirmedAtTheDelete,
+                              storedMarkOf(node).isEmpty(),
+                              commitsOf(mark),
+                              unconfirmedEventsOf(node),
+                              refusedExpectedOf(mark));
     }
 
     private static Option<DrainLedger> tickEnded(AtomicLong tickEnds) {
@@ -1401,6 +1548,8 @@ final class CtmTenureWorld implements AutoCloseable {
 
     @Contract
     private void parkTheRecheck() {
+        recheckEntering.set(true);
+        LockSupport.parkNanos(Duration.ofMillis(holdEntryMillis.getAndSet(0)).toNanos());
         cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
         recheckParked.set(true);
         await().atMost(Duration.ofSeconds(60)).until(recheckReleased::get);

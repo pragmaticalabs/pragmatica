@@ -509,6 +509,62 @@ class CtmTenureInterleavingTest {
         });
     }
 
+    /// #4363: the schedule that failed the row above in the merge queue. A re-check of an older tenure is still entering the hold when the adopting tenure's own
+    /// re-check reaches it: the hold must stop both, or the second one acts on the mark before its delete and the row counts its write and its warning.
+    @Test
+    void chainG6_olderTickEnteringTheHold_theAdoptingTenuresRecheckIsHeldToo() {
+        var run = world.recheckAfterAnUndeliveredDeleteWhileAnOlderTickEntersTheHold(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.adopted()).as("precondition: the tenure adopted the mark").isTrue();
+            softly.assertThat(run.storeEmpty()).as("precondition: the store holds no mark of the node (its delete committed)").isTrue();
+            softly.assertThat(run.recheckTicks()).as("precondition: the re-check ran to its last act after the delete").isPositive();
+            softly.assertThat(run.markCommits()).as("no write of the mark").isZero();
+            softly.assertThat(run.unconfirmedEvents()).as("no second UNCONFIRMED warning").isZero();
+        });
+    }
+
+    /// #4363: the delete of an ADOPTED mark commits while the listing of the re-check that read it is pending, and its ValueRemove is not delivered. The store
+    /// refuses the rewrite (it expects the value read), and the warning is raised by a COMMITTED rewrite only: the operator has cleared this one.
+    @Test
+    void chainG6_markDeletedDuringTheRechecksListing_isNeitherRewrittenNorWarnedAgain() {
+        var run = world.recheckWhoseMarkIsDeletedDuringItsListing(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.unconfirmedAtTheDelete()).as("precondition: the tenure held the node unconfirmed when the delete committed").isTrue();
+            softly.assertThat(run.refusedExpected()).as("precondition: the re-check's rewrite reached the store after the delete, and was refused").isNotEmpty();
+            softly.assertThat(run.storeEmpty()).as("the mark stays deleted").isTrue();
+            softly.assertThat(run.markCommits()).as("no write of the mark after its committed delete").isZero();
+            softly.assertThat(run.unconfirmedEvents()).as("no second UNCONFIRMED warning after the committed delete").isZero();
+        });
+    }
+
+    /// #4363: the delete commits after the adoption's first read of the marks. The adoption must decide from ONE read: a second read that finds the mark gone
+    /// leaves the node unconfirmed but not ADOPTED, so neither the delivered delete nor the C-4186-F1 skip drops it, and the re-check re-creates the mark.
+    @Test
+    void chainG6_markDeletedDuringTheAdoption_isNotRecreatedByTheRecheck() {
+        var run = world.recheckAfterADeleteDuringTheAdoption(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.unconfirmedAtTheDelete()).as("precondition: the delete committed inside the activation").isTrue();
+            softly.assertThat(run.storeEmpty()).as("the mark stays deleted").isTrue();
+            softly.assertThat(run.markCommits()).as("no write of the mark after its committed delete").isZero();
+            softly.assertThat(run.unconfirmedEvents()).as("no second UNCONFIRMED warning after the committed delete").isZero();
+        });
+    }
+
+    /// #4363: a warning that waits for its write is not lost with it: a refused rewrite raises nothing, and a later re-check asks again and warns once.
+    @Test
+    void chainG6_rewriteRefusedThenAccepted_warnsOnceWhenItCommits() {
+        var run = world.rewriteRefusedOnceThenAccepted(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.eventsWhileRefused()).as("no warning while the rewrite is refused").isZero();
+            softly.assertThat(run.eventsAfter()).as("one warning once the rewrite committed").isEqualTo(1);
+            softly.assertThat(run.markCommits()).as("one committed rewrite").isEqualTo(1);
+        });
+    }
+
     /// R4-1 (#4186): the tick's read still held the ADOPTED mark, so the C-4186-F1 filter kept the node; the mark's delete then commits and its ValueRemove is
     /// delivered inside that tick, between the filter and the per-node act (from the liveness call for the node). The handler dropped the entry: the tick
     /// must not list nor terminate the node whose mark the operator cleared.
