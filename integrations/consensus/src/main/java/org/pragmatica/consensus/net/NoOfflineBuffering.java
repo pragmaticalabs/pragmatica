@@ -24,7 +24,8 @@ package org.pragmatica.consensus.net;
 /// slot). It is wrong for a request whose caller is told the outcome at send time and then gives up: a late delivery
 /// applies a command after the caller was told it was not sent (#1973, the entity owner-forward). It is also wrong for
 /// a frame whose late delivery changes state because its identity is not slot-keyed: Rabia's `NewBatch` (#2011) carries
-/// a content-hashed batch that a late copy re-queues after it committed. A marked message that finds no live connection is DROPPED and the
+/// a batch identified by its batch id, which a late copy re-queues after it committed. A marked message that
+/// finds no live connection is DROPPED and the
 /// send reports a not-sent [WriteOutcome], so the caller's refusal is true.
 ///
 /// Unmarked messages keep the buffering unchanged.

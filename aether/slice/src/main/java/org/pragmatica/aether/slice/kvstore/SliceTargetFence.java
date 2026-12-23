@@ -273,7 +273,8 @@ public sealed interface SliceTargetFence {
                : submit(write, apply, rebuild, rebuild, rebuilds + 1);
     }
 
-    /// Whether the results of an apply hold the acceptance of this transaction. Correlation survives batch merging (`TransactionResult`).
+    /// Whether the results of an apply hold the acceptance of this transaction. The result is matched on the
+    /// transaction id (`TransactionResult`).
     static boolean accepted(List<?> results, String transactionId) {
         return results.stream()
                       .anyMatch(result -> result instanceof KVCommand.TransactionResult outcome

@@ -2492,7 +2492,7 @@ public class RabiaEngine<C extends Command> {
         triggerPhaseIfNeeded();
     }
 
-    /// How a SUBMITTED or broadcast batch enters `pendingBatches` while live: merge by content-derived
+    /// How a SUBMITTED or broadcast batch enters `pendingBatches` while live: merge by batch
     /// id. (Proposals learned from peers and restored pending batches enter through
     /// [#learnProposedBatch], which additionally de-duplicates correlation ids.)
     /// `compute()` makes the merge atomic; the lambda routes through `Option.option(existing)`
@@ -4747,10 +4747,11 @@ public class RabiaEngine<C extends Command> {
         }
     }
 
-    /// #2045: a slot satisfies exactly the correlation ids its Decision carries. Ids this voter merged locally into the
-    /// same batch id are separate submissions: they stay pending, are proposed and applied in a slot of their own, and
-    /// complete their own callers there. Recording only the Decision's ids makes the ledger a function of the applied log,
-    /// identical on every replica, so no late batch is refused on some voters and re-queued on others.
+    /// #2045: a slot satisfies exactly the correlation ids its Decision carries. Other ids this voter holds under the
+    /// same batch id stay pending, are proposed and applied in a slot of their own, and complete their own callers
+    /// there (since #4333 a batch id names one submission, so there are normally none). Recording only the Decision's
+    /// ids makes the ledger a function of the applied log, identical on every replica, so no late batch is refused on
+    /// some voters and re-queued on others.
     @SuppressWarnings("unchecked")
     private void commitChanges(PhaseData<C> phaseData, Decision<C> decision) {
         log.trace("Node {} applies decision {}", self, decision);

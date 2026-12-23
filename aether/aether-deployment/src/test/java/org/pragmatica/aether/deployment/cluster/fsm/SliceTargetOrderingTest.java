@@ -80,7 +80,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #2628 (D4, D6): the slice-target writes of a blueprint are correct whatever order Rabia commits them in.
 ///
-/// Rabia commits pending batches in content-hash order, not submission order, and the leader submitted the target put
+/// Rabia does not guarantee to commit pending batches in submission order, and the leader submitted the target put
 /// (on the blueprint's put notification) and the target removal (on its removal notification) fire-and-forget. Every
 /// test here holds the leader's batches, lets the real `KVStore` apply them in an order the test chooses (the reverse of
 /// submission), and bridges the store's real notifications back into the real leader FSM, so the leader sees exactly

@@ -78,10 +78,10 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// **Why these tests stage in-flight overlap rather than spawning threads.** The concurrency that
 /// produces the loss is not thread overlap — `ClusterDeploymentState.Active` is a leader-pinned
 /// singleton driven from the applier thread. It is *submission* overlap: two batches pending
-/// simultaneously. And their commit order is NOT their submission order — `RabiaEngine` keeps
-/// `pendingBatches` in a `ConcurrentSkipListMap` keyed by a SHA-256 content hash and every proposal
-/// site takes `firstEntry()`, so which of two pending batches is decided first is a content-hash coin
-/// flip on the happy path, needing no failed consensus round. [HoldingClusterNode] reproduces that
+/// simultaneously. And their commit order is not guaranteed to be their submission order — `RabiaEngine`
+/// orders `pendingBatches` by batch id, which starts with the submission time (#4333), a preference and
+/// not a guarantee, and either way the put decided first is lost, on the happy path, needing no failed
+/// consensus round. [HoldingClusterNode] reproduces that
 /// directly and lets each test pick the order, so BOTH orderings are pinned deterministically instead
 /// of one being left to a scheduler that may never produce it.
 ///
@@ -171,9 +171,9 @@ class BestEffortOutcomeMergeTest {
         }
 
         /// The same two pending merges, decided in the OPPOSITE order. This is not a duplicate: the
-        /// order is chosen by SHA-256 batch-id comparison, so production reaches both, and a fix that
-        /// happened to work only when submission order survives would pass the test above and fail
-        /// this one.
+        /// engine prefers submission order but does not guarantee it, so production can reach both, and a
+        /// fix that happened to work only when submission order survives would pass the test above and
+        /// fail this one.
         @Test
         void bothFailingSlices_areRecorded_whenTheSecondMergeAppliesBeforeTheFirst() {
             cluster.holdOutcomeBatches(2);

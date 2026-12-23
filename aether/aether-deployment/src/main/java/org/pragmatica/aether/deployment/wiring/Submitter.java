@@ -36,8 +36,7 @@ import org.pragmatica.lang.Promise;
 /// **Node FSM: one `apply(submissionId, List)` per Submit (#4333).** The node FSM resubmits a write under its submission id, and consensus
 /// recognises a repeat only by equal id and equal commands. A write merged with the step's other writes could not be repeated alone.
 ///
-/// **Settlement of the cluster FSM (CI-14).** Results are matched on `transactionId`, never by position: consensus batch merging makes the
-/// returned list unattributable by index.
+/// **Settlement of the cluster FSM (CI-14).** Results are matched on `transactionId`, never by position.
 ///
 /// | Outcome | Settlement |
 /// |---|---|

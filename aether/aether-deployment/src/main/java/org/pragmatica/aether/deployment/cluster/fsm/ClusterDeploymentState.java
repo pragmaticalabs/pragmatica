@@ -1906,7 +1906,7 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// #2628 (D4, D6): the slice-target puts of a blueprint, fenced on the exact `AppBlueprintValue` they derive from.
         ///
         /// The put used to be fire-and-forget beside the removal that a delete submits on the blueprint's removal
-        /// notification, and Rabia commits pending batches in content-hash order, not submission order. A put that
+        /// notification, and Rabia does not guarantee to commit pending batches in submission order. A put that
         /// committed after the removal re-added the target for a deleted blueprint (nothing swept it, and
         /// `restoreSliceTarget` re-adopted it on a leader change); two publishes of one id could commit their puts in
         /// either order, and the older one then won. Neither depends on an engine ordering any more: the puts are ONE
@@ -1916,8 +1916,8 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// superseded blueprint is refused whatever the commit order, and the put of the current attempt is the only
         /// one that can land.
         ///
-        /// The outcome is read from the transaction's own `TransactionResult`, matched on its id (correlation survives
-        /// batch merging): an accepted put landed, and nothing is re-read or rebuilt for it (#2679). Only a put the
+        /// The outcome is read from the transaction's own `TransactionResult`, matched on its id: an accepted put
+        /// landed, and nothing is re-read or rebuilt for it (#2679). Only a put the
         /// results do not report accepted re-reads: a committed blueprint that is no longer `source` means the refusal
         /// was the fence working, and nothing is written for it (a newer publish writes its own targets); a target that
         /// does not yet declare the blueprint while the blueprint is unchanged was refused for a moved target (an
@@ -2670,10 +2670,10 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// #805 item 2. This write is a read-modify-write: it merges `artifact` into whatever
         /// `failingSlices` the committed record already carries. The read happens when the command is
         /// BUILT; the Put applies later, after consensus. Two BEST_EFFORT failures both in flight
-        /// before either applies therefore read the same base, and — because `RabiaEngine` selects
-        /// proposals from a `ConcurrentSkipListMap` keyed by a SHA-256 content hash rather than by
-        /// submission order — which one survives is a coin flip on the happy path, not a rare
-        /// interleaving. The `VersionFenced` fence on [DeploymentOutcomeValue] makes the applier
+        /// before either applies therefore read the same base, and the one decided first is lost, on the
+        /// happy path and not only in a rare interleaving: `RabiaEngine` proposes the older submission
+        /// first (#4333), a preference and not a guarantee.
+        /// The `VersionFenced` fence on [DeploymentOutcomeValue] makes the applier
         /// REJECT the loser instead of letting it overwrite the winner; rejection alone still drops
         /// the id, so this method confirms after its own apply resolves and retries the merge against
         /// the now-current committed value.
@@ -4155,8 +4155,8 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// So the rollback is ONE [KVCommand.LeaderTransaction] whose every mutation carries the value
         /// it read, the rolled-back attempt's `AppBlueprintValue` included. The applier accepts it only
         /// if none of those values moved: a newer publish, a moved slice target or a leader change
-        /// refuses the whole rollback, atomically. A refusal is silent (the applier's result is not
-        /// attributable under batch merging), so after the apply resolves this re-reads: the rollback's
+        /// refuses the whole rollback, atomically. A refusal mutates nothing and emits no
+        /// notification, so after the apply resolves this re-reads: the rollback's
         /// own terminal for attempt A means it landed; a blueprint that is no longer the one it read
         /// means a newer publish superseded it, and that apply now owns the id; anything else re-builds
         /// against current state, bounded by [#MAX_OUTCOME_MERGE_ATTEMPTS].

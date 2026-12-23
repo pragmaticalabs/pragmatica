@@ -14,7 +14,7 @@ This module does not contain the consensus algorithm. The Rabia engine, state ma
 
 ### Batch identity
 
-Batch ids are content-derived: `StateMachine.createBatch` hashes the serializer-encoded command list (SHA-256), so identical command lists submitted by different nodes get the same batch id on every node, and `StateMachine.merge` combines batches that share an id. This is per-batch identity only; it makes no claim about client retries across separate submissions.
+A batch id names one submission: `StateMachine.createBatch` builds `batch-<submission id>-<short hash>`, where the submission id is a time-ordered ULID and the hash is the first 8 bytes of SHA-256 over the serializer-encoded command list. Equal command lists submitted separately get different ids and take a slot each. A retry under the same submission id with the same commands gets the same id, and `StateMachine.merge` combines batches that share one. Pending batches are proposed in id order, so the older submission goes first; this is an ordering preference, not a guarantee.
 
 ## Dependencies
 
