@@ -1735,29 +1735,33 @@ public final class AppendLog implements AutoCloseable {
         return new WalError.LogDamaged(file, stopPosition, fileBytes).result();
     }
 
-    /// The offset of the last entry of the tail-index sidecar of `file` that starts below `fileBytes`, when its WAL frame decodes with
-    /// a valid CRC and carries exactly the entry's offset (open's `hintHolds`), else `-1`. A frame that decodes but ends above
-    /// `fileBytes` was still being written when that size was taken; the entry before it is asked instead, whose frame ends below.
+    /// The offset of the last entry of the tail-index sidecar of `file` when its WAL frame decodes with a valid CRC and carries
+    /// exactly the entry's offset (open's `hintHolds`), else `-1`: an entry the WAL does not confirm is not walked back from. One
+    /// that is confirmed but ends above `fileBytes` shows that the file has grown since that size was taken, and the last entry
+    /// whose frame ends within it is asked instead.
     private static Result<Long> confirmedHintOffset(Path file,
                                                     long fileBytes,
                                                     Fn1<Result<Long>, TailIndex.Entry> frameEnd) {
         var loaded = TailIndex.load(file);
 
-        return loaded.hintBelow(fileBytes)
-                     .fold(() -> Result.success(-1L),
-                           entry -> frameEnd.apply(entry)
-                                            .flatMap(end -> end > fileBytes
-                                                            ? hintBefore(loaded, entry, frameEnd)
-                                                            : Result.success(confirmedOffset(entry, end))));
+        return confirmedWithin(loaded, loaded.hint(), fileBytes, frameEnd);
     }
 
-    private static Result<Long> hintBefore(TailIndex.Loaded loaded,
-                                           TailIndex.Entry straddling,
-                                           Fn1<Result<Long>, TailIndex.Entry> frameEnd) {
-        return loaded.hintBelow(straddling.filePos())
-                     .fold(() -> Result.success(-1L),
-                           entry -> frameEnd.apply(entry)
-                                            .map(end -> confirmedOffset(entry, end)));
+    /// At most three frames are decoded: the newest entry, the last that starts below `fileBytes`, and, when that one straddles it,
+    /// the entry before.
+    private static Result<Long> confirmedWithin(TailIndex.Loaded loaded,
+                                                Option<TailIndex.Entry> hint,
+                                                long fileBytes,
+                                                Fn1<Result<Long>, TailIndex.Entry> frameEnd) {
+        return hint.fold(() -> Result.success(-1L),
+                         entry -> frameEnd.apply(entry)
+                                          .flatMap(end -> end > fileBytes
+                                                          ? confirmedWithin(loaded,
+                                                                            loaded.hintBelow(Math.min(entry.filePos(),
+                                                                                                      fileBytes)),
+                                                                            fileBytes,
+                                                                            frameEnd)
+                                                          : Result.success(confirmedOffset(entry, end))));
     }
 
     private static long confirmedOffset(TailIndex.Entry entry, long frameEnd) {
