@@ -249,7 +249,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         var effects = new ArrayList<KVCommand<?>>();
 
         batchEffects = effects;
-        Result<List<R>> outcome = processCommands(batch);
+        Result<List<R>> outcome = processCommands(batch, nextSlot);
         // Advance-only, like the phase hook: a batch below the published revision never moves it back (never regress, I-W4).
         committedRevision = Math.max(committedRevision, nextSlot);
         recordBatch(before,
@@ -514,7 +514,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     public <R> List<R> process(Batch<KVCommand<K>> batch) {
         return mutate(() -> {
             batchEffects = null;
-            Result<List<R>> outcome = processCommands(batch);
+            Result<List<R>> outcome = processCommands(batch, committedRevision);
 
             ring.invalidate(readTag(), committedRevision);
 
@@ -524,32 +524,33 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     /// The one judging place of the submission stamp (#4334), for committed and uncommitted batches alike. The submission is judged as a
     /// whole, before its first mutation: one late write refuses all of it. A batch without commands writes nothing and needs no stamp.
-    private <R> Result<List<R>> processCommands(Batch<KVCommand<K>> batch) {
+    /// `revision` is what a refusal carries: the one after the batch's own slot, because `committedRevision` is still one batch behind here.
+    private <R> Result<List<R>> processCommands(Batch<KVCommand<K>> batch, long revision) {
         return batch.commands()
                     .isEmpty()
                ? Result.success(List.of())
                : SubmissionStamps.stampOf(batch.id().id())
-                                 .flatMap(own -> admitted(batch, own))
+                                 .flatMap(own -> admitted(batch, own, revision))
                                  .map(own -> applyStamped(batch, own));
     }
 
-    private Result<ULID> admitted(Batch<KVCommand<K>> batch, ULID own) {
-        return staleSubmission(batch, own).fold(() -> Result.success(own), StaleSubmission::result);
+    private Result<ULID> admitted(Batch<KVCommand<K>> batch, ULID own, long revision) {
+        return staleSubmission(batch, own, revision).fold(() -> Result.success(own), StaleSubmission::result);
     }
 
-    private Option<StaleSubmission> staleSubmission(Batch<KVCommand<K>> batch, ULID own) {
+    private Option<StaleSubmission> staleSubmission(Batch<KVCommand<K>> batch, ULID own, long revision) {
         return Option.from(batch.commands()
                                 .stream()
                                 .flatMap(this::judgedKeys)
-                                .flatMap(key -> staleKey(key, own).stream())
+                                .flatMap(key -> staleKey(key, own, revision).stream())
                                 .reduce(StaleSubmission::joined));
     }
 
-    private Option<StaleSubmission> staleKey(K key, ULID own) {
+    private Option<StaleSubmission> staleKey(K key, ULID own, long revision) {
         return stamps.refusing(key,
                                storage.containsKey(key),
                                own)
-                     .map(stamp -> StaleSubmission.staleSubmission(key, stamp));
+                     .map(stamp -> StaleSubmission.staleSubmission(key, stamp, revision));
     }
 
     /// The keys whose stamp judges `command`: every key it writes, except a `Put` that merges into the present value ([#mergesInto]). A leader

@@ -72,7 +72,7 @@ class KVStoreSubmissionStampTest {
     void latePut_afterNewerPut_isRefused() {
         applied(3, put(KEY, "new"));
 
-        assertRefused(submit(1, put(KEY, "late")), KEY, 3);
+        assertRefusedHere(submit(1, put(KEY, "late")), KEY, 3);
         assertThat(store.get(KEY)).isEqualTo(Option.some("new"));
     }
 
@@ -80,7 +80,7 @@ class KVStoreSubmissionStampTest {
     void lateRemove_afterNewerPut_isRefused() {
         applied(3, put(KEY, "new"));
 
-        assertRefused(submit(2, remove(KEY)), KEY, 3);
+        assertRefusedHere(submit(2, remove(KEY)), KEY, 3);
         assertThat(store.get(KEY)).isEqualTo(Option.some("new"));
     }
 
@@ -91,7 +91,7 @@ class KVStoreSubmissionStampTest {
         applied(1, put(KEY, "old"));
         applied(3, remove(KEY));
 
-        assertRefused(submit(2, put(KEY, "late")), KEY, 3);
+        assertRefusedHere(submit(2, put(KEY, "late")), KEY, 3);
         assertThat(store.get(KEY)).isEqualTo(Option.none());
     }
 
@@ -99,7 +99,7 @@ class KVStoreSubmissionStampTest {
     void latePut_afterRemoveOfAbsentKey_isRefused() {
         applied(3, remove(KEY));
 
-        assertRefused(submit(2, put(KEY, "late")), KEY, 3);
+        assertRefusedHere(submit(2, put(KEY, "late")), KEY, 3);
         assertThat(store.get(KEY)).isEqualTo(Option.none());
     }
 
@@ -110,7 +110,7 @@ class KVStoreSubmissionStampTest {
         applied(1, put(KEY, "same"));
         applied(3, put(KEY, "same"));
 
-        assertRefused(submit(2, put(KEY, "between")), KEY, 3);
+        assertRefusedHere(submit(2, put(KEY, "between")), KEY, 3);
         assertThat(store.get(KEY)).isEqualTo(Option.some("same"));
     }
 
@@ -122,7 +122,7 @@ class KVStoreSubmissionStampTest {
         applied(3, put(KEY, "b"));
         applied(4, put(KEY, "a"));
 
-        assertRefused(submit(2, transaction(replace(KEY, "a", "c"))), KEY, 4);
+        assertRefusedHere(submit(2, transaction(replace(KEY, "a", "c"))), KEY, 4);
         assertThat(store.get(KEY)).isEqualTo(Option.some("a"));
     }
 
@@ -134,7 +134,7 @@ class KVStoreSubmissionStampTest {
         applied(3, remove(KEY));
         applied(4, put(KEY, new Version(1)));
 
-        assertRefused(submit(2, put(KEY, new Version(2))), KEY, 4);
+        assertRefusedHere(submit(2, put(KEY, new Version(2))), KEY, 4);
         assertThat(store.get(KEY)).isEqualTo(Option.some(new Version(1)));
     }
 
@@ -173,7 +173,7 @@ class KVStoreSubmissionStampTest {
         applied(2, put(KEY, Names.names("b")));
         assertThat(store.get(KEY)).isEqualTo(Option.some(Names.names("a", "b")));
 
-        assertRefused(submit(3, remove(KEY)), KEY, 5);
+        assertRefusedHere(submit(3, remove(KEY)), KEY, 5);
         assertThat(store.get(KEY)).isEqualTo(Option.some(Names.names("a", "b")));
     }
 
@@ -182,7 +182,7 @@ class KVStoreSubmissionStampTest {
         applied(1, put(KEY, Names.names("a")));
         applied(5, remove(KEY));
 
-        assertRefused(submit(2, put(KEY, Names.names("b"))), KEY, 5);
+        assertRefusedHere(submit(2, put(KEY, Names.names("b"))), KEY, 5);
         assertThat(store.get(KEY)).isEqualTo(Option.none());
     }
 
@@ -190,7 +190,7 @@ class KVStoreSubmissionStampTest {
     void lateRemove_ofAMergeValue_isRefused() {
         applied(5, put(KEY, Names.names("a")));
 
-        assertRefused(submit(2, remove(KEY)), KEY, 5);
+        assertRefusedHere(submit(2, remove(KEY)), KEY, 5);
         assertThat(store.get(KEY)).isEqualTo(Option.some(Names.names("a")));
     }
 
@@ -198,7 +198,7 @@ class KVStoreSubmissionStampTest {
     void latePutOfAnotherClass_overAMergeValue_isRefused() {
         applied(5, put(KEY, Names.names("a")));
 
-        assertRefused(submit(2, put(KEY, "plain")), KEY, 5);
+        assertRefusedHere(submit(2, put(KEY, "plain")), KEY, 5);
         assertThat(store.get(KEY)).isEqualTo(Option.some(Names.names("a")));
     }
 
@@ -208,7 +208,7 @@ class KVStoreSubmissionStampTest {
         applied(1, put(LeaderKey.INSTANCE, LEADER));
         applied(5, put(KEY, Names.names("a")));
 
-        assertRefused(submit(2, transaction(replace(KEY, Names.names("a"), Names.names("b")))), KEY, 5);
+        assertRefusedHere(submit(2, transaction(replace(KEY, Names.names("a"), Names.names("b")))), KEY, 5);
         assertThat(store.get(KEY)).isEqualTo(Option.some(Names.names("a")));
     }
 
@@ -218,7 +218,7 @@ class KVStoreSubmissionStampTest {
     void batchWithTheStaleKeyLast_appliesNothing() {
         applied(3, put(KEY, "new"));
 
-        assertRefused(submit(2, put(OTHER, "fresh"), put(KEY, "late")), KEY, 3);
+        assertRefusedHere(submit(2, put(OTHER, "fresh"), put(KEY, "late")), KEY, 3);
         assertThat(store.get(OTHER)).isEqualTo(Option.none());
         assertThat(store.get(KEY)).isEqualTo(Option.some("new"));
     }
@@ -227,7 +227,7 @@ class KVStoreSubmissionStampTest {
     void fencedWriteWithTheStaleKeyLast_appliesNothing() {
         applied(3, put(KEY, "new"));
 
-        assertRefused(submit(2, new KVCommand.FencedWrite<>("write", List.of(put(OTHER, "fresh"), put(KEY, "late")))), KEY, 3);
+        assertRefusedHere(submit(2, new KVCommand.FencedWrite<>("write", List.of(put(OTHER, "fresh"), put(KEY, "late")))), KEY, 3);
         assertThat(store.get(OTHER)).isEqualTo(Option.none());
     }
 
@@ -236,8 +236,8 @@ class KVStoreSubmissionStampTest {
         applied(4, put(KEY, "new"));
         applied(7, put(OTHER, "newer"));
 
-        assertRefused(submit(2, put(KEY, "late"), put(OTHER, "late")), KEY, 7);
-        assertRefused(submit(2, put(OTHER, "late"), put(KEY, "late")), OTHER, 7);
+        assertRefusedHere(submit(2, put(KEY, "late"), put(OTHER, "late")), KEY, 7);
+        assertRefusedHere(submit(2, put(OTHER, "late"), put(KEY, "late")), OTHER, 7);
     }
 
     // --- T13, T14, T15: evicted markers ---
@@ -247,7 +247,7 @@ class KVStoreSubmissionStampTest {
         applied(3, remove(KEY));
         applied(4, fillers(MARKER_LIMIT));
 
-        assertRefused(submit(2, put(KEY, "late")), KEY, 3);
+        assertRefusedHere(submit(2, put(KEY, "late")), KEY, 3);
         assertThat(store.get(KEY)).isEqualTo(Option.none());
     }
 
@@ -259,7 +259,7 @@ class KVStoreSubmissionStampTest {
 
         applied(3, put(KEY, "admitted"));
         assertThat(store.get(KEY)).isEqualTo(Option.some("admitted"));
-        assertRefused(submit(4, put(OTHER, "late")), OTHER, 5);
+        assertRefusedHere(submit(4, put(OTHER, "late")), OTHER, 5);
     }
 
     @Test
@@ -270,9 +270,9 @@ class KVStoreSubmissionStampTest {
         applied(40, remove(KEY));
         applied(50, remove(new Key("one-more")));
 
-        assertRefused(submit(19, put(new Key("unknown"), "late")), new Key("unknown"), 20);
+        assertRefusedHere(submit(19, put(new Key("unknown"), "late")), new Key("unknown"), 20);
         applied(20, put(new Key("unknown"), "admitted"));
-        assertRefused(submit(39, put(KEY, "late")), KEY, 40);
+        assertRefusedHere(submit(39, put(KEY, "late")), KEY, 40);
     }
 
     /// Submissions may apply out of stamp order, so a later eviction may carry a lower stamp.
@@ -283,7 +283,7 @@ class KVStoreSubmissionStampTest {
         applied(60, fillers(MARKER_LIMIT - 1));
         applied(61, remove(new Key("one-more")));
 
-        assertRefused(submit(49, put(new Key("unknown"), "late")), new Key("unknown"), 50);
+        assertRefusedHere(submit(49, put(new Key("unknown"), "late")), new Key("unknown"), 50);
     }
 
     /// A plain-map install leaves present keys without a stamp; the floor still judges absent keys only.
@@ -296,12 +296,30 @@ class KVStoreSubmissionStampTest {
         assertThat(submitTo(target, codec, 5, remove(OTHER)).isSuccess()).isTrue();
         assertThat(submitTo(target, codec, 6, fillers(MARKER_LIMIT)).isSuccess()).isTrue();
 
-        assertRefused(submitTo(target, codec, 4, put(OTHER, "late")), OTHER, 5);
+        assertRefused(submitTo(target, codec, 4, put(OTHER, "late")), OTHER, 5, 4);
         assertThat(submitTo(target, codec, 3, put(KEY, "next")).isSuccess()).isTrue();
         assertThat(target.get(KEY)).isEqualTo(Option.some("next"));
     }
 
     // --- Where the rule does not apply ---
+
+    /// The refused batch's own slot counts, not the revision before it: slots without a batch may lie between the two.
+    @Test
+    void refusal_carriesTheRevisionAfterItsOwnSlot() {
+        applied(3, put(KEY, "new"));
+        store.onPhaseCompleted(6);
+
+        assertRefused(store.applyCommitted(batch(1, put(KEY, "late")), 9), KEY, 3, 9);
+    }
+
+    @Test
+    void joinedRefusals_keepTheFirstKey_theHigherStamp_andTheHigherRevision() {
+        var first = StaleSubmission.staleSubmission(KEY, stamp(7), 4);
+        var later = StaleSubmission.staleSubmission(OTHER, stamp(5), 9);
+
+        assertThat(first.joined(later)).isEqualTo(StaleSubmission.staleSubmission(KEY, stamp(7), 9));
+        assertThat(later.joined(first)).isEqualTo(StaleSubmission.staleSubmission(OTHER, stamp(7), 9));
+    }
 
     @Test
     void batchWithAGeneratedSubmissionId_isJudgedByThatId() {
@@ -446,8 +464,8 @@ class KVStoreSubmissionStampTest {
                                    long number,
                                    KVCommand.Put<StructuredKey, Object> put,
                                    long refusing) {
-        assertRefused(submitTo(source, codec, number, put), put.key(), refusing);
-        assertRefused(submitTo(joined, codec, number, put), put.key(), refusing);
+        assertRefused(submitTo(source, codec, number, put), put.key(), refusing, number);
+        assertRefused(submitTo(joined, codec, number, put), put.key(), refusing, number);
     }
 
     private void assertSameAdmission(KVStore<StructuredKey, Object> source,
@@ -459,9 +477,14 @@ class KVStoreSubmissionStampTest {
         assertThat(submitTo(joined, codec, number, command).isSuccess()).as("joined core admits %d", number).isTrue();
     }
 
-    private static void assertRefused(Result<List<Object>> outcome, StructuredKey key, long refusing) {
+    /// The refusal of the batch submitted last: it carries the revision after that batch's slot.
+    private void assertRefusedHere(Result<List<Object>> outcome, StructuredKey key, long refusing) {
+        assertRefused(outcome, key, refusing, slot);
+    }
+
+    private static void assertRefused(Result<List<Object>> outcome, StructuredKey key, long refusing, long revision) {
         outcome.onSuccess(results -> assertThat(results).as("the submission must be refused").isNull())
-               .onFailure(cause -> assertThat(cause).isEqualTo(StaleSubmission.staleSubmission(key, stamp(refusing))));
+               .onFailure(cause -> assertThat(cause).isEqualTo(StaleSubmission.staleSubmission(key, stamp(refusing), revision)));
     }
 
     private static KVCommand.Put<StructuredKey, Object> put(StructuredKey key, Object value) {

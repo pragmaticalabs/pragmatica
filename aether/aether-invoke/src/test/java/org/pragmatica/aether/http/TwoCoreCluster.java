@@ -149,7 +149,7 @@ final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
     }
 
     static StaleSubmission refusal(AetherKey key) {
-        return StaleSubmission.staleSubmission(key, REFUSING_STAMP);
+        return StaleSubmission.staleSubmission(key, REFUSING_STAMP, 1);
     }
 
     private <R> Promise<List<R>> alreadyCommitted(CommittedOutcome outcome) {

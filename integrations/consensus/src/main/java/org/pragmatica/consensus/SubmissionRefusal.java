@@ -11,4 +11,8 @@ import org.pragmatica.lang.Cause;
 /// is refused again, so the caller reads again, decides again and submits anew.
 ///
 /// An implementation is a `@Codec` type: it travels in [org.pragmatica.consensus.rabia.SubmissionOutcome].
-public interface SubmissionRefusal extends Cause.Terminal {}
+public interface SubmissionRefusal extends Cause.Terminal {
+    /// A revision of the state machine at or past every write that can have refused the submission: the one after the refused submission's own
+    /// slot. A store that holds exactly the state at this revision, or at a later one, has seen what refused it.
+    long revision();
+}

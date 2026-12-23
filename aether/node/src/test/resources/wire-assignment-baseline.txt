@@ -537,7 +537,7 @@ SHAPE org.pragmatica.cluster.state.kvstore.KVCommand$TransactionResult (transact
 SHAPE org.pragmatica.cluster.state.kvstore.LeaderKey ()
 SHAPE org.pragmatica.cluster.state.kvstore.LeaderValue (leader:org.pragmatica.consensus.NodeId,viewSequence:long)
 SHAPE org.pragmatica.cluster.state.kvstore.ReplicaEntry (tag:org.pragmatica.cluster.state.kvstore.IncarnationTag,from:long,slot:long,batchId:java.lang.String,effects:java.util.List<org.pragmatica.cluster.state.kvstore.KVCommand<?>>)
-SHAPE org.pragmatica.cluster.state.kvstore.StaleSubmission (key:java.lang.String,refusingStamp:java.lang.String,message:java.lang.String)
+SHAPE org.pragmatica.cluster.state.kvstore.StaleSubmission (key:java.lang.String,refusingStamp:java.lang.String,revision:long,message:java.lang.String)
 SHAPE org.pragmatica.consensus.NodeId (id:java.lang.String)
 SHAPE org.pragmatica.consensus.StateMachine$Batch (id:org.pragmatica.consensus.StateMachine$Batch$Id,correlationIds:java.util.List<org.pragmatica.consensus.rabia.CorrelationId>,timestamp:long,commands:java.util.List<C>)
 SHAPE org.pragmatica.consensus.StateMachine$Batch$Id (id:java.lang.String)

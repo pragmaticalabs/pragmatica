@@ -223,7 +223,7 @@ final class NodeHarness {
         return new NodeFsmInput.WriteSettled(submit.incarnation(),
                                              submit.artifact(),
                                              submit.correlation(),
-                                             NodeFsmInput.WriteOutcome.failed(StaleSubmission.staleSubmission(submit.commands().getFirst().key(), ULID.ulid())));
+                                             NodeFsmInput.WriteOutcome.failed(StaleSubmission.staleSubmission(submit.commands().getFirst().key(), ULID.ulid(), 1)));
     }
 
     /// A submission the harness held back reaches the applier now: the batch is applied against the real store, the own
