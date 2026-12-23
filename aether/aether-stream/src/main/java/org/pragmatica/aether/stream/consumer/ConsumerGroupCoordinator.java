@@ -15,6 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.slice.generation.Epoch;
@@ -32,6 +33,7 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -152,14 +154,20 @@ public sealed interface ConsumerGroupCoordinator {
         ///                late batch (#2626). #2642: it outlives an activation because a re-activation at the SAME term
         ///                must mint above the previous activation's still-uncommitted batches, which the committed-epoch
         ///                reseed cannot see.
+        /// @param current the coordinator's state now. The counter is shared, so a repeat by a replaced activation would outrank the
+        ///                rebalances of the one that replaced it and bring the old roster back (#4334).
         record Active(ClusterNode<KVCommand<AetherKey>> clusterNode,
                       ConsumerGroupRegistry registry,
                       Supplier<Epoch> leaderEpoch,
                       StreamLives lives,
                       AtomicLong counter,
                       ConcurrentHashMap<GroupKey, List<ConsumerMember>> members,
-                      ConcurrentHashMap<GroupKey, Integer> partitionCounts) implements CoordinatorState {
+                      ConcurrentHashMap<GroupKey, Integer> partitionCounts,
+                      Supplier<CoordinatorState> current) implements CoordinatorState {
             private static final Logger log = LoggerFactory.getLogger(Active.class);
+            /// How many new submissions may follow a refused one (#4334). One is normally enough, because the refusal raises the floor of
+            /// this node's submission ids; the bound ends a submission that newer writes overtake every time, with an error in the log.
+            private static final int MAX_RESUBMISSIONS = 3;
 
             @Override
             public Result<Unit> joinGroup(String groupId,
@@ -217,7 +225,9 @@ public sealed interface ConsumerGroupCoordinator {
             Result<Unit> rebalance(String groupId, String streamName, int partitionCount) {
                 return nextAssignmentCommands(groupId, streamName, partitionCount).onSuccess(commands -> submit(groupId,
                                                                                                                 streamName,
-                                                                                                                commands))
+                                                                                                                partitionCount,
+                                                                                                                commands,
+                                                                                                                MAX_RESUBMISSIONS))
                                              .mapToUnit();
             }
 
@@ -229,7 +239,11 @@ public sealed interface ConsumerGroupCoordinator {
             /// refused by the stream-life guard, so nothing re-creates what is removed.
             @Override
             public void reclaim(String streamName) {
-                submitReclaim(streamName, removalsOf(streamName, lives.incarnationOf(streamName)));
+                reclaim(streamName, MAX_RESUBMISSIONS);
+            }
+
+            private void reclaim(String streamName, int resubmissionsLeft) {
+                submitReclaim(streamName, removalsOf(streamName, lives.incarnationOf(streamName)), resubmissionsLeft);
             }
 
             /// The sweep a new leader runs on activation: the delete trigger may have run on an old leader that died
@@ -249,7 +263,8 @@ public sealed interface ConsumerGroupCoordinator {
                                                   .isEmpty())
                       .map(life -> GroupRecord.groupRecord(key, value, life))
                       .onPresent(record -> submitReclaim(key.streamName(),
-                                                         List.of(removal(record))));
+                                                         List.of(removal(record)),
+                                                         MAX_RESUBMISSIONS));
             }
 
             private static Option<Long> lifeOf(AetherValue value) {
@@ -276,27 +291,141 @@ public sealed interface ConsumerGroupCoordinator {
 
             /// FER (degrade forward): a failed proposal leaves the dead life's records in place. They are inert, the guard
             /// refuses every write of that life, and the next leader's activation sweep proposes the removal again.
-            private void submitReclaim(String streamName, List<KVCommand<AetherKey>> removals) {
+            private void submitReclaim(String streamName, List<KVCommand<AetherKey>> removals, int resubmissionsLeft) {
                 if (removals.isEmpty()) {
                     return;
                 }
 
-                clusterNode.apply(removals)
-                           .onFailure(cause -> log.error("Reclaim proposal failed for stream {}: {}",
-                                                         streamName,
-                                                         cause.message()));
+                clusterNode.apply(removals).onFailure(cause -> onReclaimFailed(streamName, cause, resubmissionsLeft));
             }
 
-            private void submit(String groupId, String streamName, List<KVCommand<AetherKey>> commands) {
+            /// A refused reclaim is decided again for the whole stream (#4334): what the store holds now says what is left to remove.
+            private void onReclaimFailed(String streamName, Cause cause, int resubmissionsLeft) {
+                if (mayDecideAgain(cause, resubmissionsLeft)) {
+                    log.info("Reclaim proposal for stream {} is decided again: {}", streamName, cause.message());
+                    reclaim(streamName, resubmissionsLeft - 1);
+                } else {
+                    log.error("Reclaim proposal failed for stream {}: {}", streamName, cause.message());
+                }
+            }
+
+            private void submit(String groupId,
+                                String streamName,
+                                int partitionCount,
+                                List<KVCommand<AetherKey>> commands,
+                                int resubmissionsLeft) {
                 if (commands.isEmpty()) {
                     return;
                 }
 
                 clusterNode.apply(commands)
-                           .onFailure(cause -> log.error("Consensus proposal failed for consumer group {}/{}: {}",
-                                                         groupId,
-                                                         streamName,
-                                                         cause.message()));
+                           .onFailure(cause -> onRebalanceFailed(groupId,
+                                                                 streamName,
+                                                                 partitionCount,
+                                                                 commands,
+                                                                 cause,
+                                                                 resubmissionsLeft));
+            }
+
+            private void onRebalanceFailed(String groupId,
+                                           String streamName,
+                                           int partitionCount,
+                                           List<KVCommand<AetherKey>> refused,
+                                           Cause cause,
+                                           int resubmissionsLeft) {
+                if (mayDecideAgain(cause, resubmissionsLeft)) {
+                    log.info("Rebalance of consumer group {}/{} is decided again: {}",
+                             groupId,
+                             streamName,
+                             cause.message());
+                    rebalanceAgain(groupId, streamName, partitionCount, refused, resubmissionsLeft - 1);
+                } else {
+                    log.error("Consensus proposal failed for consumer group {}/{}: {}",
+                              groupId,
+                              streamName,
+                              cause.message());
+                }
+            }
+
+            /// Only a [SubmissionRefusal] says that nothing was applied and that a new submission can pass; and only the activation that
+            /// still leads repeats, because the roster of a replaced one is no longer the group's.
+            private boolean mayDecideAgain(Cause cause, int resubmissionsLeft) {
+                return cause instanceof SubmissionRefusal
+                       && resubmissionsLeft > 0
+                       && current.get() == this;
+            }
+
+            /// #4334: the roster, the partition count, the life and the epoch are all read again; the refused command list is only
+            /// asked for its epoch. `partitionCount` serves a group whose last member left, which has no count of its own any more.
+            private void rebalanceAgain(String groupId,
+                                        String streamName,
+                                        int partitionCount,
+                                        List<KVCommand<AetherKey>> refused,
+                                        int resubmissionsLeft) {
+                var currentCount = partitionCounts.getOrDefault(new GroupKey(groupId, streamName), partitionCount);
+
+                nextAssignmentCommands(groupId, streamName, currentCount).map(commands -> uncommitted(streamName,
+                                                                                                      refused,
+                                                                                                      commands))
+                                      .onSuccess(commands -> submit(groupId,
+                                                                    streamName,
+                                                                    currentCount,
+                                                                    commands,
+                                                                    resubmissionsLeft))
+                                      .onFailure(cause -> log.error("Refused rebalance of consumer group {}/{} is not submitted again: {}",
+                                                                    groupId,
+                                                                    streamName,
+                                                                    cause.message()));
+            }
+
+            /// Nothing is left to submit when a rebalance newer than the refused one has committed this very decision. A record that only
+            /// looks the same at an older epoch does not count: it does not fence what is still in flight.
+            private List<KVCommand<AetherKey>> uncommitted(String streamName,
+                                                           List<KVCommand<AetherKey>> refused,
+                                                           List<KVCommand<AetherKey>> decided) {
+                var refusedEpoch = groupValueOf(refused.getFirst()).map(Active::epochOf).or(Epoch.ZERO);
+                var committed = registry.recordsOf(streamName)
+                                        .stream()
+                                        .filter(record -> epochOf(record.value()).isStrictlyAfter(refusedEpoch))
+                                        .collect(Collectors.toMap(GroupRecord::key, GroupRecord::value));
+
+                return decided.stream()
+                              .allMatch(command -> isHeldBy(committed, command))
+                       ? List.of()
+                       : decided;
+            }
+
+            private static boolean isHeldBy(Map<ConsumerGroupKey, AetherValue> committed,
+                                            KVCommand<AetherKey> command) {
+                return Option.all(option(committed.get(command.key())),
+                                  groupValueOf(command))
+                             .map(Active::isSameDecision)
+                             .or(false);
+            }
+
+            private static boolean isSameDecision(AetherValue held, AetherValue decided) {
+                return lifeOf(held).equals(lifeOf(decided)) && ownerOf(held).equals(ownerOf(decided));
+            }
+
+            /// None for a tombstone: it owns no partition.
+            private static Option<ConsumerMember> ownerOf(AetherValue value) {
+                return value instanceof ConsumerGroupValue assignment
+                       ? Option.some(new ConsumerMember(assignment.consumerId(), assignment.assignedTo()))
+                       : Option.none();
+            }
+
+            private static Option<AetherValue> groupValueOf(KVCommand<AetherKey> command) {
+                return command instanceof KVCommand.Put<?, ?> put && put.value() instanceof AetherValue value
+                       ? Option.some(value)
+                       : Option.none();
+            }
+
+            private static Epoch epochOf(AetherValue value) {
+                return switch (value) {
+                    case ConsumerGroupValue assignment -> assignment.epoch();
+                    case ConsumerGroupTombstone tombstone -> tombstone.epoch();
+                    default -> Epoch.ZERO;
+                };
             }
 
             /// The member snapshot and the epoch are taken in ONE critical section, so a higher epoch never
@@ -572,7 +701,8 @@ public sealed interface ConsumerGroupCoordinator {
                                                          lives,
                                                          counter,
                                                          new ConcurrentHashMap<>(),
-                                                         new ConcurrentHashMap<>());
+                                                         new ConcurrentHashMap<>(),
+                                                         state::get);
 
                 state.set(active);
                 active.reclaimAll();
