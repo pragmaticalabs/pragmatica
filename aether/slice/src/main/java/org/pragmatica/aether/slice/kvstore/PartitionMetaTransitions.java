@@ -112,7 +112,7 @@ final class PartitionMetaTransitions {
     }
 
     /// The compare-and-set of the model's `CommitEpochStart`, evaluated where the value is applied (`PartitionMetaValue.admitsFrom`). The proposal by
-    /// the promoting candidate, with its role and applied-revision guards, is PENDING-CODE Wave 2.
+    /// the promoting candidate, with its role and applied-revision guards, and its durable promise (`prom`) are PENDING-CODE Wave 2.
     ///
     /// ```tla StreamPartition:CommitEpochStart
     /// \* CAS checks (LastMeta.owner = cand, LastMeta.ep = targetEp, no EpochStart for targetEp yet).
@@ -133,11 +133,12 @@ final class PartitionMetaTransitions {
     ///      IN /\ (Mut = "no_mono_ep" \/ stagedOff >= prevStart)
     ///         /\ hist' = Append(hist, [LastMeta EXCEPT
     ///                       !.activeOwner = cand,
-    ///                       !.isr = IF CF = 1 THEN {cand} ELSE @ \cup {cand},
+    ///                       !.isr = IF LastMeta.cf = 1 THEN {cand} ELSE @ \cup {cand},
     ///                       !.epochStarts = Append(@, [ep |-> localEp[cand], off |-> stagedOff])])
     ///         /\ applied' = [applied EXCEPT ![cand] = Len(hist) + 1]
     ///         /\ role' = [role EXCEPT ![cand] = "Owner"]
-    ///   /\ UNCHANGED <<damaged, damages, streamUid, up, localUid, localEp, log, durable, hw, cutGen,
+    ///         /\ prom' = IF TrackPromise THEN [prom EXCEPT ![cand] = [ep |-> localEp[cand], off |-> stagedOff, known |-> TRUE]] ELSE prom
+    ///   /\ UNCHANGED <<fins, damaged, damages, streamUid, up, localUid, localEp, log, durable, hw, cutGen,
     ///                  pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend,
     ///                  msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
     /// ```
@@ -156,6 +157,21 @@ final class PartitionMetaTransitions {
                && appendsOneStart(from, to);
     }
 
+    /// The admission of the model's `CfRaise`, evaluated where the value is applied. The model raises `cf` by one per step; a record that raises
+    /// it by more is the same as that many steps in a row, because the in-sync set must already have the final size. The proposal is PENDING-CODE
+    /// Wave 2.
+    ///
+    /// ```tla StreamPartition:CfRaise
+    /// \* The durability increase: admitted only when the committed ISR already has the new size.
+    /// CfRaise ==
+    ///   /\ LastMeta.cf < MaxCf
+    ///   /\ Len(hist) < MaxHist - 1
+    ///   /\ (Mut = "raise_ignores_isr" \/ Cardinality(LastMeta.isr) >= LastMeta.cf + 1)
+    ///   /\ hist' = Append(hist, [LastMeta EXCEPT !.cf = @ + 1])
+    ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, applied, up, role, localUid, localEp, log, durable,
+    ///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor,
+    ///                  pend, msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
+    /// ```
     private static boolean isCfRaise(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
                && keepsAllButIsrAndCf(from, to)
