@@ -17,7 +17,7 @@ import org.pragmatica.lang.utils.OwnerLifetime;
 
 /// Test double for [OwnerLifetime.Seam] (#3754): records every enqueue and runs a wrapper only when the test says so, so a
 /// task armed before a stop can be fired after it, in the production order, without a clock or a thread.
-final class FakeOwnerSeam implements OwnerLifetime.Seam {
+public final class FakeOwnerSeam implements OwnerLifetime.Seam {
     private final List<Task> tasks = new ArrayList<>();
 
     @Override
@@ -30,27 +30,27 @@ final class FakeOwnerSeam implements OwnerLifetime.Seam {
     }
 
     /// Every enqueue so far, cancelled or not.
-    int enqueued() {
+    public int enqueued() {
         return tasks.size();
     }
 
-    List<TimeSpan> delays() {
+    public List<TimeSpan> delays() {
         return tasks.stream().map(task -> task.delay).toList();
     }
 
     /// The first task that is neither cancelled nor run, if any.
-    Option<Task> nextLive() {
+    public Option<Task> nextLive() {
         return Option.from(tasks.stream().filter(task -> !task.isDone()).findFirst());
     }
 
     /// Runs the wrapper of the task at `index` whether or not it was cancelled: this pins the wrapper's own read of the flag,
     /// not only the sweep's cancel.
     @Contract
-    void fire(int index) {
+    public void fire(int index) {
         tasks.get(index).runWrapper();
     }
 
-    static final class Task implements ScheduledFuture<Object> {
+    public static final class Task implements ScheduledFuture<Object> {
         private final Runnable wrapper;
         private final TimeSpan delay;
         private boolean cancelled;
@@ -61,12 +61,12 @@ final class FakeOwnerSeam implements OwnerLifetime.Seam {
             this.delay = delay;
         }
 
-        TimeSpan delay() {
+        public TimeSpan delay() {
             return delay;
         }
 
         @Contract
-        void runWrapper() {
+        public void runWrapper() {
             done = true;
             wrapper.run();
         }

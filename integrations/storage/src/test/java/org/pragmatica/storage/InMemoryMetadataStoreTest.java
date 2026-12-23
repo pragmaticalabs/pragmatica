@@ -1,6 +1,7 @@
 package org.pragmatica.storage;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -372,6 +373,40 @@ class InMemoryMetadataStoreTest {
             store.restoreLifecycles(java.util.List.of());
 
             assertThat(store.isUnacknowledged(id)).isFalse();
+        }
+    }
+
+    /// #4427: a record whose bytes may be gone is in doubt until someone has looked for them.
+    @Nested
+    class DoubtTests {
+        @Test
+        void confirmBytes_doubtRaisedAfterTheLook_staysInDoubt() {
+            var id = blockIdOf(CONTENT_A);
+
+            store.restoreLifecycles(List.of(BlockLifecycle.blockLifecycle(id, TierLevel.LOCAL_DISK)));
+
+            var seen = store.bytesInDoubt(id).unwrap();
+
+            store.doubtBytes(id);
+            store.confirmBytes(id, seen);
+
+            assertThat(store.bytesInDoubt(id).isPresent()).isTrue();
+            store.confirmBytes(id, store.bytesInDoubt(id).unwrap());
+            assertThat(store.bytesInDoubt(id).isPresent()).isFalse();
+        }
+
+        @Test
+        void claimUnacknowledged_afterTheDoubtedRecordIsGone_isNotInDoubt() {
+            var id = blockIdOf(CONTENT_A);
+            var record = BlockLifecycle.blockLifecycle(id, TierLevel.LOCAL_DISK);
+
+            store.restoreLifecycles(List.of(record));
+            store.releaseClaim(id, record);
+            assertThat(store.bytesInDoubt(id).isPresent()).isFalse();
+
+            store.doubtBytes(id);
+            store.claimUnacknowledged(id, record);
+            assertThat(store.bytesInDoubt(id).isPresent()).isFalse();
         }
     }
 

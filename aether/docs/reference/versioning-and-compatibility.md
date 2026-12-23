@@ -57,8 +57,8 @@ question, a scope one), see [`known-limitations.md`](known-limitations.md#releas
 
 ## Envelope format versioning (slice/runtime compatibility)
 
-This is the mechanism that actually makes a rolling upgrade or a mixed-rc-version cluster work
-today: the slice-processor stamps every generated slice with an integer `ENVELOPE_FORMAT_VERSION`,
+This is the one compatibility check on the slice-loading path of a rolling upgrade or a mixed-rc-version
+cluster today: the slice-processor stamps every generated slice with an integer `ENVELOPE_FORMAT_VERSION`,
 and the runtime checks it against an accept-set (`SliceManifest.SUPPORTED_ENVELOPE_VERSIONS`)
 before loading a slice [mechanism: `aether/slice/.../SliceManifest.java`,
 `checkEnvelopeCompatibility()`]. It versions the generated-code *structure* (factory signatures,
@@ -111,9 +111,8 @@ version and the leader replaces every node not on it, one at a time and each und
 (no node is restarted under its own id), with a canary confirming each replacement before the old
 node retires [mechanism: [`../guides/rolling-upgrade.md`](../guides/rolling-upgrade.md)]. The old
 `rolling-aether-upgrade.sh` script was removed (#1543). That
-guide states the cluster "remains in a valid mixed-version state" during the rollout, and the part
-of that claim this page can verify is the slice-loading layer: envelope-format compatibility
-(above) is exactly what lets an old-format and new-format slice coexist across nodes mid-rollout.
+guide describes the run and its limits under mixed versions; the part this page can verify is the
+slice-loading check above (envelope format only, not the data nodes exchange).
 
 **What this page cannot verify, because it does not appear to exist:** a version field on the
 node-to-node join/handshake protocol, or documented codec-evolution rules for the gossip/consensus
