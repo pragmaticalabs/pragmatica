@@ -47,6 +47,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// the other failed: SWIM reaches the peer through a third node and the QUIC keepalive passes the filter. So each end is also given the
 /// verdict a node reaches when both planes fail it (SWIM faulty and liveness gone), and nobody else is. The verdict is the injected part;
 /// what follows from it (the dropped connection, the reports, the tally) is the production path.
+///
+/// **Why the verdict cannot be refuted.** The accused core is alive and hears of the accusation through a third node, so it answers with a
+/// higher incarnation, and a dead member reopens on any incarnation above the one it died at. The injected verdict therefore carries
+/// [#UNREFUTABLE]: the member keeps the highest incarnation it saw, and none is above that one. Otherwise the link would be held cut only
+/// until the refutation arrived. The cut-link test still checks both ends on every poll, and fails when either stops holding the other failed.
 @PortBudget
 class EmberFailureDepartureTest {
     private static final int CORES = 5;
@@ -75,6 +80,8 @@ class EmberFailureDepartureTest {
     /// SWIM detection (about 16 s) and the eviction backstop (15 s) with margin for a loaded host.
     private static final Duration DEPARTED_DEADLINE = Duration.ofSeconds(150);
     private static final Duration EXIT_DEADLINE = Duration.ofSeconds(90);
+    /// The incarnation of the injected verdict: no refutation exceeds it.
+    private static final long UNREFUTABLE = Long.MAX_VALUE;
 
     private Option<EmberCluster> cluster = none();
 
@@ -190,10 +197,11 @@ class EmberFailureDepartureTest {
                                                                           EmberFailureDepartureTest::records)));
     }
 
-    /// Gives `observer` the two-plane verdict on `peer` until it holds it dead, because a SWIM sample relayed by a third node withdraws it.
+    /// Gives `observer` the two-plane verdict on `peer` until it holds it dead: before that, a SWIM sample relayed by a third node withdraws
+    /// it. Once dead, the peer stays dead, because the verdict is [#UNREFUTABLE].
     private static boolean holdsFailed(AetherNode observer, NodeId peer) {
         if (!isDeadAt(observer, peer)) {
-            observer.membershipFsm().onSwimFaulty(peer, 0L);
+            observer.membershipFsm().onSwimFaulty(peer, UNREFUTABLE);
             observer.membershipFsm().onLivenessGone(peer);
         }
 
