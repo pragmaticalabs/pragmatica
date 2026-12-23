@@ -30,6 +30,8 @@ import org.pragmatica.lang.Result;
 public sealed interface CliRoots {
     /// The `--mode` flag name as the summary line quotes it.
     String MODE_FLAG = "--mode";
+    /// The `--threads` flag name as its refusal quotes it.
+    String THREADS_FLAG = "--threads";
 
     /// Resolve the roots of the run from the command's arguments; empty (after printing the refusal and the collector's
     /// warnings to `err`) when a configuration layer or the mode override cannot be used.
