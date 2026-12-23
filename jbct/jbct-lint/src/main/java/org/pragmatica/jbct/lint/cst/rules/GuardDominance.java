@@ -30,7 +30,9 @@ sealed interface GuardDominance permits GuardDominance.unused {
     Pattern EXIT_STATEMENT = Pattern.compile("^\\s*(?:return|throw)\\b");
     Pattern CLOSE_PAREN = Pattern.compile("^\\s*\\)");
     /// An old-style switch label (`case X:`, `default:`); arrow arms (`case X ->`) and `::` are not labels.
-    Pattern SWITCH_LABEL = Pattern.compile("\\bcase\\b(?:(?!->)[^;{}])*?(?<!:):(?!:)|\\bdefault\\s*:(?!:)");
+    /// The keyword opening a label. What follows `case` is read by a plain scan: the regex for it recursed once per
+    /// character and overflowed the stack on a long stretch of code (#4392).
+    Pattern SWITCH_KEYWORD = Pattern.compile("\\bcase\\b|\\bdefault\\s*:(?!:)");
 
     /// Member names that read a list without changing it; any other member access on the receiver counts as a possible write.
     String READS = "isEmpty|size|get|getFirst|getLast|stream|parallelStream|contains|containsAll|indexOf|lastIndexOf|iterator|listIterator|forEach|toString|equals|hashCode|subList|toArray|peekFirst|peekLast|element|reversed|getClass";
@@ -271,9 +273,36 @@ sealed interface GuardDominance permits GuardDominance.unused {
         return accessor >= statementEnd
                && exits(code.substring(statementStart, statementEnd))
                && !leavesBlock(code, statementEnd, accessor)
-               && !SWITCH_LABEL.matcher(code)
-                               .region(statementEnd, accessor)
-                               .find();
+               && !crossesSwitchLabel(code, statementEnd, accessor);
+    }
+
+    private static boolean crossesSwitchLabel(String code, int from, int to) {
+        var keywords = SWITCH_KEYWORD.matcher(code).region(from, to);
+
+        while (keywords.find()) {
+            if (keywords.group().startsWith("default") || endsInLabelColon(code, keywords.end(), to)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// Whether a single `:` follows before the label could have ended any other way (`;`, a brace, an arrow).
+    private static boolean endsInLabelColon(String code, int from, int to) {
+        for (var i = from; i < to; i++) {
+            var c = code.charAt(i);
+
+            if (c == ';' || c == '{' || c == '}' || code.startsWith("->", i) && i + 1 < to) {
+                return false;
+            }
+
+            if (c == ':' && code.charAt(i - 1) != ':' && (i + 1 >= to || code.charAt(i + 1) != ':')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// The `if` owning the guard begins a statement (not `else if`, not nested in an expression).
