@@ -1104,6 +1104,8 @@ final class CtmTenureWorld implements AutoCloseable {
 
         scriptPendingCommit();
         ctm.markUnconfirmed(raised, "listing failed");
+        // The store removes a mark before it publishes the delete, and a delete delivered while the store holds a mark drops nothing (#4363).
+        ctm.setUnconfirmedMarks(Map::of);
         ctm.onUnconfirmedMarkRemove(committedDeleteOf(adopted));
         ctm.onUnconfirmedMarkRemove(committedDeleteOf(raised));
 
