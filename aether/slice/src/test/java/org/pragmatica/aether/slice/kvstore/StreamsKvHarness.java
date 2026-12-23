@@ -5,6 +5,8 @@ package org.pragmatica.aether.slice.kvstore;
 
 import java.util.List;
 
+import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRestoreKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -25,6 +27,7 @@ final class StreamsKvHarness {
     record TestKey(String name) implements StructuredKey {}
 
     static final TestKey KEY = new TestKey("guarded");
+    private static final BackupRestoreKey MARKER_KEY = BackupRestoreKey.backupRestoreKey();
     private static final LeaderValue LEADER = new LeaderValue(NodeId.nodeId("core-7").unwrap(), 5L);
 
     private final KVStore<StructuredKey, Object> store;
@@ -48,13 +51,27 @@ final class StreamsKvHarness {
     /// Replaces `expected` (none for a first write) with `replacement` under [#KEY] in one leader transaction that also writes a fresh side key.
     /// True iff the transaction was accepted; an accepted one leaves the side key written, a refused one leaves it absent.
     boolean step(Option<Object> expected, Object replacement) {
+        return transact(List.of(), KEY, expected, replacement);
+    }
+
+    /// Commits `marker` as the restore decision, replacing `expected`, the way the restore commits it: by a leader transaction.
+    boolean mark(Option<Object> expected, BackupRestoreValue marker) {
+        return transact(List.of(), MARKER_KEY, expected, marker);
+    }
+
+    /// A [#step] as the restore sends it: the leader transaction also witnesses `marker` (none: that no decision is committed).
+    boolean restoreStep(Option<Object> marker, Option<Object> expected, Object replacement) {
+        return transact(List.of(new KVCommand.ReadWitness<>(MARKER_KEY, marker)), KEY, expected, replacement);
+    }
+
+    private boolean transact(List<KVCommand.ReadWitness<StructuredKey>> witnesses, StructuredKey key, Option<Object> expected, Object replacement) {
         var side = new TestKey("side-" + sequence++);
-        var guarded = new KVCommand.Mutation<StructuredKey, Object>(KEY, expected, Option.option(replacement));
+        var guarded = new KVCommand.Mutation<StructuredKey, Object>(key, expected, Option.option(replacement));
         var companion = new KVCommand.Mutation<StructuredKey, Object>(side, Option.none(), Option.option("side"));
-        var transaction = new KVCommand.LeaderTransaction<StructuredKey, Object>(KEY,
+        var transaction = new KVCommand.LeaderTransaction<StructuredKey, Object>(key,
                                                                                   "tx-" + sequence,
                                                                                   LEADER,
-                                                                                  List.of(),
+                                                                                  witnesses,
                                                                                   List.of(guarded, companion));
         var accepted = ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(transaction))).getFirst()).accepted();
 
@@ -63,7 +80,7 @@ final class StreamsKvHarness {
         return accepted;
     }
 
-    /// Whether the side key of the LAST [#step] was written.
+    /// Whether the side key of the LAST leader transaction with a side key was written.
     boolean sidePresent;
 
     /// A leader transaction that removes the committed `expected` under [#KEY].
