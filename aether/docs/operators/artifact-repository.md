@@ -295,6 +295,16 @@ Set<Artifact> deployed = collector.deployedArtifacts();
 boolean isDeployed = collector.isDeployed(artifact);
 ```
 
+## Remote Repositories: Immutable Coordinates
+
+The artifacts of a remote repository are immutable, like those of the built-in store. A downloaded jar is cached in the
+local Maven repository and every later resolve is served from that cache: the remote is not asked again, so publishing
+different bytes under a version that was already fetched has no effect. Publish the change under a new version.
+
+A `-SNAPSHOT` version is refused by a remote repository, without contacting it, even when a jar of that name is in the
+local Maven repository. To run a SNAPSHOT, list the Local repository (`"local"`) in `repositories`; it serves what is
+installed there.
+
 ## Integrity Verification
 
 The repository implements automatic integrity verification:
