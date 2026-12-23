@@ -338,8 +338,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private Result<Deployment> applyPromoteRouting(Deployment deployment) {
         var newRouting = computePromoteRouting(deployment);
 
-        return transitionForPromote(deployment, newRouting).flatMap(updated -> applyRoutingAndPersist(updated,
-                                                                                                      newRouting));
+        return transitionForPromote(deployment, newRouting).flatMap(this::applyRoutingAndPersist);
     }
 
     private Result<Deployment> transitionForPromote(Deployment deployment, VersionRouting newRouting) {
@@ -350,7 +349,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return deployment.route(newRouting);
     }
 
-    private Result<Deployment> applyRoutingAndPersist(Deployment updated, VersionRouting newRouting) {
+    /// The routing of every slice and the deployment record are one command set, both taken from `updated`.
+    private Result<Deployment> applyRoutingAndPersist(Deployment updated) {
         var commands = buildRoutingCommands(updated);
 
         return applyConsensus(commands).map(_ -> cacheDeployment(updated));
