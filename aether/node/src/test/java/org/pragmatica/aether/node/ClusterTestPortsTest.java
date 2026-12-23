@@ -562,6 +562,26 @@ class ClusterTestPortsTest {
         assertThat(skips).hasSize(200).allSatisfy(skip -> assertThat(skip.cause().toString()).startsWith("LockUnopenable"));
     }
 
+    /// #4377: an allocation fails only when the window has no free port. Every candidate of a 350-port window is blocked but
+    /// one, and the walk starts just past it, so it is reached last, far beyond the 200 attempts of the injected seam.
+    @Test
+    void allocation_walksTheWholeWindow_andFindsTheOnlyFreePort() {
+        var target = IntStream.generate(() -> unlockedFreeCandidate(0))
+                              .limit(2_000)
+                              .filter(port -> port - 10 >= ClusterTestPorts.WINDOW.first()
+                                              && port + 339 <= ClusterTestPorts.WINDOW.last())
+                              .findFirst()
+                              .orElseThrow();
+        var window = new ClusterTestPorts.Window(target - 10, target + 339, ClusterTestPorts.WINDOW.ephemeral());
+
+        IntStream.rangeClosed(window.first(), window.last() - SWIM)
+                 .filter(port -> port != target && port != target + SWIM)
+                 .filter(port -> ClusterTestPorts.reserve(port))
+                 .forEach(port -> reservations.add(new int[] {port}));
+
+        assertThat(ClusterTestPorts.freeClusterPort(window, target + 1, new ArrayList<>())).isEqualTo(target);
+    }
+
     @Test
     void heldLock_isCountedAsHeld_withTheWindowSize() {
         var port = ClusterTestPorts.freeClusterPort();
