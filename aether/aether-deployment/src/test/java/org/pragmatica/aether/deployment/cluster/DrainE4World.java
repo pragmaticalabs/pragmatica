@@ -118,7 +118,7 @@ final class DrainE4World {
     /// #4414: set by [#holdTerminalHandler], taken by the next run of a reap's terminal handler.
     private final AtomicReference<Option<HookGate>> handlerGate = new AtomicReference<>(Option.none());
     /// #4414: the runs of a reap's terminal handlers, as far as [#watchReapConfirmation] and [#watchReapFailure] see them.
-    private final AtomicInteger terminalRuns = new AtomicInteger();
+    private final List<String> handlersRun = new CopyOnWriteArrayList<>();
     private final ClusterTopologyManagerRecord ctm;
 
     private DrainE4World(boolean wireSubmit, boolean wireLiveness, boolean wireReader) {
@@ -427,8 +427,8 @@ final class DrainE4World {
         return LogCapture.capture(ClusterTopologyManager.class.getName(), Level.WARN, false, _ -> onTerminalHandler("attemptFailed"));
     }
 
-    int terminalRuns() {
-        return terminalRuns.get();
+    List<String> handlersRun() {
+        return handlersRun;
     }
 
     private Promise<Unit> retired() {
@@ -439,7 +439,7 @@ final class DrainE4World {
 
     private void onTerminalHandler(String handler) {
         if (onStack(handler)) {
-            terminalRuns.incrementAndGet();
+            handlersRun.add(handler);
             handlerGate.getAndSet(Option.none())
                        .onPresent(HookGate::hold);
         }

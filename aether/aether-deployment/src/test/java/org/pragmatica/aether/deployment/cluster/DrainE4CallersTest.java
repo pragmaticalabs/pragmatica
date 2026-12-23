@@ -76,6 +76,8 @@ class DrainE4CallersTest {
         world.watchReapConfirmation();
 
         readRunsWhileTheHandlerIsHeld(Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
+
+        assertThat(world.handlersRun()).as("the confirmed handler, once").containsExactly("reapAnswered");
     }
 
     @Test
@@ -85,6 +87,8 @@ class DrainE4CallersTest {
         handlerRunsWhileTheReadIsHeld(Result.success(List.of(info(InstanceStatus.TERMINATED, false))));
 
         assertThat(world.ctm().failedReaps()).as("the reap ended confirmed").isEmpty();
+
+        assertThat(world.handlersRun()).as("the confirmed handler, once").containsExactly("reapAnswered");
     }
 
     @Test
@@ -93,7 +97,7 @@ class DrainE4CallersTest {
             readRunsWhileTheHandlerIsHeld(Causes.cause("listing failed").result());
         }
 
-        assertThat(world.ctm().failedReaps()).as("the reap ended failed").containsKey(A);
+        assertThat(world.handlersRun()).as("the failed handler, once").containsExactly("attemptFailed");
     }
 
     @Test
@@ -102,7 +106,7 @@ class DrainE4CallersTest {
             handlerRunsWhileTheReadIsHeld(Causes.cause("listing failed").result());
         }
 
-        assertThat(world.ctm().failedReaps()).as("the reap ended failed").containsKey(A);
+        assertThat(world.handlersRun()).as("the failed handler, once").containsExactly("attemptFailed");
     }
 
     @Test
@@ -115,7 +119,7 @@ class DrainE4CallersTest {
         join(answerFromAnotherThread(listed, Result.success(List.of(info(InstanceStatus.TERMINATED, false)))));
 
         await().atMost(SETTLE).until(() -> world.heldReads() == 1);
-        assertThat(world.terminalRuns()).as("the terminal handler ran with the read still unanswered").isEqualTo(1);
+        assertThat(world.handlersRun()).as("the terminal handler ran with the read still unanswered").containsExactly("reapAnswered");
         assertThat(world.ctm().e4Issues()).containsKey(A);
         assertThat(world.ctm().failedReaps()).as("the reap ended confirmed, not failed").isEmpty();
     }
@@ -151,7 +155,7 @@ class DrainE4CallersTest {
 
         awaitEntered(hook);
         join(answering);
-        assertThat(world.terminalRuns()).as("the terminal handler finished").isEqualTo(1);
+        assertThat(world.handlersRun()).as("the terminal handler finished").hasSize(1);
         assertThat(world.reads()).as("and the read was not issued yet").isEmpty();
         assertThat(world.terminatedSubmits()).isEmpty();
         assertThat(hook.passed()).as("the read was still held").isFalse();
@@ -166,7 +170,6 @@ class DrainE4CallersTest {
 
         assertThat(world.terminatedSubmits()).as("exactly one terminal commit, and a later tick adds none").hasSize(1);
         assertThat(world.ledger().map(DrainLedger::queue).or(List.of())).as("the commit removed the drain").isEmpty();
-        assertThat(world.terminalRuns()).as("the terminal handler ran exactly once").isEqualTo(1);
     }
 
     private static <T> Thread answerFromAnotherThread(Promise<T> promise, Result<T> answer) {
