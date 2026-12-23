@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.storage;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -57,10 +58,11 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.TailGap
 ///   `deleteRef`. The in-memory mirror is published between the two, so a reader below the new low offset is refused and
 ///   never reaches a block about to be deleted.
 /// - No silent skip ([#read]): an answer is one run of offsets from `fromOffset`. An offset below `lowOffset` fails with
-///   [PartitionStorageError.CursorExpired] (N-11). A read that a seal, compaction or reclaim overtook starts again from the live
-///   extent, if the compaction (a seal's included) ended before the scan of the log tail; one that overlaps the scan is
-///   `CutRaced` (below). A record missing from an extent that did not move on is damage, a typed failure. A read is empty only
-///   at the log's end.
+///   [PartitionStorageError.CursorExpired] (N-11). A read of the log tail that a seal, compaction or reclaim overtook starts again
+///   from the live extent, if the compaction (a seal's included) ended before the scan; one that overlaps the scan is
+///   `CutRaced` (below). A read of a sealed block starts again only when the live extent has another block, or none, for its
+///   offset: seals of later blocks do not make it start again. A record missing otherwise is damage, a typed failure. A read is
+///   empty only at the log's end.
 ///
 /// Seals, reclaims and cuts run one at a time ([#exclusive]): seals and reclaims share ONE anchor, and a cut inside a seal would
 /// remove records the seal is about to name. An append is refused while a cut waits or runs ([PartitionStorageError.CutPending]).
@@ -91,6 +93,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
     private volatile long cutSeq = -1;  // the last write sequence when a cut last removed records: no sync through it is confirmed
     private volatile boolean closed;  // set before the log is closed
     private volatile Supplier<Result<Unit>> tailWindowProbe = Result::unitResult;  // test seam: runs between a read's look at the extent and its scan of the log tail
+    private volatile Supplier<Result<Unit>> blockWindowProbe = Result::unitResult;  // test seam: runs between a read's look at the extent and its look at the block
     private volatile Supplier<Result<Unit>> epochWindowProbe = Result::unitResult;  // test seam: runs between a scan of the log and the look at its records' epochs
 
     private AhsePartitionStorage(StorageInstance storage,
@@ -259,34 +262,36 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     @Contract
+    void blockWindowProbe(Supplier<Result<Unit>> probe) {
+        blockWindowProbe = probe;
+    }
+
+    @Contract
     void epochWindowProbe(Supplier<Result<Unit>> probe) {
         epochWindowProbe = probe;
     }
 
-    /// The records of the block that holds `fromOffset`, from there on; none when the index or the storage has no such block.
+    /// The page at `fromOffset` of the block that holds it; none when the index or the storage has no such block.
     private Promise<List<StoredRecord>> sealedRecords(SealedExtent seen, Limits limits) {
         return seen.index()
                    .blockFor(limits.fromOffset())
                    .fold(() -> Promise.success(List.of()),
-                         entry -> storage.get(entry.blockId())
-                                         .flatMap(found -> blockRecords(found, limits)));
+                         entry -> viewed(entry).flatMap(found -> blockRecords(found, limits)));
     }
 
-    private static Promise<List<StoredRecord>> blockRecords(Option<byte[]> found, Limits limits) {
+    private Promise<Option<ByteBuffer>> viewed(BlockIndexEntry entry) {
+        return blockWindowProbe.get()
+                               .async()
+                               .flatMap(_ -> storage.view(entry.blockId()));
+    }
+
+    private static Promise<List<StoredRecord>> blockRecords(Option<ByteBuffer> found, Limits limits) {
         return found.fold(() -> Result.success(List.<StoredRecord> of()),
-                          bytes -> decodedRecords(bytes, limits))
+                          view -> StreamBlockCodec.page(view,
+                                                        limits.fromOffset(),
+                                                        limits.maxRecords(),
+                                                        limits.maxBytes()))
                     .async();
-    }
-
-    private static Result<List<StoredRecord>> decodedRecords(byte[] bytes, Limits limits) {
-        return StreamBlockCodec.decode(bytes).map(block -> recordsFrom(block, limits));
-    }
-
-    private static List<StoredRecord> recordsFrom(StreamBlock block, Limits limits) {
-        return block.records()
-                    .stream()
-                    .filter(record -> record.offset() >= limits.fromOffset())
-                    .toList();
     }
 
     /// The one check of every answer, sealed or tail: a run that starts at `fromOffset` is served, also when a reclaim has
@@ -302,15 +307,27 @@ public final class AhsePartitionStorage implements PartitionStorage {
                           .async();
     }
 
-    /// Each repeat needs an extent that moved on, so a read never loops on damage. `live` is read after the scan or the `get`, and
-    /// the extent is published before a compaction or a delete starts, so what either removed is visible in `live`.
+    /// Each repeat needs an extent that moved on for this read, so a read never loops on damage. `live` is read after the scan or
+    /// the look at the block, and the extent is published before a compaction or a delete starts, so what either removed is visible
+    /// in `live`.
     private Promise<ReadSlice> withoutRun(SealedExtent seen,
                                           SealedExtent live,
                                           Limits limits,
                                           List<StoredRecord> found) {
-        return live.movedOnFrom(seen)
+        return isOvertaken(seen, live, limits.fromOffset())
                ? readFrom(live, limits)
                : unmoved(seen, limits, found).async();
+    }
+
+    /// A seal can take the records of a tail read, so any move counts there. The block of a sealed read is immutable and only a
+    /// reclaim takes it, which also takes it from the index: with the same block still indexed, the block is lost, however many
+    /// seals went on meanwhile.
+    private static boolean isOvertaken(SealedExtent seen, SealedExtent live, long fromOffset) {
+        return fromOffset <= seen.sealedEnd()
+               ? !live.index()
+                      .blockFor(fromOffset)
+                      .equals(seen.index().blockFor(fromOffset))
+               : live.movedOnFrom(seen);
     }
 
     private static Result<ReadSlice> unmoved(SealedExtent seen, Limits limits, List<StoredRecord> found) {

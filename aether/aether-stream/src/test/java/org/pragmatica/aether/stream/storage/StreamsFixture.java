@@ -7,6 +7,7 @@ package org.pragmatica.aether.stream.storage;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,6 +24,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
+import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.MetadataStore;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.StorageTier;
@@ -44,14 +46,16 @@ final class StreamsFixture {
     final List<Long> anchorVersions = Collections.synchronizedList(new ArrayList<>());
     volatile Supplier<Promise<Unit>> anchorOverride;
     volatile Supplier<Promise<BlockId>> sealOverride;
-    /// Answers a block `get` instead of the instance; it is handed the real `get` to call when it wants the real answer.
-    volatile UnaryOperator<Supplier<Promise<Option<byte[]>>>> getOverride = UnaryOperator.identity();
+    /// Answers a block `view` instead of the instance; it is handed the real `view` to call when it wants the real answer.
+    volatile UnaryOperator<Supplier<Promise<Option<ByteBuffer>>>> viewOverride = UnaryOperator.identity();
     /// Run before a `seal`, and before a `putAnchor`, reaches the instance or its override: the window in which a test calls a second operation.
     volatile Runnable beforeSeal = () -> {};
     volatile Runnable beforeAnchor = () -> {};
     /// The instance writes the anchor and the storage is told that it did not: a failed write a restart still finds.
     volatile boolean anchorAnswerLost;
-    /// How many block `get` calls the storage made.
+    /// How many block `view` calls the storage made.
+    final AtomicInteger views = new AtomicInteger();
+    /// How many block `get` calls the storage made: a read makes none.
     final AtomicInteger gets = new AtomicInteger();
     private volatile AppendLog openedLog;
 
@@ -68,9 +72,23 @@ final class StreamsFixture {
 
     /// [#over(Path)] with a disk tier of `tierBytes`, for blocks that do not fit the default one.
     static StreamsFixture over(Path root, long tierBytes) {
-        var disk = LocalDiskTier.localDiskTier(root.resolve("blocks"), tierBytes).unwrap().open().unwrap();
+        return over(root, List.of(diskTier(root, tierBytes)));
+    }
+
+    /// [#over(Path)] with an evicting memory tier of `memoryBytes` in front of the disk.
+    static StreamsFixture evicting(Path root, long memoryBytes) {
+        var disk = diskTier(root, MAX_BYTES);
+
+        return over(root, List.of(MemoryTier.evictingMemoryTier(memoryBytes, List.of(disk)), disk));
+    }
+
+    private static StorageTier diskTier(Path root, long tierBytes) {
+        return LocalDiskTier.localDiskTier(root.resolve("blocks"), tierBytes).unwrap().open().unwrap();
+    }
+
+    private static StreamsFixture over(Path root, List<StorageTier> tiers) {
         var streams = StreamsInstance.streamsInstance("streams",
-                                                      List.<StorageTier>of(disk),
+                                                      tiers,
                                                       MetadataStore.inMemoryMetadataStore("streams"),
                                                       root.resolve("logs"))
                                      .unwrap();
@@ -120,9 +138,13 @@ final class StreamsFixture {
     }
 
     private Object handle(StorageInstance real, Method method, Object[] args) throws Throwable {
+        if (method.getName().equals("view")) {
+            views.incrementAndGet();
+            return viewOverride.apply(() -> real.view((BlockId) args[0])).get();
+        }
+
         if (method.getName().equals("get")) {
             gets.incrementAndGet();
-            return getOverride.apply(() -> real.get((BlockId) args[0])).get();
         }
 
         var overridden = record(method, args);

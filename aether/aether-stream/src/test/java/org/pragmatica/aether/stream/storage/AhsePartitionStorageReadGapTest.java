@@ -5,6 +5,7 @@
 package org.pragmatica.aether.stream.storage;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -134,9 +135,9 @@ class AhsePartitionStorageReadGapTest {
 
     // ---- the sealed blocks
     @Test
-    void sealedRead_whoseBlockIsReclaimedBeforeTheGet_isCursorExpired() {
+    void sealedRead_whoseBlockIsReclaimedBeforeTheView_isCursorExpired() {
         sealTwoBlocks();
-        fixture.getOverride = once(_ -> missingAfter(storage.reclaimBefore(5).await().mapToUnit()));
+        fixture.viewOverride = once(_ -> missingAfter(storage.reclaimBefore(5).await().mapToUnit()));
 
         assertThat(failureOf(storage.read(2, ALL, BYTES).await())).isEqualTo(CursorExpired.cursorExpired(2, 5));
     }
@@ -144,29 +145,55 @@ class AhsePartitionStorageReadGapTest {
     @Test
     void sealedRead_thatHasItsBlock_finishes_whenAReclaimOverlapsIt() {
         sealTwoBlocks();
-        fixture.getOverride = once(this::reclaimedAfter);
+        fixture.viewOverride = once(this::reclaimedAfter);
 
         assertThat(offsets(read(2))).containsExactly(2L, 3L, 4L);
         assertThat(storage.bounds().lowOffset()).as("control: the reclaim overlapped the read").isEqualTo(5L);
     }
 
+    /// The block is gone from the storage, and a seal of later records ends in every look at it. Before #4381 each of them made the
+    /// read start again.
     @Test
-    void sealedRead_whoseBlockIsMissing_startsAgain_whenTheExtentMovedOn() {
+    void sealedRead_whoseBlockIsLost_isDamage_whileSealsGoOn() {
         sealTwoBlocks();
-        appendDurable(storage, 1);
-        fixture.getOverride = once(_ -> missingAfter(sealThrough(10)));
+        appendDurable(storage, 5);
+        var next = new AtomicInteger(10);
+
+        fixture.viewOverride = _ -> () -> missingAfter(sealNext(next));
+
+        assertThat(failureOf(storage.read(2, ALL, BYTES).await())).isEqualTo(SealedBlockMissing.sealedBlockMissing(2));
+        assertThat(storage.bounds().sealedOffset()).as("control: a seal went on during the read").isEqualTo(11L);
+        assertThat(fixture.views).as("the lost block is reported, not looked for again").hasValue(1);
+    }
+
+    /// A reclaim drops the ref and leaves the bytes to the collector, so a read that saw the block in the index still serves it.
+    @Test
+    void sealedRead_overtakenByAReclaim_isServed_whileTheBytesAreThere() {
+        sealTwoBlocks();
+        inTheBlockWindow(() -> storage.reclaimBefore(5).await().mapToUnit());
 
         assertThat(offsets(read(2))).containsExactly(2L, 3L, 4L);
-        assertThat(fixture.gets).hasValue(2);
+        assertThat(storage.bounds().lowOffset()).as("control: the reclaim ran in the window").isEqualTo(5L);
+        assertThat(failureOf(storage.read(2, ALL, BYTES).await())).as("the next read").isEqualTo(CursorExpired.cursorExpired(2, 5));
+    }
+
+    @Test
+    void sealedRead_overtakenByAReclaim_isCursorExpired_onceTheBytesAreGone_andItsLowOffsetReads() {
+        sealTwoBlocks();
+        inTheBlockWindow(() -> storage.reclaimBefore(5).await().mapToUnit());
+        fixture.viewOverride = once(_ -> Promise.success(Option.none()));
+
+        assertThat(failureOf(storage.read(2, ALL, BYTES).await())).isEqualTo(CursorExpired.cursorExpired(2, 5));
+        assertThat(offsets(read(5))).containsExactly(5L, 6L, 7L, 8L, 9L);
     }
 
     @Test
     void sealedRead_whoseBlockIsMissing_isDamage_whenTheExtentIsTheSame() {
         sealTwoBlocks();
-        fixture.getOverride = _ -> () -> Promise.success(Option.none());
+        fixture.viewOverride = _ -> () -> Promise.success(Option.none());
 
         assertThat(failureOf(storage.read(2, ALL, BYTES).await())).isEqualTo(SealedBlockMissing.sealedBlockMissing(2));
-        assertThat(fixture.gets).as("no second look at an extent that did not move").hasValue(1);
+        assertThat(fixture.views).as("no second look at an extent that did not move").hasValue(1);
     }
 
     @Test
@@ -175,11 +202,11 @@ class AhsePartitionStorageReadGapTest {
         appendDurable(storage, 1);
         var before = storage.anchorVersion();
 
-        fixture.getOverride = _ -> () -> missingAfter(failedSeal(10));
+        fixture.viewOverride = _ -> () -> missingAfter(failedSeal(10));
 
         assertThat(failureOf(storage.read(2, ALL, BYTES).await())).isEqualTo(SealedBlockMissing.sealedBlockMissing(2));
         assertThat(storage.anchorVersion()).as("control: a version was burned").isGreaterThan(before);
-        assertThat(fixture.gets).as("a burned version is not a move").hasValue(1);
+        assertThat(fixture.views).as("a burned version is not a move").hasValue(1);
     }
 
     @Test
@@ -187,7 +214,7 @@ class AhsePartitionStorageReadGapTest {
         sealTwoBlocks();
         var calls = new AtomicInteger();
 
-        fixture.getOverride = real -> calls.getAndIncrement() == 0 ? real : () -> Promise.success(Option.none());
+        fixture.viewOverride = real -> calls.getAndIncrement() == 0 ? real : () -> Promise.success(Option.none());
 
         var slice = read(0);
 
@@ -204,14 +231,21 @@ class AhsePartitionStorageReadGapTest {
         storage.tailWindowProbe(() -> entered.compareAndSet(false, true) ? step.get() : Result.unitResult());
     }
 
-    /// The first block `get` is answered by `answer`, every later one by the instance.
-    private static UnaryOperator<Supplier<Promise<Option<byte[]>>>> once(Function<Supplier<Promise<Option<byte[]>>>, Promise<Option<byte[]>>> answer) {
+    /// Runs `step` once, in the first window between a read's look at the extent and its look at the block.
+    private void inTheBlockWindow(Supplier<Result<Unit>> step) {
+        var entered = new AtomicBoolean();
+
+        storage.blockWindowProbe(() -> entered.compareAndSet(false, true) ? step.get() : Result.unitResult());
+    }
+
+    /// The first block `view` is answered by `answer`, every later one by the instance.
+    private static UnaryOperator<Supplier<Promise<Option<ByteBuffer>>>> once(Function<Supplier<Promise<Option<ByteBuffer>>>, Promise<Option<ByteBuffer>>> answer) {
         var entered = new AtomicBoolean();
 
         return real -> entered.compareAndSet(false, true) ? () -> answer.apply(real) : real;
     }
 
-    private Promise<Option<byte[]>> reclaimedAfter(Supplier<Promise<Option<byte[]>>> real) {
+    private Promise<Option<ByteBuffer>> reclaimedAfter(Supplier<Promise<Option<ByteBuffer>>> real) {
         var found = real.get().await().unwrap();
 
         storage.reclaimBefore(5).await().unwrap();
@@ -220,7 +254,7 @@ class AhsePartitionStorageReadGapTest {
 
     /// The block is gone once `step` is over. A reclaim drops the block's ref and the bytes go later, so the test answers for the
     /// storage that has already deleted them.
-    private static Promise<Option<byte[]>> missingAfter(Result<Unit> step) {
+    private static Promise<Option<ByteBuffer>> missingAfter(Result<Unit> step) {
         step.unwrap();
         return Promise.success(Option.none());
     }
@@ -228,6 +262,11 @@ class AhsePartitionStorageReadGapTest {
     // ---- steps
     private Result<Unit> sealThrough(long toOffset) {
         return storage.seal(toOffset, toOffset).await().mapToUnit();
+    }
+
+    /// Seals one more record, up to the 5 a test appended; then nothing.
+    private Result<Unit> sealNext(AtomicInteger next) {
+        return next.get() < 15 ? sealThrough(next.getAndIncrement()) : Result.unitResult();
     }
 
     private Result<Unit> failedSeal(long toOffset) {
