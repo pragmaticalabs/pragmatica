@@ -3711,7 +3711,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
               // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two answers are
               // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
               // the activation replay read the state they leave. Both answers pass the fence of [#whileCurrent] (#4138).
-              .onResult(_ -> e4AfterReap(nodeId))
+              // Dependent, not `onResult` (#4414): the read is ISSUED before either handler; its answer is not awaited.
+              .withResult(_ -> e4AfterReap(nodeId))
               .fold(result -> result.fold(cause -> reapUnconfirmed(nodeId, epoch, generation, retriesLeft, cause),
                                           _ -> whileCurrent(epoch,
                                                             REAP_CHAIN,
