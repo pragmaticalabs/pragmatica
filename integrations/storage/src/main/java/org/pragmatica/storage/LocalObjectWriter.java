@@ -206,7 +206,6 @@ final class LocalObjectWriter implements ObjectWriter {
     private void blockSettled(Result<BlockId> result) {
         Option<Release> release;
 
-        result.onSuccess(_ -> onStored.run());
         synchronized (lock) {
             inFlight--;
             result.fold(this::markFailed, _ -> unit());
@@ -214,6 +213,7 @@ final class LocalObjectWriter implements ObjectWriter {
         }
 
         release.onPresent(Release::resolve);
+        result.onSuccess(_ -> onStored.run());
     }
 
     @Override

@@ -46,6 +46,7 @@ import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.BlockStat;
 import org.pragmatica.storage.ByteRange;
 import org.pragmatica.storage.ContentStore;
+import org.pragmatica.storage.ContentStoreConfig;
 import org.pragmatica.storage.Cursor;
 import org.pragmatica.storage.DegradeReporter;
 import org.pragmatica.storage.KeyShard;
@@ -830,6 +831,25 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         assertThat(served.get()).isEqualTo(1);
     }
 
+    /// One file of a full write window of blocks, the n-th completing n steps after the start: the commit waits for all of
+    /// them in one `accept`, longer than the bound, while no two completions are further apart than a step.
+    @Test
+    void aMultiBlockCommit_whoseBlocksOutlastTheStallBound_isNotRefusedAsStalled() throws Exception {
+        var blocks = ContentStoreConfig.DEFAULT_WRITE_WINDOW;
+        var fileBytes = blocks * ContentStoreConfig.contentStoreConfig().chunkSizeBytes();
+        contentTier = _ -> StallingTier.staggeredTier(memoryContent(), stallNextWrite, blocks, timeSpan(800).millis());
+        start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), fileBytes + MIB);
+        stallNextWrite.set(true);
+
+        var started = System.nanoTime();
+        var status = statusOf(Protocol.H1, "/api/manyfiles/", multipart(new Part("big", "big.bin", random(fileBytes, 7))));
+
+        assertThat(status).as("a block completed within every stall bound").isEqualTo(200);
+        assertThat(System.nanoTime() - started).as("control: the blocks together outlasted the bound")
+                                               .isGreaterThan(SHORT_STALL_BOUND.nanos());
+        assertThat(served.get()).isEqualTo(1);
+    }
+
     /// The other half: a block write that never completes ends the upload at the bound.
     @Test
     void aBlockWriteThatNeverCompletes_isRefusedAsStalled() throws Exception {
@@ -867,6 +887,23 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
                                     write -> armed.get()
                                              ? delayed(delay, write)
                                              : write.get());
+        }
+
+        /// Once `armed`, the n-th of the first `count` block writes is held for n times `step`, so writes issued together
+        /// complete one `step` apart; later writes go straight through.
+        static StallingTier staggeredTier(StorageTier disk, AtomicBoolean armed, int count, TimeSpan step) {
+            var writes = new AtomicInteger();
+
+            return new StallingTier(disk,
+                                    write -> armed.get()
+                                             ? staggered(writes.incrementAndGet(), count, step, write)
+                                             : write.get());
+        }
+
+        private static Promise<Unit> staggered(int ordinal, int count, TimeSpan step, Supplier<Promise<Unit>> write) {
+            return ordinal <= count
+                   ? delayed(timeSpan(ordinal * step.millis()).millis(), write)
+                   : write.get();
         }
 
         /// The next block write, once `armed`, never completes.
