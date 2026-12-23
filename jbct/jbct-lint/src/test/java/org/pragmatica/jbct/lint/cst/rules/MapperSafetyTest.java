@@ -190,15 +190,20 @@ class MapperSafetyTest {
     @Test
     void masks_keepTheLength_andEqualThePlainScan_withCharactersOutsideTheBasicPlane() {
         var face = "\uD83D\uDE00";
-        var source = "class A\uD835\uDD38 { /* " + face + " */\r\n  String s = \"" + face.repeat(20) + "\";\n"
-                     + "  String t = \"\"\"\n    " + face + "\n    \"\"\"; char c = '\\''; } // tail " + face + "\n";
+        var source = "class A\uD835\uDD38 { /* " + face
+                   + " */\r\n  String s = \"" + face.repeat(20)
+                   + "\";\n"
+                   + "  String t = \"\"\"\n    " + face
+                   + "\n    \"\"\"; char c = '\\''; } // tail " + face
+                   + "\n";
 
         for (UnaryOperator<String> masker : List.<UnaryOperator<String>> of(MapperSafety::blankNonCode,
-                                                                          MapperSafety::maskForOps,
-                                                                          MapperSafety::commentsOnly,
-                                                                          MapperSafety::blankStrings,
-                                                                          MapperSafety::blankComments)) {
-            assertEquals(source.length(), masker.apply(source).length());
+                                                                            MapperSafety::maskForOps,
+                                                                            MapperSafety::commentsOnly,
+                                                                            MapperSafety::blankStrings,
+                                                                            MapperSafety::blankComments)) {
+            assertEquals(source.length(),
+                         masker.apply(source).length());
         }
 
         assertMasksEqualPlainScan(source);
@@ -217,7 +222,9 @@ class MapperSafetyTest {
     }
 
     private static String plainFill(String code, Pattern pattern, char fill) {
-        return pattern.matcher(code).replaceAll(match -> blankedCharByChar(match.group(), fill));
+        return pattern.matcher(code)
+                      .replaceAll(match -> blankedCharByChar(match.group(),
+                                                             fill));
     }
 
     private static String commentsByRegex(String code) {

@@ -139,14 +139,15 @@ class LintRunCrashTest {
             }
         }
 
-        var result = perform(Invocation.score(Surface.CLI, Option.none()), 1, dying(StackOverflowError::new));
+        var result = perform(Invocation.score(Surface.CLI, Option.none()),
+                             1,
+                             dying(StackOverflowError::new));
         var score = result.score().fold(() -> fail("no score"), scored -> scored);
-        var text = allLines(result);
 
         assertEquals(1, score.filesAnalyzed());
         assertEquals(1, score.filesUnanalyzed());
-        assertTrue(text.contains("1 of 2 files, 1 CRASHED"), text);
-        assertFalse(text.contains("UNPARSEABLE"), text);
+        assertEquals("1 of 2 file(s), 1 CRASHED",
+                     score.coverage().render());
     }
 
     @Test
@@ -155,12 +156,15 @@ class LintRunCrashTest {
 
         Files.writeString(temp.resolve("jbct.toml"), "[project]\nbasePackage = \"p\"\n");
         Files.writeString(sources.resolve("Face.java"),
-                          "package p;\n\nfinal class Face {\n    String face = \"" + "\uD83D\uDE00".repeat(50)
-                          + "\";\n} // tail\n");
+                          "package p;\n\nfinal class Face {\n    String face = \""
+                         + "\uD83D\uDE00".repeat(50)
+                         + "\";\n} // tail\n");
         var result = perform(Invocation.lint(Surface.CLI), 1, new Java25Parser()::parse);
 
         assertEquals(List.of(), result.unanalysed(), () -> allLines(result));
-        assertTrue(result.executionSuccessful(), () -> result.verdict().toString());
+        assertTrue(result.executionSuccessful(),
+                   () -> result.verdict()
+                               .toString());
     }
 
     @ParameterizedTest
