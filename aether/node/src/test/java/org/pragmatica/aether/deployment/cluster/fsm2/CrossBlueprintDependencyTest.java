@@ -141,6 +141,32 @@ class CrossBlueprintDependencyTest {
         assertNothingOfPaymentsRuns();
     }
 
+    /// A blueprint stored without deploying declares its slices but owns none. Red when: its rollout takes the slice another blueprint
+    /// deployed in the meantime.
+    @Test
+    void rolloutStart_ofABlueprintOnlyRegistered_isRefusedOnceAnotherBlueprintOwnsItsSlice() throws IOException {
+        emptyCluster();
+        service.publishFromArtifact(PAYMENTS, true).await().onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+        publish(SHOP, ORDERS);
+        assertThat(ownerOf(ORDERS)).as("control: the shop owns ORDERS").isEqualTo(Option.some(blueprintId(SHOP)));
+
+        assertConflict(start(PAYMENTS));
+        assertNothingOfPaymentsRuns();
+    }
+
+    /// Red when: a rollout that deploys a slice for the first time leaves the slice without an owner, so any blueprint may take it.
+    @Test
+    void rolloutStart_ofANewSlice_makesItsBlueprintTheOwner() {
+        h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
+               blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS_V2))));
+        h.drain();
+
+        start(SHOP_V2).onFailure(cause -> Assertions.fail(cause.message()));
+
+        assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
     /// The ticket's failure, end to end. Red when: completing the shop's rollout unloads ORDERS 1.0.0 while BILLING still runs against it.
     @Test
     void rolloutCompletion_neverUnloadsAVersionARunningSliceIsCompiledAgainst() {

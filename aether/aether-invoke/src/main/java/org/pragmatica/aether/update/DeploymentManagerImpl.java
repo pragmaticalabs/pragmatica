@@ -113,6 +113,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                     int instances) {
         return requireActive().flatMap(_ -> checkNoActiveDeployment(blueprintId))
                             .flatMap(_ -> resolveBlueprint(blueprintId))
+                            .flatMap(blueprint -> SliceOwnershipCheck.ensureMayOwnSlices(kvStore, blueprint))
                             .flatMap(this::checkNoSliceBeingDeployed)
                             .flatMap(blueprint -> resolveSlices(blueprint, newVersion))
                             .flatMap(context -> createDeployment(context,
@@ -393,7 +394,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                                                                                    key,
                                                                                                                    blueprint,
                                                                                                                    SliceTargetValue.sliceTargetValue(version,
-                                                                                                                                                     deployment.newInstances())));
+                                                                                                                                                     deployment.newInstances(),
+                                                                                                                                                     Option.some(blueprint))));
     }
 
     private Result<Deployment> applyPromoteRouting(Deployment deployment) {
