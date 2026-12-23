@@ -103,8 +103,7 @@ class HierarchicalGovernorConcurrentNominationTest {
                                                                                COMMUNITY,
                                                                                REQUEST_BASE + attempt * 10L + index,
                                                                                0,
-                                                                               worker.kvStore()
-                                                                                     .incarnationTag(),
+                                                                               worker.kvStore().incarnationTag(),
                                                                                "",
                                                                                false);
 
