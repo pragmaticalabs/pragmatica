@@ -508,6 +508,7 @@ public final class ReplicaFeedServer<K extends StructuredKey, V> {
                                              snapshot.tag(),
                                              snapshot.revision(),
                                              snapshot.anchor(),
+                                             snapshot.highestStamp().encoded(),
                                              transfer.image.hash(),
                                              snapshot.bytes().length,
                                              offset,

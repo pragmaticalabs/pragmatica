@@ -99,6 +99,9 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private SubmissionStamps<K> stamps = SubmissionStamps.submissionStamps();
     /// Monitor: the stamp of the submission being applied; read only by the writes [#processCommands] makes.
     private ULID currentStamp = ULID.NIL;
+    /// Monitor: the highest stamp this store has applied, received from a replica feed or installed (#4334); a replica snapshot carries it. Never
+    /// goes down, a reset included: a value too high costs nothing, one too low lets a replica mint below a stamp the cores hold.
+    private ULID highestStamp = ULID.NIL;
     private final Serializer serializer;
     private final Deserializer deserializer;
     private final MessageRouter router;
@@ -324,6 +327,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     /// The single enforcer of "never regress" (I-W4): every caller of `applyEffects`, the replica applier included, relies on this skip.
     private Result<Unit> applyUnlessApplied(ReplicaEntry entry) {
+        entry.stamp().onPresent(this::noteStamp);
+
         return entry.slot() < committedRevision
                ? Result.unitResult()
                : applyPlainEffects(entry);
@@ -386,7 +391,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                      .map(bytes -> new ReplicaSnapshot(bytes,
                                                        readTag(),
                                                        committedRevision,
-                                                       ring.anchor()));
+                                                       ring.anchor(),
+                                                       highestStamp));
     }
 
     /// The incarnation tag of the content this store holds now (#4334), [IncarnationTag#NONE] when it holds none. Read from the content, not from
@@ -455,9 +461,26 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     @Override
     public Result<Unit> restoreCommittedSnapshot(byte[] snapshot, long nextSlot) {
-        return mutate(() -> restoreSilently(snapshot).onSuccess(_ -> labelInstalledContent(nextSlot))
-                                           .onSuccess(_ -> ring.invalidate(readTag(),
-                                                                           nextSlot)));
+        return mutate(() -> installCommitted(snapshot, nextSlot));
+    }
+
+    /// [#restoreCommittedSnapshot] of a replica snapshot (#4334): its image carries no stamps, so the highest one its source knew comes beside it.
+    public Result<Unit> restoreReplicaSnapshot(byte[] snapshot, long nextSlot, ULID highestStamp) {
+        return mutate(() -> installCommitted(snapshot, nextSlot).onSuccess(_ -> noteStamp(highestStamp)));
+    }
+
+    private Result<Unit> installCommitted(byte[] snapshot, long nextSlot) {
+        return restoreSilently(snapshot).onSuccess(_ -> labelInstalledContent(nextSlot))
+                              .onSuccess(_ -> ring.invalidate(readTag(),
+                                                              nextSlot));
+    }
+
+    private Unit noteStamp(ULID stamp) {
+        if (stamp.compareTo(highestStamp) > 0) {
+            highestStamp = stamp;
+        }
+
+        return Unit.unit();
     }
 
     /// Under the install's monitor hold: the content just installed is the state at `nextSlot`, so the label is exact (#3274).
@@ -581,6 +604,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     @SuppressWarnings("unchecked")
     private <R> List<R> applyStamped(Batch<KVCommand<K>> batch, ULID own) {
         currentStamp = own;
+        noteStamp(own);
 
         return batch.commands()
                     .stream()
@@ -1417,6 +1441,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     private void installImage(Image<K, V> image) {
         stamps = image.stamps();
+        noteStamp(stamps.highest());
         installSilently(image.storage());
     }
 

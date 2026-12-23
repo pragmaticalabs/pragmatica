@@ -37,6 +37,7 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.utility.ULID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,14 +82,21 @@ public final class ReplicaFeedClient<K extends StructuredKey, V> {
         final long revision;
         final String hash;
         final List<AnchorPair> anchor;
+        final ULID highestStamp;
         final byte[] bytes;
         int received;
 
-        Transfer(IncarnationTag tag, long revision, String hash, List<AnchorPair> anchor, int total) {
+        Transfer(IncarnationTag tag,
+                 long revision,
+                 String hash,
+                 List<AnchorPair> anchor,
+                 ULID highestStamp,
+                 int total) {
             this.tag = tag;
             this.revision = revision;
             this.hash = hash;
             this.anchor = anchor;
+            this.highestStamp = highestStamp;
             this.bytes = new byte[total];
         }
     }
@@ -521,11 +529,17 @@ public final class ReplicaFeedClient<K extends StructuredKey, V> {
 
         return applier.admits(message.tag(),
                               message.revision())
-                      .flatMap(_ -> begin(open, message));
+                      .flatMap(_ -> ULID.parse(message.highestStamp()))
+                      .flatMap(highestStamp -> begin(open, message, highestStamp));
     }
 
-    private static Result<Transfer> begin(Session open, ReplicaSnapshotChunk first) {
-        open.transfer = new Transfer(first.tag(), first.revision(), first.hash(), first.anchor(), (int) first.total());
+    private static Result<Transfer> begin(Session open, ReplicaSnapshotChunk first, ULID highestStamp) {
+        open.transfer = new Transfer(first.tag(),
+                                     first.revision(),
+                                     first.hash(),
+                                     first.anchor(),
+                                     highestStamp,
+                                     (int) first.total());
 
         return append(open.transfer, first);
     }
@@ -560,7 +574,11 @@ public final class ReplicaFeedClient<K extends StructuredKey, V> {
     private void install(Session open, Transfer transfer) {
         sha256Hex(transfer.bytes).filter(Causes.cause("snapshot hash mismatch"),
                                          hash -> hash.equals(transfer.hash))
-                 .flatMap(_ -> applier.install(transfer.bytes, transfer.tag, transfer.revision, transfer.anchor))
+                 .flatMap(_ -> applier.install(transfer.bytes,
+                                               transfer.tag,
+                                               transfer.revision,
+                                               transfer.anchor,
+                                               transfer.highestStamp))
                  .onSuccess(step -> installed(open, step))
                  .onFailure(cause -> abandonTransfer(open,
                                                      cause.message()));

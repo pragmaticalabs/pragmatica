@@ -34,6 +34,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 
 import static org.pragmatica.cluster.replica.FeedFixtures.IncKey;
 import static org.pragmatica.cluster.replica.FeedFixtures.IncValue;
@@ -51,10 +52,10 @@ final class ClientFixtures {
     static final Serializer CODEC = new Serializer() {
         @Override
         public <T> void write(ByteBuf buffer, T value) {
-            if (value instanceof Map<?, ?> map) {
+            if (value instanceof Map<?, ?> || value instanceof List<?>) {
                 var handle = NEXT_HANDLE.getAndIncrement();
 
-                HANDLES.put(handle, new HashMap<>(map));
+                HANDLES.put(handle, value instanceof Map<?, ?> map ? new HashMap<>(map) : value);
                 buffer.writeByte('H');
                 buffer.writeLong(handle);
             } else {
@@ -133,6 +134,8 @@ final class ClientFixtures {
         final List<Boolean> published = new ArrayList<>();
         final MessageRouter.MutableRouter clientRouter = MessageRouter.mutable();
         final KVStore<StructuredKey, Object> clientStore = store(clientRouter);
+        /// The client node's clock stands near the epoch, so only a raised floor puts an id above a stamp of a core.
+        final SubmissionIds clientIds = SubmissionIds.submissionIds(() -> 1L);
         final ReplicaApplier<StructuredKey, Object> applier;
         final ReplicaReadiness readiness;
         final ReplicaFeedClient<StructuredKey, Object> client;
@@ -159,7 +162,7 @@ final class ClientFixtures {
                 cores.add(core);
             }
 
-            applier = ReplicaApplier.replicaApplier(clientStore, limits.bufferBytes());
+            applier = ReplicaApplier.replicaApplier(clientStore, limits.bufferBytes(), clientIds);
             readiness = ReplicaReadiness.replicaReadiness(nanos::get,
                                                           applier::position,
                                                           workerRole::get,

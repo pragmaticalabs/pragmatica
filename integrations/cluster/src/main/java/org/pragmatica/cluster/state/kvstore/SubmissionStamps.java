@@ -3,11 +3,14 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.cluster.state.kvstore;
 
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -95,6 +98,16 @@ final class SubmissionStamps<K extends StructuredKey> {
         }
 
         return Unit.unit();
+    }
+
+    /// The highest stamp that can refuse a write here; [ULID#NIL] when nothing is recorded.
+    ULID highest() {
+        return Stream.of(keyStamps.values().stream(),
+                         markers.values().stream(),
+                         absentFloor.stream())
+                     .flatMap(Function.identity())
+                     .max(Comparator.naturalOrder())
+                     .orElse(ULID.NIL);
     }
 
     private Option<ULID> recorded(K key) {

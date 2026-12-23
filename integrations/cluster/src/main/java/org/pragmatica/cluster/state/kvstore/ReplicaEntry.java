@@ -5,7 +5,9 @@ package org.pragmatica.cluster.state.kvstore;
 
 import java.util.List;
 
+import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.Codec;
+import org.pragmatica.utility.ULID;
 
 
 /// One entry of the commit ring: the plain `Put`/`Remove` commands a batch actually applied (post-merge, refused commands skipped),
@@ -21,5 +23,10 @@ public record ReplicaEntry(IncarnationTag tag, long from, long slot, String batc
 
     public boolean isMarker() {
         return effects.isEmpty();
+    }
+
+    /// The submission stamp of the batch (#4334); none for a range marker. An applier admits no batch without a stamp, so an effect entry has one.
+    public Option<ULID> stamp() {
+        return SubmissionStamps.stampOf(batchId).option();
     }
 }

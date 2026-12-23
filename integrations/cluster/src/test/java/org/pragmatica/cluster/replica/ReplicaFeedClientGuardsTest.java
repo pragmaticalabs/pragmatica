@@ -51,7 +51,7 @@ class ReplicaFeedClientGuardsTest {
     }
 
     private static ReplicaSnapshotChunk withTag(ReplicaSnapshotChunk c, IncarnationTag tag, long total, String hash) {
-        return new ReplicaSnapshotChunk(c.sender(), c.requestId(), tag, c.revision(), c.anchor(), hash, total, c.offset(), c.bytes());
+        return new ReplicaSnapshotChunk(c.sender(), c.requestId(), tag, c.revision(), c.anchor(), c.highestStamp(), hash, total, c.offset(), c.bytes());
     }
 
     /// Mutation: drop the `open.id == requestId` check in `handle` (a stale grant or chunk of the previous request would enter the new session).
