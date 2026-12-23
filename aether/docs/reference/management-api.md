@@ -3047,7 +3047,7 @@ List all active deployments across all strategies.
       "blueprintId": "org.example:my-service:2.0.0",
       "oldVersion": "1.0.0",
       "newVersion": "2.0.0",
-      "state": "ROUTING",
+      "state": "DEPLOYED",
       "strategy": "ROLLING",
       "routingNewWeight": 0,
       "routingOldWeight": 1,
