@@ -3,19 +3,26 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
 
 import org.pragmatica.portbind.HeldPort;
 
@@ -625,5 +632,160 @@ class AetherCliPostBootstrapKeyTest {
         var run = runCliWithInput(input.toFile(), null, "--api-key", "process-key");
 
         assertThat(keysOf(requests)).as("output:\n%s", run.output()).containsExactly("line-key", "process-key");
+    }
+
+    /// An https cluster whose certificate is signed by nobody the JDK trusts and names another host, so both halves of
+    /// verification have something to refuse. `keys` holds the `X-API-Key` of every request that got through TLS.
+    private record SelfSignedCluster(ServerSocket listener, List<String> connections, List<String> keys)
+            implements AutoCloseable {
+        private String address() {
+            return "127.0.0.1:" + listener.getLocalPort();
+        }
+
+        private String url() {
+            return "https://" + address();
+        }
+
+        @Override
+        public void close() throws IOException {
+            listener.close();
+        }
+    }
+
+    private SSLContext selfSignedServerContext() throws IOException, InterruptedException, GeneralSecurityException {
+        var store = home.resolve("server.p12");
+        var keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+                                         "-genkeypair",
+                                         "-keyalg", "EC",
+                                         "-alias", "server",
+                                         "-dname", "CN=cluster.invalid",
+                                         "-ext", "SAN=dns:cluster.invalid",
+                                         "-storetype", "PKCS12",
+                                         "-keystore", store.toString(),
+                                         "-storepass", "changeit").inheritIO()
+                                                                  .start();
+
+        assertThat(keytool.waitFor(60, TimeUnit.SECONDS)).isTrue();
+        assertThat(keytool.exitValue()).isZero();
+        var keys = KeyStore.getInstance(store.toFile(), "changeit".toCharArray());
+        var managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+
+        managers.init(keys, "changeit".toCharArray());
+        var context = SSLContext.getInstance("TLS");
+
+        context.init(managers.getKeyManagers(), null, null);
+
+        return context;
+    }
+
+    private SelfSignedCluster selfSignedCluster() throws Exception {
+        var context = selfSignedServerContext();
+        var cluster = new SelfSignedCluster(HeldPort.tcp(50, InetAddress.getLoopbackAddress()),
+                                            new CopyOnWriteArrayList<>(),
+                                            new CopyOnWriteArrayList<>());
+
+        Thread.ofVirtual().start(() -> serveTls(context, cluster));
+
+        return cluster;
+    }
+
+    private static void serveTls(SSLContext context, SelfSignedCluster cluster) {
+        while (!cluster.listener().isClosed()) {
+            try {
+                var connection = cluster.listener().accept();
+
+                cluster.connections().add("opened");
+                Thread.ofVirtual().start(() -> answerTls(context, connection, cluster.keys()));
+            } catch (IOException _) {
+            // closing the listener ends the loop
+            }
+        }
+    }
+
+    private static void answerTls(SSLContext context, Socket connection, List<String> keys) {
+        try (var tls = context.getSocketFactory().createSocket(connection, null, true)) {
+            var reader = new BufferedReader(new InputStreamReader(tls.getInputStream(), StandardCharsets.US_ASCII));
+
+            for (var line = reader.readLine(); line != null; line = reader.readLine()) {
+                if (line.regionMatches(true, 0, "X-API-Key:", 0, 10)) {
+                    keys.add(line.substring(10).trim());
+                }
+
+                if (line.isEmpty()) {
+                    tls.getOutputStream()
+                       .write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".getBytes(StandardCharsets.US_ASCII));
+                    break;
+                }
+            }
+        } catch (IOException _) {
+        // a client that refuses the certificate ends the handshake here
+        }
+    }
+
+    @Test
+    void tlsSkipVerify_selfSignedCluster_clusterAndTopLevelCommandsAreAnswered() throws Exception {
+        try (var secured = selfSignedCluster()) {
+            var clusterCommand = runCli("-k", "--connect", secured.address(), "--api-key", "cluster-key", "cluster", "status");
+            var command = runCli("-k", "--connect", secured.address(), "--api-key", "status-key", "status");
+
+            assertThat(secured.keys()).as("cluster:\n%s\nstatus:\n%s", clusterCommand.output(), command.output())
+                                      .contains("cluster-key", "status-key");
+        }
+    }
+
+    @Test
+    void noTlsSkipVerify_selfSignedCluster_commandsRefuseIt() throws Exception {
+        try (var secured = selfSignedCluster()) {
+            var clusterCommand = runCli("--connect", secured.url(), "--api-key", "cluster-key", "cluster", "status");
+            var command = runCli("--connect", secured.url(), "--api-key", "status-key", "status");
+
+            assertAll(() -> assertThat(secured.connections()).isNotEmpty(),
+                      () -> assertThat(secured.keys()).as("cluster:\n%s\nstatus:\n%s",
+                                                          clusterCommand.output(),
+                                                          command.output())
+                                      .isEmpty());
+        }
+    }
+
+    @Test
+    void replLineTlsSkipVerify_appliesToThatLineAndNoOther() throws Exception {
+        try (var secured = selfSignedCluster()) {
+            var input = Files.write(home.resolve("repl.in"),
+                                    List.of("-k --api-key=first cluster status",
+                                            "--api-key=second cluster status",
+                                            "-k --api-key=third status",
+                                            "--api-key=fourth status",
+                                            "exit"));
+            var run = runCliWithInput(input.toFile(), null, "--connect", secured.url());
+
+            assertThat(secured.keys()).as("output:\n%s", run.output())
+                                      .containsOnly("first", "third");
+        }
+    }
+
+    @Test
+    void replLineTlsSkipVerify_bareSessionAddress_theLineAsksOverTls() throws Exception {
+        try (var secured = selfSignedCluster()) {
+            var input = Files.write(home.resolve("repl.in"), List.of("-k --api-key=line-key cluster status", "exit"));
+            var run = runCliWithInput(input.toFile(), null, "--connect", secured.address());
+
+            assertThat(secured.keys()).as("output:\n%s", run.output())
+                                      .containsOnly("line-key");
+        }
+    }
+
+    @Test
+    void replSessionTlsSkipVerify_holdsForEveryLine() throws Exception {
+        try (var secured = selfSignedCluster()) {
+            var input = Files.write(home.resolve("repl.in"),
+                                    List.of("--api-key=first cluster status",
+                                            "-k --api-key=second cluster status",
+                                            "--api-key=third status",
+                                            "exit"));
+            var run = runCliWithInput(input.toFile(), null, "-k", "--connect", secured.address());
+
+            assertThat(secured.keys()).as("output:\n%s", run.output())
+                                      .containsOnly("first", "second", "third");
+        }
     }
 }

@@ -62,6 +62,19 @@ class ClusterHttpClientTest {
         }
     }
 
+    /// Bootstrap and destroy install the cluster's own CA; with `-k` in force that must not bring verification back.
+    @Test
+    void enableClusterTrust_tlsSkipVerifyInForce_theTransportStays() {
+        ClusterHttpClient.restoringConnectionState(() -> {
+            ClusterHttpClient.enableTlsSkipVerify();
+            var skipping = ClusterHttpClient.HTTP_OPS_REF.get();
+
+            ClusterHttpClient.enableClusterTrust("cluster-secret");
+
+            assertSame(skipping, ClusterHttpClient.HTTP_OPS_REF.get());
+        });
+    }
+
     private static void moveElsewhereAndThrow() {
         ClusterHttpClient.HTTP_OPS_REF.set(JdkHttpOperations.jdkHttpOperations());
         ClusterHttpClient.setEndpointOverride("http://second.invalid:2");
