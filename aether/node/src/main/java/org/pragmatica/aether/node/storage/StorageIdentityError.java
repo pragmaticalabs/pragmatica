@@ -104,7 +104,7 @@ public sealed interface StorageIdentityError extends Cause {
                                           + " is missing or unreadable (" + origin.message()
                                           + "). Either the WAL disk was replaced, is not mounted, or was not mounted when the id was"
                                           + " minted: mount the right disk; records not yet sealed may be lost. Or wal_path was set for"
-                                          + " the first time on this volume: create the directory with: mkdir \"" + directory
+                                          + " the first time on this volume: create the directory with: mkdir \"" + directory.toAbsolutePath()
                                           + "\" ; unsealed records in the derived WAL, " + request.volume()
                                                                                                   .resolve(request.nodeId())
                                                                                                   .resolve("wal")
@@ -128,12 +128,13 @@ public sealed interface StorageIdentityError extends Cause {
         private static String remedy(Request request, Path directory) {
             return request.mode() == Mode.REQUIRED
                    ? "To keep the data, stop the node and run this on it as the node's user, never copying one id to two nodes: " + mintCommand(request)
-                   : "Restore the volume's id file, or delete " + directory + " if its data is not needed";
+                   : "Restore the volume's id file, or delete " + directory.toAbsolutePath() + " if its data is not needed";
         }
 
-        // `set -C` refuses to replace an existing id; the file and its directory are both forced.
+        // `set -C` refuses to replace an existing id; the file and its directory are both forced. The paths are absolute: the
+        // operator's shell need not start where the node does.
         private static String mintCommand(Request request) {
-            var idFile = request.idFile();
+            var idFile = request.idFile().toAbsolutePath();
 
             return "sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && " + request.walPath()
                                                                                         .map(DataWithoutIdentity::walStep)
@@ -141,10 +142,13 @@ public sealed interface StorageIdentityError extends Cause {
                  + "printf %s \"$id\" > \"" + idFile
                  + "\" && sync \"" + idFile
                  + "\" && sync \"" + request.volume()
+                                                    .toAbsolutePath()
                  + "\"'";
         }
 
-        private static String walStep(Path walPath) {
+        private static String walStep(Path configured) {
+            var walPath = configured.toAbsolutePath();
+
             return "mkdir \"" + walPath + "/$id\" && sync \"" + walPath + "\" && ";
         }
     }

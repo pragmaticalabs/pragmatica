@@ -494,6 +494,18 @@ class StorageIdentityLockTest {
                                                                                                     .doesNotContain("sh -c");
     }
 
+    @Test
+    void dataWithoutAnId_withRelativePaths_printsAbsolutePathsInTheCommand() {
+        var volume = Path.of("data", "stream-segments");
+        var wal = Path.of("wal-disk");
+        var request = Request.request(volume, "node-1", Option.none(), Option.some(wal), Option.none(), Mode.REQUIRED, false, NO_WAIT);
+
+        assertThat(DataWithoutIdentity.dataWithoutIdentity(request, volume, "records").message())
+            .contains("mkdir \"" + wal.toAbsolutePath() + "/$id\" && sync \"" + wal.toAbsolutePath() + "\"")
+            .contains("> \"" + volume.toAbsolutePath().resolve(ID_FILE) + "\"")
+            .endsWith("sync \"" + volume.toAbsolutePath() + "\"'");
+    }
+
     private Path rootVolume() {
         return root.resolve("stream-segments");
     }
