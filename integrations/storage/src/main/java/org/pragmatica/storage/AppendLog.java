@@ -648,19 +648,40 @@ public final class AppendLog implements AutoCloseable {
     /// the buffer and the records it delivers, and a corrupt length that fits the file ends the valid prefix without
     /// allocating what it claims (v-2520). A spilled seal replays its range this way; the whole-file read cost the file's
     /// size per seal and failed past 2 GiB. Time stays O(file); a delivered payload is read twice.
+    ///
+    /// The start waits for a running append, cut or compaction ([#replaySource]); the scan runs beside them.
     public Result<Unit> replay(long afterOffset, Consumer<WalRecord> consumer) {
-        var promised = promisedHead();
-        var seed = lastCompactedUpto;
-
         return closed
                ? WalError.General.WAL_CLOSED.result()
-               : Result.lift(t -> new FileError.ReadFailed(file,
-                                                           String.valueOf(t.getMessage())),
-                             () -> replayScan(Math.max(afterOffset, truncatedUpto),
-                                              promised,
-                                              seed,
-                                              consumer))
-                       .flatMap(scanned -> scanned);
+               : replaySource().flatMap(source -> replayFrom(source, afterOffset, consumer));
+    }
+
+    /// The promise, the compaction point and the open file of one replay, taken together under `writeLock` (#4410): a compaction or a
+    /// cut between them would judge the file it left by a promise made for the file before it. The lock is released before the scan.
+    private Result<ReplaySource> replaySource() {
+        synchronized (writeLock) {
+            var promised = promisedHead();
+            var seed = lastCompactedUpto;
+
+            return promiseWindowProbe.get()
+                                     .flatMap(_ -> openedForReplay(promised, seed));
+        }
+    }
+
+    private Result<ReplaySource> openedForReplay(long promised, long seed) {
+        return Result.lift(t -> new FileError.ReadFailed(file,
+                                                         String.valueOf(t.getMessage())),
+                           () -> FileChannel.open(file, StandardOpenOption.READ))
+                     .map(opened -> ReplaySource.replaySource(opened, promised, seed));
+    }
+
+    private Result<Unit> replayFrom(ReplaySource source, long afterOffset, Consumer<WalRecord> consumer) {
+        return Result.lift(t -> new FileError.ReadFailed(file,
+                                                         String.valueOf(t.getMessage())),
+                           () -> replayScan(source,
+                                            Math.max(afterOffset, truncatedUpto),
+                                            consumer))
+                     .flatMap(scanned -> scanned);
     }
 
     /// The cut generation: it never decreases, it is odd while a [#truncateSuffix] or a compaction is in progress, and it differs
@@ -1543,20 +1564,21 @@ public final class AppendLog implements AutoCloseable {
 
     /// The streaming form of [#scan]: the same validity rules (length frame, then CRC-32 over `offset || timestamp ||
     /// payload`), the same stop at the first torn or corrupt record -- which ends the replay with success only when the last good
-    /// offset reaches `promised`, else with `LogDamaged` ([#endAt]; `seed` is the last good offset before the first record).
+    /// offset reaches the promise of `source`, else with `LogDamaged` ([#endAt]). Closes the channel of `source`.
     /// Positional reads through one fixed buffer: a record is
     /// CRC-checked chunk by chunk FIRST, and only a record that passes and is delivered is materialized, so a length that
     /// fits the file but whose CRC is wrong (a flipped bit in a header) never allocates its payload. Imperative I/O leaf, as
     /// [#scanExtent].
     @SuppressWarnings("JBCT-EX-01")
-    private Result<Unit> replayScan(long afterOffset, long promised, long seed, Consumer<WalRecord> consumer) throws IOException {
+    private Result<Unit> replayScan(ReplaySource source, long afterOffset, Consumer<WalRecord> consumer) throws IOException {
         var chunk = new byte[REPLAY_BUFFER_BYTES];
         var window = ByteBuffer.wrap(chunk);
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
+        var promised = source.promised();
         var position = 0L;
-        var last = seed;
+        var last = source.seed();
 
-        try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
+        try (var channel = source.channel()) {
             var size = channel.size();
 
             while (size - position >= HEADER_BYTES && readAt(channel, window, HEADER_BYTES, position) == HEADER_BYTES) {
@@ -2474,6 +2496,14 @@ public final class AppendLog implements AutoCloseable {
     public record WalRecord(long offset, long timestampMillis, byte[] payload) {}
 
     private record ScanResult(long validEnd, long lastOffset) {}
+
+    /// What one replay reads and is judged by: the open WAL file, the promise for it ([#promisedHead]), and `seed`, the last good
+    /// offset before its first record.
+    private record ReplaySource(FileChannel channel, long promised, long seed) {
+        static ReplaySource replaySource(FileChannel channel, long promised, long seed) {
+            return new ReplaySource(channel, promised, seed);
+        }
+    }
 
     /// What recovery settled on: the end of the valid prefix, the last offset in it, the file's size, and whether the extent came from
     /// a confirmed tail-index hint (`true`) or the full scan.

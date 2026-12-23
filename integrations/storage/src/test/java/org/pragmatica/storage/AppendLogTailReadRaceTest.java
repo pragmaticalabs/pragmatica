@@ -1,10 +1,12 @@
 package org.pragmatica.storage;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
@@ -12,6 +14,7 @@ import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
@@ -33,6 +36,7 @@ class AppendLogTailReadRaceTest {
     private static final int COMPACTING_RECORDS = 10;
     private static final int COMPACTING_PAYLOAD_BYTES = 1 << 20;
     private static final int INSPECT_BUFFER_BYTES = 64 * 1024;
+    private static final Duration WRITER_SETTLES_WITHIN = Duration.ofSeconds(30);
 
     @TempDir
     Path dir;
@@ -179,6 +183,38 @@ class AppendLogTailReadRaceTest {
         log.close();
     }
 
+    /// The promise is taken, then a compaction that keeps no record replaces the file: the empty file breaks no promise.
+    @Test
+    void replay_compactionEmptiesTheLogBetweenThePromiseAndTheOpen_isNotDamage() {
+        var log = writtenForCompaction();
+        var compaction = new Thread(() -> log.truncate(COMPACTING_RECORDS - 1L));
+
+        log.markSealed(COMPACTING_RECORDS - 1L);
+        log.promiseWindowProbe(() -> startedAndSettled(compaction));
+        var replayed = log.replay(-1L, _ -> {});
+
+        joined(compaction);
+        assertThat(log.promisedHead()).as("precondition: the compaction emptied the log").isEqualTo(-1L);
+        replayed.onFailure(cause -> fail(cause.message()));
+        log.close();
+    }
+
+    /// Counter-pin: the same writer in the same window does not excuse a log whose first frame is bad.
+    @Test
+    void replay_badFirstFrame_compactionBetweenThePromiseAndTheOpen_failsLogDamaged() {
+        var log = writtenForCompaction();
+        var compaction = new Thread(() -> log.truncate(COMPACTING_RECORDS - 1L));
+
+        corruptFrame(0);
+        log.markSealed(COMPACTING_RECORDS - 1L);
+        log.promiseWindowProbe(() -> startedAndSettled(compaction));
+        var replayed = log.replay(-1L, _ -> {});
+
+        joined(compaction);
+        assertDamagedAt(replayed, 0L);
+        log.close();
+    }
+
     private Result<AppendLog.RangePage> readRange(Supplier<Result<Unit>> endWindowProbe) {
         return AppendLog.readRange(file(), 0L, Integer.MAX_VALUE, 0L, AppendLog.NO_HELD_BOUND, endWindowProbe);
     }
@@ -218,6 +254,33 @@ class AppendLogTailReadRaceTest {
         assertHint(COMPACTING_RECORDS, HEADER_BYTES + COMPACTING_PAYLOAD_BYTES);
 
         return unitResult();
+    }
+
+    /// Runs `writer` until it has finished or waits for a lock the calling thread holds: either way it does nothing more in this window.
+    private static Result<Unit> startedAndSettled(Thread writer) {
+        var deadline = System.nanoTime() + WRITER_SETTLES_WITHIN.toNanos();
+
+        writer.start();
+        while (writer.isAlive() && !waitsForThisThread(writer)) {
+            assertThat(System.nanoTime()).as("the writer neither finished nor waits for this thread").isLessThan(deadline);
+            Thread.onSpinWait();
+        }
+
+        return unitResult();
+    }
+
+    private static boolean waitsForThisThread(Thread writer) {
+        return Option.option(ManagementFactory.getThreadMXBean().getThreadInfo(writer.threadId()))
+                     .filter(info -> info.getLockOwnerId() == Thread.currentThread().threadId())
+                     .isPresent();
+    }
+
+    private static void joined(Thread writer) {
+        try {
+            assertThat(writer.join(WRITER_SETTLES_WITHIN)).as("the writer finished").isTrue();
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
     }
 
     /// The precondition of every forced interleaving: the writer has published this entry when the end is judged.

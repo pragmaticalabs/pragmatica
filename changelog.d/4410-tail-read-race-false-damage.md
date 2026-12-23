@@ -8,3 +8,6 @@
 - A bad frame below an index entry the scan covers is still `LogDamaged`, also when a newer entry lies above the scanned
   size. A bad frame above every covered entry is the torn end for that read, as before, and `LogDamaged` for the next
   read once a newer entry covers it.
+- **A replay takes its promise and opens the file as one step**: a compaction that emptied the log between the two made
+  the replay report the empty, healthy file as damaged. A replay now waits for a running append or compaction before it
+  starts; its scan still runs beside them.
