@@ -44,7 +44,7 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
     private final ClusterNode<C> underlying;
     private final ClusterNetwork network;
     private final TimeSpan applyWait;
-    private final Supplier<IncarnationTag> contentTag;
+    private final MintedTags mintedTags;
     private final AtomicLong correlationCounter = new AtomicLong();
     private final Map<Long, PendingForward> pendingRequests = new ConcurrentHashMap<>();
     private volatile NodeId[] peerArray;
@@ -82,7 +82,7 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
         this.underlying = underlying;
         this.network = network;
         this.applyWait = applyWait;
-        this.contentTag = contentTag;
+        this.mintedTags = MintedTags.mintedTags(contentTag);
         this.peerArray = corePeers.toArray(new NodeId[0]);
     }
 
@@ -138,9 +138,19 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
         return underlying.self();
     }
 
-    /// The wrapped node's: a forwarded submission and one it submits itself come from one source.
+    /// The content's incarnation changed (#4334). The owner of the store calls it before anything decides from the new content, so an id that
+    /// was minted elsewhere than in [#submissionIds()] is told apart as well.
+    @Contract
+    public void onIncarnationChange() {
+        mintedTags.observe(underlying.submissionIds());
+    }
+
+    /// The wrapped node's: a forwarded submission and one it submits itself come from one source. Whoever asks is about to mint, so the
+    /// incarnation the new id belongs to is noted here ([MintedTags]).
     @Override
     public SubmissionIds submissionIds() {
+        mintedTags.observe(underlying.submissionIds());
+
         return underlying.submissionIds();
     }
 
@@ -170,7 +180,9 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
         return apply(submissionIds().next(), commands);
     }
 
-    /// The id travels with the commands (#4333): a retry normally reaches another core, which recognises the submission by it.
+    /// The id travels with the commands (#4333): a retry normally reaches another core, which recognises the submission by it. So does the
+    /// incarnation tag the id was minted under (#4334), never the one in force at the send: a write decided from the state of a cluster that
+    /// was restored away must not reach the restored one under its tag.
     @Override
     public <R> Promise<List<R>> apply(CorrelationId submissionId, List<C> commands) {
         var peers = peerArray;
@@ -179,6 +191,7 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
             return ForwardingError.General.NO_CORE_PEERS.promise();
         }
 
+        mintedTags.observe(underlying.submissionIds());
         var correlationId = correlationCounter.incrementAndGet();
         var target = selectPeer(peers);
         var promise = Promise.<List<R>> promise();
@@ -194,7 +207,7 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
                      ForwardApplyRequest.forwardApplyRequest(self(),
                                                              correlationId,
                                                              submissionId,
-                                                             contentTag.get(),
+                                                             mintedTags.tagOf(submissionId),
                                                              commands),
                      applyWait);
 

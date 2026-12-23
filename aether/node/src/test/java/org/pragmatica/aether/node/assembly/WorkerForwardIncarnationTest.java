@@ -40,6 +40,7 @@ import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.messaging.Message;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
@@ -47,7 +48,10 @@ import org.pragmatica.serialization.Serializer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -61,8 +65,9 @@ class WorkerForwardIncarnationTest {
     private static final List<KVCommand<AetherKey>> COMMANDS = List.of(new KVCommand.Put<>(ConfigKey.forKey("tag"),
                                                                                          ConfigValue.configValue("tag", "v")));
 
-    private final KVStore<AetherKey, AetherValue> workerStore = store();
-    private final KVStore<AetherKey, AetherValue> coreStore = store();
+    private final MessageRouter.MutableRouter workerRouter = MessageRouter.mutable();
+    private final KVStore<AetherKey, AetherValue> workerStore = store(workerRouter);
+    private final KVStore<AetherKey, AetherValue> coreStore = store(MessageRouter.mutable());
     private final List<ForwardApplyRequest<KVCommand<AetherKey>>> sent = new CopyOnWriteArrayList<>();
     private final List<CorrelationId> submittedAtTheCore = new CopyOnWriteArrayList<>();
     private final ClusterNetwork workerNetwork = mock(ClusterNetwork.class);
@@ -91,14 +96,7 @@ class WorkerForwardIncarnationTest {
 
             return Promise.success(new WriteOutcome.Sent(call.getArgument(0)));
         });
-        var config = mock(AetherNodeConfig.class);
-
-        when(config.workerConfig()).thenReturn(Option.some(mock(WorkerConfig.class)));
-        worker = WorkerHierarchyAssembly.workerSwitch(new WorkerHierarchyAssembly.WorkerSwitchInputs(config,
-                                                                                                     engine(WORKER, workerNetwork),
-                                                                                                     mock(SwitchableClusterNode.class),
-                                                                                                     Set.of(CORE),
-                                                                                                     workerStore));
+        worker = worker(SubmissionIds.submissionIds());
     }
 
     /// The tag table of the core, one test per row. Red when: the row's answer is turned around.
@@ -197,6 +195,75 @@ class WorkerForwardIncarnationTest {
         assertThat(sent.getFirst().incarnation()).isEqualTo(IncarnationTag.NONE);
     }
 
+    /// Some callers mint their ids outside the node's source. The node's clock is far behind here, so its own stamps say nothing about theirs.
+    @Nested
+    class IdsMintedElsewhere {
+        @BeforeEach
+        void routeTheIncarnation() {
+            worker = worker(SubmissionIds.submissionIds(() -> 1L));
+            DhtAssembly.incarnationRoutes(worker).forEach(this::route);
+        }
+
+        /// Invariant: an id minted after the content changed carries the new tag. Red when: the change is first noticed at the send.
+        @Test
+        void idMintedAfterTheIncarnationWasCommitted_carriesItsTag_andIsAdmitted() {
+            commitFirst(workerStore, NEW);
+            adopt(coreStore, NEW);
+
+            assertAdmitted(submit(CorrelationId.randomCorrelationId()));
+            assertThat(sent.getFirst().incarnation()).isEqualTo(NEW);
+        }
+
+        /// Invariant: an id minted before the content changed keeps the old tag. Red when: the change is stamped from the node's source alone.
+        @Test
+        void idMintedBeforeTheIncarnationChanged_keepsTheOldTag_andIsRefused() {
+            adopt(workerStore, OLD);
+            adopt(coreStore, NEW);
+            var submission = CorrelationId.randomCorrelationId();
+
+            adopt(workerStore, NEW);
+
+            assertRefused(submit(submission), OLD, NEW);
+        }
+
+        private <T extends Message> void route(MessageRouter.Entry<T> entry) {
+            entry.entries().forEach(route -> workerRouter.addRoute(route.first(), route.last()));
+        }
+    }
+
+    /// Invariant: the event loop that delivers a forward never waits for the store, whose monitor a snapshot restore holds. Red when: the tag is
+    /// compared on the delivering thread.
+    @Test
+    void forwardReceivedWhileTheCoreStoreIsHeld_doesNotHoldTheDeliveringThread() throws InterruptedException {
+        var submission = worker.submissionIds().next();
+        var request = ForwardApplyRequest.forwardApplyRequest(WORKER, 1L, submission, IncarnationTag.NONE, COMMANDS);
+        var delivering = new Thread(() -> DhtAssembly.handleForwardApplyRequest(request, core, coreStore));
+
+        synchronized (coreStore) {
+            delivering.start();
+            delivering.join(10_000L);
+
+            assertThat(delivering.isAlive()).as("the delivering thread waits for the store").isFalse();
+            assertThat(submittedAtTheCore).as("submitted before the tag was compared").isEmpty();
+        }
+        verify(coreNetwork, timeout(10_000)).send(eq(WORKER), any());
+        assertThat(submittedAtTheCore).containsExactly(submission);
+    }
+
+    private ForwardingClusterNode<KVCommand<AetherKey>> worker(SubmissionIds ids) {
+        var config = mock(AetherNodeConfig.class);
+        var node = engine(WORKER, workerNetwork);
+
+        when(config.workerConfig()).thenReturn(Option.some(mock(WorkerConfig.class)));
+        when(node.submissionIds()).thenReturn(ids);
+
+        return WorkerHierarchyAssembly.workerSwitch(new WorkerHierarchyAssembly.WorkerSwitchInputs(config,
+                                                                                                   node,
+                                                                                                   mock(SwitchableClusterNode.class),
+                                                                                                   Set.of(CORE),
+                                                                                                   workerStore));
+    }
+
     private Result<List<Object>> submit(CorrelationId submission) {
         return worker.<Object> apply(submission, COMMANDS).await(timeSpan(10).seconds());
     }
@@ -219,12 +286,22 @@ class WorkerForwardIncarnationTest {
 
     /// As a restore commits it: the old incarnation is removed and the new one put in one batch.
     private void adopt(KVStore<AetherKey, AetherValue> store, IncarnationTag tag) {
-        List<KVCommand<AetherKey>> restore = List.of(new KVCommand.Remove<>(ClusterIncarnationKey.SINGLETON),
-                                                     new KVCommand.Put<>(ClusterIncarnationKey.SINGLETON,
-                                                                         ClusterIncarnationValue.genesis(tag.lineageId(), tag.incarnationId())));
+        commit(store, tag, List.of(new KVCommand.Remove<>(ClusterIncarnationKey.SINGLETON), incarnationPut(tag)));
+    }
 
+    /// As the first incarnation of a cluster is committed: nothing is removed.
+    private void commitFirst(KVStore<AetherKey, AetherValue> store, IncarnationTag tag) {
+        commit(store, tag, List.of(incarnationPut(tag)));
+    }
+
+    private static KVCommand<AetherKey> incarnationPut(IncarnationTag tag) {
+        return new KVCommand.Put<>(ClusterIncarnationKey.SINGLETON,
+                                   ClusterIncarnationValue.genesis(tag.lineageId(), tag.incarnationId()));
+    }
+
+    private void commit(KVStore<AetherKey, AetherValue> store, IncarnationTag tag, List<KVCommand<AetherKey>> commands) {
         slot++;
-        store.processCommitted(store.createBatch(restore), slot);
+        store.processCommitted(store.createBatch(commands), slot);
         store.onPhaseCompleted(slot);
         assertThat(store.incarnationTag()).as("control: the store holds the incarnation").isEqualTo(tag);
     }
@@ -240,8 +317,8 @@ class WorkerForwardIncarnationTest {
         return node;
     }
 
-    private static KVStore<AetherKey, AetherValue> store() {
-        return new KVStore<>(MessageRouter.mutable(),
+    private static KVStore<AetherKey, AetherValue> store(MessageRouter router) {
+        return new KVStore<>(router,
                              mock(Serializer.class),
                              mock(Deserializer.class),
                              ReplicaFilter.replicaFilter(),
