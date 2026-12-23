@@ -388,6 +388,18 @@ class DeploymentRecordFenceTest {
             assertThat(activeRecords()).isEmpty();
             assertThat(committedTarget().currentVersion()).isEqualTo(NEXT);
         }
+
+        /// The only slice left to change gets its target, at the blueprint's version, while the start is on its way. Nothing is left to roll
+        /// out, and the version named is the one that runs.
+        @Test
+        void start_lastChangedSliceReachesItsVersionFirst_refusedAsTheRunningVersion() {
+            commitTarget(BASE, NEW);
+            publish(SLICE, SECOND_SLICE);
+            beforeNextCommit(() -> commitTarget(SECOND_SLICE.base(), NEW));
+
+            assertThat(causeOf(start())).isInstanceOf(DeploymentError.SameVersionDeployment.class);
+            assertThat(activeRecords()).isEmpty();
+        }
     }
 
     /// A start whose apply is reported failed may still commit afterwards. From then on it is the blueprint's active deployment, so the

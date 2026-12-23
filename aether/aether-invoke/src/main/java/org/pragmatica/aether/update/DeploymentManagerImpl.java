@@ -297,11 +297,22 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// Each slice's new version is the one `blueprint` names for it and its old version the one its own committed target names.
     /// `newVersion` is the blueprint's version and only labels the refusal of a rollout that changes no slice.
     private Result<SliceContext> resolveSlices(ExpandedBlueprint blueprint, Version newVersion) {
-        var named = blueprint.loadOrder().stream().map(ResolvedSlice::artifact).toList();
+        return committedSlices(blueprint).filter(sameVersionDeployment(newVersion.toString()),
+                                                 _ -> changesAnySlice(namedSlices(blueprint)));
+    }
 
-        return firstRunningVersion(named).filter(sameVersionDeployment(newVersion.toString()),
-                                                 _ -> changesAnySlice(named))
-                                  .map(currentVersion -> sliceContext(named, currentVersion));
+    /// The slices `blueprint` names with their committed versions, whether or not a rollout would change any of them.
+    private Result<SliceContext> committedSlices(ExpandedBlueprint blueprint) {
+        var named = namedSlices(blueprint);
+
+        return firstRunningVersion(named).map(currentVersion -> sliceContext(named, currentVersion));
+    }
+
+    private static List<Artifact> namedSlices(ExpandedBlueprint blueprint) {
+        return blueprint.loadOrder()
+                        .stream()
+                        .map(ResolvedSlice::artifact)
+                        .toList();
     }
 
     private Result<Version> firstRunningVersion(List<Artifact> named) {
@@ -392,17 +403,24 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// slices and their current version are still those the deployment was created from. A start rebuilt over other slices would deploy what
     /// the blueprint no longer declares, and one rebuilt over another current version would roll back to a version that is not running.
     private Result<Unit> requireStartable(Deployment deployment, SliceContext context) {
-        return requireNoActiveDeployment(deployment.blueprintId()).flatMap(_ -> committedContext(deployment))
-                                        .flatMap(committed -> requireSameBasis(deployment, context, committed));
+        return requireNoActiveDeployment(deployment.blueprintId()).flatMap(_ -> blueprintOf(deployment))
+                                        .flatMap(blueprint -> requireSameBasis(deployment, context, blueprint));
     }
 
-    private Result<SliceContext> committedContext(Deployment deployment) {
-        return blueprintKey(deployment).flatMap(key -> committedBlueprint(key).toResult(blueprintNotFound(deployment.blueprintId())))
-                           .flatMap(blueprint -> resolveSlices(blueprint,
-                                                               deployment.newVersion()));
+    private Result<ExpandedBlueprint> blueprintOf(Deployment deployment) {
+        return blueprintKey(deployment).flatMap(key -> committedBlueprint(key).toResult(blueprintNotFound(deployment.blueprintId())));
     }
 
-    private static Result<Unit> requireSameBasis(Deployment deployment, SliceContext context, SliceContext committed) {
+    /// The basis is compared before asking whether the rollout still changes a slice: a start that lost to another version's rollout would
+    /// otherwise be refused as a deployment of the version already running, which is not the one that runs.
+    private Result<Unit> requireSameBasis(Deployment deployment, SliceContext context, ExpandedBlueprint blueprint) {
+        return committedSlices(blueprint).flatMap(committed -> requireEqual(deployment, context, committed))
+                              .flatMap(_ -> resolveSlices(blueprint,
+                                                          deployment.newVersion()))
+                              .mapToUnit();
+    }
+
+    private static Result<Unit> requireEqual(Deployment deployment, SliceContext context, SliceContext committed) {
         return context.equals(committed)
                ? Result.unitResult()
                : startBasisChanged(deployment.blueprintId(), committed.currentVersion()).result();
