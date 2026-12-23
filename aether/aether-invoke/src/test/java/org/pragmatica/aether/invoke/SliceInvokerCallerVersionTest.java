@@ -156,7 +156,6 @@ class SliceInvokerCallerVersionTest {
     void keyRoutedCalls_runTheNamedVersion_whenTheKeyPointsAtTheOtherVersionsNode() throws InterruptedException {
         startHalfShiftedCluster();
         invoker.registerAffinityResolver(OLD, METHOD, _ -> Option.some(NEW_NODE));
-
         assertThat(requestResponseOutcomes(OLD, SPLIT_CALLS)).containsOnly(answeredBy(OLD));
         executed.clear();
         assertFireAndForgetRunsOldVersion(SPLIT_CALLS);
@@ -167,7 +166,6 @@ class SliceInvokerCallerVersionTest {
         startHalfShiftedCluster();
         registerSpareOldInstances();
         network.refusing.add(OLD_NODE);
-
         assertThat(requestResponseOutcomes(OLD, SPLIT_CALLS)).containsOnly(answeredBy(OLD)).hasSize(SPLIT_CALLS);
         assertThat(executed).containsOnly(OLD);
     }
@@ -176,7 +174,6 @@ class SliceInvokerCallerVersionTest {
     void requestResponse_failsWithTheRefusal_whenOnlyTheOtherVersionIsLeftToRerouteTo() {
         startHalfShiftedCluster();
         network.refusing.add(OLD_NODE);
-
         assertThat(requestResponseOutcomes(OLD, SPLIT_CALLS)).allSatisfy(outcome -> assertThat(outcome).contains("Transport refused the invocation request"));
         assertThat(executed).isEmpty();
     }
@@ -187,7 +184,6 @@ class SliceInvokerCallerVersionTest {
         unregisterInstances(NEW, 1);
         startRollout();
         shiftHalfTheTrafficWithoutInstanceCheck();
-
         assertEveryCallFormFailsForLackOfAnEndpoint(NEW);
     }
 
@@ -195,7 +191,6 @@ class SliceInvokerCallerVersionTest {
     void everyCallForm_fails_whenTheNamedVersionsInstancesWereJustRemoved() {
         startHalfShiftedCluster();
         unregisterInstances(OLD, SPLIT_INSTANCES);
-
         assertEveryCallFormFailsForLackOfAnEndpoint(OLD);
     }
 
@@ -203,7 +198,6 @@ class SliceInvokerCallerVersionTest {
     void callerIsToldTheSliceIsNotFound_whenTheChosenNodeNoLongerHostsTheNamedVersion() {
         startCluster();
         oldNodeHandler.unregisterSlice(OLD);
-
         assertThat(requestResponseOutcomes(OLD, 1)).allSatisfy(outcome -> assertThat(outcome).contains(NOT_HOSTED));
         assertThat(awaitingCompletionOutcomes(OLD, 1)).allSatisfy(outcome -> assertThat(outcome).contains(NOT_HOSTED));
         assertThat(executed).isEmpty();
@@ -214,7 +208,6 @@ class SliceInvokerCallerVersionTest {
     void fireAndForget_reportsSuccess_whenTheChosenNodeNoLongerHostsTheNamedVersion() {
         startCluster();
         oldNodeHandler.unregisterSlice(OLD);
-
         assertThat(fireAndForgetOutcomes(OLD, 1)).containsExactly("success");
         assertThat(network.delivered).containsExactly(OLD_NODE);
         assertThat(network.responses).isZero();
@@ -305,14 +298,16 @@ class SliceInvokerCallerVersionTest {
 
     private void registerSpareOldInstances() {
         node(SPARE_NODE).registerSlice(OLD, new VersionBridge(OLD));
-        IntStream.range(SPLIT_INSTANCES, 2 * SPLIT_INSTANCES)
-                 .forEach(instance -> registry.registerEndpoint(new EndpointKey(OLD, METHOD, instance),
-                                                                EndpointValue.endpointValue(SPARE_NODE)));
+        IntStream.range(SPLIT_INSTANCES, 2 * SPLIT_INSTANCES).forEach(instance -> registry.registerEndpoint(new EndpointKey(OLD,
+                                                                                                                            METHOD,
+                                                                                                                            instance),
+                                                                                                            EndpointValue.endpointValue(SPARE_NODE)));
     }
 
     private void unregisterInstances(Artifact artifact, int instances) {
-        IntStream.range(0, instances)
-                 .forEach(instance -> registry.unregisterEndpoint(new EndpointKey(artifact, METHOD, instance)));
+        IntStream.range(0, instances).forEach(instance -> registry.unregisterEndpoint(new EndpointKey(artifact,
+                                                                                                      METHOD,
+                                                                                                      instance)));
         assertThat(registry.findEndpoints(artifact, METHOD)).isEmpty();
     }
 
