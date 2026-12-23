@@ -5,18 +5,22 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
-import java.util.function.BooleanSupplier;
+
+import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// [StorageInstance#view] serves blocks from an evicting memory tier: verified when they enter, read-only for the caller,
 /// and gone when the block is deleted, also when the delete meets a read in progress.
 class StorageInstanceViewTest {
     private static final int BLOCK = 100;
+    /// How long a call may take to reach the disk double before the test gives up.
+    private static final TimeSpan A_WHILE = timeSpan(15).seconds();
 
     private final GatedDurableTier disk = new GatedDurableTier();
     private final MemoryTier memory = MemoryTier.evictingMemoryTier(2 * BLOCK + BLOCK / 2, List.of(disk));
@@ -54,17 +58,6 @@ class StorageInstanceViewTest {
         memory.delete(id).await().unwrap();
 
         return id;
-    }
-
-    private static void awaitTrue(BooleanSupplier condition, String what) throws InterruptedException {
-        var deadline = System.nanoTime() + 15_000_000_000L;
-
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) {
-                throw new AssertionError("timed out waiting for " + what);
-            }
-            Thread.sleep(5);
-        }
     }
 
     @Test
@@ -179,14 +172,14 @@ class StorageInstanceViewTest {
     }
 
     @Test
-    void view_blockDeletedWhileBeingFetched_isNotLeftInMemory() throws Exception {
+    void view_blockDeletedWhileBeingFetched_isNotLeftInMemory() {
         var id = onDiskOnly(1);
 
         disk.holdGets.set(true);
 
         var view = storage.view(id);
 
-        awaitTrue(() -> disk.heldGets() > 0, "the read to reach the disk");
+        disk.getHeld.await(A_WHILE).unwrap();
         storage.delete(id).await().unwrap();
         disk.releaseGets();
         view.await();
@@ -197,7 +190,7 @@ class StorageInstanceViewTest {
     }
 
     @Test
-    void view_fetchedWhileADeleteIsStillRunning_isNotLeftInMemory() throws Exception {
+    void view_fetchedWhileADeleteIsStillRunning_isNotLeftInMemory() {
         var id = onDiskOnly(1);
 
         disk.holdGets.set(true);
@@ -205,11 +198,11 @@ class StorageInstanceViewTest {
 
         var view = storage.view(id);
 
-        awaitTrue(() -> disk.heldGets() > 0, "the read to reach the disk");
+        disk.getHeld.await(A_WHILE).unwrap();
 
         var delete = storage.delete(id);
 
-        awaitTrue(() -> disk.heldDeletes() > 0, "the delete to reach the disk");
+        disk.deleteHeld.await(A_WHILE).unwrap();
         disk.releaseGets();
         view.await();
         assertThat(disk.exists(id).await().unwrap()).as("control: the disk still holds it").isTrue();
@@ -221,7 +214,7 @@ class StorageInstanceViewTest {
     }
 
     @Test
-    void view_fetchedWhileACollectionIsStillRunning_isNotLeftInMemory() throws Exception {
+    void view_fetchedWhileACollectionIsStillRunning_isNotLeftInMemory() {
         var id = onDiskOnly(1);
 
         disk.holdGets.set(true);
@@ -229,11 +222,11 @@ class StorageInstanceViewTest {
 
         var view = storage.view(id);
 
-        awaitTrue(() -> disk.heldGets() > 0, "the read to reach the disk");
+        disk.getHeld.await(A_WHILE).unwrap();
 
         var collection = storage.deleteFromPrivateTiers(store.getLifecycle(id).unwrap());
 
-        awaitTrue(() -> disk.heldDeletes() > 0, "the collection to reach the disk");
+        disk.deleteHeld.await(A_WHILE).unwrap();
         disk.releaseGets();
         view.await();
         assertThat(inMemory(id)).isFalse();

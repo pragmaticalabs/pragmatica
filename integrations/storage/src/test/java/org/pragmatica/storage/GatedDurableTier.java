@@ -20,6 +20,9 @@ final class GatedDurableTier implements StorageTier {
     final AtomicBoolean holdGets = new AtomicBoolean();
     final AtomicBoolean holdDeletes = new AtomicBoolean();
     final AtomicBoolean failExists = new AtomicBoolean();
+    /// Resolve when the first read, and the first delete, is held.
+    final Promise<Unit> getHeld = Promise.promise();
+    final Promise<Unit> deleteHeld = Promise.promise();
     final AtomicInteger gets = new AtomicInteger();
     volatile Consumer<BlockId> beforeExistsAnswer = _ -> {};
 
@@ -36,6 +39,7 @@ final class GatedDurableTier implements StorageTier {
         var held = Promise.<Option<byte[]>> promise();
 
         heldGets.add(() -> held.succeed(snapshot));
+        getHeld.succeed(Unit.unit());
 
         return held;
     }
@@ -49,6 +53,7 @@ final class GatedDurableTier implements StorageTier {
         var held = Promise.<Unit> promise();
 
         heldDeletes.add(() -> inner.delete(id).onResult(held::resolve));
+        deleteHeld.succeed(Unit.unit());
 
         return held;
     }
@@ -63,14 +68,6 @@ final class GatedDurableTier implements StorageTier {
         return failExists.get()
                ? Causes.cause("the durable tier cannot answer").promise()
                : Promise.success(answer);
-    }
-
-    int heldGets() {
-        return heldGets.size();
-    }
-
-    int heldDeletes() {
-        return heldDeletes.size();
     }
 
     void releaseGets() {
