@@ -76,6 +76,27 @@ class NodeFsmLifecycleTest {
 
     @Nested
     class QuorumCycle {
+        /// Red when: a write the node gave up on (every attempt and every FAILED cycle lost) is left alone after the next quorum
+        /// entry, so the slice waits for the leader although its goal still asks (#2220).
+        @Test
+        @DisplayName("#2220: a write given up while consensus answered nothing is driven again at the next quorum entry")
+        void aWriteGivenUp_isDrivenAgainAtTheNextEntry() {
+            var h = new NodeHarness();
+
+            h.writeMode = NodeHarness.WriteMode.LOST;
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1);
+            h.advance((h.timings.failedCycles() + 1L) * (h.timings.writeAttempts() * h.timings.writeAttemptMs() + h.timings.failedRetryMs()));
+            h.clearEffects();
+            h.writeMode = NodeHarness.WriteMode.APPLY;
+            h.advance(h.timings.writeAttempts() * h.timings.writeAttemptMs());
+            assertThat(h.effectsOf(NodeFsmEffect.Submit.class)).as("control: the node gave up, nothing drives the write")
+                      .isEmpty();
+            assertThat(h.observed(ARTIFACT).isEmpty()).as("control: no attempt landed").isTrue();
+            h.feed(new NodeFsmInput.QuorumDisappeared());
+            h.establish();
+            assertThat(h.state(ARTIFACT)).isEqualTo(Option.some(SliceObservedState.LOADED));
+        }
+
         /// Red when: the in-flight key is not reconciled at entry (the resumed LOAD is not issued again, under incarnation 2),
         /// or a local step that ends under incarnation 1 is acted on although its token is the live one.
         @Test
