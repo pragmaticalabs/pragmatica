@@ -123,7 +123,7 @@ class BlueprintStreamImmutableRefusalTest {
         }
     }
 
-    /// T-155: durability only increases.
+    /// T-155: the factors of a committed stream cannot change, in either direction.
     @Nested
     class Durability {
         @Test
@@ -137,12 +137,13 @@ class BlueprintStreamImmutableRefusalTest {
         }
 
         @Test
-        void aRaisedReplicationFactor_isCommitted() {
-            seed(factors(2, 2));
+        void aRaisedReplicationFactor_isRefusedBeforeCommit_andTheRowIsUnchanged() {
+            var row = seed(factors(2, 2));
 
-            publishArtifact(stream("partitions = 4\nreplication_factor = 3\nconfirmation_factor = 2")).onFailure(BlueprintStreamImmutableRefusalTest::failOnRefusal);
-
-            assertThat(cluster.batches).isNotEmpty();
+            assertRefused(publishArtifact(stream("partitions = 4\nreplication_factor = 3\nconfirmation_factor = 2")),
+                          "replication-factors-immutable");
+            assertThat(committedRow()).isEqualTo(row);
+            assertThat(cluster.batches).isEmpty();
         }
     }
 

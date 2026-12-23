@@ -50,28 +50,44 @@ class StreamResourceValidatorCommittedRowTest {
         }
     }
 
-    /// T-155 (U arm): the replication and confirmation factors may only rise.
+    /// T-155 (U arm): the replication and confirmation factors of a committed stream cannot change, in either direction.
     @Nested
-    class Durability {
+    class Factors {
+        private static final String REFUSAL = FIELD + "::replication-factors-immutable";
+
         @Test
         void aLowerReplicationFactor_refusesThePublish_namingTheRule() {
-            var toml = factors(2, 2);
-
-            assertThat(refusals(toml, committedFactors(3, 2))).containsExactly(FIELD + "::" + StreamResourceValidator.RULE_DURABILITY_ONLY_INCREASES);
+            assertThat(refusals(factors(2, 2), committedFactors(3, 2))).containsExactly(REFUSAL);
         }
 
         @Test
         void aLowerConfirmationFactor_refusesThePublish_namingTheRule() {
-            var toml = factors(3, 2);
-
-            assertThat(refusals(toml, committedFactors(3, 3))).containsExactly(FIELD + "::" + StreamResourceValidator.RULE_DURABILITY_ONLY_INCREASES);
+            assertThat(refusals(factors(3, 2), committedFactors(3, 3))).containsExactly(REFUSAL);
         }
 
         @Test
-        void aRaisedFactor_isAccepted() {
-            var toml = factors(3, 3);
+        void aHigherReplicationFactor_refusesThePublish_namingTheRule() {
+            assertThat(refusals(factors(3, 2), committedFactors(2, 2))).containsExactly(REFUSAL);
+        }
 
-            assertThat(refusals(toml, committedFactors(3, 2))).isEmpty();
+        @Test
+        void aHigherConfirmationFactor_refusesThePublish_namingTheRule() {
+            assertThat(refusals(factors(3, 3), committedFactors(3, 2))).containsExactly(REFUSAL);
+        }
+
+        @Test
+        void theRefusal_namesTheStream_bothPairs_andTheRemedy() {
+            assertThat(messages(factors(3, 3), committedFactors(3, 2))).singleElement()
+                                                                       .asString()
+                                                                       .contains("'" + ENGINE_KEY + "'")
+                                                                       .contains("committed with replication_factor=3, confirmation_factor=2")
+                                                                       .contains("declared with replication_factor=3, confirmation_factor=3")
+                                                                       .contains("destroy the stream and create it again");
+        }
+
+        @Test
+        void theCommittedFactors_areAccepted() {
+            assertThat(refusals(factors(3, 2), committedFactors(3, 2))).isEmpty();
         }
     }
 
