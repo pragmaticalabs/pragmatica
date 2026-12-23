@@ -636,6 +636,148 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertThat(terminated).as("instances terminated").isEmpty();
     }
 
+    /// The node rejoins while a tick of its refused reap waits for the retirement verdict. The rejoin ended that reap, so nothing of it is parked for the new
+    /// incarnation: SWIM FAULTY alone, without a `NodeRemoved`, terminates nothing.
+    @Test
+    void refusedReap_rejoinedWhileATickReadsTheVerdict_swimFaultyTerminatesNothing() {
+        manageWithin(SHORT_WINDOW_MILLIS);
+        var heldVerdict = new AtomicReference<Option<Promise<Unit>>>(Option.none());
+        ctm.setRetirementRefusal(_ -> verdictAfter(heldVerdict));
+        refusal.set(Option.some("still an installed voter"));
+        ctm.activate();
+        lost();
+        awaitUntil(() -> logged("still REFUSED") == 1);
+        var verdict = holdNext(heldVerdict);
+        awaitUntil(() -> heldVerdict.get().isEmpty());
+        show("i-2");
+        live.add(LOST);
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
+        verdict.succeed(Unit.unit());
+        settle();
+
+        refusal.set(Option.none());
+        live.remove(LOST);
+        ctm.onSwimFaulty(LOST);
+        settle();
+        assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
+    }
+
+    @Test
+    void refusedReap_control_rejoinedBetweenTicks_swimFaultyTerminatesNothing() {
+        manageWithin(SHORT_WINDOW_MILLIS);
+        var heldVerdict = new AtomicReference<Option<Promise<Unit>>>(Option.none());
+        ctm.setRetirementRefusal(_ -> verdictAfter(heldVerdict));
+        refusal.set(Option.some("still an installed voter"));
+        ctm.activate();
+        lost();
+        awaitAtOnce(() -> logged("still REFUSED") == 1);
+        show("i-2");
+        live.add(LOST);
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
+        settle();
+
+        refusal.set(Option.none());
+        live.remove(LOST);
+        ctm.onSwimFaulty(LOST);
+        settle();
+        assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
+    }
+
+    /// As above, but the verdict that waited lets the reap go on: it was asked about the instance that is gone, so the rejoined one is not terminated.
+    @Test
+    void refusedReap_rejoinedWhileATickReadsTheVerdict_noLongerRefused_terminatesNothing() {
+        manageWithin(SHORT_WINDOW_MILLIS);
+        var heldVerdict = new AtomicReference<Option<Promise<Unit>>>(Option.none());
+        ctm.setRetirementRefusal(_ -> verdictAfter(heldVerdict));
+        refusal.set(Option.some("still an installed voter"));
+        ctm.activate();
+        lost();
+        awaitUntil(() -> logged("still REFUSED") == 1);
+        var verdict = holdNext(heldVerdict);
+        awaitUntil(() -> heldVerdict.get().isEmpty());
+        rejoinedAs("i-2");
+        refusal.set(Option.none());
+        verdict.succeed(Unit.unit());
+
+        settle();
+        assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
+    }
+
+    /// The first verdict of a departed node's reap, answered after the node rejoined.
+    @Test
+    void departedReap_rejoinedWhileItsFirstVerdictIsRead_terminatesNothing() {
+        var heldVerdict = new AtomicReference<Option<Promise<Unit>>>(Option.none());
+        ctm.setRetirementRefusal(_ -> verdictAfter(heldVerdict));
+        ctm.activate();
+        var verdict = holdNext(heldVerdict);
+        Thread.startVirtualThread(this::lost);
+        awaitUntil(() -> heldVerdict.get().isEmpty());
+        rejoinedAs("i-2");
+        verdict.succeed(Unit.unit());
+
+        settle();
+        assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
+    }
+
+    /// The reap is deferred by evidence of life, the node rejoins, and the evidence is gone at the next re-check. No `NodeRemoved` came for the new incarnation.
+    @Test
+    void deferredReap_rejoinedBeforeTheRecheck_terminatesNothing() {
+        ctm.activate();
+        live.add(LOST);
+        lost();
+        awaitAtOnce(() -> logged("DEFERRED") == 1);
+        rejoinedAs("i-2");
+        live.remove(LOST);
+
+        settle();
+        settle();
+        assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
+    }
+
+    /// The reap is deferred by evidence of life, the node rejoins and stays live until the re-checks would run out. Nothing is parked for the new incarnation.
+    @Test
+    void deferredReap_rejoinedAndLivePastTheRechecks_swimFaultyTerminatesNothing() {
+        manageWithin(SHORT_WINDOW_MILLIS);
+        ctm.activate();
+        live.add(LOST);
+        lost();
+        awaitAtOnce(() -> logged("DEFERRED") == 1);
+        rejoinedAs("i-2");
+        await().pollDelay(Duration.ofMillis(2 * SHORT_WINDOW_MILLIS)).atMost(PATIENCE).until(() -> true);
+
+        live.remove(LOST);
+        ctm.onSwimFaulty(LOST);
+        settle();
+        assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
+    }
+
+    /// The node of a dropped replacement joins while its instance is looked up: the lookup was about a node that never joined.
+    @Test
+    void droppedReplacement_joinedWhileItsInstanceIsLookedUp_terminatesNothing() {
+        ctm.activate();
+        var listing = holdNext(heldListing);
+        ctm.reapDroppedReplacement(LOST, "test", ClusterTopologyManager.DroppedInstance.LISTED);
+        awaitUntil(() -> heldListing.get().isEmpty());
+        rejoinedAs("i-2");
+        live.remove(LOST);
+        listing.succeed(List.of(instance("i-2")));
+
+        settle();
+        assertThat(terminated).as("instances terminated; log: %s", log.messages()).isEmpty();
+    }
+
+    private void rejoinedAs(String instanceId) {
+        show(instanceId);
+        live.add(LOST);
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
+    }
+
+    private Option<String> verdictAfter(AtomicReference<Option<Promise<Unit>>> held) {
+        held.getAndSet(Option.none()).onPresent(Promise::await);
+
+        return refusal.get();
+    }
+
     /// A warning this tenure raised, with its mark committed, on a node whose first reap was confirmed: the next reap takes the second look, which
     /// starts a new attempt when it finds a new instance.
     private void openWarning() {
