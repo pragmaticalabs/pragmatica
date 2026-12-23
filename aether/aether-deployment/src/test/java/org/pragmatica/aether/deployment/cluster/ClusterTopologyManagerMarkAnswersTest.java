@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -206,6 +207,121 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertThat(terminated).as("instances terminated").isEmpty();
         assertThat(listings.get()).as("listings after the join").isEqualTo(before);
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).isZero();
+    }
+
+    /// The second look at a confirmed node finds a new instance and starts a new attempt; the warning raised before it is still open. The store
+    /// refuses every write, so nothing but the manager's own memory can close it.
+    @Test
+    void secondLook_newInstanceUnderAnOpenWarning_confirmedOnce() {
+        storeRefuses.set(true);
+        ctm.activate();
+        confirmFirstReap();
+        live.add(LOST);
+        ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
+
+        live.remove(LOST);
+        show("i-2");
+        lost();
+
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED) > 0);
+        settle();
+        assertThat(terminated).as("instances terminated").containsExactly("i-1", "i-2");
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+    }
+
+    /// The node is removed after the new tenure began and before that tenure read the committed marks: the read of the marks is where it lands.
+    @Test
+    void nodeRemoved_betweenTheStartOfATenureAndItsAdoptionOfTheMarks_terminatedOnce() {
+        ctm.activate();
+        listingsFail.set(true);
+        lost();
+        awaitUntil(() -> warned("retries left"));
+        ctm.deactivate();
+        listingsFail.set(false);
+        var before = listings.get();
+        var listing = holdNext(heldListing);
+        onNextMarksRead.set(this::lost);
+
+        ctm.activate();
+        assertThat(listings.get()).as("the reap was asked while the tenure was starting").isEqualTo(before + 1);
+        listing.succeed(List.of(instance("i-1")));
+
+        awaitUntil(() -> !terminated.isEmpty());
+        settle();
+        assertThat(terminated).as("instances terminated").containsExactly("i-1");
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).isZero();
+    }
+
+    /// The clear ends the attempt of the directed reap while its terminate is in flight. The instance is gone all the same, so the held warning ends.
+    @ParameterizedTest
+    @EnumSource(DeleteNotice.class)
+    void forcedClear_directedTerminateInFlight_heldReapReleasedOnce(DeleteNotice order) {
+        autoHealEnabled.set(false);
+        adoptMark();
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 1);
+        var terminate = holdNext(heldTerminate);
+        ctm.drainNode(LOST, DrainReason.REPLACED);
+        awaitUntil(() -> !terminated.isEmpty());
+
+        clear(order);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED)).as("released before the instance is gone").isZero();
+        showNothing();
+        terminate.succeed(Unit.unit());
+
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED) > 0);
+        settle();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED)).as("RELEASED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD)).as("HELD events: %s", events).isEqualTo(1);
+        assertThat(terminated).as("instances terminated").containsExactly("i-1");
+        assertOnlyTheClearWasAnnounced();
+    }
+
+    /// The first reap's listing is answered after a second reap confirmed the node, and shows an instance that confirmation did not cover.
+    @Test
+    void listingAnsweredAfterAConfirmation_showsANewInstance_theNewInstanceIsTerminated() {
+        ctm.activate();
+        var listing = holdNext(heldListing);
+        lost();
+        awaitUntil(() -> listings.get() == 1);
+        confirmFirstReap();
+
+        show("i-2");
+        listing.succeed(List.of(instance("i-2")));
+
+        assertTerminated("i-1", "i-2");
+    }
+
+    /// The same for a second look: its read is answered after another reap deleted what that reap saw, and shows a third instance.
+    @Test
+    void secondLookAnsweredAfterAConfirmation_showsANewInstance_theNewInstanceIsTerminated() {
+        ctm.activate();
+        confirmFirstReap();
+        show("i-2");
+        var before = reads.get();
+        var read = holdNext(heldRead);
+        ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
+        awaitUntil(() -> reads.get() == before + 1);
+        lost();
+        assertTerminated("i-1", "i-2");
+
+        show("i-3");
+        read.succeed(List.of(instance("i-3")));
+
+        assertTerminated("i-1", "i-2", "i-3");
+    }
+
+    /// Settles after the terminate, so its confirming listing has been answered too.
+    private void confirmFirstReap() {
+        lost();
+        assertTerminated("i-1");
+    }
+
+    private void assertTerminated(String... instances) {
+        awaitUntil(() -> terminated.size() >= instances.length);
+        settle();
+        assertThat(terminated).as("instances terminated").containsExactly(instances);
     }
 
     private Promise<List<InstanceInfo>> adoptedMarkWithItsRecheckListing() {
