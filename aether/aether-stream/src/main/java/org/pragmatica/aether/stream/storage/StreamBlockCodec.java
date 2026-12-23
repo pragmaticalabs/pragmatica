@@ -7,17 +7,22 @@ package org.pragmatica.aether.stream.storage;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.BlockTooLarge;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.BlockUnreadable;
+import org.pragmatica.aether.stream.storage.PartitionStorageError.RecordsNotConsecutive;
 import org.pragmatica.lang.Functions.ThrowingFn0;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.utils.Causes;
 
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.MINI_INDEX_MISMATCH;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordsNotConsecutive.recordsNotConsecutive;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.TrailingBytes.trailingBytes;
 
 
@@ -44,6 +49,10 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.Trailin
 /// A frame cut short fails the length floor or the CRC. The content invariants (consecutive offsets, count, maximum
 /// timestamp) are [StreamBlock#streamBlock]'s, and the stored mini-index is compared with the one derived from the
 /// records.
+///
+/// [#page] reads a part of a block whose bytes the caller has already verified. It checks what it uses: the length floor, the
+/// format, the header, the entry count, the one mini-index entry it starts from and the offset of every record it passes. It
+/// checks neither the CRC32C nor the rest of the block.
 public final class StreamBlockCodec {
     /// The mini-index stride a writer picks unless it has a reason not to.
     public static final int DEFAULT_STRIDE = 64;
@@ -74,6 +83,23 @@ public final class StreamBlockCodec {
                              .flatMap(StreamBlockCodec::parse);
     }
 
+    /// The run of records from `fromOffset` in the block `view` holds between its position and its limit: at most `maxRecords`,
+    /// and at most `maxBytes` of payload, but a first record larger than that is still returned alone. None when the block's
+    /// range does not hold `fromOffset`. Only the payloads returned are copied, and `view` is left as it was.
+    ///
+    /// The bytes must be verified already (`StorageInstance#view` checks them against the block's id): a changed payload byte
+    /// is not detected here. A mini-index entry that is not the one the header implies is MINI_INDEX_MISMATCH, and a record
+    /// that is not at the offset its place implies is `RecordsNotConsecutive`, so no record is served under another's offset.
+    public static Result<List<StoredRecord>> page(ByteBuffer view, long fromOffset, int maxRecords, int maxBytes) {
+        var wanted = Wanted.wanted(fromOffset, maxRecords, maxBytes);
+
+        return FrameIntegrity.longEnough(view.slice(),
+                                         MINIMUM_BYTES,
+                                         ARTIFACT)
+                             .flatMap(frame -> FrameIntegrity.knownFormat(frame, FORMAT, ARTIFACT))
+                             .flatMap(frame -> parsePage(frame, wanted));
+    }
+
     /// The mini-index entries of `block`: one per `miniIndexStride` records from the first, at the byte position the
     /// encoded frame puts that record.
     static List<MiniIndexEntry> miniIndex(StreamBlock block) {
@@ -96,14 +122,19 @@ public final class StreamBlockCodec {
 
     // ---- encode
     private static long sizeOf(StreamBlock block) {
-        var stride = block.header().miniIndexStride();
-        var indexEntries = (block.records().size() + (long) stride - 1) / stride;
+        var indexEntries = indexEntries(block.records().size(),
+                                        block.header().miniIndexStride());
         var recordBytes = block.records()
                                .stream()
                                .mapToLong(record -> RECORD_FIXED_BYTES + (long) record.payloadLength())
                                .sum();
 
         return HEADER_BYTES + recordBytes + COUNT_BYTES + indexEntries * MINI_INDEX_ENTRY_BYTES + CRC_BYTES;
+    }
+
+    /// How many mini-index entries `records` records have: one for every `stride`-th, starting with the first.
+    private static long indexEntries(int records, int stride) {
+        return (records + (long) stride - 1) / stride;
     }
 
     private static byte[] write(StreamBlock block, int size) {
@@ -177,6 +208,124 @@ public final class StreamBlockCodec {
                              found -> trailingBytes(ARTIFACT, buffer.remaining()));
     }
 
+    // ---- decode: a page
+    private static Result<List<StoredRecord>> parsePage(ByteBuffer frame, Wanted wanted) {
+        return unreadable(() -> readHeaderFields(frame.position(1))).flatMap(RawHeader::header)
+                         .flatMap(header -> pageWithin(frame, header, wanted));
+    }
+
+    private static Result<List<StoredRecord>> pageWithin(ByteBuffer frame, StreamBlockHeader header, Wanted wanted) {
+        return wanted.fromOffset() < header.baseOffset() || wanted.fromOffset() > header.endOffset()
+               ? Result.success(List.of())
+               : indexStart(frame, header).flatMap(start -> pageFrom(frame, header, start, wanted));
+    }
+
+    private static Result<List<StoredRecord>> pageFrom(ByteBuffer frame,
+                                                       StreamBlockHeader header,
+                                                       int indexStart,
+                                                       Wanted wanted) {
+        return entryFor(frame, header, indexStart, wanted.fromOffset()).flatMap(entry -> scan(recordsAt(frame,
+                                                                                                        entry,
+                                                                                                        indexStart),
+                                                                                              entry.offset(),
+                                                                                              wanted.within(header)));
+    }
+
+    /// Where the mini-index starts. The frame's end and the header's count and stride imply it, and the count stored there must
+    /// be the implied one.
+    private static Result<Integer> indexStart(ByteBuffer frame, StreamBlockHeader header) {
+        var entries = indexEntries(header.recordCount(), header.miniIndexStride());
+        var start = frame.limit() - CRC_BYTES - entries * MINI_INDEX_ENTRY_BYTES - COUNT_BYTES;
+
+        return Verify.ensure(start,
+                             found -> found >= HEADER_BYTES && frame.getInt(found.intValue()) == entries,
+                             MINI_INDEX_MISMATCH)
+                     .map(Long::intValue);
+    }
+
+    /// The nearest mini-index entry at or below `fromOffset`: it must name the offset its place implies and a position inside the
+    /// records.
+    private static Result<MiniIndexEntry> entryFor(ByteBuffer frame,
+                                                   StreamBlockHeader header,
+                                                   int indexStart,
+                                                   long fromOffset) {
+        var ordinal = (fromOffset - header.baseOffset()) / header.miniIndexStride();
+        var place = (int)(indexStart + COUNT_BYTES + ordinal * MINI_INDEX_ENTRY_BYTES);
+        var implied = header.baseOffset() + ordinal * header.miniIndexStride();
+
+        return Verify.ensure(MiniIndexEntry.miniIndexEntry(frame.getLong(place), frame.getInt(place + Long.BYTES)),
+                             found -> found.offset() == implied
+                                      && found.bytePosition() >= HEADER_BYTES
+                                      && found.bytePosition() < indexStart,
+                             MINI_INDEX_MISMATCH);
+    }
+
+    /// The records from the one `entry` names, ending where the mini-index starts, so no index byte is read as a record.
+    private static ByteBuffer recordsAt(ByteBuffer frame, MiniIndexEntry entry, int indexStart) {
+        return frame.limit(indexStart)
+                    .position(entry.bytePosition());
+    }
+
+    private static Result<List<StoredRecord>> scan(ByteBuffer records, long firstOffset, Wanted wanted) {
+        return unreadable(() -> skipTo(records,
+                                       firstOffset,
+                                       wanted.fromOffset())).flatMap(StreamBlockCodec::unbroken)
+                         .flatMap(_ -> unreadable(() -> readWanted(records, wanted)))
+                         .flatMap(frames -> consecutive(frames,
+                                                        wanted.fromOffset()))
+                         .flatMap(StreamBlockCodec::toRecords);
+    }
+
+    private static Result<Unit> unbroken(Option<RecordsNotConsecutive> broken) {
+        return broken.fold(Result::unitResult, RecordsNotConsecutive::result);
+    }
+
+    /// Passes the records of `[firstOffset, fromOffset)` without copying a payload; the first one at another offset ends it.
+    private static Option<RecordsNotConsecutive> skipTo(ByteBuffer records, long firstOffset, long fromOffset) {
+        for (var expected = firstOffset; expected < fromOffset; expected++) {
+            var actual = records.getLong(records.position());
+
+            if (actual != expected) {
+                return Option.some(recordsNotConsecutive(expected, actual));
+            }
+
+            records.position(records.position() + RECORD_FIXED_BYTES - Integer.BYTES);
+            payloadWindow(records);
+        }
+
+        return Option.none();
+    }
+
+    private static List<RawFrame> readWanted(ByteBuffer records, Wanted wanted) {
+        var frames = new ArrayList<RawFrame>();
+        var bytes = 0L;
+
+        while (frames.size() < wanted.maxRecords() && (frames.isEmpty() || bytes + nextPayloadLength(records) <= wanted.maxBytes())) {
+            var frame = readFrame(records);
+
+            bytes += frame.payload().length;
+            frames.add(frame);
+        }
+
+        return frames;
+    }
+
+    private static int nextPayloadLength(ByteBuffer records) {
+        return records.getInt(records.position() + RECORD_FIXED_BYTES - Integer.BYTES);
+    }
+
+    private static Result<List<RawFrame>> consecutive(List<RawFrame> frames, long fromOffset) {
+        return Option.from(IntStream.range(0,
+                                           frames.size())
+                                    .filter(index -> frames.get(index)
+                                                           .offset() != fromOffset + index)
+                                    .boxed()
+                                    .findFirst()).fold(() -> Result.success(frames),
+                                                       index -> recordsNotConsecutive(fromOffset + index,
+                                                                                      frames.get(index).offset()).result());
+    }
+
+    // ---- decode: reading fields
     private static <T> Result<T> unreadable(ThrowingFn0<T> reader) {
         return Result.lift(thrown -> BlockUnreadable.FACTORY.apply(Causes.fromThrowable(thrown)),
                            reader);
@@ -209,16 +358,24 @@ public final class StreamBlockCodec {
                                  readPayload(buffer));
     }
 
-    /// `slice` refuses a negative length or one past the frame before anything is allocated.
     private static byte[] readPayload(ByteBuffer buffer) {
-        var length = buffer.getInt();
-        var window = buffer.slice(buffer.position(), length);
-        var payload = new byte[length];
+        var window = payloadWindow(buffer);
+        var payload = new byte[window.remaining()];
 
         window.get(payload);
-        buffer.position(buffer.position() + length);
 
         return payload;
+    }
+
+    /// The payload whose length field is next, and `buffer` moved past it. `slice` refuses a negative length or one past the
+    /// frame before anything is allocated.
+    private static ByteBuffer payloadWindow(ByteBuffer buffer) {
+        var length = buffer.getInt();
+        var window = buffer.slice(buffer.position(), length);
+
+        buffer.position(buffer.position() + length);
+
+        return window;
     }
 
     private static List<MiniIndexEntry> readMiniIndex(ByteBuffer buffer) {
@@ -230,6 +387,20 @@ public final class StreamBlockCodec {
         }
 
         return entries;
+    }
+
+    /// What a page read asks for.
+    private record Wanted(long fromOffset, int maxRecords, int maxBytes) {
+        static Wanted wanted(long fromOffset, int maxRecords, int maxBytes) {
+            return new Wanted(fromOffset, maxRecords, maxBytes);
+        }
+
+        /// This request with no more records than the block has from `fromOffset` on.
+        Wanted within(StreamBlockHeader header) {
+            return wanted(fromOffset,
+                          (int) Math.min(maxRecords, header.endOffset() - fromOffset + 1),
+                          maxBytes);
+        }
     }
 
     /// A record frame as read, before [OwnerEpoch#ownerEpoch] checks its epoch: an epoch below 1, which no writer

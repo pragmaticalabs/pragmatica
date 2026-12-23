@@ -28,9 +28,21 @@ final class FrameIntegrity {
         return Verify.ensure(bytes, found -> found.length >= minimumBytes, found -> truncated(artifact, found.length));
     }
 
+    /// [#longEnough(byte[], int, String)] for a frame that starts at index 0 of `frame` and ends at its limit.
+    static Result<ByteBuffer> longEnough(ByteBuffer frame, int minimumBytes, String artifact) {
+        return Verify.ensure(frame, found -> found.limit() >= minimumBytes, found -> truncated(artifact, found.limit()));
+    }
+
     /// Checked before anything else, so an unknown first byte is named and never read as the known format.
     static Result<byte[]> knownFormat(byte[] bytes, byte format, String artifact) {
         return Verify.ensure(bytes, found -> found[0] == format, found -> unknownFormat(artifact, found[0] & 0xFF));
+    }
+
+    /// [#knownFormat(byte[], byte, String)] for a frame that starts at index 0 of `frame`.
+    static Result<ByteBuffer> knownFormat(ByteBuffer frame, byte format, String artifact) {
+        return Verify.ensure(frame,
+                             found -> found.get(0) == format,
+                             found -> unknownFormat(artifact, found.get(0) & 0xFF));
     }
 
     static Result<byte[]> intact(byte[] bytes, String artifact) {
