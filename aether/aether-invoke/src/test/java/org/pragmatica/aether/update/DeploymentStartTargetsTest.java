@@ -22,6 +22,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
 
@@ -356,7 +357,7 @@ class DeploymentStartTargetsTest {
 
     private static KVCommand<AetherKey> runningTarget(Artifact artifact, Version running) {
         return new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(artifact.base()),
-                                                         SliceTargetValue.sliceTargetValue(running, 3));
+                                                         SliceTargetValue.sliceTargetValue(running, 3, Option.some(BlueprintId.blueprintId(BLUEPRINT).unwrap())));
     }
 
     private static ResolvedSlice slice(Artifact artifact) {

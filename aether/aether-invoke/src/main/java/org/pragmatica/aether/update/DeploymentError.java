@@ -100,6 +100,26 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
+    /// 409 — the slice runs, but its committed target names no owning blueprint, so nothing shows that the blueprint may change it.
+    /// Publishing the blueprint that declares the slice writes the owner.
+    record SliceOwnerUnknown(BlueprintId rejected, ArtifactBase slice) implements DeploymentError {
+        public static SliceOwnerUnknown sliceOwnerUnknown(BlueprintId rejected, ArtifactBase slice) {
+            return new SliceOwnerUnknown(rejected, slice);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + rejected.asString()
+                 + "' rejected: the target of slice " + slice.asString()
+                 + " names no owning blueprint. Publish the blueprint that runs the slice again to record it as the owner.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
     /// 404 — the blueprint named in the request is not registered on this cluster. This is THE
     /// variant behind #569: it was the observed 500 on `POST /api/deploy`.
     record BlueprintNotFound(String blueprintId) implements DeploymentError {

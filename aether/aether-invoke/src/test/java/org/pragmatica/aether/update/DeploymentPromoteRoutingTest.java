@@ -30,6 +30,7 @@ import org.pragmatica.aether.update.DeploymentManager.ActiveRouting;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
 
@@ -81,9 +82,9 @@ class DeploymentPromoteRoutingTest {
                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
                                                                  AppBlueprintValue.appBlueprintValue(blueprint)),
                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(FIRST.base()),
-                                                                 SliceTargetValue.sliceTargetValue(OLD, 3)),
+                                                                 SliceTargetValue.sliceTargetValue(OLD, 3, Option.some(blueprint.id()))),
                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(SECOND.base()),
-                                                                 SliceTargetValue.sliceTargetValue(OLD, 3))));
+                                                                 SliceTargetValue.sliceTargetValue(OLD, 3, Option.some(blueprint.id())))));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(kvStore);
         manager = activeManager();
     }

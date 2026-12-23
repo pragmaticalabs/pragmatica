@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 
 import org.junit.jupiter.api.Assertions;
@@ -40,8 +41,7 @@ public final class RolloutFixture {
                                                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
                                                                                                  AppBlueprintValue.appBlueprintValue(blueprint)),
                                                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(running.base()),
-                                                                                                 SliceTargetValue.sliceTargetValue(running.version(),
-                                                                                                                                   1))));
+                                                                                                 SliceTargetValue.sliceTargetValue(running.version(), 1, Option.some(blueprint.id())))));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
         var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store);
 

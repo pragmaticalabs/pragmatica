@@ -27,6 +27,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.TargetWrite;
@@ -54,6 +55,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.aether.update.DeploymentError.DeploymentNotFound.deploymentNotFound;
 import static org.pragmatica.aether.update.DeploymentError.NoCurrentVersion.noCurrentVersion;
 import static org.pragmatica.aether.update.DeploymentError.SameVersionDeployment.sameVersionDeployment;
+import static org.pragmatica.aether.update.DeploymentError.SliceOwnerUnknown.sliceOwnerUnknown;
+import static org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 
@@ -379,14 +382,44 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// The write of the base's target at `version` and the deployment's instance count: over the committed target, or, when none is
-    /// committed, a create witnessed by the deployment's blueprint ([SliceTargetFence#createWrite]).
+    /// committed, a create witnessed by the deployment's blueprint ([SliceTargetFence#createWrite]). A committed target is written only when it
+    /// names the deployment's blueprint: another blueprint may have taken the slice since the start was checked.
     private Result<TargetWrite> targetWrite(SliceTargetKey key, Deployment deployment, Version version) {
         return SliceTargetFence.committedTarget(kvStore, key).fold(() -> createTargetWrite(key, deployment, version),
-                                                                   read -> SliceTargetFence.targetWrite(kvStore,
-                                                                                                        key,
-                                                                                                        Option.some(read),
-                                                                                                        read.withVersion(version)
-                                                                                                            .withInstances(deployment.newInstances())));
+                                                                   read -> updateTargetWrite(key,
+                                                                                             deployment,
+                                                                                             version,
+                                                                                             read));
+    }
+
+    private Result<TargetWrite> updateTargetWrite(SliceTargetKey key,
+                                                  Deployment deployment,
+                                                  Version version,
+                                                  SliceTargetValue read) {
+        return BlueprintId.blueprintId(deployment.blueprintId())
+                          .flatMap(blueprint -> changeable(key.artifactBase(),
+                                                           read,
+                                                           blueprint))
+                          .flatMap(target -> SliceTargetFence.targetWrite(kvStore,
+                                                                          key,
+                                                                          Option.some(read),
+                                                                          target.withVersion(version)
+                                                                                .withInstances(deployment.newInstances())));
+    }
+
+    private static Result<SliceTargetValue> changeable(ArtifactBase base,
+                                                       SliceTargetValue target,
+                                                       BlueprintId blueprint) {
+        return SliceOwnership.mayChange(target, blueprint)
+               ? Result.success(target)
+               : notOwned(base, target, blueprint).result();
+    }
+
+    private static DeploymentError notOwned(ArtifactBase base, SliceTargetValue target, BlueprintId blueprint) {
+        return target.owningBlueprint()
+                     .<DeploymentError> map(owner -> sliceOwnershipConflict(blueprint,
+                                                                            Map.of(base, owner)))
+                     .or(() -> sliceOwnerUnknown(blueprint, base));
     }
 
     private Result<TargetWrite> createTargetWrite(SliceTargetKey key, Deployment deployment, Version version) {
