@@ -6,7 +6,9 @@ package org.pragmatica.aether.pg.parser;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -107,6 +109,14 @@ public final class PostgresParser {
                                                                   "?|",
                                                                   "?&");
 
+    /// Forms PostgreSQL accepts after or between operands that are written with words, which the expression rules do
+    /// not take. Each pattern spans the words a parse can fail at: `AT` or `OPERATOR` may first be read as an alias.
+    private static final List<Map.Entry<String, Pattern>> WORD_OPERATORS = List.of(wordOperator("COLLATE", "COLLATE\\b"),
+                                                                                   wordOperator("AT TIME ZONE",
+                                                                                                "AT\\s+TIME\\s+ZONE\\b"),
+                                                                                   wordOperator("OPERATOR()",
+                                                                                                "OPERATOR\\s*\\("));
+
     private PostgresParser() {}
 
     /// The operator written at `offset` of `sql`, when the grammar has no rule for it: a parse that fails there is a
@@ -118,8 +128,8 @@ public final class PostgresParser {
 
         var start = offset;
         var end = offset;
-
-        while (isOperatorChar(sql, start - 1)) {
+        // A comment that touches the operator ends it.
+        while (isOperatorChar(sql, start - 1) && !sql.startsWith("*/", start - 2)) {
             start--;
         }
 
@@ -128,6 +138,26 @@ public final class PostgresParser {
         }
 
         return Option.present(operatorName(sql.substring(start, end))).filter(name -> !SUPPORTED_OPERATORS.contains(name));
+    }
+
+    private static Map.Entry<String, Pattern> wordOperator(String name, String words) {
+        return Map.entry(name, Pattern.compile("\\b" + words, Pattern.CASE_INSENSITIVE));
+    }
+
+    /// The word-written operator covering `offset` of `sql`, where a parse failed.
+    private static Option<String> unsupportedWordOperator(String sql, int offset) {
+        return Option.from(WORD_OPERATORS.stream()
+                                         .filter(word -> covers(word.getValue(),
+                                                                sql,
+                                                                offset))
+                                         .map(Map.Entry::getKey)
+                                         .findFirst());
+    }
+
+    private static boolean covers(Pattern pattern, String sql, int offset) {
+        return pattern.matcher(sql)
+                      .results()
+                      .anyMatch(match -> match.start() <= offset && offset < match.end());
     }
 
     private static String unsupportedNotice(String operator) {
@@ -202,7 +232,11 @@ public final class PostgresParser {
             var more = diagnostics.size() > 1
                        ? " (+%d more)".formatted(diagnostics.size() - 1)
                        : "";
-            var unsupported = unsupportedOperator(input, first.offset()).map(PostgresParser::unsupportedNotice).or("");
+            var unsupported = unsupportedOperator(input,
+                                                  first.offset()).orElse(() -> unsupportedWordOperator(input,
+                                                                                                       first.offset()))
+                                                 .map(PostgresParser::unsupportedNotice)
+                                                 .or("");
 
             return "%s at %d:%d%s%s".formatted(expected, at.line(), at.column(), more, unsupported);
         }

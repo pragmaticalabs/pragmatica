@@ -366,23 +366,15 @@ Given NodeId format `node-{N}`:
 [slice]
 repositories = ["builtin", "local"]
 
-[worker]
-group_name = "default"
-zone = "local"
-max_group_size = 5
-
 [cluster]
 environment = "docker"
 nodes = 5
 tls = false
 ```
 
-**`max_group_size = 5`:** Set low to trigger community splitting within our 7-worker test. With 7 workers and `maxGroupSize=5`, `GroupAssignment.computeGroups()` will produce:
-- `ceil(7/5) = 2` subgroups
-- Group `"default-0:node"` with 4 workers (round-robin indices 0,2,4,6)
-- Group `"default-1:node"` with 3 workers (round-robin indices 1,3,5)
-
-Each subgroup elects its own governor (lowest alive NodeId in that subgroup).
+The `[worker]` section has been removed: the node refuses a configuration that carries it, so the
+example above omits it. The sections of this document about worker groups describe the design as it
+was proposed.
 
 ### 5.2 URL Shortener Blueprint
 

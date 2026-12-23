@@ -167,7 +167,11 @@ class OperatorPrecedenceTest {
                          arguments("n & m", "&"),
                          arguments("n # m", "#"),
                          arguments("@ n", "@"),
-                         arguments("s ^@ u", "^@"));
+                         arguments("s ^@ u", "^@"),
+                         arguments("n /* c */~ m", "~"),
+                         arguments("s COLLATE \"C\"", "COLLATE"),
+                         arguments("ts AT TIME ZONE 'UTC'", "AT TIME ZONE"),
+                         arguments("s OPERATOR(pg_catalog.||) u", "OPERATOR()"));
     }
 
     private static CstNode firstExpression(CstNode node) {

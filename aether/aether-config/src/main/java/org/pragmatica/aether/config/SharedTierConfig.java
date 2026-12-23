@@ -4,9 +4,7 @@
 package org.pragmatica.aether.config;
 
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -78,12 +76,6 @@ public sealed interface SharedTierConfig {
                                                                                        MissingKey::new);
         }
 
-        /// A key that would carry a secret. The value is never echoed.
-        record InlineSecretRejected(String instance, String key, String message) implements SharedTierConfigError {
-            static final Fn2<InlineSecretRejected, String, String> FACTORY = Causes.forTwoValues("[storage.%s.shared] %s: inline secrets are rejected; set credentials to 'env', 'file:<path>' or 'instance'",
-                                                                                                 InlineSecretRejected::new);
-        }
-
         /// A `credentials` value that is not a known source. The value is never echoed: it may be a secret.
         record InvalidCredentials(String instance, String message) implements SharedTierConfigError {
             static final Fn1<InvalidCredentials, String> FACTORY = Causes.forOneValue("[storage.%s.shared] credentials must be 'env', 'file:<path>' or 'instance' (the value given is not shown; inline secrets are rejected)",
@@ -125,42 +117,21 @@ public sealed interface SharedTierConfig {
                                  "max_inflight",
                                  "request_timeout");
 
-    /// Key names that can only hold a secret. Named in their own refusal so the operator learns why.
-    Set<String> SECRET_KEYS = Set.of("access_key",
-                                     "access_key_id",
-                                     "aws_access_key_id",
-                                     "secret",
-                                     "secret_key",
-                                     "secret_access_key",
-                                     "aws_secret_access_key",
-                                     "session_token",
-                                     "aws_session_token",
-                                     "password",
-                                     "token");
-
     /// The instance name reserved for the keyring section `[storage.encryption]`; it never has a shared tier.
     String RESERVED_INSTANCE = "encryption";
     /// The instance built by its own stream-storage arm; it keeps the DHT as its shared tier.
     String STREAMS_INSTANCE = "streams";
 
-    /// Parses `[storage.<instance>.shared]` from `doc`, together with everything nested under it: a sub-table
-    /// (`[storage.<instance>.shared.<anything>]`) or a dotted key (`aws.secret_access_key = ...`, which the TOML
-    /// parser stores as a sub-table) is refused, as a secret when any of its names is a secret key, and as an
-    /// unknown key otherwise. Secret names match case-insensitively. Absent section and sub-tables -> [Dht].
+    /// Parses `[storage.<instance>.shared]` from `doc`. Absent section -> [Dht]. Inline secrets and anything nested under
+    /// the section (a sub-table, a dotted key) never get here: the node layer refuses them first, naming the credential
+    /// sources. What stays here is what the layer cannot know: the keys valid for the section's `kind`, and the values.
     static Result<SharedTierConfig> sharedTierConfig(TomlDocument doc, String instance) {
         var section = "storage." + instance + ".shared";
-        var sections = doc.sectionNames()
-                          .stream()
-                          .filter(name -> name.equals(section) || name.startsWith(section + "."))
-                          .sorted()
-                          .toList();
 
-        return sections.isEmpty()
-               ? success(dht())
-               : refuseReserved(instance).flatMap(_ -> refuseSecretKeys(doc, section, sections, instance))
-                               .flatMap(_ -> refuseSubTables(doc, section, sections, instance))
-                               .flatMap(_ -> byKind(doc, section, instance))
-                               .flatMap(shared -> refuseStreamsOffDht(instance, shared));
+        return doc.hasSection(section)
+               ? refuseReserved(instance).flatMap(_ -> byKind(doc, section, instance))
+                               .flatMap(shared -> refuseStreamsOffDht(instance, shared))
+               : success(dht());
     }
 
     private static Result<String> refuseReserved(String instance) {
@@ -275,50 +246,6 @@ public sealed interface SharedTierConfig {
                                                  .option()
                                                  .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                                                  .filter(parsed -> parsed.millis() > 0);
-    }
-
-    /// Every key under the shared section, named relative to it (`secret_access_key`, `aws.secret_access_key`,
-    /// `creds.token`); refused when any dotted segment of that name is a secret key, whatever its case.
-    private static Result<List<String>> refuseSecretKeys(TomlDocument doc,
-                                                         String section,
-                                                         List<String> sections,
-                                                         String instance) {
-        var names = relativeKeyNames(doc, section, sections);
-
-        return Option.from(names.stream().filter(SharedTierConfig::isSecretName).findFirst()).fold(() -> success(names),
-                                                                                                   key -> SharedTierConfigError.InlineSecretRejected.FACTORY.apply(instance,
-                                                                                                                                                                   key).result());
-    }
-
-    private static Result<List<String>> refuseSubTables(TomlDocument doc,
-                                                        String section,
-                                                        List<String> sections,
-                                                        String instance) {
-        return Option.from(sections.stream().filter(name -> !name.equals(section)).findFirst()).fold(() -> success(sections),
-                                                                                                     sub -> SharedTierConfigError.UnknownKey.FACTORY.apply(instance,
-                                                                                                                                                           sub.substring(section.length() + 1))
-                                                                                                                                                    .result());
-    }
-
-    private static List<String> relativeKeyNames(TomlDocument doc, String section, List<String> sections) {
-        return sections.stream()
-                       .flatMap(name -> doc.keys(name)
-                                           .stream()
-                                           .map(key -> relativeName(section, name, key)))
-                       .sorted()
-                       .toList();
-    }
-
-    private static String relativeName(String section, String name, String key) {
-        return name.equals(section)
-               ? key
-               : name.substring(section.length() + 1) + "." + key;
-    }
-
-    private static boolean isSecretName(String relativeName) {
-        return Arrays.stream(relativeName.split("\\."))
-                     .map(segment -> segment.toLowerCase(Locale.ROOT))
-                     .anyMatch(SECRET_KEYS::contains);
     }
 
     private static Result<Set<String>> refuseUnknownKeys(TomlDocument doc,
