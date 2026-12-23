@@ -307,7 +307,7 @@ class PartitionEngineTest {
         @Test
         void step_staysParked_whenFencedAtAHigherEpoch() {
             var parked = ownerIn(run(owner(meta(2, SELF, B)), append(1), synced(0)));
-            var fenced = Owner.owner(UID, PARTITION, parked.meta(), parked.followers(), 0, 0, -1, LEASE_END, some(epoch(4)), parked.acks());
+            var fenced = Owner.owner(UID, PARTITION, parked.meta(), parked.followers(), 0, 0, -1, LEASE_END, some(epoch(4)), parked.acks(), Map.of());
 
             assertParked(run(fenced, acked(B, 0)), 0);
         }
