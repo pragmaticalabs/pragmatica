@@ -22,6 +22,7 @@ Each entry below is a **deliberate boundary with a rationale**, not an apology. 
 | Stream reference holders | A reference is one per-holder key; a crashed holder's slice reference stays until its node is swept after leaving membership; holder-less entry records stay invisible in the store | The departure sweep and the leader's level reconcile bound the first; the second is metadata, one record per stream address ever used | #2160 |
 | Streams and durable entities | Five stated limits: sealed-tier retention is node-wide 24 h; default memory budget fits ~50 partition rings per node; replication is unbatched; a retried entity `update` that missed its barrier applies twice; the transactional cursor path is unwired | Found by a source audit at `acd3357ccc`; fixed by one spec-first overhaul, not patches — see below | #2201 |
 | No-majority network cut | A cut that leaves no group of cores with a majority halted every core in cuts of 20, 25 and 30 s halted every core (five cores, every core isolated, Ember in-process; longer cuts were not run); consensus state is memory-only and is lost | Terminal removal of a fenced node plus memory-only consensus; recovery is the backup restore | [runbook](../operators/runbooks/incident-response.md#no-majority-partition--every-core-halted) |
+| Failure departures | A failure departure needs a majority of committed voters; planned drains, replacement cores and Rabia voter removal do not follow that rule yet | See [below](#failure-departures-do-not-cover-every-removal) | — |
 | Re-running `bootstrap` with a live cluster's name | A fresh bootstrap refuses when the registry, a local bootstrap state or (cloud sources only) a labelled provider instance shows the name; SSH and Docker hosts, a cluster known only to another workstation, and two concurrent bootstraps are outside the check | The check reads three sources before the first phase and takes no lock; there is no override flag | #2213 |
 
 ## Release maturity — rc series toward GA
@@ -209,6 +210,15 @@ Two related corrections made with this section: a topic `idempotencyKey` is the 
 **Mitigation.** Configure `[backup]` with a `remote` on every multi-core production cluster ([production prerequisite](../operators/runbooks/deployment.md#production-prerequisite-backup-with-a-remote)). For a node with an encrypted DHT namespace it is not optional: boot refuses with `EncryptedDhtRequiresBackup` without it. The backup preserves declared state only, up to the last successful push; entity state and acknowledged stream records are not recovered. **Recovery:** stop every node, start fresh cores with new NodeIds, the same configuration and the same `[backup]` remote, `restore = "auto"`. Without a backup, bootstrap a new cluster and re-apply declared state from your own source of truth. Full procedure: [No-majority partition / every core halted](../operators/runbooks/incident-response.md#no-majority-partition--every-core-halted).
 
 **Why it is a boundary and not yet fixed.** A fired drain is single-shot with no cancel path, a halted node's NodeId is not reused (terminal removal is the identity model), and consensus state is not persisted; making a halt survivable would change one of those, which is a design change outside rc4. The rc4 decision is documentation, a runbook and the backup prerequisite, with no code change.
+
+## Failure departures do not cover every removal
+
+**Limit.** A core's failure departure is committed only on a majority of the committed voters' reports ([guarantees §3](guarantees.md#3-cluster--availability--liveness)). Other removal behaviour has not moved to that rule:
+
+- **A planned drain ends as a failure.** The drain an operator orders runs on the node's own procedure and writes no drain into the node record. The node exits, the other cores see it dead, and the record ends as `DEPARTED` with drain outcome `NONE_UNPLANNED_FAILURE`.
+- **A replacement core is not yet a committed voter.** It gets no node record, so its reports are not counted and it is not in the total. The committed voter list can then be smaller than the running cluster, and a dead core may stay `ACTIVE` in its node record (for example one of two committed voters) while the older eviction path still removes it.
+- **Removal of a Rabia voter still rests on one observer.** The older path changes the voter roster on the leader's own view of the node; no majority of voters is asked.
+- **Only a committed departed record halts a core.** A removed core that has no node record never gets one, so it does not halt on it. The older path writes no departed record either, so a core that only it removed does not halt on this rule.
 
 ## Re-running bootstrap with a live cluster's name
 
