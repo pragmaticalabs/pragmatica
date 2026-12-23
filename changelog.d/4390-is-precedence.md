@@ -1,0 +1,4 @@
+### Fixed (2026-12-23 — #4390: `@Query` SQL with an `IS` test after a comparison was grouped wrongly)
+- **`a = :p IS NULL` is read as `(a = :p) IS NULL`, as PostgreSQL reads it.** Every `IS` form (`IS [NOT] NULL`, `ISNULL`, `NOTNULL`, `IS [NOT] TRUE/FALSE/UNKNOWN`, `IS [NOT] DISTINCT FROM`) now binds looser than the comparisons, `IN`, `BETWEEN` and `LIKE`, and tighter than `NOT`. [verified: `OperatorPrecedenceTest`]
+- **A comparison under an `IS` test no longer proves its column non-null.** A query such as `WHERE a = :p IS NULL` accepted a plain (non-`Option`) field for `a` and could then read a NULL into it. Only `IS TRUE` keeps the proof. [verified: `OutputNullabilityTest`, `IsPrecedencePostgresTest`]
+- **A parameter is typed from the other side of its own comparison**, never from a column on the far side of an `IS` test.

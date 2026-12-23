@@ -131,13 +131,16 @@ class IsPrecedencePostgresTest {
         var result = compile("long id", "id", condition);
 
         assertThat(result.success()).as(result.diagnostics()).isFalse();
-        assertThat(result.diagnostics()).contains("Parameter 'p'").contains("nullables.doc");
+        assertThat(result.diagnostics()).contains("'p' is a String bound to column 'nullables.doc'");
     }
 
-    /// The right side is the comparison `:p = note`, so `:p` meets a text column and never `doc`.
-    @Test
-    void stringBesideAJsonColumnAcrossIs_isNotPairedWithIt() throws Exception {
-        var result = compile("long id", "id", "doc IS NULL IS DISTINCT FROM :p = note");
+    /// The left side is the boolean `doc IS NULL`, so `:p` meets `note` or that boolean and never `doc`.
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"doc IS NULL IS DISTINCT FROM :p = note",
+                            "doc IS NULL IS DISTINCT FROM :p",
+                            "doc IS NULL = :p"})
+    void stringBesideAJsonColumnAcrossIs_isNotPairedWithIt(String condition) throws Exception {
+        var result = compile("long id", "id", condition);
 
         assertThat(result.success()).as(result.diagnostics()).isTrue();
     }
