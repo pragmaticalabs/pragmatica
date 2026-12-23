@@ -110,7 +110,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// What this node knows of the slice-floor refusals, per target: whether one is open, in the leadership term it was learned in
     /// (#2015). The refusal event fires on the transition into open, the recovery event on the transition out of it. Each transition
     /// takes the target's entry, chains on it and leaves its own in one atomic put, so transitions of one target run one at a time
-    /// in the order they were asked for, also while one of them is still reading the cluster event log.
+    /// in the order they were asked for, also while one of them is still reading the cluster event log. The entry of a target that has
+    /// left the membership is removed once it settles closed ([#forgetDeparted]).
     private final Map<String, Remembered> floorRefusals = new ConcurrentHashMap<>();
 
     /// How long a read of the cluster event log may take before the target counts as unknown (#2015). No request waits for it.
@@ -723,15 +724,29 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                           Fn1<Option<Boolean>, Option<Boolean>> transition) {
         var term = floor.history().term().getAsLong();
         var next = Promise.<Option<Boolean>> promise();
-        var previous = Option.option(floorRefusals.put(target, Remembered.remembered(term, next)));
+        var entry = Remembered.remembered(term, next);
+        var previous = Option.option(floorRefusals.put(target, entry));
 
-        return previous.filter(entry -> entry.term() == term)
+        return previous.filter(earlier -> earlier.term() == term)
                        .map(Remembered::open)
                        .or(() -> Promise.success(Option.none()))
                        .flatMap(known -> knownOrRead(floor, target, known))
                        .map(transition)
                        .withResult(next::resolve)
+                       .withSuccess(open -> forgetDeparted(target, entry, open))
                        .mapToUnit();
+    }
+
+    /// Every transition ends here, so no path leaves the closed entry of a target that had left by then. Kept: an open entry, which the
+    /// next drain request closes; an unknown one (the log could not be read), so that the next drain request reads again; and a newer
+    /// entry, whose own transition decides. A former leader keeps what it held when the target left, because it closes nothing: its
+    /// first drain request after leadership returns settles that entry, on one read.
+    @Contract
+    private void forgetDeparted(String target, Remembered entry, Option<Boolean> open) {
+        if (!open.or(true) && hasLeftMembership(nodeSupplier.get().membershipFsm().memberStates(),
+                                                target)) {
+            floorRefusals.remove(target, entry);
+        }
     }
 
     private Promise<Option<Boolean>> knownOrRead(SliceFloor floor, String target, Option<Boolean> known) {
@@ -839,15 +854,13 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// that has now left gets its recovery event, without waiting for another operator request to reach the floor
     /// check.
     ///
-    /// Called from the FSM's `onTransition` listener, which the FSM runs UNDER the member's transition guard. Admission
-    /// holds the routes monitor and then calls into the FSM (`onDrainRequested`), which takes that same guard, so taking
-    /// the routes monitor here would be the opposite lock order: a deadlock whenever a member dies while an operator
-    /// drains it. So this method takes NO lock: it only hands the departure to a virtual thread, which waits for the
-    /// routes monitor with nothing else held. Ordering: the transitions of one target run one at a time, in the order they
-    /// were asked for (see `floorRefusals`), and a recovery is raised only from the open state, so it follows its refusal
-    /// and is raised at most once. A departure applied before the refusal finds nothing open; it is not lost because the
-    /// departure always runs after the edge, and a refusal that raced it is asked for under the monitor before the
-    /// departure task can take it. Only the leader reports a departure.
+    /// Called from the FSM's `onTransition` listener, which the FSM runs UNDER the member's transition guard. So this method takes NO
+    /// lock and does no work there: it only hands the departure to a virtual thread, which takes the routes monitor with nothing
+    /// else held. That monitor serialises departure tasks with each other only; admission holds none. Ordering: the transitions of one
+    /// target run one at a time, in the order they were asked for (see `floorRefusals`), and a recovery is raised only from the open
+    /// state, so it follows its refusal. A refusal asked for before the departure is closed by it; one that raced it and is asked for
+    /// after it stays open until the next drain request closes it ([#closeRefusalsOfDepartedTargets]). Only the leader reports a
+    /// departure.
     @SuppressWarnings("JBCT-RET-01")
     public void onMemberDeparted(NodeId node) {
         Thread.ofVirtual().name("slice-floor-departure-" + node.id()).start(() -> closeRefusalOnDeparture(node));
@@ -873,7 +886,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
     }
 
     /// A refused target that has since left the membership will never be admitted, so its refusal would stay open in
-    /// the event feed for good: close it with the recovery event, naming why, and forget the target.
+    /// the event feed for good: close it with the recovery event, naming why, and forget the target. While the log cannot be read the
+    /// target is unknown, not closed: it is kept, and every drain request reads the log for it again until one read succeeds.
     private void closeRefusalsOfDepartedTargets(SliceFloor floor, Map<NodeId, String> tracked) {
         var departed = floorRefusals.keySet().stream().filter(refused -> hasLeftMembership(tracked, refused)).toList();
 
