@@ -46,6 +46,7 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -72,6 +73,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     /// five of it (9 s), which is longer than a test needs.
     private static final long PROVISIONING_WINDOW_MILLIS = 1800;
     private static final Duration PATIENCE = Duration.ofSeconds(15);
+    private static final Cause ANSWER_LOST = EnvironmentError.operationNotSupported("the answer of the store was lost");
 
     /// The committed delete of a mark reaches the manager as a notification, before or after the answer to the operator who asked for it.
     enum DeleteNotice {
@@ -89,9 +91,14 @@ class ClusterTopologyManagerMarkAnswersTest {
     private final AtomicReference<Option<Promise<List<InstanceInfo>>>> heldListing = new AtomicReference<>(Option.none());
     private final AtomicReference<Option<Promise<List<InstanceInfo>>>> heldRead = new AtomicReference<>(Option.none());
     private final AtomicReference<Option<Promise<Unit>>> heldTerminate = new AtomicReference<>(Option.none());
+    /// A terminate is accepted and the instance stays listed, so every reap fails for good.
+    private final AtomicBoolean terminatesDeleteNothing = new AtomicBoolean(false);
 
     private final Map<NodeId, UnconfirmedTerminationValue> marks = new ConcurrentHashMap<>();
     private final AtomicBoolean storeRefuses = new AtomicBoolean(false);
+    /// One-shot: the next delete of a mark is refused, its answer is given by the test, or both.
+    private final AtomicBoolean nextDeleteRefused = new AtomicBoolean(false);
+    private final AtomicReference<Option<Promise<Unit>>> heldDeleteAnswer = new AtomicReference<>(Option.none());
     private final AtomicReference<DeleteNotice> notice = new AtomicReference<>(DeleteNotice.BEFORE_THE_ANSWER);
     private final AtomicReference<Runnable> onNextMarksRead = new AtomicReference<>(() -> {});
 
@@ -312,6 +319,232 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertTerminated("i-1", "i-2", "i-3");
     }
 
+    /// The second look renews the attempt while the clear's delete is in flight. The delete committed, so the failure that follows is a new warning.
+    @ParameterizedTest
+    @EnumSource(DeleteNotice.class)
+    void clearInFlight_reapRenewed_deleteCommitted_warnsAgainOnce(DeleteNotice order) {
+        openWarning();
+        notice.set(order);
+        var clear = clearWithItsDeleteInFlight();
+        assertThat(marks).as("committed marks after the delete").isEmpty();
+        var givenUp = startFailingReap("i-2");
+
+        clear.answer().succeed(Unit.unit());
+        assertThat(clear.outcome().await().isSuccess()).as("the clear succeeded").isTrue();
+        if (order == DeleteNotice.AFTER_THE_ANSWER) {
+            deliverDelete(LOST);
+        }
+
+        awaitReapGivenUp(givenUp);
+        assertWarnedAndMarked(2);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isEqualTo(1);
+    }
+
+    /// The same with the delete refused: the first warning is still open and its mark still stands, so nothing is said again.
+    @Test
+    void clearInFlight_reapRenewed_deleteRefused_staysMarkedNoSecondWarning() {
+        openWarning();
+        nextDeleteRefused.set(true);
+        var clear = clearWithItsDeleteInFlight();
+        var givenUp = startFailingReap("i-2");
+
+        clear.answer().succeed(Unit.unit());
+        assertClearFailed(clear.outcome());
+
+        awaitReapGivenUp(givenUp);
+        assertWarnedAndMarked(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isZero();
+    }
+
+    /// The delete that is answered late took the earlier mark; the warning raised since has its own.
+    @Test
+    void clearInFlight_confirmedAndRaisedAgain_oldDeleteCommitted_staysMarked() {
+        openWarning();
+        var clear = clearWithItsDeleteInFlight();
+        confirmReap("i-2");
+        warnWhileTheNodeShowsLife(2);
+
+        clear.answer().succeed(Unit.unit());
+        assertThat(clear.outcome().await().isSuccess()).as("the clear succeeded").isTrue();
+
+        awaitReapGivenUp(startFailingReap("i-3"));
+        assertWarnedAndMarked(2);
+    }
+
+    /// The confirmation closed the warning and removed its mark, so a refused delete has nothing to set back: the next failure is announced.
+    @Test
+    void clearInFlight_confirmedMeanwhile_deleteRefused_isNotMarkedAgain() {
+        openWarning();
+        nextDeleteRefused.set(true);
+        var clear = clearWithItsDeleteInFlight();
+        confirmReap("i-2");
+        assertThat(marks).as("committed marks after the confirmation").isEmpty();
+
+        clear.answer().succeed(Unit.unit());
+        assertClearFailed(clear.outcome());
+
+        warnWhileTheNodeShowsLife(2);
+    }
+
+    /// The mark of the earlier incarnation went with the join.
+    @Test
+    void clearInFlight_rejoinedMeanwhile_deleteRefused_isNotMarkedAgain() {
+        openWarning();
+        nextDeleteRefused.set(true);
+        var clear = clearWithItsDeleteInFlight();
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
+        assertThat(marks).as("committed marks after the join").isEmpty();
+
+        clear.answer().succeed(Unit.unit());
+        assertClearFailed(clear.outcome());
+
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(2);
+    }
+
+    /// The operator was not told that the clear succeeded, so the warning stays open and the retry of the clear closes it.
+    @Test
+    void clearInFlight_answerLost_staysMarkedAndTheRetryCloses() {
+        openWarning();
+        var clear = clearWithItsDeleteInFlight();
+        var givenUp = startFailingReap("i-2");
+
+        clear.answer().fail(ANSWER_LOST);
+        assertClearFailed(clear.outcome());
+
+        awaitReapGivenUp(givenUp);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(forcedClear().await().isSuccess()).as("the retry of the clear succeeded").isTrue();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isEqualTo(1);
+    }
+
+    /// The delivered delete of an adopted mark is the proof the lost answer would have been.
+    @Test
+    void clearInFlight_deleteDelivered_answerLost_isNotMarkedAgain() {
+        terminatesDeleteNothing.set(true);
+        adoptMark();
+        awaitUntil(() -> !terminated.isEmpty());
+        var clear = clearWithItsDeleteInFlight();
+
+        clear.answer().fail(ANSWER_LOST);
+        assertClearFailed(clear.outcome());
+
+        awaitReapGivenUp(startFailingReap("i-1"));
+        assertWarnedAndMarked(1);
+    }
+
+    /// The store no longer holds the mark and the operator's answer is lost, so only the confirmation can close the warning.
+    @Test
+    void clearInFlight_confirmedAfterTheCommit_answerLost_theWarningIsClosed() {
+        openWarning();
+        var clear = clearWithItsDeleteInFlight();
+        assertThat(marks).as("committed marks after the delete").isEmpty();
+        confirmReap("i-2");
+
+        clear.answer().fail(ANSWER_LOST);
+        assertClearFailed(clear.outcome());
+
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+    }
+
+    /// A reap that fails for good while the delete is in flight is announced: the first warning is on its way out.
+    @Test
+    void clearInFlight_reapFailsForGood_warnsAgain() {
+        openWarning();
+        var clear = clearWithItsDeleteInFlight();
+
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(2);
+
+        clear.answer().succeed(Unit.unit());
+        assertThat(clear.outcome().await().isSuccess()).as("the clear succeeded").isTrue();
+        assertWarnedAndMarked(2);
+    }
+
+    /// A clear that stops before its delete leaves the warning as it was.
+    @Test
+    void clearRefusedByTheProvider_staysMarkedNoSecondWarning() {
+        openWarning();
+        show("i-2");
+
+        assertClearFailed(ctm.clearUnconfirmed(LOST, "alice", "unknown", false));
+
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(1);
+    }
+
+    /// The clear as its operator sees it, and the answer of the store to its delete.
+    private record ClearInFlight(Promise<Unit> outcome, Promise<Unit> answer) {}
+
+    /// A warning this tenure raised, with its mark committed, on a node whose first reap was confirmed: the next reap takes the second look, which
+    /// starts a new attempt when it finds a new instance.
+    private void openWarning() {
+        ctm.activate();
+        confirmFirstReap();
+        warnWhileTheNodeShowsLife(1);
+    }
+
+    private void warnWhileTheNodeShowsLife(int warnings) {
+        live.add(LOST);
+        ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == warnings && marks.containsKey(LOST));
+        live.remove(LOST);
+    }
+
+    /// Returns once the store has decided on the delete; its answer waits for the test.
+    private ClearInFlight clearWithItsDeleteInFlight() {
+        var answer = holdNext(heldDeleteAnswer);
+        var outcome = forcedClear();
+
+        awaitUntil(() -> heldDeleteAnswer.get().isEmpty());
+
+        return new ClearInFlight(outcome, answer);
+    }
+
+    private Promise<Unit> forcedClear() {
+        return ctm.clearUnconfirmed(LOST, "alice", "unknown", true);
+    }
+
+    private static void assertClearFailed(Promise<Unit> outcome) {
+        assertThat(outcome.await().isFailure()).as("the clear failed").isTrue();
+    }
+
+    private void confirmReap(String instanceId) {
+        show(instanceId);
+        lost();
+        awaitUntil(() -> terminated.contains(instanceId));
+        settle();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+    }
+
+    /// Returns the number of reaps given up before this one, once this one has asked for its first terminate.
+    private long startFailingReap(String instanceId) {
+        var givenUp = reapsGivenUp();
+        var before = terminated.size();
+
+        terminatesDeleteNothing.set(true);
+        show(instanceId);
+        lost();
+        awaitUntil(() -> terminated.size() > before && terminated.getLast().equals(instanceId));
+
+        return givenUp;
+    }
+
+    /// The last retry is one interval after its announcement, so it has been answered once the settling time is over.
+    private void awaitReapGivenUp(long givenUpBefore) {
+        awaitUntil(() -> reapsGivenUp() > givenUpBefore);
+        settle();
+    }
+
+    private long reapsGivenUp() {
+        return log.messages().stream().filter(message -> message.contains("; 1 retries left") && message.contains(LOST.id())).count();
+    }
+
+    private void assertWarnedAndMarked(int warnings) {
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(warnings);
+        assertThat(marks).as("committed marks").containsOnlyKeys(LOST);
+    }
+
     /// Settles after the terminate, so its confirming listing has been answered too.
     private void confirmFirstReap() {
         lost();
@@ -436,13 +669,19 @@ class ClusterTopologyManagerMarkAnswersTest {
     @SuppressWarnings("unchecked")
     private Promise<List<Object>> apply(List<KVCommand<AetherKey>> commands) {
         var transaction = (KVCommand.LeaderTransaction<AetherKey, AetherValue>) commands.getFirst();
-        var accepted = !storeRefuses.get() && transaction.mutations().stream().allMatch(this::expectationHolds);
+        var delete = transaction.mutations().getFirst().replacement().isEmpty();
+        var refused = storeRefuses.get() || (delete && nextDeleteRefused.getAndSet(false));
+        var accepted = !refused && transaction.mutations().stream().allMatch(this::expectationHolds);
 
         if (accepted) {
             transaction.mutations().forEach(this::applyMutation);
         }
 
-        return Promise.success(List.of(new KVCommand.TransactionResult(transaction.transactionId(), accepted)));
+        var answer = List.<Object> of(new KVCommand.TransactionResult(transaction.transactionId(), accepted));
+
+        return delete
+               ? heldDeleteAnswer.getAndSet(Option.none()).or(Promise::unitPromise).map(_ -> answer)
+               : Promise.success(answer);
     }
 
     private boolean expectationHolds(KVCommand.Mutation<AetherKey, AetherValue> mutation) {
@@ -539,7 +778,9 @@ class ClusterTopologyManagerMarkAnswersTest {
         }
 
         private Promise<Unit> deleted() {
-            showNothing();
+            if (!terminatesDeleteNothing.get()) {
+                showNothing();
+            }
 
             return Promise.unitPromise();
         }
