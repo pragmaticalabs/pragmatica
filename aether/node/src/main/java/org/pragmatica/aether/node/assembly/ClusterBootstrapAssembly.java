@@ -42,7 +42,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredVa
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.worker.metrics.SpokesmanPingLoop;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
@@ -79,7 +79,7 @@ public sealed interface ClusterBootstrapAssembly {
     /// What `bootstrapModule` reads from the assembly built so far.
     record BootstrapModuleInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 WorkerNode<KVCommand<AetherKey>> clusterNode,
                                  LeaderTerm leaderTerm,
                                  AetherNode.EpochSources epochSources,
                                  HlcClock hlcClock,
@@ -131,7 +131,7 @@ public sealed interface ClusterBootstrapAssembly {
     /// What `bootstrapRouting` reads from the assembly built so far.
     record BootstrapRoutingInputs(AetherNodeConfig config,
                                   KVStore<AetherKey, AetherValue> kvStore,
-                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                  WorkerNode<KVCommand<AetherKey>> clusterNode,
                                   DHTNode dhtNode,
                                   LeaderTerm leaderTerm,
                                   AtomicReference<DHTConfig> cacheDhtConfig,

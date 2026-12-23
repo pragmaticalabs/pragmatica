@@ -53,6 +53,7 @@ class WriteEvidenceForwardTest {
         ClusterNode<KVCommand<StructuredKey>> underlying = mock(ClusterNode.class);
 
         when(underlying.self()).thenReturn(SELF);
+        when(underlying.start()).thenReturn(Promise.unitPromise());
         when(underlying.stop()).thenReturn(Promise.unitPromise());
 
         return ForwardingClusterNode.forwardingClusterNode(underlying, recording(), Set.of(CORE));
@@ -69,6 +70,12 @@ class WriteEvidenceForwardTest {
     private void reply(long correlation, List<?> results, Option<String> error) {
         node.onForwardApplyResponse(error.fold(() -> ForwardApplyResponse.forwardApplyResponse(CORE, correlation, new ArrayList<Object>(results)),
                                                message -> ForwardApplyResponse.forwardApplyResponse(CORE, correlation, Causes.cause(message))));
+    }
+
+    /// Cuts every pending forward and leaves a node that forwards again: a stopped one refuses new writes instead of sending them.
+    private void cutInTransit() {
+        node.stop().await();
+        node.start().await();
     }
 
     @Test
@@ -115,7 +122,7 @@ class WriteEvidenceForwardTest {
         var first = write();
         var firstPending = WriteEvidence.submit(node, first);
 
-        node.stop();
+        cutInTransit();
 
         var retry = FencedWrite.fencedWrite(first.puts());
         var retryPending = WriteEvidence.submit(node, retry);
@@ -136,7 +143,7 @@ class WriteEvidenceForwardTest {
         var firstPending = WriteEvidence.submit(node, first);
         var firstCorrelation = correlationOfRequest(0);
 
-        node.stop();
+        cutInTransit();
 
         var retry = FencedWrite.fencedWrite(first.puts());
         var retryPending = WriteEvidence.submit(node, retry);
