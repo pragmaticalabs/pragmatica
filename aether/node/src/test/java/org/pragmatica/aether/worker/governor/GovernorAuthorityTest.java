@@ -187,6 +187,24 @@ class GovernorAuthorityTest {
         assertThat(answer.communityTerm()).isEqualTo(incumbent.communityTerm() + 1);
     }
 
+    /// A dissolved announcement names no incumbent, though its node is still rostered.
+    @Test
+    void dissolvedRosteredIncumbent_isReplacedByANomination() {
+        leader(CORE, 1);
+        var incumbent = request(A, 0).authority().unwrap();
+        var dissolution = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(KEY, "dissolution", new LeaderValue(CORE, 1), List.of(),
+            List.of(new KVCommand.Mutation<>(KEY, Option.some(incumbent), Option.some(incumbent.withDissolved()))));
+        store.process(store.createBatch(List.of(dissolution)));
+        assertThat(store.getTyped(KEY, GovernorAnnouncementValue.class).unwrap().dissolved()).as("seeded").isTrue();
+
+        leader(CORE, 2);
+        prove(B, 1);
+        var answer = nominateToSuccessor(B, incumbent.communityTerm(), false);
+
+        assertThat(answer.governorId()).isEqualTo(B);
+        assertThat(answer.communityTerm()).isEqualTo(incumbent.communityTerm() + 1);
+    }
+
     /// Refreshing the incumbent grants nothing new, so it needs no evidence either; the term stays.
     @Test
     void newLeaderWithoutEvidenceOfTheIncumbent_commitsItsRefreshAtTheSameTerm() {

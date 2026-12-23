@@ -37,7 +37,6 @@ class HierarchicalLeaderObservationGraceTest {
     /// One second short of the default community absence (20 s), counted from BEFORE the old leader is killed: no
     /// successor can have started its window earlier, so a term that rises within it was not granted by the window.
     private static final Duration GRACE = Duration.ofSeconds(19);
-    private static final Duration SHORTEST_WATCH = Duration.ofSeconds(3);
 
     private final EmberCluster cluster = EmberCluster.emberCluster(3, 3440, 3540, 3640, "observation-grace");
 
@@ -129,13 +128,14 @@ class HierarchicalLeaderObservationGraceTest {
                                                              .noneMatch(liveness::isAbsent));
     }
 
-    /// What is left of the grace; a kill that settled late still gets the short watch.
+    /// What is left of the grace, so the watch never runs past it. A kill and election that used all of it leave
+    /// nothing to judge, and the test says so.
     private static Duration remainingGrace(long beforeKill) {
         var remaining = GRACE.minusNanos(System.nanoTime() - beforeKill);
 
-        return remaining.compareTo(SHORTEST_WATCH) > 0
-               ? remaining
-               : SHORTEST_WATCH;
+        assertThat(remaining).as("grace left to watch after the kill and the election").isPositive();
+
+        return remaining;
     }
 
     private AetherNode leader() {
