@@ -29,6 +29,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.Message;
 
@@ -64,7 +65,7 @@ class DeploymentWiringSuspicionReportTest {
     /// 3 of the 4 committed voters name D. The two peer reports alone submit nothing; the leader's own report does.
     @Test
     void majorityNamingACore_departsIt_onlyOnTheLeadersOwnReport() {
-        try (var harness = Fsm2Harness.production(DeploymentEngine.FSM2)) {
+        try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false)) {
             bind(harness, armedDetector());
             harness.assembled();
             leadFourActiveCores(harness);
@@ -85,7 +86,7 @@ class DeploymentWiringSuspicionReportTest {
     /// 2 of the 4 committed voters name D: no majority, also on the leader's own report.
     @Test
     void halfOfTheVotersNamingACore_departsNothing() {
-        try (var harness = Fsm2Harness.production(DeploymentEngine.FSM2)) {
+        try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false)) {
             bind(harness, armedDetector());
             harness.assembled();
             leadFourActiveCores(harness);
@@ -214,9 +215,11 @@ class DeploymentWiringSuspicionReportTest {
         return new MemberDescriptor(Option.none(), role, "", "");
     }
 
+    /// The harness must not be a production one: there the engine guard stays closed until a marker commits, and nobody leads.
     private static void leadFourActiveCores(Fsm2Harness harness) {
         List.of(SELF, B, C, D).forEach(node -> plant(harness, NodeRecordKey.nodeRecordKey(node), activeCore()));
         harness.commitLeader();
+        harness.router.route(LeaderNotification.leaderChange(Option.some(SELF), true));
         harness.awaitThat(() -> harness.system.filter(DeploymentWiringSuspicionReportTest::leads)
                                               .isPresent());
     }
