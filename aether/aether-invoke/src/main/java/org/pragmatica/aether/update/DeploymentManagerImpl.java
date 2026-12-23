@@ -31,7 +31,7 @@ import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.TargetWrite;
 import org.pragmatica.aether.update.Deployment.SliceVersions;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
@@ -61,12 +61,12 @@ import static org.pragmatica.lang.Option.option;
 final class DeploymentManagerImpl implements DeploymentManager {
     private static final Logger log = LoggerFactory.getLogger(DeploymentManager.class);
 
-    private final RabiaNode<KVCommand<AetherKey>> clusterNode;
+    private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final ConcurrentHashMap<String, Deployment> activeDeployments = new ConcurrentHashMap<>();
     private volatile boolean active;
 
-    DeploymentManagerImpl(RabiaNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
+    DeploymentManagerImpl(ClusterNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
         this.clusterNode = clusterNode;
         this.kvStore = kvStore;
     }
@@ -399,8 +399,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private Result<Deployment> applyPromoteRouting(Deployment deployment) {
         var newRouting = computePromoteRouting(deployment);
 
-        return transitionForPromote(deployment, newRouting).flatMap(updated -> applyRoutingAndPersist(updated,
-                                                                                                      newRouting));
+        return transitionForPromote(deployment, newRouting).flatMap(this::applyRoutingAndPersist);
     }
 
     private Result<Deployment> transitionForPromote(Deployment deployment, VersionRouting newRouting) {
@@ -411,7 +410,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return deployment.route(newRouting);
     }
 
-    private Result<Deployment> applyRoutingAndPersist(Deployment updated, VersionRouting newRouting) {
+    /// The routing of every slice and the deployment record are one command set, both taken from `updated`.
+    private Result<Deployment> applyRoutingAndPersist(Deployment updated) {
         var commands = buildRoutingCommands(updated);
 
         return applyConsensus(commands).map(_ -> cacheDeployment(updated));

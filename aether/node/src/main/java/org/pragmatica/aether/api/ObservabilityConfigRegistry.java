@@ -20,7 +20,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ObservabilityConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ObservabilityConfigValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -69,13 +69,13 @@ public class ObservabilityConfigRegistry implements ObservabilityCellRegistrar {
     private static final String WILDCARD = "*";
     private static final String GLOBAL_KEY = WILDCARD + "/" + WILDCARD;
 
-    private final RabiaNode<KVCommand<AetherKey>> clusterNode;
+    private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final ObservabilityBaseline baseline;
     private final Map<String, AspectObservabilityConfig> configs = new ConcurrentHashMap<>();
     private final Map<String, Set<ObservabilityStrategyCell>> instances = new ConcurrentHashMap<>();
 
-    private ObservabilityConfigRegistry(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    private ObservabilityConfigRegistry(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                         KVStore<AetherKey, AetherValue> kvStore,
                                         ObservabilityBaseline baseline) {
         this.clusterNode = clusterNode;
@@ -83,12 +83,12 @@ public class ObservabilityConfigRegistry implements ObservabilityCellRegistrar {
         this.baseline = baseline;
     }
 
-    public static ObservabilityConfigRegistry observabilityConfigRegistry(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    public static ObservabilityConfigRegistry observabilityConfigRegistry(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                                                           KVStore<AetherKey, AetherValue> kvStore) {
         return observabilityConfigRegistry(clusterNode, kvStore, ObservabilityBaseline.countingOnly());
     }
 
-    public static ObservabilityConfigRegistry observabilityConfigRegistry(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    public static ObservabilityConfigRegistry observabilityConfigRegistry(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                                                           KVStore<AetherKey, AetherValue> kvStore,
                                                                           ObservabilityBaseline baseline) {
         var registry = new ObservabilityConfigRegistry(clusterNode, kvStore, baseline);

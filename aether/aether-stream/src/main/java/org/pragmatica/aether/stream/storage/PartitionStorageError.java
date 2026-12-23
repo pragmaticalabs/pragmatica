@@ -224,6 +224,17 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
+    /// The log's tail holds a record at `foundOffset` but none at `offset` below it, and no sealed block holds `offset` either:
+    /// records below the log's end are lost, so the read fails rather than skip them.
+    record TailGap(long offset, long foundOffset, String message) implements PartitionStorageError {
+        static final Fn2<TailGap, Long, Long> FACTORY = Causes.forTwoValues("The log holds no record at offset %d, but one above it at offset %d",
+                                                                            TailGap::new);
+
+        static TailGap tailGap(long offset, long foundOffset) {
+            return FACTORY.apply(offset, foundOffset);
+        }
+    }
+
     /// A cut from `fromOffset` would remove offsets a sealed block already holds (the sealed range ends at `sealedEnd`).
     record CutBelowSealed(long fromOffset, long sealedEnd, String message) implements PartitionStorageError {
         static final Fn2<CutBelowSealed, Long, Long> FACTORY = Causes.forTwoValues("A cut from offset %d would remove sealed offsets: the sealed range ends at %d",

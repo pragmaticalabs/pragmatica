@@ -39,7 +39,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.http.routing.Handler;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
@@ -501,9 +503,9 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
         var value = NodeRoutesValue.nodeRoutesValue(routeEntries, Epoch.ZERO);
         KVCommand<AetherKey> command = new KVCommand.Put<>(key, value);
 
-        return applyWithRetry(List.of(command), 0).onSuccess(_ -> log.debug("Published {} HTTP routes for slice {}",
-                                                                            routes.size(),
-                                                                            artifact));
+        return applyWithRetry(List.of(command)).onSuccess(_ -> log.debug("Published {} HTTP routes for slice {}",
+                                                                         routes.size(),
+                                                                         artifact));
     }
 
     /// #1659: the entry carries both the policy this node enforces and the declared one it was derived from, so
@@ -553,23 +555,40 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
     private Promise<Unit> unpublishRoutesFromCluster(Artifact artifact, List<HttpRouteDefinition> routes) {
         KVCommand<AetherKey> command = new KVCommand.Remove<>(NodeRoutesKey.nodeRoutesKey(selfNodeId, artifact));
 
-        return applyWithRetry(List.of(command),
-                              0).onSuccess(_ -> log.debug("Unpublished {} HTTP routes for {}",
-                                                          routes.size(),
-                                                          artifact))
+        return applyWithRetry(List.of(command)).onSuccess(_ -> log.debug("Unpublished {} HTTP routes for {}",
+                                                                         routes.size(),
+                                                                         artifact))
                              .onFailure(cause -> log.error("Failed to unpublish HTTP routes for {}: {}",
                                                            artifact,
                                                            cause.message()));
     }
 
-    private Promise<Unit> applyWithRetry(List<KVCommand<AetherKey>> commands, int attempt) {
-        return cluster.apply(commands)
-                      .timeout(CONSENSUS_OPERATION_TIMEOUT)
-                      .mapToUnit()
-                      .orElse(() -> retryApply(commands, attempt));
+    /// One submission, attempted up to `1 + CONSENSUS_MAX_RETRIES` times (#4333): every attempt carries the same submission
+    /// id and the same commands, so an attempt that timed out and commits late cannot overwrite a later write.
+    private Promise<Unit> applyWithRetry(List<KVCommand<AetherKey>> commands) {
+        return attemptApply(CorrelationId.randomCorrelationId(), commands, 0);
     }
 
-    private Promise<Unit> retryApply(List<KVCommand<AetherKey>> commands, int attempt) {
+    private Promise<Unit> attemptApply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands, int attempt) {
+        return cluster.apply(submissionId, commands)
+                      .timeout(CONSENSUS_OPERATION_TIMEOUT)
+                      .mapToUnit()
+                      .fold(result -> result.fold(cause -> afterFailedAttempt(cause, submissionId, commands, attempt),
+                                                  Promise::success));
+    }
+
+    /// The results are not used here, so a cause that confirms the submission was applied is success. Any other cause,
+    /// an unknown outcome included, is retried.
+    private Promise<Unit> afterFailedAttempt(Cause cause,
+                                             CorrelationId submissionId,
+                                             List<KVCommand<AetherKey>> commands,
+                                             int attempt) {
+        return ConsensusError.confirmsApplied(cause)
+               ? Promise.unitPromise()
+               : retryApply(submissionId, commands, attempt);
+    }
+
+    private Promise<Unit> retryApply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands, int attempt) {
         if (attempt >= CONSENSUS_MAX_RETRIES) {
             log.warn("Route consensus apply failed after {} retries ({} commands)",
                      CONSENSUS_MAX_RETRIES,
@@ -583,7 +602,7 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
                   attempt + 1,
                   CONSENSUS_MAX_RETRIES);
 
-        return applyWithRetry(commands, attempt + 1);
+        return attemptApply(submissionId, commands, attempt + 1);
     }
 
     @Override

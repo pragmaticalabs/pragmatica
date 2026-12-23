@@ -18,7 +18,7 @@ package org.pragmatica.consensus.rabia;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 import org.pragmatica.serialization.Codec;
-import org.pragmatica.utility.IdGenerator;
+import org.pragmatica.utility.ULID;
 
 
 /// Correlation identifier for tracking command batches through consensus.
@@ -28,8 +28,10 @@ public record CorrelationId(String id) {
         return Verify.ensure(id, Verify.Is::notBlank).map(CorrelationId::new);
     }
 
+    /// A new id. Ids minted by one process sort in the order they were minted, also within one millisecond: the
+    /// batch id starts with this id, and pending batches are proposed in batch-id order.
     public static CorrelationId randomCorrelationId() {
-        return new CorrelationId(IdGenerator.generate("xref"));
+        return new CorrelationId("xref-" + ULID.monotonicUlid().encoded());
     }
 
     public static CorrelationId emptyCorrelationId() {

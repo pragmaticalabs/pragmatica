@@ -325,6 +325,12 @@ final class ScheduledCluster {
         engines.forEach(engine -> engine.stop().await());
     }
 
+    /// A second correlation id under the id of `batch`. `Batch.create` never produces this since #4333 (every submission has its
+    /// own batch id); the tests of the merge, partial-strip and ledger-subset paths build it by hand while those paths exist.
+    static <C extends org.pragmatica.consensus.Command> Batch<C> anotherSubmissionUnderTheSameId(Batch<C> batch) {
+        return new Batch<>(batch.id(), List.of(CorrelationId.randomCorrelationId()), System.nanoTime(), batch.commands());
+    }
+
     record Delivery(int source, int target, ProtocolMessage message) {}
 
     static final class SnapshotMachine extends TestStateMachine {

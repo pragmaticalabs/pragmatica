@@ -43,6 +43,7 @@ on:
       - 'aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/membership/committed/QuorumServingRule.java'
       - 'aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/membership/committed/package-info.java'
       - 'aether/aether-stream/src/main/java/org/pragmatica/aether/stream/engine/AckTracker.java'
+      - 'aether/aether-stream/src/main/java/org/pragmatica/aether/stream/engine/PartitionEngine.java'
       - 'aether/aether-stream/src/main/java/org/pragmatica/aether/stream/engine/package-info.java'
       - 'aether/aether-stream/src/main/java/org/pragmatica/aether/stream/replication/PartitionBackfill.java'
       - 'aether/aether-stream/src/main/java/org/pragmatica/aether/stream/replication/package-info.java'

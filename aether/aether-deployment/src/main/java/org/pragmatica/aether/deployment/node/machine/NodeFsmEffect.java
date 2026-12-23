@@ -11,6 +11,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Option;
 
 
@@ -23,10 +24,12 @@ public sealed interface NodeFsmEffect {
     /// Submit one batch through consensus. The batch holds at most one observed Put (the only fenced command, R-3.4.9 (4)).
     /// `correlation` comes back in `WriteSettled`; `attempt` counts from 1. `probe` is 0 for an attempt's own submission and the
     /// 1-based probe index for a write probe's resubmission, which carries the attempt's number (spec R-3.4.4, O1; the field is
-    /// a guess of shape: the spec names none).
+    /// a guess of shape: the spec names none). `submissionId` is what consensus knows the batch by (#4333): equal ids mean equal
+    /// `commands`, submitted once however many attempts carry them.
     record Submit(long incarnation,
                   Artifact artifact,
                   long correlation,
+                  CorrelationId submissionId,
                   int attempt,
                   int probe,
                   List<KVCommand<AetherKey>> commands) implements NodeFsmEffect {
@@ -38,9 +41,10 @@ public sealed interface NodeFsmEffect {
         public Submit(long incarnation,
                       Artifact artifact,
                       long correlation,
+                      CorrelationId submissionId,
                       int attempt,
                       List<KVCommand<AetherKey>> commands) {
-            this(incarnation, artifact, correlation, attempt, 0, commands);
+            this(incarnation, artifact, correlation, submissionId, attempt, 0, commands);
         }
 
         public boolean isProbe() {

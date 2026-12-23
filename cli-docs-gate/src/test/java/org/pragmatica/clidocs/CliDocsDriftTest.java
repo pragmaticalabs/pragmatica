@@ -60,8 +60,8 @@ class CliDocsDriftTest {
     /// bound leaves headroom behind every fix, so five repaired documents would quietly license five
     /// future waivers. Changing either list therefore costs an edit here, in the same commit, where it
     /// is read.
-    private static final int WAIVED_FINDINGS = 82;
-    private static final String WAIVED_FINDINGS_DIGEST = "0d588d8b977761a4";
+    private static final int WAIVED_FINDINGS = 81;
+    private static final String WAIVED_FINDINGS_DIGEST = "aa9942a5740f7ec3";
     private static final int BASELINED_COMMANDS = 10;
     private static final String BASELINED_COMMANDS_DIGEST = "0931e843956dd240";
 
