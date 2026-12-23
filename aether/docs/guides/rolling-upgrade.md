@@ -68,7 +68,7 @@ prints the pause reason and exits `1`. Fix the cause, then `aether cluster upgra
 
 | Exit code | Meaning |
 |-----------|---------|
-| `0` | The run completed. When it names nodes it did not see upgraded, a warning on stderr lists them ([below](#nodes-the-run-did-not-see)); otherwise every node reports the target version |
+| `0` | The run completed. When it names nodes it did not see upgraded, a warning on stderr lists them ([below](#nodes-the-run-did-not-see)); otherwise every node in the leader's view reports the target version |
 | `1` | The run was aborted or paused; the reason is printed |
 | `2` | `--wait` timed out. The run is **not** stopped: it continues on the cluster, and can be followed with `aether cluster upgrade-status` |
 
@@ -90,7 +90,7 @@ Operator events:
 | Event | Meaning |
 |-------|---------|
 | `upgrade-started` | The run began |
-| `upgrade-completed` | Every node reports the target version, or the event names the nodes the run did not see upgraded |
+| `upgrade-completed` | Every node in the leader's view reports the target version, or the event names the nodes the run did not see upgraded |
 | `upgrade-aborted` | The run was ended by an operator |
 | `upgrade-paused` | The run stopped; the reason is in the event and in `upgrade-status` |
 | `upgrade-resumed`, `upgrade-pause-ended` | Recoveries from a pause |
@@ -108,6 +108,10 @@ run passed it, or left with a committed departure. Otherwise the reason lists, a
 `aether cluster upgrade-status` and `upgrade --wait` print a warning on stderr with that list. Check the version each listed node
 runs if it comes back. The list is stored with the run, so it survives a leader change, a pause and a resume; an aborted
 run carries it too.
+
+The run speaks only for the nodes in the leader's view. A node that was absent from that view when the run started and is
+still absent when it ends was never in the order, so **no message names it**, and the reason can be empty. Compare the member
+list with the nodes you expect ([Verify](#verify)).
 
 A node missing from the leader's view does **not** hold the run: the run passes it and names it. A node that was
 decommissioned on purpose before the run reached it is listed as well. A leader that has no membership state at all does hold
@@ -154,7 +158,7 @@ workers therefore takes proportionally longer; size `--wait-timeout-minutes` acc
 
 ## Verify
 
-Every node should report the target version:
+Every node you expect should be listed and report the target version:
 
 ```bash
 curl -s http://<node>:8080/api/v1/nodes/lifecycle | jq '.[] | {nodeId, version}'
