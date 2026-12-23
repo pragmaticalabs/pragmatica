@@ -2840,6 +2840,7 @@ public class RabiaEngine<C extends Command> {
     }
 
     private void doHandleNewBatch(Batch<C> incoming) {
+        submissionIds.raiseTo(incoming.correlationIds());
         // #2011: a NewBatch trailing its slot's Decision must not put the committed batch back in the queue.
         committedLedger.unseen(incoming).onPresent(this::admitRemoteBatch);
     }
@@ -4353,6 +4354,8 @@ public class RabiaEngine<C extends Command> {
     /// NOTE: All nodes MUST process proposals regardless of active/dormant state.
     /// Rabia is leaderless — every node participates in every round.
     private void handlePropose(Propose<C> propose) {
+        // #4334: before any return, so a proposal put aside or refused still raises the mint floor.
+        submissionIds.raiseTo(propose.value().correlationIds());
         if (deferIfNewerEpoch(propose.sender(), propose.epoch(), propose)) {
             return;
         }
@@ -4880,6 +4883,9 @@ public class RabiaEngine<C extends Command> {
         }
 
         log.trace("Node {} received decision {}", self, decision);
+        // #4334: every applied batch passes here first, this node's own decisions included, so the mint floor is above its stamps
+        // before the store changes; a buffered or past decision raises it too.
+        submissionIds.raiseTo(decision.value().correlationIds());
         if ((decision.stateValue() != StateValue.V0 && decision.stateValue() != StateValue.V1) || (decision.stateValue() == StateValue.V1 && decision.value()
                                                                                                                                                      .commands()
                                                                                                                                                      .isEmpty() && decision.reconfiguration()
