@@ -109,7 +109,6 @@ public interface SliceInvoker extends SliceInvokerFacade {
     }
 
     Result<Unit> verifyEndpointExists(Artifact artifact, MethodName method);
-
     /// Fire-and-forget call of exactly `slice`: it fails when no instance of that artifact is registered. Against a
     /// REMOTE callee it reports success once a node is chosen and the request handed to the transport. The hand-over is
     /// not acknowledged, so the caller learns nothing about what happens next: a refused write, or a node that no longer
