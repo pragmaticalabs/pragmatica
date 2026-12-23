@@ -1405,7 +1405,7 @@ public final class EmberCluster {
         log.error("Held-back node {} failed to start: {}", nodeIdStr, cause.message());
 
         return submitStop(node).recover(_ -> Unit.unit())
-                         .map(_ -> forget(only(node)))
+                         .withResult(_ -> forget(only(node)))
                          .flatMap(_ -> cause.promise());
     }
 
@@ -1581,7 +1581,9 @@ public final class EmberCluster {
     /// triggered #929, which is why this lands only together with the `MembershipFsm` transition
     /// guard; on its own it would make that deadlock more frequent, not less.
     private Promise<Unit> submitStop(AetherNode node) {
-        return bounded(trackedStop(node), nodeTimeout);
+        return bounded(recordedStop(node,
+                                    () -> Promise.promise(ran -> stopped(node).withResult(ran::resolve))),
+                       nodeTimeout);
     }
 
     /// `node.stop()` as a plain "the node is stopped" outcome (#3565): the stop succeeds with a report once every step has
@@ -1601,21 +1603,19 @@ public final class EmberCluster {
                    .mapToUnit();
     }
 
-    /// The stop of `node`, recorded in [#stops] when this returns and run once, however many paths ask for it. The returned promise is the
-    /// node's own, never failed by a bound: bound a COPY with [#bounded], so a stop that resolves after its bound is still seen.
-    ///
-    /// `node.stop()` runs on another thread, because its synchronous prologue can be long (#929) and the caller goes on to take the node
-    /// out of the registry. The record is dropped only when the stop has SUCCEEDED (#3923).
-    private Promise<Unit> trackedStop(AetherNode node) {
+    /// Records the stop of `node` in [#stops], THEN begins it, once however many paths ask for it: the prologue can be long (#929), and a
+    /// path that asks meanwhile gets this stop. The record is dropped only when the stop has SUCCEEDED (#3923). The promise is the node's own,
+    /// never failed by a bound: bound a COPY with [#bounded], so a stop that resolves after its bound is still seen.
+    private Promise<Unit> recordedStop(AetherNode node, Supplier<Promise<Unit>> begin) {
         var stop = Promise.<Unit> promise();
 
-        return Option.option(stops.putIfAbsent(node, stop)).or(() -> runStop(node, stop));
+        return Option.option(stops.putIfAbsent(node, stop)).or(() -> beginStop(node, stop, begin));
     }
 
-    private Promise<Unit> runStop(AetherNode node, Promise<Unit> stop) {
-        return Promise.<Unit> promise(ran -> stopped(node).withResult(ran::resolve))
-                      .withSuccess(_ -> stops.remove(node))
-                      .withResult(stop::resolve);
+    private Promise<Unit> beginStop(AetherNode node, Promise<Unit> stop, Supplier<Promise<Unit>> begin) {
+        return begin.get()
+                    .withSuccess(_ -> stops.remove(node))
+                    .withResult(stop::resolve);
     }
 
     private static Promise<Unit> bounded(Promise<Unit> stop, TimeSpan bound) {
@@ -1644,19 +1644,19 @@ public final class EmberCluster {
     }
 
     /// Puts a node into `registry` ([#nodes] or [#heldBackNodes]). A node it replaces under the same id leaves the registry here, so its stop
-    /// is recorded first, in the same atomic step (#3923).
+    /// is recorded first, in the same atomic step, and runs on another thread, outside the registry's lock (#3923).
     @Contract
     private void register(Map<String, AetherNode> registry, String nodeIdStr, AetherNode node) {
         registry.compute(nodeIdStr, (_, replaced) -> replacing(Option.option(replaced), node));
     }
 
     private AetherNode replacing(Option<AetherNode> replaced, AetherNode node) {
-        replaced.filter(previous -> previous != node).onPresent(this::trackedStop);
+        replaced.filter(previous -> previous != node).onPresent(this::submitStop);
 
         return node;
     }
 
-    /// The removal from the registry (#3923): only for nodes whose stop [#trackedStop] has recorded, so that [#stop] still answers for them.
+    /// The removal from the registry (#3923): only for nodes whose stop [#recordedStop] has recorded, so that [#stop] still answers for them.
     /// The held-back ones go first: [#registerStartedHeldBackNode] registers a node before it takes it from there, so a node whose start
     /// completes meanwhile is either removed here or withdrawn by that method. True when a running node was removed.
     private boolean forget(Set<AetherNode> recorded) {
@@ -2014,24 +2014,28 @@ public final class EmberCluster {
                                                    cause.message()));
     }
 
-    /// The node's own stop promise (unbounded), recorded before the node leaves the registry (#3923). When another path has removed the node
-    /// already, that path gives the slot back and this is the stop it started.
+    /// The node's own stop promise (unbounded). The order is the rule of [#stops]: the stop is recorded, the node leaves the registry, the
+    /// stop begins, on this thread (#3923). When another path has recorded the node's stop already, that path takes the node out and this
+    /// is the stop it began.
     private Promise<Unit> removeAndStop(String nodeIdStr, AetherNode node, boolean graceful) {
-        var stop = trackedStop(node);
+        return recordedStop(node, () -> removedAndStopped(nodeIdStr, node, graceful));
+    }
 
-        if (!forget(only(node))) {
-            return stop;
-        }
+    private Promise<Unit> removedAndStopped(String nodeIdStr, AetherNode node, boolean graceful) {
+        // False when the node has stopped and left meanwhile: its id may be another node's by now, so its slot is not touched.
+        var removed = forget(only(node));
 
         log.info("{} node {}",
                  graceful
                  ? "Stopping"
                  : "Force-killing",
                  nodeIdStr);
-        var slotOpt = unregister(nodeIdStr);
+        var slotOpt = removed
+                      ? unregister(nodeIdStr)
+                      : Option.<Integer> none();
 
-        return stop.onSuccess(_ -> slotOpt.onPresent(availableSlots::offer))
-                   .onSuccess(_ -> log.info("Node {} removed from cluster", nodeIdStr));
+        return stopped(node).onSuccess(_ -> slotOpt.onPresent(availableSlots::offer))
+                      .onSuccess(_ -> log.info("Node {} removed from cluster", nodeIdStr));
     }
 
     /// Drops the node's info, tags and slot assignment, and returns the slot, which the caller gives back once it is free.
