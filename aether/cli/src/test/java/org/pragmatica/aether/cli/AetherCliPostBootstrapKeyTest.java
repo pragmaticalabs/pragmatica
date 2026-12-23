@@ -636,8 +636,7 @@ class AetherCliPostBootstrapKeyTest {
 
     /// An https cluster whose certificate is signed by nobody the JDK trusts and names another host, so both halves of
     /// verification have something to refuse. `keys` holds the `X-API-Key` of every request that got through TLS.
-    private record SelfSignedCluster(ServerSocket listener, List<String> connections, List<String> keys)
-            implements AutoCloseable {
+    private record SelfSignedCluster(ServerSocket listener, List<String> connections, List<String> keys) implements AutoCloseable {
         private String address() {
             return "127.0.0.1:" + listener.getLocalPort();
         }
@@ -656,14 +655,21 @@ class AetherCliPostBootstrapKeyTest {
         var store = home.resolve("server.p12");
         var keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
                                          "-genkeypair",
-                                         "-keyalg", "EC",
-                                         "-alias", "server",
-                                         "-dname", "CN=cluster.invalid",
-                                         "-ext", "SAN=dns:cluster.invalid",
-                                         "-storetype", "PKCS12",
-                                         "-keystore", store.toString(),
-                                         "-storepass", "changeit").inheritIO()
-                                                                  .start();
+                                         "-keyalg",
+                                         "EC",
+                                         "-alias",
+                                         "server",
+                                         "-dname",
+                                         "CN=cluster.invalid",
+                                         "-ext",
+                                         "SAN=dns:cluster.invalid",
+                                         "-storetype",
+                                         "PKCS12",
+                                         "-keystore",
+                                         store.toString(),
+                                         "-storepass",
+                                         "changeit").inheritIO()
+                                                    .start();
 
         assertThat(keytool.waitFor(60, TimeUnit.SECONDS)).isTrue();
         assertThat(keytool.exitValue()).isZero();
@@ -725,11 +731,19 @@ class AetherCliPostBootstrapKeyTest {
     @Test
     void tlsSkipVerify_selfSignedCluster_clusterAndTopLevelCommandsAreAnswered() throws Exception {
         try (var secured = selfSignedCluster()) {
-            var clusterCommand = runCli("-k", "--connect", secured.address(), "--api-key", "cluster-key", "cluster", "status");
+            var clusterCommand = runCli("-k",
+                                        "--connect",
+                                        secured.address(),
+                                        "--api-key",
+                                        "cluster-key",
+                                        "cluster",
+                                        "status");
             var command = runCli("-k", "--connect", secured.address(), "--api-key", "status-key", "status");
 
-            assertThat(secured.keys()).as("cluster:\n%s\nstatus:\n%s", clusterCommand.output(), command.output())
-                                      .contains("cluster-key", "status-key");
+            assertThat(secured.keys()).as("cluster:\n%s\nstatus:\n%s",
+                                          clusterCommand.output(),
+                                          command.output())
+                      .contains("cluster-key", "status-key");
         }
     }
 
@@ -758,8 +772,7 @@ class AetherCliPostBootstrapKeyTest {
                                             "exit"));
             var run = runCliWithInput(input.toFile(), null, "--connect", secured.url());
 
-            assertThat(secured.keys()).as("output:\n%s", run.output())
-                                      .containsOnly("first", "third");
+            assertThat(secured.keys()).as("output:\n%s", run.output()).containsOnly("first", "third");
         }
     }
 
@@ -769,8 +782,7 @@ class AetherCliPostBootstrapKeyTest {
             var input = Files.write(home.resolve("repl.in"), List.of("-k --api-key=line-key cluster status", "exit"));
             var run = runCliWithInput(input.toFile(), null, "--connect", secured.address());
 
-            assertThat(secured.keys()).as("output:\n%s", run.output())
-                                      .containsOnly("line-key");
+            assertThat(secured.keys()).as("output:\n%s", run.output()).containsOnly("line-key");
         }
     }
 
@@ -784,8 +796,7 @@ class AetherCliPostBootstrapKeyTest {
                                             "exit"));
             var run = runCliWithInput(input.toFile(), null, "-k", "--connect", secured.address());
 
-            assertThat(secured.keys()).as("output:\n%s", run.output())
-                                      .containsOnly("first", "second", "third");
+            assertThat(secured.keys()).as("output:\n%s", run.output()).containsOnly("first", "second", "third");
         }
     }
 }

@@ -8,15 +8,10 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.KeyManagementException;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,9 +22,6 @@ import java.util.concurrent.Callable;
 import java.util.jar.JarFile;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import org.pragmatica.aether.cli.cluster.ClusterHttpClient;
 import org.pragmatica.aether.cli.cluster.ClusterRegistry;
@@ -158,7 +150,11 @@ public class AetherCli implements Runnable {
 
         lookupConnection(arguments);
         tlsSkipVerify = arguments.matchedOptionValue("-k", false);
-        httpOps = buildHttpOperations();
+        httpOps = JdkHttpOperations.jdkHttpOperations();
+        if (tlsSkipVerify) {
+            skipTlsVerification();
+        }
+
         installSessionEndpoint();
         // The session's key: what every REPL line without its own is sent with.
         processKey.onPresent(key -> apiKey = key);
@@ -202,38 +198,12 @@ public class AetherCli implements Runnable {
         return SESSION_OPTIONS.contains(spec.shortestName());
     }
 
-    @SuppressWarnings({"JBCT-SEQ-01", "JBCT-PAT-01"})
-    private HttpOperations buildHttpOperations() {
-        if (!tlsSkipVerify) {
-            return JdkHttpOperations.jdkHttpOperations();
-        }
-
-        return buildTrustAllHttpOperations();
-    }
-
-    @SuppressWarnings({"JBCT-SEQ-01", "JBCT-PAT-01", "JBCT-EX-01"})
-    private static HttpOperations buildTrustAllHttpOperations() {
-        try {
-            var sslContext = createTrustAllSslContext();
-            var client = HttpClient.newBuilder().sslContext(sslContext).build();
-
-            return JdkHttpOperations.jdkHttpOperations(client);
-        } catch (NoSuchAlgorithmException | KeyManagementException e) {
-            System.err.println("Warning: Failed to create trust-all SSL context: " + e.getMessage());
-
-            return JdkHttpOperations.jdkHttpOperations();
-        }
-    }
-
-    // JBCT-RET-08: SSLContext.init(null keyManagers, …) — null is the JDK TLS contract (trust-only context)
-    @SuppressWarnings({"JBCT-PAT-01", "JBCT-EX-01", "JBCT-RET-08"})
-    private static SSLContext createTrustAllSslContext() throws NoSuchAlgorithmException, KeyManagementException {
-        var trustAll = new TrustManager[]{new TrustAllManager()};
-        var sslContext = SSLContext.getInstance("TLS");
-
-        sslContext.init(null, trustAll, new SecureRandom());
-
-        return sslContext;
+    /// `-k` on both request paths: this command's [#httpOps] and `ClusterHttpClient`'s transport.
+    @Contract
+    private void skipTlsVerification() {
+        tlsSkipVerify = true;
+        httpOps = ClusterHttpClient.trustAllOperations();
+        ClusterHttpClient.enableTlsSkipVerify();
     }
 
     @SuppressWarnings("JBCT-UTIL-02")
@@ -408,20 +378,28 @@ public class AetherCli implements Runnable {
     }
 
     /// Whatever a line installs is that line's alone, on both request paths: [#apiKey] and [#tlsSkipVerify], which the
-    /// next line's arguments are assembled from, and `ClusterHttpClient`'s whole connection state (#2745).
+    /// next line's arguments are assembled from, [#httpOps], and `ClusterHttpClient`'s whole connection state (#2745).
     @Contract
     private void runIsolatedLine(CommandLine cmd, String[] replArgs) {
         var sessionKey = apiKey;
         var sessionTlsSkipVerify = tlsSkipVerify;
+        var sessionHttpOps = httpOps;
 
         ClusterHttpClient.restoringConnectionState(() -> runWithLineKey(cmd, replArgs));
         apiKey = sessionKey;
         tlsSkipVerify = sessionTlsSkipVerify;
+        httpOps = sessionHttpOps;
     }
 
     @Contract
     private void runWithLineKey(CommandLine cmd, String[] replArgs) {
         lineApiKey(replArgs).onPresent(ClusterHttpClient::setExplicitApiKey);
+        if (lineSkipsTlsVerification(replArgs)) {
+            skipTlsVerification();
+            // A bare session address takes its scheme from `-k`.
+            installSessionEndpoint();
+        }
+
         runReplLine(cmd, replArgs);
     }
 
@@ -429,6 +407,12 @@ public class AetherCli implements Runnable {
     private static Option<String> lineApiKey(String[] replArgs) {
         return parseArguments(replArgs).option()
                              .flatMap(line -> given(line, "--api-key"));
+    }
+
+    private static boolean lineSkipsTlsVerification(String[] replArgs) {
+        return parseArguments(replArgs).option()
+                             .filter(line -> line.matchedOptionValue("-k", false))
+                             .isPresent();
     }
 
     @Contract
@@ -456,8 +440,8 @@ public class AetherCli implements Runnable {
         if (lineApiKey(replArgs).isEmpty()) {
             resolveApiKey().onSuccess(resolved -> addApiKeyArg(args, resolved));
         }
-
-        if (tlsSkipVerify) {
+        // As with the key: picocli refuses the option twice.
+        if (tlsSkipVerify && !lineSkipsTlsVerification(replArgs)) {
             args.add("--tls-skip-verify");
         }
 
@@ -4213,22 +4197,6 @@ public class AetherCli implements Runnable {
 
                 return OutputFormatter.printQuery(response, certParent.parent.outputOptions());
             }
-        }
-    }
-
-    @SuppressWarnings("JBCT-PAT-01")
-    static final class TrustAllManager implements X509TrustManager {
-        @Contract
-        @Override
-        public void checkClientTrusted(X509Certificate[] chain, String authType) {}
-
-        @Contract
-        @Override
-        public void checkServerTrusted(X509Certificate[] chain, String authType) {}
-
-        @Override
-        public X509Certificate[] getAcceptedIssuers() {
-            return new X509Certificate[0];
         }
     }
 }

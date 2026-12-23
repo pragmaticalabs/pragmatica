@@ -673,12 +673,14 @@ class ClusterDestroyCommand implements Callable<Integer> {
     ///
     /// The fix installs the SAME anchor bootstrap installs — the cluster's own CA and nothing else. This is
     /// not a relaxation: verification is strictly narrower than the JDK default, not wider, and
-    /// [ClusterHttpClient#enableTlsSkipVerify] (trust-all) is deliberately NOT used here. #209 removed that
+    /// [ClusterHttpClient#enableTlsSkipVerify] (trust-all) is deliberately NOT used here: only the operator's own `-k` installs it. #209 removed that
     /// shortcut from the bootstrap path for the same reason it must not reappear on this one — destroy
     /// presents the operator API key and issues shutdown commands over this channel.
     @Contract
     static void prepareClusterTrust(Result<String> endpoint, org.pragmatica.lang.Option<BootstrapState> state) {
-        httpsEndpoint(endpoint).onPresent(_ -> installTrustForHttps(state));
+        // Under `-k` no anchor is installed, so neither message below would be true.
+        httpsEndpoint(endpoint).filter(_ -> !ClusterHttpClient.tlsSkipVerify())
+                     .onPresent(_ -> installTrustForHttps(state));
     }
 
     /// `https` is the signal, and it is the one bootstrap itself writes:

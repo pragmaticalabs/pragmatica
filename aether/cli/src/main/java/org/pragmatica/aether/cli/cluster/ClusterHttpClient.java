@@ -4,8 +4,10 @@
 package org.pragmatica.aether.cli.cluster;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
+import javax.net.ssl.X509ExtendedTrustManager;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -35,6 +37,7 @@ public sealed interface ClusterHttpClient {
     record unused() implements ClusterHttpClient {}
 
     AtomicReference<HttpOperations> HTTP_OPS_REF = new AtomicReference<>(JdkHttpOperations.jdkHttpOperations());
+    AtomicReference<Boolean> TLS_SKIP_VERIFY = new AtomicReference<>(false);
 
     /// A leader-side write refused by the conditional-commit fence answers 409 with this hint in its detail (#2944): nothing was written
     /// and the same request succeeds once the leader's view settles. A 409 without the hint (a floor breach, an already-applied
@@ -45,9 +48,20 @@ public sealed interface ClusterHttpClient {
     /// The pause before retry N is N times this many milliseconds.
     long CONFLICT_RETRY_PAUSE_MS = 250;
 
+    /// `-k`: from here on no server certificate is verified, and [#enableClusterTrust] cannot bring verification back.
     @Contract
-    @SuppressWarnings({"JBCT-EX-01", "JBCT-PAT-01", "JBCT-RET-08"})
     static void enableTlsSkipVerify() {
+        TLS_SKIP_VERIFY.set(true);
+        HTTP_OPS_REF.set(trustAllOperations());
+    }
+
+    static boolean tlsSkipVerify() {
+        return TLS_SKIP_VERIFY.get();
+    }
+
+    /// The one transport that skips verification, for both of the CLI's request paths.
+    @SuppressWarnings({"JBCT-EX-01", "JBCT-PAT-01", "JBCT-RET-08"})
+    static HttpOperations trustAllOperations() {
         try {
             var trustAll = new TrustManager[]{new TrustAllManager()};
             var sslContext = SSLContext.getInstance("TLS");
@@ -55,9 +69,11 @@ public sealed interface ClusterHttpClient {
             sslContext.init(null, trustAll, new SecureRandom());
             var client = HttpClient.newBuilder().sslContext(sslContext).build();
 
-            HTTP_OPS_REF.set(JdkHttpOperations.jdkHttpOperations(client));
+            return JdkHttpOperations.jdkHttpOperations(client);
         } catch (NoSuchAlgorithmException | KeyManagementException e) {
-            System.err.println("Warning: failed to enable TLS skip-verify in ClusterHttpClient: " + e.getMessage());
+            System.err.println("Warning: failed to enable TLS skip-verify: " + e.getMessage());
+
+            return JdkHttpOperations.jdkHttpOperations();
         }
     }
 
@@ -65,9 +81,13 @@ public sealed interface ClusterHttpClient {
     /// client trusts the cluster's own auto-generated certificates and rejects everything else (MITM
     /// defense). Replaces the blind [#enableTlsSkipVerify] for the auto-generated-TLS bootstrap path.
     /// On derivation failure the client is left unchanged (caller logs); it does NOT silently fall back
-    /// to trust-all.
+    /// to trust-all. Under `-k` the operator asked for no verification, so nothing is installed.
     @Contract
     static void enableClusterTrust(String clusterSecret) {
+        if (tlsSkipVerify()) {
+            return;
+        }
+
         ClusterTrust.sslContextFor(clusterSecret)
                     .onSuccess(ClusterHttpClient::installSslContext)
                     .onFailure(cause -> System.err.println("Warning: failed to derive cluster CA trust: " + cause.message()));
@@ -80,7 +100,9 @@ public sealed interface ClusterHttpClient {
         HTTP_OPS_REF.set(JdkHttpOperations.jdkHttpOperations(client));
     }
 
-    final class TrustAllManager implements X509TrustManager {
+    /// Extended, because the JDK wraps a plain [javax.net.ssl.X509TrustManager] in one that still matches the certificate's
+    /// name against the address dialled.
+    final class TrustAllManager extends X509ExtendedTrustManager {
         @Contract
         @Override
         public void checkClientTrusted(X509Certificate[] chain, String authType) {}
@@ -88,6 +110,22 @@ public sealed interface ClusterHttpClient {
         @Contract
         @Override
         public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+
+        @Contract
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket) {}
+
+        @Contract
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket) {}
+
+        @Contract
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {}
+
+        @Contract
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {}
 
         @Override
         public X509Certificate[] getAcceptedIssuers() {
@@ -114,12 +152,14 @@ public sealed interface ClusterHttpClient {
     /// a REPL line leaves it behind for the next line, which can send one cluster's key to
     /// another (#2745). [#REQUEST_TIMEOUT] decides none of these.
     record ConnectionState(HttpOperations transport,
+                           boolean tlsSkipVerify,
                            String endpoint,
                            boolean endpointFromContext,
                            String apiKey,
                            Option<String> explicitApiKey) {
         static ConnectionState connectionState() {
             return new ConnectionState(HTTP_OPS_REF.get(),
+                                       TLS_SKIP_VERIFY.get(),
                                        ENDPOINT_OVERRIDE.get(),
                                        ENDPOINT_FROM_CONTEXT.get(),
                                        API_KEY_OVERRIDE.get(),
@@ -129,6 +169,7 @@ public sealed interface ClusterHttpClient {
         @Contract
         void reinstate() {
             HTTP_OPS_REF.set(transport);
+            TLS_SKIP_VERIFY.set(tlsSkipVerify);
             ENDPOINT_OVERRIDE.set(endpoint);
             ENDPOINT_FROM_CONTEXT.set(endpointFromContext);
             API_KEY_OVERRIDE.set(apiKey);
