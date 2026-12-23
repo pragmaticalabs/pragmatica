@@ -95,7 +95,8 @@ public sealed interface PartitionEffect {
     }
 
     /// Propose `proposed` as the partition's next committed metadata (an epoch start, an ISR shrink or expand). Whether it is a legal step
-    /// is decided where it is applied, by `PartitionMetaValue.admitsFrom`.
+    /// is decided where it is applied: the applier's successor fence requires the committed revision + 1 while the key exists, and
+    /// `PartitionMetaValue.admitsFrom` judges the other components; it does not judge the revision.
     record ProposeMeta(PartitionMetaValue proposed) implements PartitionEffect {
         public static ProposeMeta proposeMeta(PartitionMetaValue proposed) {
             return new ProposeMeta(proposed);
