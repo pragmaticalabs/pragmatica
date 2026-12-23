@@ -561,6 +561,8 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     /// recovery `closer` is the condition. A leader that does not remember a subject asks this before it raises either of the two.
     /// Fails when the log cannot be read, so "not there" and "unknown" stay apart. A log that ends in the recovery also drops this
     /// node's own throttle window and open mark of the condition: another node closed it, and the next occurrence is a new one.
+    /// "Last" is by the event's `at`, not by log offset, so clock skew between two leaders can order a recovery before the refusal it
+    /// closed, which then reads as open (from reading the code, not reproduced).
     public Promise<Boolean> openInLog(OperatorWarningCode condition, OperatorWarningCode closer, String subject) {
         return Option.option(consumerSupplier.get())
                      .fold(() -> EVENT_LOG_UNBOUND.<List<ClusterEvent>> promise(),

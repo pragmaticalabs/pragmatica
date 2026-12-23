@@ -227,7 +227,6 @@ public sealed interface ManagementAssembly {
         return managementServer;
     }
 
-    @SuppressWarnings("JBCT-PAT-01")
     /// #2015: a leader that does not remember a slice-floor refusal reads it from the cluster event log.
     private static NodeLifecycleRoutes.RefusalHistory refusalHistory(AetherNode node,
                                                                      KVStore<AetherKey, AetherValue> kvStore) {
@@ -245,6 +244,7 @@ public sealed interface ManagementAssembly {
                       .or(0L);
     }
 
+    @SuppressWarnings("JBCT-PAT-01")
     private static Option<CertificateRenewalScheduler> createCertRenewalScheduler(AetherNodeConfig config,
                                                                                   WorkerNode<KVCommand<AetherKey>> clusterNode,
                                                                                   AppHttpServer appHttpServer,
