@@ -199,7 +199,7 @@ class EventsFilterRouteTest {
 
         var json = JsonCodecAdapter.defaultCodec()
                                    .serialize(view)
-                                   .map(buffer -> buffer.toString(StandardCharsets.UTF_8))
+                                   .map(bytes -> new String(bytes, StandardCharsets.UTF_8))
                                    .unwrap();
 
         assertThat(json).contains("\"at\":{\"packed\":" + BOUNDARY_MILLIS * 65536 + ",\"nodeId\":{\"id\":\"" + SELF.id() + "\"}}");
