@@ -83,7 +83,6 @@ public sealed interface SchemaHistoryEvolution {
     /// `script_key` of every row that is not a repeatable: those are identified by `(version, type)` alone. Not the
     /// empty string, which Oracle reads as NULL; no script name equals it, as each ends in `.sql`.
     String NO_SCRIPT_KEY = "-";
-
     /// The history table's own name, before any schema qualification.
     String HISTORY_TABLE = "aether_schema_history";
     /// v1: the original 8-column history table, created only when absent (dialect-aware guard).

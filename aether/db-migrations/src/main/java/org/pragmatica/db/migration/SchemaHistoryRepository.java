@@ -44,6 +44,8 @@ public interface SchemaHistoryRepository {
     Promise<Unit> claimOwnership(SqlConnector connector, String datasourceName, String owner);
     Promise<List<AppliedMigration>> queryApplied(SqlConnector connector);
     Promise<Unit> recordMigration(SqlConnector connector, AppliedMigration migration);
+    /// Records an applied repeatable script in place of its own earlier row: the one with checksum `replaced`.
+    Promise<Unit> recordRepeatable(SqlConnector connector, AppliedMigration migration, Option<Long> replaced);
     Promise<Unit> removeMigration(SqlConnector connector, HistoryKey key);
     Promise<Option<Long>> queryRepeatableChecksum(SqlConnector connector, String script);
     /// Autocommit-checkpoint write (#338-B2): UPSERT an `IN_PROGRESS` history row for the
@@ -53,12 +55,10 @@ public interface SchemaHistoryRepository {
     /// finalized later by [#finalizeSuccess]. The PK is `(version, type)`, so the write is a
     /// delete-then-insert to be safe across a re-entered run.
     Promise<Unit> recordInProgress(SqlConnector connector, AppliedMigration migration, int totalStatements);
-
     /// Autocommit-checkpoint advance (#338-B2): `UPDATE statements_completed = ?` for the
     /// `IN_PROGRESS` row identified by `(version, type)`. Each call is its own auto-commit, so the
     /// checkpoint advances durably as each statement self-commits.
     Promise<Unit> updateProgress(SqlConnector connector, HistoryKey key, int statementsCompleted);
-
     /// Autocommit-checkpoint state change (#338-B2): `UPDATE status = ?` for the row identified by
     /// `(version, type)`. Used to mark a partially-applied migration `FAILED` on error.
     Promise<Unit> markStatus(SqlConnector connector, HistoryKey key, String status);
@@ -168,6 +168,8 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     private final String finalizeSuccessSql;
     private final String queryProgressSql;
     private final String deleteSql;
+    private final String deleteUnfinishedSql;
+    private final String deleteReplacedSql;
     private final String queryRepeatableSql;
     private final String probeShapeSql;
 
@@ -207,6 +209,8 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
                               + " "
                               + "WHERE version = ? AND type = ? AND script_key = ?";
         this.deleteSql = "DELETE FROM " + history + " WHERE version = ? AND type = ? AND script_key = ?";
+        this.deleteUnfinishedSql = deleteSql + " AND status <> 'SUCCESS'";
+        this.deleteReplacedSql = deleteSql + " AND (status <> 'SUCCESS' OR checksum = ?)";
         this.queryRepeatableSql = "SELECT checksum FROM " + history
                                 + " WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'";
         this.probeShapeSql = "SELECT script_key FROM " + history + " WHERE 1 = 0";
@@ -386,9 +390,29 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     /// A repeatable replaces its own row: the delete and the insert run on the caller's transaction, with the script.
     @Override
     public Promise<Unit> recordMigration(SqlConnector connector, SchemaHistoryRepository.AppliedMigration migration) {
-        return migration.type() == MigrationType.REPEATABLE
-               ? removeMigration(connector, migration.key()).flatMap(_ -> insertRecord(connector, migration))
-               : insertRecord(connector, migration);
+        return insertRecord(connector, migration);
+    }
+
+    @Override
+    public Promise<Unit> recordRepeatable(SqlConnector connector,
+                                          SchemaHistoryRepository.AppliedMigration migration,
+                                          Option<Long> replaced) {
+        return supersede(connector, migration.key(), replaced).flatMap(_ -> insertRecord(connector, migration));
+    }
+
+    /// Removes this script's own row when it is the one being replaced, or was left unfinished. Any other `SUCCESS`
+    /// row stays, so the insert that follows ends [MigrationError.HistoryRowCollision].
+    private Promise<Unit> supersede(SqlConnector connector, HistoryKey key, Option<Long> replaced) {
+        return replaced.fold(() -> connector.update(deleteUnfinishedSql,
+                                                    key.version(),
+                                                    key.type().name(),
+                                                    key.scriptKey()),
+                             checksum -> connector.update(deleteReplacedSql,
+                                                          key.version(),
+                                                          key.type().name(),
+                                                          key.scriptKey(),
+                                                          checksum))
+                       .mapToUnit();
     }
 
     private Promise<Unit> insertRecord(SqlConnector connector, SchemaHistoryRepository.AppliedMigration migration) {
@@ -434,16 +458,17 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     /// `execution_ms = 0` and `statements_completed = 0`; [#finalizeSuccess] fills the final values.
     @Override
     public Promise<Unit> recordInProgress(SqlConnector connector, AppliedMigration migration, int totalStatements) {
-        return removeMigration(connector, migration.key()).flatMap(_ -> connector.update(insertProgressSql,
-                                                                               migration.version(),
-                                                                               migration.type().name(),
-                                                                               migration.description(),
-                                                                               migration.script(),
-                                                                               migration.checksum(),
-                                                                               migration.appliedBy(),
-                                                                               migration.appliedAt(),
-                                                                               MigrationStatus.IN_PROGRESS,
-                                                                               migration.key().scriptKey()))
+        return removeMigration(connector,
+                               migration.key()).flatMap(_ -> connector.update(insertProgressSql,
+                                                                              migration.version(),
+                                                                              migration.type().name(),
+                                                                              migration.description(),
+                                                                              migration.script(),
+                                                                              migration.checksum(),
+                                                                              migration.appliedBy(),
+                                                                              migration.appliedAt(),
+                                                                              MigrationStatus.IN_PROGRESS,
+                                                                              migration.key().scriptKey()))
                               .mapToUnit();
     }
 

@@ -12,7 +12,11 @@ import static org.pragmatica.db.migration.MigrationError.InvalidMigrationFormat.
 import static org.pragmatica.db.migration.MigrationError.ScriptNameTooLong.scriptNameTooLong;
 
 
-public record ParsedMigration(MigrationScript entry, MigrationType type, int version, String description) {
+public record ParsedMigration(MigrationScript entry,
+                              MigrationType type,
+                              int version,
+                              String description,
+                              Option<Long> replaces) {
     public enum MigrationType {
         VERSIONED,
         REPEATABLE,
@@ -23,6 +27,12 @@ public record ParsedMigration(MigrationScript entry, MigrationType type, int ver
     private static final int SEPARATOR_LENGTH = 2;
     /// The longest script name the history table's primary key holds, in UTF-8 bytes (#2636).
     public static final int MAX_SCRIPT_NAME_BYTES = 255;
+
+    /// The same script, carrying the checksum of the applied repeatable row this run saw and will replace. A row
+    /// written by someone else after that read has another checksum, is kept, and collides with this run's insert.
+    public ParsedMigration replacing(Option<Long> applied) {
+        return new ParsedMigration(entry, type, version, description, applied);
+    }
 
     public static Result<ParsedMigration> parsedMigration(MigrationScript entry) {
         return Option.option(entry.filename())
@@ -69,7 +79,7 @@ public record ParsedMigration(MigrationScript entry, MigrationType type, int ver
             return invalidMigrationFormat(filename, "description is empty").result();
         }
 
-        return Result.success(new ParsedMigration(entry, MigrationType.REPEATABLE, 0, description));
+        return Result.success(new ParsedMigration(entry, MigrationType.REPEATABLE, 0, description, Option.none()));
     }
 
     private static Result<ParsedMigration> parseVersioned(MigrationScript entry, String filename, MigrationType type) {
@@ -86,7 +96,8 @@ public record ParsedMigration(MigrationScript entry, MigrationType type, int ver
                            .map(desc -> new ParsedMigration(entry,
                                                             type,
                                                             parseVersionUnchecked(versionStr),
-                                                            desc));
+                                                            desc,
+                                                            Option.none()));
     }
 
     private static Result<Integer> parseVersion(String filename, String versionStr) {
