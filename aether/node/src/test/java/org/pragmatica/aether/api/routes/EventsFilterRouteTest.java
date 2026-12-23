@@ -5,6 +5,7 @@
 package org.pragmatica.aether.api.routes;
 
 import java.lang.reflect.Proxy;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -28,6 +29,7 @@ import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.SystemStreamFactories;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcClock;
+import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.Headers;
 import org.pragmatica.http.HttpMethod;
@@ -42,10 +44,13 @@ import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.serialization.FrameworkCodecs;
 
 import io.netty.handler.codec.http.HttpHeaders;
+import io.netty.handler.codec.http.QueryStringDecoder;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -53,14 +58,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #1631 through the REAL `GET /api/v1/events` route handler and a REAL aggregator on the replicated cluster-events
 /// stream (the same harness shape `ClusterEventAggregatorTest` uses): the `code` and `severity` query parameters select
 /// events, an unknown code answers an empty list, an unknown severity answers 400 BEFORE any event is read, and the
-/// filter applies to what the `sinceSeq` cursor selected rather than replacing it.
+/// filter applies to what `since` selected rather than replacing it.
+///
+/// #3733: `since` is an ISO-8601 instant and keeps the events strictly after it; a value that does not parse answers 400
+/// before any event is read.
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class EventsFilterRouteTest {
     private static final NodeId SELF = new NodeId("self-node");
     private static final String INSTANCE = "/api/v1/events";
 
-    /// Year 2100 in epoch millis: the legacy `sinceSeq` cursor is read as epoch-millis, so this selects nothing.
-    private static final String CURSOR_PAST_EVERY_EVENT = "4102444800000";
+    private static final String BOUNDARY = "2000-01-01T00:00:00Z";
+    private static final long BOUNDARY_MILLIS = Instant.parse(BOUNDARY).toEpochMilli();
+
+    /// The query `aether events --since 2000-01-01T02:00:00+02:00` puts on the wire; `EventsFilterCommandTest` pins
+    /// that the CLI sends exactly this, and the test below decodes it as the server does.
+    private static final String CLI_WIRE_QUERY = "since=2000-01-01T02%3A00%3A00%2B02%3A00";
 
     private HlcClock hlc;
     private ClusterEventAggregator aggregator;
@@ -126,9 +138,62 @@ class EventsFilterRouteTest {
     }
 
     @Test
-    void filter_appliesToTheEventsTheCursorSelected_notInsteadOfIt() {
-        assertThat(viewsOf(Map.of("sinceSeq", List.of("0"), "code", List.of("core-absence-fence")))).hasSize(1);
-        assertThat(viewsOf(Map.of("sinceSeq", List.of(CURSOR_PAST_EVERY_EVENT), "code", List.of("core-absence-fence")))).isEmpty();
+    void filter_appliesToTheEventsSinceSelected_notInsteadOfIt() {
+        assertThat(viewsOf(Map.of("since", List.of(BOUNDARY), "code", List.of("core-absence-fence")))).hasSize(1);
+        assertThat(viewsOf(Map.of("since", List.of("2100-01-01T00:00:00Z"), "code", List.of("core-absence-fence")))).isEmpty();
+    }
+
+    @Test
+    void since_keepsOnlyTheEventsStrictlyAfterIt() {
+        emitAroundTheBoundary();
+
+        assertThat(codesOf(Map.of("since", List.of(BOUNDARY)))).contains("after-boundary")
+                                                               .doesNotContain("before-boundary", "at-boundary")
+                                                               .hasSize(4);
+    }
+
+    @Test
+    void since_readsAnOffsetAsTheSameInstant() {
+        emitAroundTheBoundary();
+
+        assertThat(codesOf(Map.of("since", List.of("2000-01-01T02:00:00+02:00")))).isEqualTo(codesOf(Map.of("since", List.of(BOUNDARY))));
+    }
+
+    @Test
+    void since_narrowsOnTheQueryTheCliSends() {
+        emitAroundTheBoundary();
+
+        var decoded = new QueryStringDecoder(INSTANCE + "?" + CLI_WIRE_QUERY).parameters();
+
+        assertThat(codesOf(decoded)).contains("after-boundary")
+                                    .doesNotContain("before-boundary", "at-boundary")
+                                    .hasSize(4);
+    }
+
+    @Test
+    void since_beyondTheMillisecondRange_answersAnEmptyList() {
+        assertThat(viewsOf(Map.of("since", List.of("+1000000000-12-31T23:59:59Z")))).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"yesterday", "", "2024-01-15", "2024-01-15T10:30:00", "1705314600000", "2000-01-01T02:00:00 02:00"})
+    void unparsableSince_answers400_withoutReadingEvents(String since) {
+        var failure = failureOf(untouchableNode(), Map.of("since", List.of(since)));
+
+        assertThat(failure).isInstanceOf(ManagementServerError.InvalidRequest.class);
+        assertThat(problemStatus(failure)).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    private void emitAroundTheBoundary() {
+        aggregator.emit(warningAt("before-boundary", BOUNDARY_MILLIS - 1));
+        aggregator.emit(warningAt("at-boundary", BOUNDARY_MILLIS));
+        aggregator.emit(warningAt("after-boundary", BOUNDARY_MILLIS + 1));
+    }
+
+    private ClusterEvent warningAt(String code, long millis) {
+        var at = new HlcTimestamp(HlcTimestamp.pack(millis, 0), SELF);
+
+        return new ClusterEvent.OperatorWarning(at, Severity.WARNING, "summary of " + code, Map.of("code", code));
     }
 
     private List<String> codesOf(Map<String, List<String>> query) {
