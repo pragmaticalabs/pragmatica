@@ -19,6 +19,7 @@ import org.pragmatica.lang.Unit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.node.storage.ReleaseUnlessTaken.releaseUnlessTaken;
 import static org.pragmatica.lang.Unit.unit;
 
 
@@ -31,7 +32,6 @@ public final class OpenedStorage {
     private final Option<StorageIdentityLock> claim;
     private final List<Runnable> streamWriters = new ArrayList<>();
     private final List<Runnable> storages = new ArrayList<>();
-    private boolean built = false;
 
     private OpenedStorage(Option<StorageIdentityLock> claim) {
         this.claim = claim;
@@ -43,19 +43,13 @@ public final class OpenedStorage {
     }
 
     /// Runs `construction` once `gate` has passed; it registers what it opens as it opens it. A throw of either is its failure, logged with its stack trace.
-    /// BER: every way out without a built value closes what was registered and then releases `claim`. It is a `finally`, because
-    /// `Result.lift` rethrows a `VirtualMachineError`.
+    /// BER: every way out without a built value closes what was registered and then releases `claim`.
     static <T> Result<T> releasedUnlessBuilt(Option<StorageIdentityLock> claim,
                                              Supplier<Result<Unit>> gate,
                                              Fn1<Result<T>, OpenedStorage> construction) {
         var opened = openedStorage(claim);
 
-        try {
-            return opened.construct(gate, construction)
-                         .onSuccess(_ -> opened.handOver());
-        } finally {
-            opened.releaseUnlessBuilt();
-        }
+        return releaseUnlessTaken(() -> opened.construct(gate, construction), opened::closeAndRelease);
     }
 
     /// Registers the close of something that writes stream data. Closed in the order of registration.
@@ -84,18 +78,6 @@ public final class OpenedStorage {
         log.error("The construction of the node threw; what it opened is closed: {}", throwable.toString(), throwable);
 
         return Threw.threw(throwable);
-    }
-
-    private Unit handOver() {
-        built = true;
-
-        return unit();
-    }
-
-    private Result<Unit> releaseUnlessBuilt() {
-        return built
-               ? Result.unitResult()
-               : closeAndRelease();
     }
 
     private Result<Unit> closeAndRelease() {

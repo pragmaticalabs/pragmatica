@@ -28,6 +28,7 @@ import org.pragmatica.storage.WriterGate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.node.storage.ReleaseUnlessTaken.releaseUnlessTaken;
 import static org.pragmatica.aether.node.storage.StorageIdentityError.ConfiguredPathMissing.configuredPathMissing;
 import static org.pragmatica.aether.node.storage.StorageIdentityError.DataWithoutIdentity.dataWithoutIdentity;
 import static org.pragmatica.aether.node.storage.StorageIdentityError.Malformed.malformed;
@@ -252,10 +253,10 @@ public final class StorageIdentityLock {
         return held;
     }
 
-    // BER: the claim taken above is released again when the identity is refused, so a refused acquire holds nothing.
+    // BER: the claim taken above is released again when the identity is refused or its check throws, so an acquire without a lock holds nothing.
     private static Result<StorageIdentityLock> identify(Request request, MountClaim claim, IdWriter idWriter) {
-        return identityOf(request, idWriter).map(id -> new StorageIdentityLock(id, claim))
-                         .onFailure(_ -> claim.release());
+        return releaseUnlessTaken(() -> identityOf(request, idWriter).map(id -> new StorageIdentityLock(id, claim)),
+                                  claim::release);
     }
 
     private static Result<StorageId> identityOf(Request request, IdWriter idWriter) {

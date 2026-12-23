@@ -78,6 +78,7 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.node.storage.ReleaseUnlessTaken.releaseUnlessTaken;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Unit.unit;
@@ -645,14 +646,18 @@ public final class StorageFactory {
                                                        Option<DHTClient> dhtClient,
                                                        Option<EncryptionKeyring> keyring,
                                                        StorageConfig defaults) {
-        return admit(pendingSetups(configs,
-                                   nodeId,
-                                   dhtClient,
-                                   keyring,
-                                   defaults,
-                                   List.of(),
-                                   0,
-                                   Runtime.getRuntime().maxMemory()));
+        var results = new ArrayList<Result<PendingSetup>>();
+
+        return releaseUnlessTaken(() -> admit(pendingSetups(results,
+                                                            configs,
+                                                            nodeId,
+                                                            dhtClient,
+                                                            keyring,
+                                                            defaults,
+                                                            List.of(),
+                                                            0,
+                                                            Runtime.getRuntime().maxMemory())),
+                                  () -> releaseBuilt(results));
     }
 
     /// #852 round 2: the boot decision `AetherNode` actually makes -- the config-map instances AND
@@ -692,18 +697,19 @@ public final class StorageFactory {
                                                        StreamSetupRequest streams,
                                                        StorageConfig defaults,
                                                        LongSupplier maxHeapBytes) {
-        var results = pendingSetups(withoutStreamsSection(configs),
-                                    nodeId,
-                                    dhtClient,
-                                    keyring,
-                                    defaults,
-                                    StoragePathsOverlap.streamsClaims(streams),
-                                    STREAM_MEMORY_BYTES,
-                                    maxHeapBytes.getAsLong());
+        var results = new ArrayList<Result<PendingSetup>>();
 
-        results.add(armStreamStorage(streams));
-
-        return admit(results);
+        return releaseUnlessTaken(() -> admit(withStreams(pendingSetups(results,
+                                                                        withoutStreamsSection(configs),
+                                                                        nodeId,
+                                                                        dhtClient,
+                                                                        keyring,
+                                                                        defaults,
+                                                                        StoragePathsOverlap.streamsClaims(streams),
+                                                                        STREAM_MEMORY_BYTES,
+                                                                        maxHeapBytes.getAsLong()),
+                                                          streams)),
+                                  () -> releaseBuilt(results));
     }
 
     /// `streams` is built by its own arm from the [StreamSetupRequest]. A `[storage.streams]` section only carries
@@ -723,7 +729,16 @@ public final class StorageFactory {
         return UnderivedStoragePaths.find(withoutStreamsSection(configs)).fold(Result::unitResult, Cause::result);
     }
 
-    private static List<Result<PendingSetup>> pendingSetups(Map<String, StorageConfig> configs,
+    private static List<Result<PendingSetup>> withStreams(List<Result<PendingSetup>> results,
+                                                          StreamSetupRequest streams) {
+        results.add(armStreamStorage(streams));
+
+        return results;
+    }
+
+    /// Adds every instance to `results` as it is built and returns it: a throw part-way leaves the caller the ones to release.
+    private static List<Result<PendingSetup>> pendingSetups(List<Result<PendingSetup>> results,
+                                                            Map<String, StorageConfig> configs,
                                                             String nodeId,
                                                             Option<DHTClient> dhtClient,
                                                             Option<EncryptionKeyring> keyring,
@@ -731,7 +746,6 @@ public final class StorageFactory {
                                                             List<StoragePathsOverlap.Claim> reserved,
                                                             long reservedMemoryBytes,
                                                             long heapBytes) {
-        var results = new ArrayList<Result<PendingSetup>>();
         var underived = UnderivedStoragePaths.find(configs);
         // #249: `configs` is the derived map ([#derivedStorage]); a shared-only instance still in it was never
         // derived, and building it would place it on its blank paths.
@@ -1020,7 +1034,6 @@ public final class StorageFactory {
     private static Result<Map<String, StorageSetup>> admit(List<Result<PendingSetup>> results) {
         return Result.firstFailureOf(results)
                      .flatMap(StorageFactory::commitMarkers)
-                     .onFailure(_ -> releaseBuilt(results))
                      .map(setups -> setups.stream()
                                           .collect(Collectors.toMap(StorageSetup::name,
                                                                     Function.identity())));
@@ -1032,7 +1045,7 @@ public final class StorageFactory {
         tiers.forEach(StorageTier::release);
     }
 
-    /// A0b: a boot refused for one instance gives back the mount claims the instances built before it already took, so a
+    /// A0b: a boot refused for one instance, or thrown out of, gives back the mount claims the instances built before it already took, so a
     /// refused boot leaves no claim held by a process that is still alive (an in-process restart, a test).
     private static void releaseBuilt(List<Result<PendingSetup>> results) {
         results.forEach(built -> built.onSuccess(pending -> pending.setup()
@@ -1737,15 +1750,15 @@ public final class StorageFactory {
         return buildTiers(name, config, nodeId, dhtClient, effectiveKeyring, degrade).mapError(cause -> Causes.cause("Failed to create storage '" + name
                                                                                                                     + "': " + cause.message(),
                                                                                                                      Option.some(cause)))
-                         .flatMap(build -> assembleSetup(name,
-                                                         build.tiers(),
-                                                         config,
-                                                         nodeId,
-                                                         build.dhtMarkerCheck(),
-                                                         degrade).onFailure(_ -> releaseTiers(build.tiers()))
-                                                        .map(setup -> new PendingSetup(setup,
-                                                                                       build.armedDisk(),
-                                                                                       build.sharedMarker())));
+                         .flatMap(build -> releaseUnlessTaken(() -> assembleSetup(name,
+                                                                                  build.tiers(),
+                                                                                  config,
+                                                                                  nodeId,
+                                                                                  build.dhtMarkerCheck(),
+                                                                                  degrade),
+                                                              () -> releaseTiers(build.tiers())).map(setup -> new PendingSetup(setup,
+                                                                                                                               build.armedDisk(),
+                                                                                                                               build.sharedMarker())));
     }
 
     /// #249: the shared tier is built first -- for S3 that includes its boot probe -- so a tier that refuses
@@ -1806,7 +1819,13 @@ public final class StorageFactory {
                                            config.diskMaxBytes())
                             .flatMap(tier -> tier.openClaiming(nodeId))
                             .fold(cause -> handleDiskTierUnavailable(name, config, cause, memoryTier, shared, degrade),
-                                  disk -> buildTierList(name, memoryTier, disk, diskPath, shared, keyring).onFailure(_ -> disk.release()));
+                                  disk -> releaseUnlessTaken(() -> buildTierList(name,
+                                                                                 memoryTier,
+                                                                                 disk,
+                                                                                 diskPath,
+                                                                                 shared,
+                                                                                 keyring),
+                                                             disk::release));
     }
 
     /// Builds the DHT tier (from `dhtClient`/`dhtKeyPrefix`) and wraps it under `keyring` when

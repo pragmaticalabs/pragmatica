@@ -38,6 +38,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
@@ -81,6 +82,15 @@ class StorageIdentityLockTest {
         StorageIdentityLock.acquire(volume, "node-1").unwrap().release();
 
         assertThat(StorageIdentityLock.acquire(volume, "node-2").isSuccess()).as("release gives the volume back").isTrue();
+    }
+
+    @Test
+    void acquire_whoseIdWriterThrows_givesTheVolumeBack() {
+        assertThatThrownBy(() -> StorageIdentityLock.acquire(StorageIdentityLock.Request.request(volume, "node-1"), (_, _) -> {
+            throw new IllegalStateException("the id cannot be written");
+        })).isInstanceOf(IllegalStateException.class);
+
+        assertThat(StorageIdentityLock.acquire(volume, "node-2").isSuccess()).as("a throw holds nothing").isTrue();
     }
 
     // --- (b) a malformed id file ---
