@@ -935,7 +935,7 @@ class JsonbMappingTest {
             var source = """
                 package test;
 
-                import java.util.List;
+                import java.util.Set;
 
                 import org.pragmatica.aether.pg.codegen.annotation.Jsonb;
                 import org.pragmatica.aether.pg.codegen.annotation.Query;
@@ -947,14 +947,14 @@ class JsonbMappingTest {
                 @PgSql
                 public interface ListRepo {
                     @Query("UPDATE documents SET profile = :profiles WHERE id = :id")
-                    Promise<Long> store(long id, @Jsonb List<Profile> profiles);
+                    Promise<Long> store(long id, @Jsonb Set<Profile> profiles);
                 }
                 """;
 
             var result = compile(source, "test/ListRepo.java");
 
             assertThat(result.success()).isFalse();
-            assertThat(result.diagnostics()).contains("@Jsonb target 'profiles'").contains("is not a record or enum type");
+            assertThat(result.diagnostics()).contains("@Jsonb target 'profiles'").contains("is not a record, enum, List or Map with String keys");
         }
 
         @Test
