@@ -43,6 +43,8 @@ public final class DeployRoutes implements RouteSource {
     // `Causes.cause(...)` constants, which `ProblemResponses.resolveStatus` cannot distinguish from a
     // node fault — every one of them answered 500. `DEPLOYMENT_NOT_FOUND` is now minted per-request
     // from the domain type so the ProblemDetail `detail` names WHICH deployment was missing.
+    /// Listed as the state of a deployment whose record cannot be read. It is no stored state: `DeploymentState` does not have it.
+    private static final String UNREADABLE = "UNREADABLE";
     private static final Cause MISSING_BLUEPRINT = DeployRouteError.MISSING_BLUEPRINT;
     private static final Cause MISSING_STRATEGY = DeployRouteError.MISSING_STRATEGY;
     private static final Cause INVALID_STRATEGY = DeployRouteError.INVALID_STRATEGY;
@@ -111,10 +113,12 @@ public final class DeployRoutes implements RouteSource {
                                  .map(DeployRoutes::toResponse);
     }
 
+    /// The readable deployments first, then those a new rollout is refused for although their record cannot be read.
     private DeploymentListResponse listDeployments() {
-        var responses = deploymentManager().list().stream().map(DeployRoutes::toResponse).toList();
+        var readable = deploymentManager().list().stream().map(DeployRoutes::toResponse);
+        var unreadable = deploymentManager().listUnreadable().stream().map(DeployRoutes::toUnreadableResponse);
 
-        return new DeploymentListResponse(responses);
+        return new DeploymentListResponse(Stream.concat(readable, unreadable).toList());
     }
 
     private Result<DeploymentResponse> getDeployment(String deploymentId) {
@@ -341,11 +345,20 @@ public final class DeployRoutes implements RouteSource {
     }
 
     private static DeploymentResponse toResponse(Deployment d) {
+        return toResponse(d,
+                          d.state().name());
+    }
+
+    private static DeploymentResponse toUnreadableResponse(Deployment d) {
+        return toResponse(d, UNREADABLE);
+    }
+
+    private static DeploymentResponse toResponse(Deployment d, String state) {
         return new DeploymentResponse(d.deploymentId(),
                                       d.blueprintId(),
                                       d.oldVersion().toString(),
                                       d.newVersion().toString(),
-                                      d.state().name(),
+                                      state,
                                       d.strategy().name(),
                                       d.routing().newWeight(),
                                       d.routing().oldWeight(),

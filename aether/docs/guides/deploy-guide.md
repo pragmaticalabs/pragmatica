@@ -264,10 +264,10 @@ Check logs and metrics of the new version before `promote` and `complete`. No st
 
 `status`, `promote` and `complete` answer `500` with `Deployment <id> cannot be read`, followed by the field that is corrupt. No default is used in place of that field.
 
-- `aether deploy list` does not show such a deployment. Take the id from the answer to `aether deploy`, or from the error that refuses a new rollout.
 - `aether deploy rollback <id>` still works while the versions, state, strategy and slices in the record are readable. It restores the old version and ends the rollout.
-- Until it is rolled back, a new rollout of any of its slices is refused with the same error.
-- When one of those fields is itself corrupt, the rollback is refused with the same error and nothing is changed. Such a record does not block a new rollout.
+- Until it is rolled back, a new rollout of any of its slices is refused with the same error. The error ends with `end it with: rollback <id>`.
+- `aether deploy list` shows such a deployment with the state `UNREADABLE`. Its traffic weights are shown as all-old when the stored ones are the corrupt field. `aether deploy status <id>` names the field.
+- When one of the fields a rollback needs is itself corrupt, the rollback is refused with the same error and nothing is changed. Such a record does not block a new rollout, and the list does not show it.
 
 ### Deployment Stuck in DEPLOYING
 

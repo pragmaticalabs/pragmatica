@@ -45,7 +45,11 @@ public interface DeploymentManager {
     /// Fails with [DeploymentError.DeploymentNotFound] for an id that has no record, and with [DeploymentError.DeploymentUnreadable] for one
     /// whose record cannot be read.
     Result<Deployment> status(String deploymentId);
+    /// The active deployments whose record can be read.
     List<Deployment> list();
+    /// The deployments that block a start and are not in [#list]: their record cannot be read, and a rollback still ends them. The
+    /// settings and the routing in the answer are stand-ins where the stored ones cannot be read.
+    List<Deployment> listUnreadable();
     Option<ActiveRouting> activeRouting(ArtifactBase artifactBase);
 
     record ActiveRouting(VersionRouting routing, Version oldVersion, Version newVersion) {}

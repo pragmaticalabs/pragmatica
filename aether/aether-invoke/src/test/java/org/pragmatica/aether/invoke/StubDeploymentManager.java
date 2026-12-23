@@ -61,6 +61,11 @@ class StubDeploymentManager implements DeploymentManager {
     }
 
     @Override
+    public List<Deployment> listUnreadable() {
+        return List.of();
+    }
+
+    @Override
     public Option<ActiveRouting> activeRouting(ArtifactBase artifactBase) {
         return Option.none();
     }

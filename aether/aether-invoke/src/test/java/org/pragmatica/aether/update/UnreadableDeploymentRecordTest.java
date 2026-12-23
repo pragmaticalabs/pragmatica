@@ -5,6 +5,7 @@
 package org.pragmatica.aether.update;
 
 import java.util.List;
+import java.util.Set;
 
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
@@ -62,6 +63,12 @@ class UnreadableDeploymentRecordTest {
         CLEANUP_POLICY,
         ARTIFACTS
     }
+
+    /// The fields a rollback does without: a record corrupt in one of these can still be rolled back, so it holds its slices.
+    private static final Set<StoredField> BLOCKING = Set.of(StoredField.ROUTING,
+                                                            StoredField.CANARY_STAGES,
+                                                            StoredField.THRESHOLDS,
+                                                            StoredField.CLEANUP_POLICY);
 
     /// A canary whose committed record has one corrupt field, served by a manager that took over after the corruption.
     private record Resumed(DeploymentManager manager,
@@ -202,6 +209,43 @@ class UnreadableDeploymentRecordTest {
 
         assertThat(resumed.manager().rollback(resumed.deploymentId()).isFailure()).isTrue();
         assertThat(outcome(startOther(resumed.manager()))).startsWith("succeeded");
+    }
+
+    /// What is listed is exactly what a start is refused for: each of these records either blocks the slice and is listed, or neither.
+    @Test
+    void listUnreadable_showsARecordExactlyWhenItRefusesAStart() {
+        for (var corrupted : StoredField.values()) {
+            var resumed = Resumed.resumed(corrupted);
+
+            seed(resumed.store(), AppBlueprintKey.appBlueprintKey(OTHER_APP), otherBlueprint());
+            var listed = resumed.manager().listUnreadable().stream().map(Deployment::deploymentId).toList();
+            var refusedAsUnreadable = outcome(startOther(resumed.manager())).contains(CANNOT_BE_READ);
+
+            assertThat(listed).as("corrupt %s", corrupted)
+                      .isEqualTo(refusedAsUnreadable
+                                 ? List.of(resumed.deploymentId())
+                                 : List.of());
+            assertThat(refusedAsUnreadable).as("corrupt %s", corrupted)
+                      .isEqualTo(BLOCKING.contains(corrupted));
+        }
+    }
+
+    @Test
+    void listUnreadable_afterTheRollback_isEmpty() {
+        var resumed = Resumed.resumed(StoredField.CANARY_STAGES);
+
+        succeeded(resumed.manager().rollback(resumed.deploymentId()));
+
+        assertThat(resumed.manager().listUnreadable()).isEmpty();
+    }
+
+    /// A rollback that would be refused is not offered.
+    @Test
+    void status_recordNoRollbackCanEnd_doesNotNameTheRollback() {
+        var resumed = Resumed.resumed(StoredField.OLD_VERSION);
+
+        assertThat(outcome(resumed.manager().status(resumed.deploymentId()))).contains(CANNOT_BE_READ)
+                  .doesNotContain(WAY_OUT);
     }
 
     private static AppBlueprintValue otherBlueprint() {

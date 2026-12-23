@@ -9,8 +9,9 @@
   `[verified: aether/node/src/test/java/org/pragmatica/aether/api/routes/DeployRouteStatusTest.java]`
 - A deployment record with a corrupt field is no longer read with defaults or answered as `404`: `status`, `promote` and
   `complete` answer `500` and name the field. The deployment can still be rolled back while its versions, state, strategy
-  and slices are readable, and until then its slices cannot be rolled out again.
-  `[verified: aether/aether-invoke/src/test/java/org/pragmatica/aether/update/UnreadableDeploymentRecordTest.java]`
+  and slices are readable, and until then its slices cannot be rolled out again. The refusal names the rollback, and
+  `aether deploy list` shows the deployment with the state `UNREADABLE`.
+  `[verified: aether/aether-invoke/src/test/java/org/pragmatica/aether/update/UnreadableDeploymentRecordTest.java, aether/node/src/test/java/org/pragmatica/aether/api/routes/DeployRouteStatusTest.java]`
 - The format of the stored deployment record changed: two lists of stage percentages and observation minutes replace the
   strategy settings text. The formats are not compatible: do not run nodes built before and after this change in one
   cluster.

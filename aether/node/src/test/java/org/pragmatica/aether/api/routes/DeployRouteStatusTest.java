@@ -445,6 +445,7 @@ class DeployRouteStatusTest {
 
     private static Result<Deployment> unreadable(String deploymentId) {
         return DeploymentError.DeploymentUnreadable.deploymentUnreadable(deploymentId,
+                                                                         false,
                                                                          Causes.cause("the stored state is not valid"))
                                                    .result();
     }
@@ -662,6 +663,11 @@ class DeployRouteStatusTest {
 
         @Override
         public List<Deployment> list() {
+            return List.of();
+        }
+
+        @Override
+        public List<Deployment> listUnreadable() {
             return List.of();
         }
 

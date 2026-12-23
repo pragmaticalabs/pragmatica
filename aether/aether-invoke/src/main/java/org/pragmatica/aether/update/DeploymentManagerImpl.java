@@ -170,6 +170,14 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     @Override
+    public List<Deployment> listUnreadable() {
+        return committedRecords().stream()
+                               .filter(stored -> reconstructDeployment(stored).isFailure())
+                               .flatMap(stored -> standIn(stored).stream())
+                               .toList();
+    }
+
+    @Override
     public Option<ActiveRouting> activeRouting(ArtifactBase artifactBase) {
         return Option.from(activeDeployments.values()
                                             .stream()
@@ -268,7 +276,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// A rollout whose record cannot be read is not among the deployments this leader holds, but it can still be rolled back, and that
-    /// would undo a second rollout of the same slice. The refusal names it and says why it cannot be read.
+    /// would undo a second rollout of the same slice. The refusal names it, says why it cannot be read and names the rollback. Only a
+    /// rollback ends such a rollout, so one that cannot be rolled back does not hold its slices.
     private Result<ExpandedBlueprint> checkNoSliceHeldUnreadably(ExpandedBlueprint blueprint) {
         return Option.from(committedRecords().stream()
                                            .filter(stored -> holdsSlice(stored, blueprint))
@@ -279,12 +288,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     private static boolean holdsSlice(DeploymentValue stored, ExpandedBlueprint blueprint) {
-        return parseIdentity(stored).option()
-                            .filter(identity -> identity.state()
-                                                        .isActive())
-                            .filter(identity -> namesAnyOf(blueprint,
-                                                           identity.artifacts()))
-                            .isPresent();
+        return rollbackIdentity(stored).filter(identity -> namesAnyOf(blueprint,
+                                                                      identity.artifacts()))
+                               .isPresent();
     }
 
     private static boolean namesAnyOf(ExpandedBlueprint blueprint, List<ArtifactBase> bases) {
@@ -544,6 +550,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// unreadable settings are stand-ins for the answer to the caller.
     private Result<Deployment> rollbackUnreadable(DeploymentValue stored) {
         return parseIdentity(stored).mapError(cause -> deploymentUnreadable(stored.deploymentId(),
+                                                                            false,
                                                                             cause))
                             .map(identity -> withStandInSettings(stored, identity))
                             .flatMap(Deployment::rollback)
@@ -803,6 +810,11 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                              List<ArtifactBase> artifacts) {
             return new StoredIdentity(oldVersion, newVersion, state, strategy, artifacts);
         }
+
+        boolean canBeRolledBack() {
+            return state.validTransitions()
+                        .contains(DeploymentState.ROLLING_BACK);
+        }
     }
 
     /// A stored field that does not parse is corrupt data, not a caller error and not an absent deployment: the failure names the field,
@@ -810,7 +822,14 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private Result<Deployment> reconstructDeployment(DeploymentValue dv) {
         return parseIdentity(dv).flatMap(identity -> withStoredSettings(dv, identity))
                             .mapError(cause -> deploymentUnreadable(dv.deploymentId(),
+                                                                    rollbackIdentity(dv).isPresent(),
                                                                     cause));
+    }
+
+    /// Present when a rollback of the stored deployment would be carried out, whether or not the rest of the record can be read.
+    private static Option<StoredIdentity> rollbackIdentity(DeploymentValue dv) {
+        return parseIdentity(dv).option()
+                            .filter(StoredIdentity::canBeRolledBack);
     }
 
     private static Result<StoredIdentity> parseIdentity(DeploymentValue dv) {
@@ -850,7 +869,11 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                                                            cleanupPolicy));
     }
 
-    /// For the answer to a rollback only, never stored: the traffic split when it is readable, and no stages.
+    private Option<Deployment> standIn(DeploymentValue dv) {
+        return rollbackIdentity(dv).map(identity -> withStandInSettings(dv, identity));
+    }
+
+    /// For the answers to a rollback and a list only, never stored: the traffic split when it is readable, and no stages.
     private Deployment withStandInSettings(DeploymentValue dv, StoredIdentity identity) {
         return storedDeployment(dv,
                                 identity,

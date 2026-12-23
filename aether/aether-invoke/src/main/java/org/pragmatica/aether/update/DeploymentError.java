@@ -116,20 +116,29 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
     }
 
     /// 500 — the request was fine and the committed record of the deployment is not: a field of it cannot be parsed. The cause names the
-    /// field. The deployment exists, so this is not a 404, and nothing the caller sends differently would help.
-    record DeploymentUnreadable(String deploymentId, Cause cause) implements DeploymentError {
-        public static DeploymentUnreadable deploymentUnreadable(String deploymentId, Cause cause) {
-            return new DeploymentUnreadable(deploymentId, cause);
+    /// field. The deployment exists, so this is not a 404, and nothing the caller sends differently would help. When a rollback still
+    /// ends the deployment, the message says so.
+    record DeploymentUnreadable(String deploymentId, boolean endsByRollback, Cause cause) implements DeploymentError {
+        public static DeploymentUnreadable deploymentUnreadable(String deploymentId,
+                                                                boolean endsByRollback,
+                                                                Cause cause) {
+            return new DeploymentUnreadable(deploymentId, endsByRollback, cause);
         }
 
         @Override
         public String message() {
-            return "Deployment " + deploymentId + " cannot be read: " + cause.message();
+            return "Deployment " + deploymentId + " cannot be read: " + cause.message() + wayOut();
         }
 
         @Override
         public String clientMessage() {
-            return "Deployment " + deploymentId + " cannot be read: " + cause.clientMessage();
+            return "Deployment " + deploymentId + " cannot be read: " + cause.clientMessage() + wayOut();
+        }
+
+        private String wayOut() {
+            return endsByRollback
+                   ? "; end it with: rollback " + deploymentId
+                   : "";
         }
 
         @Override
