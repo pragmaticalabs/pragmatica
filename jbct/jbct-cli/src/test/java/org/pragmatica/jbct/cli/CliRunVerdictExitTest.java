@@ -88,6 +88,7 @@ class CliRunVerdictExitTest {
             case FINDINGS -> Verdict.findings("findings");
             case INCOMPLETE -> Verdict.incomplete("incomplete");
             case NOTHING_COLLECTED -> Verdict.nothingCollected();
+            case CRASHED -> Verdict.crashed("crashed");
         };
     }
 
@@ -96,6 +97,7 @@ class CliRunVerdictExitTest {
             case CLEAN, NOTHING_COLLECTED -> 0;
             case FINDINGS -> 1;
             case INCOMPLETE -> 2;
+            case CRASHED -> 3;
         };
     }
 

@@ -98,13 +98,44 @@ public class CstLinter {
                                                       SourceFile source,
                                                       LintContext ctx,
                                                       List<SuppressionExtractor.Suppression> suppressions) {
-        var diagnostics = rule.analyze(root, source.content(), ctx);
+        var diagnostics = analyzed(rule, root, source, ctx);
 
         return rule.usesScopedSuppression()
                ? diagnostics.filter(diagnostic -> !SuppressionExtractor.isSuppressed(suppressions,
                                                                                      diagnostic.ruleId(),
                                                                                      diagnostic.line()))
                : diagnostics;
+    }
+
+    /// The rule's findings, collected here so that a failure inside the lazy stream is still attributed to the rule.
+    @SuppressWarnings("JBCT-EX-03")
+    static Stream<Diagnostic> analyzed(CstLintRule rule, Cursor root, SourceFile source, LintContext ctx) {
+        // Third-party-style boundary: a rule is total by contract, and a broken one must still be named (#4392).
+        try {
+            return rule.analyze(root,
+                                source.content(),
+                                ctx)
+                       .toList()
+                       .stream();
+        } catch (RuntimeException | StackOverflowError failure) {
+            throw new RuleFailure(rule.ruleId(), failure);
+        }
+    }
+
+    /// Carries the id of a failing rule to the per-file guard.
+    static final class RuleFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        private final String ruleId;
+
+        RuleFailure(String ruleId, Throwable cause) {
+            super(cause);
+            this.ruleId = ruleId;
+        }
+
+        String ruleId() {
+            return ruleId;
+        }
     }
 
     /// The rules that run in a mode, in registration order: `business` runs every rule, `infrastructure` the rules whose

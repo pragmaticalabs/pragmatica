@@ -1,0 +1,4 @@
+### Fixed (2026-12-23 — #4392: one bad file ended a whole `jbct` run)
+- **A file without code is valid** (#4392). An empty, blank or comment-only `.java` file has no findings and is left as it is by the formatter. `[verified: jbct/jbct-lint/src/test/java/org/pragmatica/jbct/lint/cst/LintRunCrashTest.java]`
+- **A long string literal no longer overflows the stack** (#4392). Literal masking and the switch-label check are plain scans. `[verified: jbct/jbct-lint/src/test/java/org/pragmatica/jbct/lint/cst/rules/MapperSafetyTest.java]`
+- **A file `jbct` fails on is named, and the other files are still checked** (#4392). An exception or a `StackOverflowError` on one file gives the line `jbct failed on <file>: [rule <id>: ]<error>`, and the run exits with the new code `3`; the Maven goals fail the build with the same line. `OutOfMemoryError` is not caught. `[verified: jbct/jbct-lint/src/test/java/org/pragmatica/jbct/lint/cst/LintRunCrashTest.java]`

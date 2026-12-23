@@ -16,6 +16,7 @@ import org.pragmatica.jbct.lint.cst.RunOutcome.Channel;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Level;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Line;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Linted;
+import org.pragmatica.jbct.lint.cst.RunOutcome.Crashed;
 import org.pragmatica.jbct.lint.cst.RunOutcome.ParseFailed;
 import org.pragmatica.jbct.lint.cst.RunOutcome.ReadFailed;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Refused;
@@ -369,6 +370,7 @@ record RunLines(Invocation invocation,
         return switch (file.lint()) {
             case ReadFailed(var message) -> Option.some(error(readText(file, message)));
             case ParseFailed(var message) -> Option.some(error(parseText(file, message)));
+            case Crashed(var message) -> Option.some(error(crashText(file, message)));
             default -> formatFailureLine(file);
         };
     }
@@ -377,10 +379,31 @@ record RunLines(Invocation invocation,
         return switch (file.format()) {
             case ReadFailed(var message) -> Option.some(error(readText(file, message)));
             case ParseFailed(var message) -> Option.some(error(formatParseText(file, message)));
+            case Crashed(var message) -> Option.some(error(crashText(file, message)));
             case WriteFailed(var message) -> Option.some(error(writeText(file, message)));
             case Refused(var message) -> Option.some(error(refusedText(message)));
             default -> Option.none();
         };
+    }
+
+    /// The one line of a file jbct failed on: the same on every surface and in the build failure.
+    private static String crashText(FileResult file, String message) {
+        return "jbct failed on " + file.file() + ": " + message;
+    }
+
+    /// The crash lines of the run in file order; empty when jbct failed on no file.
+    static List<String> crashLines(List<FileResult> files) {
+        return files.stream()
+                    .flatMap(file -> crashLine(file).stream())
+                    .toList();
+    }
+
+    private static Option<String> crashLine(FileResult file) {
+        return file.lint() instanceof Crashed(var lintMessage)
+               ? Option.some(crashText(file, lintMessage))
+               : file.format() instanceof Crashed(var formatMessage)
+                 ? Option.some(crashText(file, formatMessage))
+                 : Option.none();
     }
 
     private String readText(FileResult file, String message) {
@@ -846,7 +869,9 @@ record RunLines(Invocation invocation,
 
     private Option<String> gapReason() {
         return overall().isPartial()
-               ? Option.some(overall().unparseable() + " file(s) could not be read or parsed and were NOT analysed")
+               ? Option.some(overall().unparseable() + (crashLines(files).isEmpty()
+                                                        ? " file(s) could not be read or parsed and were NOT analysed"
+                                                        : " file(s) could not be read, parsed or checked and were NOT analysed"))
                : Option.none();
     }
 
@@ -912,11 +937,11 @@ record RunLines(Invocation invocation,
     }
 
     private boolean lintUnreadable(FileResult file) {
-        return file.lint() instanceof ReadFailed || file.lint() instanceof ParseFailed;
+        return file.lint() instanceof ReadFailed || file.lint() instanceof ParseFailed || file.lint() instanceof Crashed;
     }
 
     private boolean formatUnreadable(FileResult file) {
-        return file.format() instanceof ReadFailed || file.format() instanceof ParseFailed;
+        return file.format() instanceof ReadFailed || file.format() instanceof ParseFailed || file.format() instanceof Crashed;
     }
 
     private boolean formatErrored(FileResult file) {
