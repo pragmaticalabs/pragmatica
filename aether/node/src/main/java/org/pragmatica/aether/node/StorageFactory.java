@@ -31,10 +31,12 @@ import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.storage.DhtStorageTier;
+import org.pragmatica.cluster.node.ForwardingError;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -2034,13 +2036,23 @@ public final class StorageFactory {
     }
 
     /// C-ENC-A-PHASES: the two passes of [#verifyKvMarkers]. `READ_ONLY` (phase 1) reads and submits nothing; `OPEN`
-    /// (phase 2) is the ruled O-1219-ENC-A sequence. An observer's attempt is read-only in both.
+    /// (phase 2) is the ruled O-1219-ENC-A sequence. An observer's attempt is read-only in both. `OPEN_AFTER_UNKNOWN` is
+    /// `OPEN` once an earlier attempt of the same loop ended without learning whether its marker write committed: it reads the
+    /// committed marker before it writes again (C-RHA2-L2 am3).
     enum MarkerPass {
         READ_ONLY,
-        OPEN
+        OPEN,
+        OPEN_AFTER_UNKNOWN;
+        boolean opens() {
+            return this != READ_ONLY;
+        }
     }
 
     /// #1052: the retry loop of one check in one `pass`, without touching `readGate` ([#verifyKvMarker] settles it).
+    ///
+    /// C-RHA2-L2 am3: an `OPEN` loop turns to [MarkerPass#OPEN_AFTER_UNKNOWN] at the first unknown write outcome and never
+    /// turns back, so a later attempt that fails before its re-read (a replica not ready) cannot drop the re-read. The turn is
+    /// made in chain order (`withFailure`), before `Retry` sees the failure and schedules the next attempt.
     private static Promise<Unit> retryKvMarker(EncryptionMarkerKv kv,
                                                EncryptionMarkerCheck check,
                                                org.pragmatica.lang.io.TimeSpan attemptTimeout,
@@ -2049,6 +2061,7 @@ public final class StorageFactory {
                                                MarkerPass pass,
                                                org.pragmatica.lang.io.TimeSpan notBackedUpInfoWindow) {
         var attempts = new AtomicInteger();
+        var currentPass = new AtomicReference<>(pass);
         var withinInfoWindow = withinWindowFromNow(notBackedUpInfoWindow);
 
         return Retry.retry()
@@ -2058,9 +2071,23 @@ public final class StorageFactory {
                                                         check,
                                                         attemptTimeout,
                                                         stopped,
-                                                        pass,
+                                                        currentPass.get(),
                                                         attempts.incrementAndGet(),
-                                                        withinInfoWindow));
+                                                        withinInfoWindow).withFailure(cause -> rereadAfterUnknown(currentPass,
+                                                                                                                  cause)));
+    }
+
+    private static void rereadAfterUnknown(AtomicReference<MarkerPass> currentPass, Cause cause) {
+        if (leavesWriteUnknown(cause)) {
+            currentPass.compareAndSet(MarkerPass.OPEN, MarkerPass.OPEN_AFTER_UNKNOWN);
+        }
+    }
+
+    /// Whether the attempt that ended with `cause` may have committed a marker without learning it: the forwarder's unknown
+    /// outcome, or the attempt's own bound, which can also expire before the write was submitted (the re-read is then only
+    /// redundant).
+    private static boolean leavesWriteUnknown(Cause cause) {
+        return cause instanceof EncryptionMarkerKv.MarkerReadPending.WriteOutcomeUnknown || cause instanceof EncryptionError.DhtMarkerCheckTimedOut;
     }
 
     /// Whether `window` has not yet elapsed since this call, read when the supplier is asked.
@@ -2111,7 +2138,7 @@ public final class StorageFactory {
 
     /// A passed phase-1 read admits nothing, so only the `OPEN` pass closes the warning (C-ENC-A-PHASES).
     private static void reportPassed(EncryptionMarkerCheck check, MarkerPass pass) {
-        if (pass == MarkerPass.OPEN) {
+        if (pass.opens()) {
             reportMarkerVerified(check);
         }
     }
@@ -2202,7 +2229,8 @@ public final class StorageFactory {
                                               MarkerPass pass) {
         return switch (pass) {
             case READ_ONLY -> readOwnMode(kv, check, key, timeout);
-            case OPEN -> openInOwnMode(kv, check, key, timeout);
+            case OPEN -> openInOwnMode(kv, check, key, timeout, kv::committedModeAfterWriting);
+            case OPEN_AFTER_UNKNOWN -> openInOwnMode(kv, check, key, timeout, kv::committedModeOrWriting);
         };
     }
 
@@ -2234,20 +2262,24 @@ public final class StorageFactory {
     /// The write is write-once, so the first opener's mode is the one committed and a later opener of the other mode reads it
     /// back and refuses. An absent marker after its own write is retryable (C-D6MODE-1 Q6). On a backup-enabled cluster the
     /// write before the restore decision is refused `RestoreGate.RestorePending`, which is retried.
+    ///
+    /// `committedMode` is how the attempt obtains the committed mode: [EncryptionMarkerKv#committedModeAfterWriting], or
+    /// [EncryptionMarkerKv#committedModeOrWriting] once an earlier write's outcome is unknown. The open rule is the same.
     private static Promise<Unit> openInOwnMode(EncryptionMarkerKv kv,
                                                EncryptionMarkerCheck check,
                                                EncryptionMarkerKey key,
-                                               org.pragmatica.lang.io.TimeSpan timeout) {
-        return kv.committedModeAfterWriting(key,
-                                            ownMode(check))
-                 .timeout(timeout)
-                 .mapError(cause -> remapMarkerTimeout(cause,
-                                                       check.instanceName(),
-                                                       timeout))
-                 .flatMap(committed -> committed.toResult(new EncryptionMarkerKv.MarkerReadPending.OwnWritePending())
-                                                .flatMap(value -> requireOwnMode(value, check))
-                                                .flatMap(_ -> awaitCovered(kv, check, key))
-                                                .async());
+                                               org.pragmatica.lang.io.TimeSpan timeout,
+                                               Fn2<Promise<Option<EncryptionMarkerValue>>, EncryptionMarkerKey, EncryptionMarkerValue> committedMode) {
+        return committedMode.apply(key,
+                                   ownMode(check))
+                            .timeout(timeout)
+                            .mapError(cause -> remapMarkerTimeout(cause,
+                                                                  check.instanceName(),
+                                                                  timeout))
+                            .flatMap(committed -> committed.toResult(new EncryptionMarkerKv.MarkerReadPending.OwnWritePending())
+                                                           .flatMap(value -> requireOwnMode(value, check))
+                                                           .flatMap(_ -> awaitCovered(kv, check, key))
+                                                           .async());
     }
 
     private static EncryptionMarkerValue ownMode(EncryptionMarkerCheck check) {
@@ -2277,7 +2309,7 @@ public final class StorageFactory {
                                                    EncryptionMarkerCheck check,
                                                    EncryptionMarkerKey key,
                                                    MarkerPass pass) {
-        return pass == MarkerPass.OPEN
+        return pass.opens()
                ? awaitCovered(kv, check, key)
                : Result.unitResult();
     }
@@ -2481,10 +2513,18 @@ public final class StorageFactory {
     /// ([EncryptionError.DhtMarkerCheckTimedOut]) -- never [EncryptionError.EncryptedTierRequiresKeyring], which means the
     /// opposite: the marker WAS read after the read precondition held, it says encrypted, and no keyring is configured for
     /// the instance ([#requireOwnMode] -- the only branch that raises it here).
+    ///
+    /// C-RHA2-L2 am3, #1052: a worker's forwarded marker write that got no answer arrives as the terminal
+    /// [ForwardingError.OutcomeUnknown], because the forwarder never re-sends. This check may repeat it: the marker key is
+    /// write-once at the applier (`WriteOnceKey`), so a repeat of the same mode changes nothing and a different committed mode
+    /// refuses it, and the next attempt re-reads before it writes ([MarkerPass#OPEN_AFTER_UNKNOWN]). It therefore becomes the
+    /// retryable [EncryptionMarkerKv.MarkerReadPending.WriteOutcomeUnknown], for this caller only.
     private static Cause remapMarkerTimeout(Cause cause, String instanceName, org.pragmatica.lang.io.TimeSpan timeout) {
-        return cause instanceof CoreError.Timeout
-               ? new EncryptionError.DhtMarkerCheckTimedOut(instanceName, timeout.millis())
-               : cause;
+        return switch (cause) {
+            case CoreError.Timeout _ -> new EncryptionError.DhtMarkerCheckTimedOut(instanceName, timeout.millis());
+            case ForwardingError.OutcomeUnknown unknown -> EncryptionMarkerKv.MarkerReadPending.WriteOutcomeUnknown.writeOutcomeUnknown(unknown);
+            default -> cause;
+        };
     }
 
     /// A0b: the tier the operator asked for by writing `disk_path` fails the boot when it cannot be opened, and so does a

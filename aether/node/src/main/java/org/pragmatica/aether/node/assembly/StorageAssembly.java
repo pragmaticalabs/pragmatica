@@ -30,7 +30,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.storage.DelegatedStorageAdapter;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -110,7 +110,7 @@ public sealed interface StorageAssembly {
     /// What `artifactStorage` reads from the assembly built so far.
     record ArtifactStorageInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 ClusterNode<KVCommand<AetherKey>> clusterNode,
                                  DistributedDHTClient dhtClient,
                                  Map<String, StorageFactory.StorageSetup> storageSetups) {}
 

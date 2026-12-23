@@ -6,8 +6,12 @@ package org.pragmatica.aether.pg.parser;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.peg.cst.CstArray;
 import org.pragmatica.peg.diagnostic.Diagnostic;
@@ -71,7 +75,124 @@ public final class PostgresParser {
     private static final String INLINE_PREFIX = "INLINE_";
     private static final String LITERAL_RULE = "literal";
 
+    /// The characters PostgreSQL builds operator names from.
+    private static final String OPERATOR_CHARS = "+-*/<>=~!@#%^&|`?";
+
+    /// An operator name holding one of these may end in `+` or `-`; any other may not, so there they start a new one.
+    private static final String SIGN_KEEPING_CHARS = "~!@#%^&|`?";
+
+    /// The operators the grammar's expression rules take; see `OtherOp` and the levels below it in `postgres.peg`.
+    private static final Set<String> SUPPORTED_OPERATORS = Set.of("=",
+                                                                  "<>",
+                                                                  "!=",
+                                                                  "<",
+                                                                  ">",
+                                                                  "<=",
+                                                                  ">=",
+                                                                  "+",
+                                                                  "-",
+                                                                  "*",
+                                                                  "/",
+                                                                  "%",
+                                                                  "^",
+                                                                  "||",
+                                                                  "->",
+                                                                  "->>",
+                                                                  "#>",
+                                                                  "#>>",
+                                                                  "@>",
+                                                                  "<@",
+                                                                  "&&",
+                                                                  "@@",
+                                                                  "@?",
+                                                                  "?",
+                                                                  "?|",
+                                                                  "?&");
+
+    /// Forms PostgreSQL accepts after or between operands that are written with words, which the expression rules do
+    /// not take. Each pattern spans the words a parse can fail at: `AT` or `OPERATOR` may first be read as an alias.
+    private static final List<Map.Entry<String, Pattern>> WORD_OPERATORS = List.of(wordOperator("COLLATE", "COLLATE\\b"),
+                                                                                   wordOperator("AT TIME ZONE",
+                                                                                                "AT\\s+TIME\\s+ZONE\\b"),
+                                                                                   wordOperator("OPERATOR()",
+                                                                                                "OPERATOR\\s*\\("));
+
     private PostgresParser() {}
+
+    /// The operator written at `offset` of `sql`, when the grammar has no rule for it: a parse that fails there is a
+    /// refusal of that operator. Named as PostgreSQL would read it.
+    private static Option<String> unsupportedOperator(String sql, int offset) {
+        if (!isOperatorChar(sql, offset)) {
+            return Option.empty();
+        }
+
+        var start = offset;
+        var end = offset;
+        // A comment that touches the operator ends it.
+        while (isOperatorChar(sql, start - 1) && !sql.startsWith("*/", start - 2)) {
+            start--;
+        }
+
+        while (isOperatorChar(sql, end)) {
+            end++;
+        }
+
+        return Option.present(operatorName(sql.substring(start, end))).filter(name -> !SUPPORTED_OPERATORS.contains(name));
+    }
+
+    private static Map.Entry<String, Pattern> wordOperator(String name, String words) {
+        return Map.entry(name, Pattern.compile("\\b" + words, Pattern.CASE_INSENSITIVE));
+    }
+
+    /// The word-written operator covering `offset` of `sql`, where a parse failed.
+    private static Option<String> unsupportedWordOperator(String sql, int offset) {
+        return Option.from(WORD_OPERATORS.stream()
+                                         .filter(word -> covers(word.getValue(),
+                                                                sql,
+                                                                offset))
+                                         .map(Map.Entry::getKey)
+                                         .findFirst());
+    }
+
+    private static boolean covers(Pattern pattern, String sql, int offset) {
+        return pattern.matcher(sql)
+                      .results()
+                      .anyMatch(match -> match.start() <= offset && offset < match.end());
+    }
+
+    private static String unsupportedNotice(String operator) {
+        return ": operator '%s' is not supported".formatted(operator);
+    }
+
+    private static boolean isOperatorChar(String sql, int index) {
+        return index >= 0
+               && index < sql.length()
+               && OPERATOR_CHARS.indexOf(sql.charAt(index)) >= 0;
+    }
+
+    /// The operator a run of operator characters starts with: a comment ends it, and so does a trailing sign.
+    private static String operatorName(String run) {
+        var name = withoutComment(withoutComment(run, "--"), "/*");
+
+        while (name.length() > 1 && endsWithSign(name) && name.chars()
+                                                              .noneMatch(c -> SIGN_KEEPING_CHARS.indexOf(c) >= 0)) {
+            name = name.substring(0, name.length() - 1);
+        }
+
+        return name;
+    }
+
+    private static String withoutComment(String run, String marker) {
+        var at = run.indexOf(marker);
+
+        return at < 0
+               ? run
+               : run.substring(0, at);
+    }
+
+    private static boolean endsWithSign(String name) {
+        return name.endsWith("+") || name.endsWith("-");
+    }
 
     public static PostgresParser create() {
         return new PostgresParser();
@@ -111,8 +232,13 @@ public final class PostgresParser {
             var more = diagnostics.size() > 1
                        ? " (+%d more)".formatted(diagnostics.size() - 1)
                        : "";
+            var unsupported = unsupportedOperator(input,
+                                                  first.offset()).orElse(() -> unsupportedWordOperator(input,
+                                                                                                       first.offset()))
+                                                 .map(PostgresParser::unsupportedNotice)
+                                                 .or("");
 
-            return "%s at %d:%d%s".formatted(expected, at.line(), at.column(), more);
+            return "%s at %d:%d%s%s".formatted(expected, at.line(), at.column(), more, unsupported);
         }
 
         public <T> Result<T> result() {

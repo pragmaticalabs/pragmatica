@@ -23,7 +23,7 @@ import org.pragmatica.aether.node.CoreAdmission;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.stream.replication.ReplicaSetController;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
@@ -93,7 +93,7 @@ class MembershipAssemblyAlertWiringTest {
         when(config.self()).thenReturn(SELF);
         when(config.workerConfig()).thenReturn(Option.none());
         when(config.topology()).thenReturn(new TopologyConfig(SELF, 5, timeSpan(1).seconds(), timeSpan(10).seconds(), coreNodes));
-        var clusterNode = Mockito.mock(RabiaNode.class);
+        var clusterNode = Mockito.mock(WorkerNode.class);
         var topologyObserver = Mockito.mock(TopologyObserver.class);
 
         when(clusterNode.topologyManager()).thenReturn(topologyObserver);
@@ -101,7 +101,7 @@ class MembershipAssemblyAlertWiringTest {
         when(topologyObserver.inQuorum()).thenReturn(() -> true);
         return new MembershipAssembly.MembershipJournalInputs(config,
                                                               wiredRouter(),
-                                                              (RabiaNode<KVCommand<AetherKey>>) clusterNode,
+                                                              (WorkerNode<KVCommand<AetherKey>>) clusterNode,
                                                               Mockito.mock(HlcClock.class),
                                                               Mockito.mock(GenerationSnapshotSource.class),
                                                               Mockito.mock(ClusterSyncCollector.class),
