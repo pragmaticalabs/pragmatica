@@ -15,9 +15,9 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
-import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.config.UploadConfig;
 import org.pragmatica.aether.http.handler.UploadHandle;
@@ -52,8 +52,12 @@ import org.pragmatica.storage.Page;
 import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// U2 part 1: every test of [AppHttpServerIngestGateTest] runs again with `[app-http.upload] streaming_ingest` on, over
 /// HTTP/1.1 and HTTP/3 (U1 parity on the streaming path: auth before body, the per-route limits including chunked, the
@@ -92,7 +96,10 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     private ContentStore sliceStore() {
         var namespace = SliceNamespace.sliceNamespace(ArtifactBase.artifactBase(ARTIFACT)).unwrap();
 
-        return UploadIngest.uploadIngest(contentStorage, timeSpan(1).hours()).store(namespace).unwrap();
+        return UploadIngest.uploadIngest(contentStorage,
+                                         timeSpan(1).hours())
+                           .store(namespace)
+                           .unwrap();
     }
 
     private static byte[] read(ContentStore store, ObjectRef ref) {
@@ -102,6 +109,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         for (var next = stream.next().await(WAIT).unwrap(); next.isPresent(); next = stream.next().await(WAIT).unwrap()) {
             next.onPresent(buffer -> out.writeBytes(copy(buffer)));
         }
+
         stream.close().await(WAIT);
 
         return out.toByteArray();
@@ -116,7 +124,13 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     }
 
     private int catalogSize() {
-        return sliceStore().list(Option.none(), Option.none(), 1000).await(WAIT).unwrap().items().size();
+        return sliceStore().list(Option.none(),
+                                 Option.none(),
+                                 1000)
+                         .await(WAIT)
+                         .unwrap()
+                         .items()
+                         .size();
     }
 
     private UploadHandle servedUpload() {
@@ -125,18 +139,19 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         assertThat(request).as("the request reached the slice").isNotNull();
         assertThat(request.body()).as("the body travels by reference, never inline").isEmpty();
 
-        return request.upload().unwrap();
+        return request.upload()
+                      .unwrap();
     }
 
     private ObjectRef refOf(UploadHandle handle, int file) {
-        return org.pragmatica.aether.http.upload.UploadObjects.objectRef(handle.files().get(file).object()).unwrap();
+        return org.pragmatica.aether.http.upload.UploadObjects.objectRef(handle.files().get(file).object())
+                                                              .unwrap();
     }
 
     // ---- U1 tests whose expectation the streaming path changes, each replaced with what streaming promises
-
     private static final String NO_PART_WORKER = "U2: the streaming path has no part-limit worker; the decoder enforces the part "
-                                                 + "limits as the body streams (MultipartDecoderTest, the maxFiles/maxFileSize/"
-                                                 + "maxFields/maxFieldSize tests of this class)";
+                                               + "limits as the body streams (MultipartDecoderTest, the maxFiles/maxFileSize/"
+                                               + "maxFields/maxFieldSize tests of this class)";
 
     @Override
     @Test
@@ -169,8 +184,8 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     void aFailureOnThePartLimitWorker_isAnswered500_overHttp3() {}
 
     private static final String RESERVES_WRITE_BUFFER = "U2: a streamed upload reserves the smaller of its length and its write "
-                                                        + "buffer, not its declared length: "
-                                                        + "streamedUpload_reservesTheSmallerOfItsLengthAndItsWriteBuffer";
+                                                      + "buffer, not its declared length: "
+                                                      + "streamedUpload_reservesTheSmallerOfItsLengthAndItsWriteBuffer";
 
     @Override
     @Test
@@ -201,7 +216,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         var client = client(protocol);
 
         assertThat(client.postDeclaredOnly("/api/huge/", KEY_A, 4L * 1024 * MIB + 1).status()).as("one byte over the route's 4 GiB")
-                                                                                         .isEqualTo(413);
+                  .isEqualTo(413);
         assertThat(client.postDeclaredOnly("/api/huge/", KEY_A, Long.MAX_VALUE).status()).isIn(400, 413);
         assertThat(served.get()).isZero();
     }
@@ -225,10 +240,14 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         var client = client(protocol);
 
         assertThat(client.postBody("/api/files/", KEY_A, "application/octet-stream", new byte[4096]).status()).as("not multipart: stored")
-                                                                                                             .isEqualTo(200);
+                  .isEqualTo(200);
         assertThat(servedUpload().files()).hasSize(1);
-        assertThat(client.postBody("/api/files/", KEY_A, MULTIPART, "not a multipart body".getBytes(StandardCharsets.UTF_8)).status())
-            .as("multipart that does not decode").isEqualTo(400);
+        assertThat(client.postBody("/api/files/",
+                                   KEY_A,
+                                   MULTIPART,
+                                   "not a multipart body".getBytes(StandardCharsets.UTF_8))
+                         .status()).as("multipart that does not decode")
+                  .isEqualTo(400);
         assertThat(served.get()).isEqualTo(1);
     }
 
@@ -248,9 +267,10 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
 
     private void nestedPart_isRefused400_onEveryUploadRoute(Protocol protocol) throws Exception {
         start(protocol, defaults(), 10 * MIB);
-        var nested = ("--" + BOUNDARY + "\r\nContent-Disposition: form-data; name=\"n\"\r\nContent-Type: multipart/mixed; boundary=IN"
-                      + "\r\n\r\n--IN\r\nContent-Disposition: file; filename=\"f.bin\"\r\n\r\nx\r\n--IN--\r\n\r\n--" + BOUNDARY
-                      + "--\r\n").getBytes(StandardCharsets.ISO_8859_1);
+        var nested = ("--" + BOUNDARY
+                     + "\r\nContent-Disposition: form-data; name=\"n\"\r\nContent-Type: multipart/mixed; boundary=IN"
+                     + "\r\n\r\n--IN\r\nContent-Disposition: file; filename=\"f.bin\"\r\n\r\nx\r\n--IN--\r\n\r\n--" + BOUNDARY
+                     + "--\r\n").getBytes(StandardCharsets.ISO_8859_1);
         var cap = new Part[128];
 
         for (var index = 0; index < cap.length; index++) {
@@ -262,8 +282,10 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
 
         capThenNested.write(fields, 0, fields.length - ("--" + BOUNDARY + "--\r\n").length());
         capThenNested.writeBytes(nested);
-
-        assertThat(statusOf(protocol, "/api/files/", capThenNested.toByteArray())).as("128 fields, then a nested part").isEqualTo(400);
+        assertThat(statusOf(protocol,
+                            "/api/files/",
+                            capThenNested.toByteArray())).as("128 fields, then a nested part")
+                  .isEqualTo(400);
         assertThat(statusOf(protocol, "/api/files/", nested)).isEqualTo(400);
         assertThat(statusOf(protocol, "/api/upload/", nested)).as("a route without part limits too").isEqualTo(400);
         assertThat(served.get()).as("never dispatched").isZero();
@@ -294,17 +316,20 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
 
         var plain = client(protocol).postBody("/api/undeclared/", KEY_A, MULTIPART, multipart(overTheCap));
 
-        assertThat(plain.status()).as("not an upload route: the body is aggregated and left to the handler").isEqualTo(200);
+        assertThat(plain.status()).as("not an upload route: the body is aggregated and left to the handler")
+                  .isEqualTo(200);
         assertThat(lastServed.get().upload().isEmpty()).as("and nothing was stored for it").isTrue();
-        assertThat(client(protocol).postBody("/api/upload/", KEY_A, MULTIPART, multipart(overTheCap)).status())
-            .as("an upload route without part limits: 200 parts cross the decoder's cap of 128").isEqualTo(413);
+        assertThat(client(protocol).postBody("/api/upload/",
+                                             KEY_A,
+                                             MULTIPART,
+                                             multipart(overTheCap)).status()).as("an upload route without part limits: 200 parts cross the decoder's cap of 128")
+                  .isEqualTo(413);
         assertThat(client(protocol).post("/api/undeclared/", Option.some(KEY_A), 512 * 1024, Mode.DECLARED).status()).isEqualTo(413);
         assertThat(client(protocol).post("/api/undeclared/", Option.none(), 16, Mode.DECLARED).status()).isEqualTo(401);
         assertThat(served.get()).isEqualTo(1);
     }
 
     // ---- stored, and handed over by reference
-
     @Test
     void binaryUpload_isStoredAndReachesTheSliceByReference_overHttp1() throws Exception {
         binaryUpload_isStoredAndReachesTheSliceByReference(Protocol.H1);
@@ -318,7 +343,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     private void binaryUpload_isStoredAndReachesTheSliceByReference(Protocol protocol) throws Exception {
         start(protocol, defaults().withUnclaimedTtl(UNCLAIMED_TTL), 10 * MIB);
         var body = random(9 * MIB + 5, 1);
-
         var reply = client(protocol).postBody("/api/upload/", KEY_A, "application/octet-stream", body);
 
         assertThat(reply.status()).as(reply.text()).isEqualTo(200);
@@ -340,8 +364,8 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         var expected = meta.createdAt().plus(UNCLAIMED_TTL.duration());
 
         assertThat(meta.expiresAt().toOptional()).as("expiresAt = ingest time + unclaimed_ttl")
-                                                 .hasValueSatisfying(expiresAt -> assertThat(expiresAt).isBetween(expected.minusSeconds(60),
-                                                                                                                  expected.plusSeconds(1)));
+                  .hasValueSatisfying(expiresAt -> assertThat(expiresAt).isBetween(expected.minusSeconds(60),
+                                                                                   expected.plusSeconds(1)));
     }
 
     @Test
@@ -358,8 +382,9 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         start(protocol, defaults().withUnclaimedTtl(UNCLAIMED_TTL), 10 * MIB);
         var first = random(5 * MIB + 1, 2);
         var second = random(10_000, 3);
-        var body = multipart(Part.field("comment", "hello"), new Part("a", "a.bin", first), new Part("b", "b.bin", second));
-
+        var body = multipart(Part.field("comment", "hello"),
+                             new Part("a", "a.bin", first),
+                             new Part("b", "b.bin", second));
         var reply = client(protocol).postBody("/api/upload/", KEY_A, MULTIPART, body);
 
         assertThat(reply.status()).as(reply.text()).isEqualTo(200);
@@ -375,7 +400,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     }
 
     // ---- refusals leave nothing behind
-
     /// Spec §4 U2: malformed multipart is answered 400, the open writer is aborted and no catalog entry is left, here
     /// with a whole file already committed before the malformed delimiter.
     @Test
@@ -397,7 +421,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
 
         body.write(valid, 0, cut);
         body.writeBytes(("\r\n--" + BOUNDARY + "!!not-a-delimiter-end").getBytes(StandardCharsets.ISO_8859_1));
-
         var reply = client(protocol).postBody("/api/upload/", KEY_A, MULTIPART, body.toByteArray());
 
         assertThat(reply.status()).as(reply.text()).isEqualTo(400);
@@ -408,7 +431,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     @Test
     void multipartWithoutBoundary_isRefused400OnTheHeaders() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         assertThat(classifyUpload("multipart/form-data", 100)).isInstanceOf(Disposition.Reject.class);
         assertThat(uploadAdmissionOf().reservedBytes()).as("refused before a permit is taken").isZero();
     }
@@ -419,17 +441,16 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         while (catalogSize() != 0 && System.nanoTime() < deadline) {
             Thread.sleep(20);
         }
+
         assertThat(catalogSize()).as("no catalog entry is left for a refused upload").isZero();
     }
 
     // ---- the byte budget
-
     /// A streamed upload reserves what its writes can hold in flight, not its declared length: a 100 MiB declaration
     /// reserves 20 MiB, a 1 MiB one reserves 1 MiB.
     @Test
     void streamedUpload_reservesTheSmallerOfItsLengthAndItsWriteBuffer() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         assertThat(classifyUpload("application/octet-stream", 100L * MIB)).isInstanceOf(Disposition.Stream.class);
         assertThat(uploadAdmissionOf().reservedBytes()).isEqualTo(WRITE_BUFFER);
         assertThat(classifyUpload("application/octet-stream", MIB)).isInstanceOf(Disposition.Stream.class);
@@ -442,16 +463,18 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     @Test
     void sixtyFourConcurrentUploads_fitABudgetOfSixtyFourWriteBuffers_andTheNextIsRefused() throws Exception {
         start(Protocol.H1,
-              defaults().withMaxInFlightBytes(64 * WRITE_BUFFER).withMaxConcurrent(1000).withMaxConcurrentPerPrincipal(1000),
+              defaults().withMaxInFlightBytes(64 * WRITE_BUFFER)
+                      .withMaxConcurrent(1000)
+                      .withMaxConcurrentPerPrincipal(1000),
               10 * MIB);
-
         for (var upload = 0; upload < 64; upload++) {
             assertThat(classifyUpload("application/octet-stream", 100L * MIB)).as("upload %d", upload)
-                                                                                .isInstanceOf(Disposition.Stream.class);
+                      .isInstanceOf(Disposition.Stream.class);
         }
+
         assertThat(uploadAdmissionOf().reservedBytes()).isEqualTo(64 * WRITE_BUFFER);
         assertThat(classifyUpload("application/octet-stream", 100L * MIB)).as("the budget is spent")
-                                                                            .isInstanceOf(Disposition.Reject.class);
+                  .isInstanceOf(Disposition.Reject.class);
     }
 
     /// A streamed body is never held whole, so no in-memory bound applies: a route declaring 4 GiB under an 8 GiB ceiling
@@ -459,7 +482,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     @Test
     void streamedLimit_isTheRoutesUnderTheCeiling_withNoInMemoryBound() throws Exception {
         start(Protocol.H1, defaults().withMaxSizeCeiling(8L * 1024 * MIB), 10 * MIB);
-
         var huge = classify(HttpMethod.POST, "/api/huge/x", Option.some(KEY_A));
 
         assertThat(huge).isInstanceOf(Disposition.Stream.class);
@@ -470,7 +492,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     @Test
     void streamedLimit_ofARouteDeclaringNone_isTheListenersMaxRequestSize() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         var undeclared = classify(HttpMethod.POST, "/api/openupload/x", Option.some(KEY_A));
 
         assertThat(undeclared).isInstanceOf(Disposition.Stream.class);
@@ -481,7 +502,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     @Test
     void streamedLimit_aboveTheCeiling_isTheCeiling() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         var huge = classify(HttpMethod.POST, "/api/huge/x", Option.some(KEY_A));
 
         assertThat(huge).isInstanceOf(Disposition.Stream.class);
@@ -489,13 +509,11 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     }
 
     // ---- a stored upload that reaches no slice is deleted
-
     /// The head passed security, the body was stored, then dispatch refused it (here: no key on a protected route, as when
     /// the route's security changed meanwhile): the stored upload is discarded before the refusal is answered.
     @Test
     void storedUpload_refusedBySecurityAtDispatch_isDiscarded() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         var outcome = dispatchStored("/api/big/", Option.none());
 
         assertThat(outcome.discarded()).as("the stored upload is deleted once").isEqualTo(1);
@@ -508,7 +526,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     @Test
     void storedUpload_whoseRouteNoLongerResolves_isDiscarded() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         var outcome = dispatchStored("/api/no-such-route/x", Option.some(KEY_A));
 
         assertThat(outcome.discarded()).as("the stored upload is deleted once").isEqualTo(1);
@@ -522,7 +539,17 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     void storedUpload_forRemoteRouteWithoutAForwarder_isDeleted_andAnswered503() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
         var node = org.pragmatica.consensus.NodeId.nodeId("serving-node").unwrap();
-        var entry = org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry.activeRoute("POST", "/remote/", "create", "UNSPECIFIED", "UNSPECIFIED", 0, List.of(), List.of(), true, 4 * MIB, 0);
+        var entry = org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry.activeRoute("POST",
+                                                                                                           "/remote/",
+                                                                                                           "create",
+                                                                                                           "UNSPECIFIED",
+                                                                                                           "UNSPECIFIED",
+                                                                                                           0,
+                                                                                                           List.of(),
+                                                                                                           List.of(),
+                                                                                                           true,
+                                                                                                           4 * MIB,
+                                                                                                           0);
 
         registerRoute(node, entry);
         publishRouteTableOnce(Protocol.H1, "/remote/");
@@ -538,7 +565,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     void storedUpload_refusedByTheRateLimit_isDeleted() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
         dispatchFailure = org.pragmatica.aether.slice.RateGuardError.LimitExceeded.limitExceeded(1000, 10, 0, 0);
-
         var outcome = dispatchStored("/api/upload/x", Option.some(KEY_A));
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.TOO_MANY_REQUESTS));
@@ -550,7 +576,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     void storedUpload_refusedByInvocationAdmission_isDeleted() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
         dispatchFailure = org.pragmatica.aether.invoke.InvocationAdmission.Error.DRAINING;
-
         var outcome = dispatchStored("/api/upload/x", Option.some(KEY_A));
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.SERVICE_UNAVAILABLE));
@@ -563,7 +588,6 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     void storedUpload_whoseSliceFailed_isKept() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
         dispatchFailure = org.pragmatica.lang.utils.Causes.cause("slice failed after claiming");
-
         var outcome = dispatchStored("/api/upload/x", Option.some(KEY_A));
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.INTERNAL_SERVER_ERROR));
@@ -571,24 +595,22 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     }
 
     // ---- a refused stored upload is answered once its delete has finished, whether the delete succeeds or fails (#2921)
-
     private static final long SLOW_DELETE_MILLIS = 400;
     private static final Cause DELETE_FAILED = Causes.cause("the stored upload could not be deleted");
 
     @Test
     void storedUpload_refusedBySecurityAtDispatch_isAnswered401OnlyAfterItsDeleteFinished_whenTheDeleteIsSlow() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         var outcome = dispatchStoredWithDelete("/api/big/", Option.none(), Option.none());
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.UNAUTHORIZED));
-        assertThat(outcome.deleteFinishedAtAnswer()).as("the 401 was observable while the delete was in flight").isTrue();
+        assertThat(outcome.deleteFinishedAtAnswer()).as("the 401 was observable while the delete was in flight")
+                  .isTrue();
     }
 
     @Test
     void storedUpload_refusedBySecurityAtDispatch_isStillAnswered401_whenTheDeleteFails() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         var outcome = dispatchStoredWithDelete("/api/big/", Option.none(), Option.some(DELETE_FAILED));
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.UNAUTHORIZED));
@@ -598,17 +620,16 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     @Test
     void storedUpload_whoseRouteNoLongerResolves_isAnswered404OnlyAfterItsDeleteFinished_whenTheDeleteIsSlow() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         var outcome = dispatchStoredWithDelete("/api/no-such-route/x", Option.some(KEY_A), Option.none());
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.NOT_FOUND));
-        assertThat(outcome.deleteFinishedAtAnswer()).as("the 404 was observable while the delete was in flight").isTrue();
+        assertThat(outcome.deleteFinishedAtAnswer()).as("the 404 was observable while the delete was in flight")
+                  .isTrue();
     }
 
     @Test
     void storedUpload_whoseRouteNoLongerResolves_isStillAnswered404_whenTheDeleteFails() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
-
         var outcome = dispatchStoredWithDelete("/api/no-such-route/x", Option.some(KEY_A), Option.some(DELETE_FAILED));
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.NOT_FOUND));
@@ -619,18 +640,17 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     void storedUpload_refusedByTheRateLimit_isAnswered429OnlyAfterItsDeleteFinished_whenTheDeleteIsSlow() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
         dispatchFailure = org.pragmatica.aether.slice.RateGuardError.LimitExceeded.limitExceeded(1000, 10, 0, 0);
-
         var outcome = dispatchStoredWithDelete("/api/upload/x", Option.some(KEY_A), Option.none());
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.TOO_MANY_REQUESTS));
-        assertThat(outcome.deleteFinishedAtAnswer()).as("the 429 was observable while the delete was in flight").isTrue();
+        assertThat(outcome.deleteFinishedAtAnswer()).as("the 429 was observable while the delete was in flight")
+                  .isTrue();
     }
 
     @Test
     void storedUpload_refusedByTheRateLimit_isStillAnswered429_whenTheDeleteFails() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
         dispatchFailure = org.pragmatica.aether.slice.RateGuardError.LimitExceeded.limitExceeded(1000, 10, 0, 0);
-
         var outcome = dispatchStoredWithDelete("/api/upload/x", Option.some(KEY_A), Option.some(DELETE_FAILED));
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.TOO_MANY_REQUESTS));
@@ -641,18 +661,17 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     void storedUpload_forRemoteRouteWithoutAForwarder_isAnswered503OnlyAfterItsDeleteFinished_whenTheDeleteIsSlow() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
         publishRemoteRouteWithoutAForwarder();
-
         var outcome = dispatchStoredWithDelete("/remote/x", Option.some(KEY_A), Option.none());
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.SERVICE_UNAVAILABLE));
-        assertThat(outcome.deleteFinishedAtAnswer()).as("the 503 was observable while the delete was in flight").isTrue();
+        assertThat(outcome.deleteFinishedAtAnswer()).as("the 503 was observable while the delete was in flight")
+                  .isTrue();
     }
 
     @Test
     void storedUpload_forRemoteRouteWithoutAForwarder_isStillAnswered503_whenTheDeleteFails() throws Exception {
         start(Protocol.H1, defaults(), 10 * MIB);
         publishRemoteRouteWithoutAForwarder();
-
         var outcome = dispatchStoredWithDelete("/remote/x", Option.some(KEY_A), Option.some(DELETE_FAILED));
 
         assertThat(outcome.status()).isEqualTo(Option.some(HttpStatus.SERVICE_UNAVAILABLE));
@@ -661,7 +680,17 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
 
     private void publishRemoteRouteWithoutAForwarder() throws Exception {
         var node = org.pragmatica.consensus.NodeId.nodeId("serving-node").unwrap();
-        var entry = org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry.activeRoute("POST", "/remote/", "create", "UNSPECIFIED", "UNSPECIFIED", 0, List.of(), List.of(), true, 4 * MIB, 0);
+        var entry = org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry.activeRoute("POST",
+                                                                                                           "/remote/",
+                                                                                                           "create",
+                                                                                                           "UNSPECIFIED",
+                                                                                                           "UNSPECIFIED",
+                                                                                                           0,
+                                                                                                           List.of(),
+                                                                                                           List.of(),
+                                                                                                           true,
+                                                                                                           4 * MIB,
+                                                                                                           0);
 
         registerRoute(node, entry);
         publishRouteTableOnce(Protocol.H1, "/remote/");
@@ -676,9 +705,12 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         var finishedAtAnswer = new AtomicBoolean();
         var status = new AtomicReference<Option<HttpStatus>>(Option.none());
         var delete = Promise.<Unit> promise();
-        var headers = Headers.headers(key.map(value -> Map.of("x-api-key", List.of(value)))
-                                         .or(Map.of()));
-        var stored = IngestedRequest.ingestedRequest(new Head("req-gated", HttpMethod.POST, path, headers, QueryParams.queryParams(Map.of())),
+        var headers = Headers.headers(key.map(value -> Map.of("x-api-key", List.of(value))).or(Map.of()));
+        var stored = IngestedRequest.ingestedRequest(new Head("req-gated",
+                                                              HttpMethod.POST,
+                                                              path,
+                                                              headers,
+                                                              QueryParams.queryParams(Map.of())),
                                                      UploadHandle.uploadHandle(List.of(), Map.of()),
                                                      () -> delete);
 
@@ -695,6 +727,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+
         finished.set(true);
         delete.resolve(deleteFailure.fold(Result::unitResult, Cause::result));
     }
@@ -721,9 +754,12 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     private Dispatched dispatchStored(String path, Option<String> key) throws InterruptedException {
         var discarded = new AtomicInteger();
         var status = new AtomicReference<Option<HttpStatus>>(Option.none());
-        var headers = Headers.headers(key.map(value -> Map.of("x-api-key", List.of(value)))
-                                         .or(Map.of()));
-        var stored = IngestedRequest.ingestedRequest(new Head("req-stored", HttpMethod.POST, path, headers, QueryParams.queryParams(Map.of())),
+        var headers = Headers.headers(key.map(value -> Map.of("x-api-key", List.of(value))).or(Map.of()));
+        var stored = IngestedRequest.ingestedRequest(new Head("req-stored",
+                                                              HttpMethod.POST,
+                                                              path,
+                                                              headers,
+                                                              QueryParams.queryParams(Map.of())),
                                                      UploadHandle.uploadHandle(List.of(), Map.of()),
                                                      () -> Promise.success(discarded.incrementAndGet()).mapToUnit());
 
@@ -763,16 +799,19 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
                                              "content-length",
                                              List.of(Long.toString(length))));
 
-        return ((AppHttpServerAdapter) server).classify(new Head("req-u2", HttpMethod.POST, "/api/upload/x", headers,
+        return ((AppHttpServerAdapter) server).classify(new Head("req-u2",
+                                                                 HttpMethod.POST,
+                                                                 "/api/upload/x",
+                                                                 headers,
                                                                  QueryParams.queryParams(Map.of())));
     }
 
     // ---- server-side work longer than the QUIC idle timeout (#4072)
-
     /// How long the first block write stalls: past the QUIC idle timeout, 5 s on both ends (the listener's
     /// `maxIdleTimeout` and [H3Probe]'s), and well inside the HTTP/1.1 client's 15 s read timeout and the server's own
     /// stall bound (the 60 s read timeout).
     private static final TimeSpan PAST_QUIC_IDLE = timeSpan(6).seconds();
+
     /// Armed by a test once its server started, so nothing the start writes can take the stall.
     private final AtomicBoolean stallNextWrite = new AtomicBoolean();
 
@@ -784,8 +823,10 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         contentTier = _ -> StallingTier.stallingTier(memoryContent(), stallNextWrite, PAST_QUIC_IDLE);
         start(Protocol.H1, defaults(), 10 * MIB);
         stallNextWrite.set(true);
-
-        assertThat(statusOf(Protocol.H1, "/api/manyfiles/", multipart(filesOf(150)))).as("control: the server completes the stalled upload").isEqualTo(200);
+        assertThat(statusOf(Protocol.H1,
+                            "/api/manyfiles/",
+                            multipart(filesOf(150)))).as("control: the server completes the stalled upload")
+                  .isEqualTo(200);
         assertThat(served.get()).isEqualTo(1);
     }
 
@@ -797,32 +838,93 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         contentTier = _ -> StallingTier.stallingTier(memoryContent(), stallNextWrite, PAST_QUIC_IDLE);
         start(Protocol.H3, defaults(), 10 * MIB);
         stallNextWrite.set(true);
-
-        assertThat(statusOf(Protocol.H3, "/api/manyfiles/", multipart(filesOf(150)))).as("an answer, not an idled-out connection").isIn(200, 503);
+        assertThat(statusOf(Protocol.H3,
+                            "/api/manyfiles/",
+                            multipart(filesOf(150)))).as("an answer, not an idled-out connection")
+                  .isIn(200, 503);
     }
 
-    /// A disk whose next block write, once `armed`, is held for `stall` before it reaches the disk; every other call goes
-    /// straight through.
-    private static final class StallingTier implements StorageTier {
-        private final StorageTier disk;
-        private final AtomicBoolean armed;
-        private final TimeSpan stall;
+    // ---- the stall bound counts from the last completed block write (#4354)
+    /// The configured `idle_timeout`, which is also the bound on an `accept` with no block write completing.
+    private static final TimeSpan SHORT_STALL_BOUND = timeSpan(2).seconds();
 
-        private StallingTier(StorageTier disk, AtomicBoolean armed, TimeSpan stall) {
-            this.disk = disk;
-            this.armed = armed;
-            this.stall = stall;
+    /// Thirty small files arrive in one chunk, two block writes each (block and manifest), each far under the bound and
+    /// their sum far over it: storage is progressing the whole time, so the upload is stored.
+    @Test
+    void manySmallWritesUnderTheStallBound_whoseSumExceedsIt_areNotRefusedAsStalled() throws Exception {
+        contentTier = _ -> StallingTier.slowTier(memoryContent(), stallNextWrite, timeSpan(100).millis());
+        start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), 10 * MIB);
+        stallNextWrite.set(true);
+        var parts = new Part[30];
+
+        for (var index = 0; index < parts.length; index++) {
+            parts[index] = new Part("f" + index, "f" + index + ".bin", random(64, index));
         }
 
+        var started = System.nanoTime();
+        var status = statusOf(Protocol.H1, "/api/manyfiles/", multipart(parts));
+
+        assertThat(status).as("every block write completed within the stall bound").isEqualTo(200);
+        assertThat(System.nanoTime() - started).as("control: the writes together outlasted the bound")
+                  .isGreaterThan(SHORT_STALL_BOUND.nanos());
+        assertThat(served.get()).isEqualTo(1);
+    }
+
+    /// The other half: a block write that never completes ends the upload at the bound.
+    @Test
+    void aBlockWriteThatNeverCompletes_isRefusedAsStalled() throws Exception {
+        contentTier = _ -> StallingTier.hungTier(memoryContent(), stallNextWrite);
+        start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), 10 * MIB);
+        stallNextWrite.set(true);
+        assertThat(statusOf(Protocol.H1,
+                            "/api/manyfiles/",
+                            multipart(filesOf(3)))).as("a never-completing block write is answered, not waited on")
+                  .isEqualTo(503);
+        assertThat(served.get()).isZero();
+    }
+
+    /// A disk whose block writes go through `onPut`, which may delay or swallow them; every other call goes straight
+    /// through.
+    private static final class StallingTier implements StorageTier {
+        private final StorageTier disk;
+        private final Function<Supplier<Promise<Unit>>, Promise<Unit>> onPut;
+
+        private StallingTier(StorageTier disk, Function<Supplier<Promise<Unit>>, Promise<Unit>> onPut) {
+            this.disk = disk;
+            this.onPut = onPut;
+        }
+
+        /// The next block write, once `armed`, is held for `stall` before it reaches the disk.
         static StallingTier stallingTier(StorageTier disk, AtomicBoolean armed, TimeSpan stall) {
-            return new StallingTier(disk, armed, stall);
+            return new StallingTier(disk,
+                                    write -> armed.compareAndSet(true, false)
+                                             ? delayed(stall, write)
+                                             : write.get());
+        }
+
+        /// Every block write, once `armed`, is held for `delay`.
+        static StallingTier slowTier(StorageTier disk, AtomicBoolean armed, TimeSpan delay) {
+            return new StallingTier(disk,
+                                    write -> armed.get()
+                                             ? delayed(delay, write)
+                                             : write.get());
+        }
+
+        /// The next block write, once `armed`, never completes.
+        static StallingTier hungTier(StorageTier disk, AtomicBoolean armed) {
+            return new StallingTier(disk,
+                                    write -> armed.compareAndSet(true, false)
+                                             ? Promise.promise()
+                                             : write.get());
+        }
+
+        private static Promise<Unit> delayed(TimeSpan delay, Supplier<Promise<Unit>> write) {
+            return Promise.<Unit> promise(delay, Result::unitResult).flatMap(_ -> write.get());
         }
 
         @Override
         public Promise<Unit> put(BlockId id, byte[] content) {
-            return armed.compareAndSet(true, false)
-                   ? Promise.<Unit>promise(stall, Result::unitResult).flatMap(_ -> disk.put(id, content))
-                   : disk.put(id, content);
+            return onPut.apply(() -> disk.put(id, content));
         }
 
         @Override
