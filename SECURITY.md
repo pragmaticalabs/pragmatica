@@ -83,8 +83,8 @@ Two consequences follow directly:
     `QuicTlsProvider`). A node holding `cluster_secret` is admitted to consensus and receives the
     current gossip key by replaying the rotation record. Rotation therefore protects gossip
     confidentiality against a leaked GOSSIP KEY only; after a `cluster_secret` leak it changes nothing
-    about who can join or read cluster state. The remedy for a `cluster_secret` compromise is open
-    (#2474).
+    about who can join or read cluster state. Rotating the secret and CA in a running cluster comes
+    after 1.0 (#2474); until then see [Recovery after a `cluster_secret` leak](#recovery-after-a-cluster_secret-leak).
 
     **Exposure introduced by the boot refusal, stated as capability.** The refusal counts
     same-key-id-consecutive undecryptable datagrams, and an unencrypted datagram is **not**
@@ -273,6 +273,29 @@ providers hold one static secret-store key instead) is itself HKDF-derived from
 an attacker who captured it beforehand. To push independent gossip key material without a full
 secret rotation/restart, use `aether cluster rotate-gossip-key` (see "All nodes in a cluster trust
 each other completely" above), noting the limits stated there.
+
+### Recovery after a `cluster_secret` leak
+
+There is no in-place rotation of the secret or of the CA derived from it (#2474). The manual way out
+is to replace the secret on every node at once. **The sequence as a whole is not tested.**
+
+1. Treat cluster state as read, and possibly changed, by whoever held the secret.
+2. Stop every node. The CA is derived from the secret, so a node holding the new secret and a node
+   holding the old one cannot connect to each other: there is no node-by-node replacement.
+3. Give every node the new secret, and replace any API key that node configuration or environment
+   supplies.
+4. Start the cluster as a whole-cluster restart. What that loses, and what the `[backup]` restore
+   brings back, is described in
+   [backup-recovery.md](aether/docs/operators/runbooks/backup-recovery.md#restarting-a-whole-cluster--a-regular-start-then-the-restore).
+   A rotated gossip key is not in the backup, so gossip keys derive from the new secret.
+5. The restore brings API keys back with the rest of the state, including the bootstrap admin key,
+   which anyone holding the old secret can compute, and any key an intruder created. While an active
+   `ADMIN` key is restored, no new bootstrap admin key is registered. Create a new one with
+   `aether cluster rotate-key --role ADMIN --key-id <old admin key>`, then revoke every other key you
+   did not create yourself, the old bootstrap key first:
+   `aether cluster revoke-key <keyId> --immediate` (`aether cluster list-keys --audit` shows them).
+6. If you cannot trust the restored state, do not restore it: start with an empty `[backup]` remote
+   and redeploy from your own blueprints and configuration.
 
 ### Recognizing an untrusted-network deployment
 
