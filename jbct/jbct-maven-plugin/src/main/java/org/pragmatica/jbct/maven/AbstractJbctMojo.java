@@ -29,12 +29,17 @@ import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.project.MavenProject;
 
+import static org.pragmatica.lang.Result.success;
+
 
 /// Base class for JBCT Maven mojos with common configuration parameters.
 public abstract class AbstractJbctMojo extends AbstractMojo {
     private static final String MODE_PROPERTY = "jbct.mode";
     /// The flag name the summary line quotes as the source of an overridden mode.
     private static final String MODE_FLAG = "-D" + MODE_PROPERTY;
+    private static final String THREADS_PROPERTY = "jbct.threads";
+    /// The option name the refusal of a thread count below one quotes.
+    private static final String THREADS_FLAG = "-D" + THREADS_PROPERTY;
 
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     protected MavenProject project;
@@ -53,6 +58,11 @@ public abstract class AbstractJbctMojo extends AbstractMojo {
 
     @Parameter(property = "jbct.skip", defaultValue = "false")
     protected boolean skip;
+
+    /// Number of files `check`, `lint`, `format-check` and `score` process at the same time. Without it: 4, or the number
+    /// of processors when lower. `format` and `process` write files and always do one at a time.
+    @Parameter(property = THREADS_PROPERTY)
+    protected Integer threads;
 
     /// The mode given on the invocation (C7): the session's user property `jbct.mode`, which a command-line `-D` and a
     /// `-D` line of `.mvn/maven.config` both populate. A `<jbct.mode>` in the pom's `<properties>`, and a `jbct.mode`
@@ -124,13 +134,16 @@ public abstract class AbstractJbctMojo extends AbstractMojo {
     /// run's lines and findings are logged and a verdict that carries a failure text fails the build with that text.
     @Contract
     protected void perform(RootPlan plan, Invocation invocation) throws MojoExecutionException, MojoFailureException {
-        finish(performer.apply(plan, invocation.withModule(module())));
+        perform(plan, success(invocation));
     }
 
     /// As [#perform(RootPlan, Invocation)] for an invocation that may itself be refused.
     @Contract
     protected void perform(RootPlan plan, Result<Invocation> invocation) throws MojoExecutionException, MojoFailureException {
-        finish(invocation.map(asked -> asked.withModule(module())).flatMap(asked -> performer.apply(plan, asked)));
+        finish(invocation.map(asked -> asked.withModule(module()))
+                         .flatMap(asked -> asked.withThreads(Option.option(threads),
+                                                             THREADS_FLAG))
+                         .flatMap(asked -> performer.apply(plan, asked)));
     }
 
     @Contract

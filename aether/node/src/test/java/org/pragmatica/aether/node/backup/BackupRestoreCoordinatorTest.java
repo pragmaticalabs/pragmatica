@@ -1639,7 +1639,7 @@ class BackupRestoreCoordinatorTest {
         private static final NodeId STALE = NodeId.nodeId("core-old-9")
                                                   .unwrap();
         private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
-        private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
+        private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold");
         private static final OwnerEpoch OWNER = OwnerEpoch.ownerEpoch(1, 2)
                                                           .unwrap();
         private static final AetherKey.Streams.ConsumerGroupKey GROUP_KEY = AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(UID,
@@ -1649,14 +1649,13 @@ class BackupRestoreCoordinatorTest {
         /// A cursor of a group the backup does not hold (ruling C-4291-ORPHAN).
         private static final AetherKey.Streams.CursorKey ORPHAN_KEY = AetherKey.Streams.CursorKey.cursorKey(UID,
                                                                                                          ConsumerGroupId.consumerGroupId("orders",
-                                                                                                                                         "audit",
-                                                                                                                                         Option.none()),
+                                                                                                                                         "audit"),
                                                                                                          0)
                                                                                                .unwrap();
 
         /// A second group of the same stream, at another generation (v4291b F1).
         private static final long SECOND_GENERATION = 9L;
-        private static final ConsumerGroupId SECOND_GROUP = ConsumerGroupId.consumerGroupId("orders", "ledger", Option.none());
+        private static final ConsumerGroupId SECOND_GROUP = ConsumerGroupId.consumerGroupId("orders", "ledger");
         private static final AetherKey.Streams.ConsumerGroupKey SECOND_GROUP_KEY = AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(UID,
                                                                                                                                          SECOND_GROUP);
         private static final AetherKey.Streams.CursorKey SECOND_CURSOR_KEY = AetherKey.Streams.CursorKey.cursorKey(UID, SECOND_GROUP, 0)
