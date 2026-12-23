@@ -906,31 +906,24 @@ public sealed interface Outbox {
     /// 5.7.2 / NT-122: the pairs of a refused goal transaction are split by whether their keys moved. The ones that
     /// did not are resubmitted at once (in this same step), up to the bound; the ones that did are re-derived by the
     /// next reconcile. A single-purpose draft is resubmitted if nothing it expects moved, else dropped.
-    /// A refused blueprint removal is re-derived against the mirror's current values: no reconcile step derives it again, because the
-    /// blueprint is already unindexed. A key that is gone needs no removal; a key whose value moved is removed at its new value.
+    /// A refused blueprint removal is kept and decided anew by the next reconcile ([#refreshedRemoval]): no other step derives it again,
+    /// because the blueprint is already unindexed.
     private static ClusterModel rederiveRemoval(ClusterModel m, Ctx ctx, TxDraft draft) {
         return Reconcile.request(awaitEvents(m, draft), ctx);
     }
 
-    /// A parked removal is derived again from the mirror: a blueprint removal at the current values of its keys, a directive removal (R-4.3.3)
-    /// only while the node stays departed with no directive.
+    /// A parked removal is derived again from the mirror: a blueprint removal only for the keys no published blueprint declares, a directive
+    /// removal (R-4.3.3) only while the node stays departed with no directive.
     private static Option<TxDraft> refreshed(ClusterModel m, TxDraft draft) {
         return draft.kind() == SubmitKind.DIRECTIVE_REMOVAL
                ? Directory.refreshedRemoval(m, draft)
                : refreshedRemoval(m, draft);
     }
 
-    /// A removal is sent again at the mirror's current values: a key that is gone needs no removal, one whose value moved is removed at
-    /// its new value. Nothing else derives it, because the blueprint is already unindexed.
+    /// A blueprint removal is decided anew, key by key ([#stillWanted]), because the blueprint can have been published again since the delete.
+    /// Nothing else derives it: the deleted blueprint is already unindexed.
     private static Option<TxDraft> refreshedRemoval(ClusterModel m, TxDraft draft) {
-        var current = draft.mutations()
-                           .stream()
-                           .flatMap(mutation -> mirrored(m,
-                                                         mutation.key()).map(value -> new KVCommand.Mutation<AetherKey, AetherValue>(mutation.key(),
-                                                                                                                                     Option.some(value),
-                                                                                                                                     Option.none()))
-                                                        .stream())
-                           .toList();
+        var current = draft.mutations().stream().flatMap(mutation -> stillWanted(m, mutation).stream()).toList();
 
         return current.isEmpty()
                ? Option.none()
@@ -942,6 +935,42 @@ public sealed interface Outbox {
                                          draft.node(),
                                          draft.attempt() + 1,
                                          List.of()));
+    }
+
+    /// The removal of one key, if it still stands: the key is present and no published blueprint declares it. A target or an apply record is
+    /// removed only at the value the delete saw: a different one has a newer writer. An apply record that moved is a newer publish's; a target
+    /// that moved and has no owner left is taken by `Orphans.runTargets`. A judgment is written by this FSM alone and nothing else removes it
+    /// once its blueprint is gone, so it goes at the value it has now.
+    private static Option<KVCommand.Mutation<AetherKey, AetherValue>> stillWanted(ClusterModel m,
+                                                                                  KVCommand.Mutation<AetherKey, AetherValue> removal) {
+        return mirrored(m,
+                        removal.key()).filter(_ -> !declared(m,
+                                                             removal.key()))
+                       .filter(value -> removal.key() instanceof ArtifactJudgmentKey || removal.expected()
+                                                                                               .equals(Option.some(value)))
+                       .map(value -> new KVCommand.Mutation<>(removal.key(),
+                                                              Option.some(value),
+                                                              Option.none()));
+    }
+
+    /// Whether a published blueprint declares what `key` holds: the owner of the target's base, the blueprint of the apply record, or the
+    /// owner of the judged artifact's base if it declares that very version.
+    private static boolean declared(ClusterModel m, AetherKey key) {
+        return switch (key) {
+            case AetherKey.SliceTargetKey k -> m.ownerByBase.get(k.artifactBase()).filter(owner -> deploys(m, owner)).isPresent();
+            case AetherKey.DeploymentApplyKey k -> deploys(m, k.blueprintId());
+            case ArtifactJudgmentKey k -> m.ownerByBase.get(k.artifact().base()).filter(owner -> deploys(m, owner)).filter(owner -> Idx.members(m.blueprintsByArtifact,
+                                                                                                                                                k.artifact())
+                                                                                                                                       .contains(owner)).isPresent();
+            default -> false;
+        };
+    }
+
+    /// A blueprint that is only registered deploys nothing, so it keeps nothing of a deleted one.
+    private static boolean deploys(ClusterModel m, BlueprintId id) {
+        return m.blueprints.get(id)
+                           .filter(value -> !value.registerOnly())
+                           .isPresent();
     }
 
     /// An intent no sweep derives again (a blueprint removal, the event-only judgment operations) is kept when its write is lost,
