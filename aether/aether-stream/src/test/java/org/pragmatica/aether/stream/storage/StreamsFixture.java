@@ -11,8 +11,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -40,6 +43,10 @@ final class StreamsFixture {
     final List<Long> anchorVersions = Collections.synchronizedList(new ArrayList<>());
     volatile Supplier<Promise<Unit>> anchorOverride;
     volatile Supplier<Promise<BlockId>> sealOverride;
+    /// Answers a block `get` instead of the instance; it is handed the real `get` to call when it wants the real answer.
+    volatile UnaryOperator<Supplier<Promise<Option<byte[]>>>> getOverride = UnaryOperator.identity();
+    /// How many block `get` calls the storage made.
+    final AtomicInteger gets = new AtomicInteger();
     private volatile AppendLog openedLog;
 
     private final StorageInstance instance;
@@ -50,7 +57,12 @@ final class StreamsFixture {
 
     /// A fixture over `root`; a second fixture over the same root is a restart (a fresh instance over the surviving volumes).
     static StreamsFixture over(Path root) {
-        var disk = LocalDiskTier.localDiskTier(root.resolve("blocks"), MAX_BYTES).unwrap().open().unwrap();
+        return over(root, MAX_BYTES);
+    }
+
+    /// [#over(Path)] with a disk tier of `tierBytes`, for blocks that do not fit the default one.
+    static StreamsFixture over(Path root, long tierBytes) {
+        var disk = LocalDiskTier.localDiskTier(root.resolve("blocks"), tierBytes).unwrap().open().unwrap();
         var streams = StreamsInstance.streamsInstance("streams",
                                                       List.<StorageTier>of(disk),
                                                       MetadataStore.inMemoryMetadataStore("streams"),
@@ -102,6 +114,11 @@ final class StreamsFixture {
     }
 
     private Object handle(StorageInstance real, Method method, Object[] args) throws Throwable {
+        if (method.getName().equals("get")) {
+            gets.incrementAndGet();
+            return getOverride.apply(() -> real.get((BlockId) args[0])).get();
+        }
+
         var overridden = record(method, args);
         var result = overridden != null
                      ? overridden
