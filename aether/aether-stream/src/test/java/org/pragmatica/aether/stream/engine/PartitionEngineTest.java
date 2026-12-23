@@ -32,6 +32,7 @@ import static org.pragmatica.aether.stream.engine.PartitionEffect.AppendLocal.ap
 import static org.pragmatica.aether.stream.engine.PartitionEffect.ClosePartition.closePartition;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.CompleteAppends.completeAppends;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.EmitReplicateBatch.emitReplicateBatch;
+import static org.pragmatica.aether.stream.engine.PartitionEffect.ProposeMeta.proposeMeta;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.RefuseAppend.refuseAppend;
 import static org.pragmatica.aether.stream.engine.PartitionEvent.AppendRequested.appendRequested;
 import static org.pragmatica.aether.stream.engine.PartitionEvent.LeaseExpired.leaseExpired;
@@ -40,8 +41,10 @@ import static org.pragmatica.aether.stream.engine.PartitionEvent.LocalSyncDone.l
 import static org.pragmatica.aether.stream.engine.PartitionEvent.MetaCommitted.metaCommitted;
 import static org.pragmatica.aether.stream.engine.PartitionEvent.ReplicaAck.replicaAck;
 import static org.pragmatica.aether.stream.engine.PartitionEvent.StreamTombstoned.streamTombstoned;
+import static org.pragmatica.aether.stream.engine.PartitionEvent.Ticked.ticked;
 import static org.pragmatica.aether.stream.engine.PartitionState.Closed.closed;
 import static org.pragmatica.aether.stream.engine.PartitionState.Unproven.unproven;
+import static org.pragmatica.aether.stream.engine.ReplicaProgress.replicaProgress;
 import static org.pragmatica.aether.stream.storage.RawRecord.rawRecord;
 import static org.pragmatica.aether.stream.storage.StoredRecord.storedRecord;
 import static org.pragmatica.lang.Option.none;
@@ -65,9 +68,11 @@ class PartitionEngineTest {
     private static final long MARGIN = 2_500L;
     private static final long LEASE_END = 9_000L;
     private static final long LAPSED = LEASE_END - MARGIN;
+    private static final long LAG_TIMEOUT = 30_000L;
+    private static final long LAGGED = NOW + LAG_TIMEOUT;
     private static final long REVISION = 10L;
     private static final long REQUEST = 42L;
-    private static final PartitionEngine ENGINE = PartitionEngine.partitionEngine(SELF, MARGIN).unwrap();
+    private static final PartitionEngine ENGINE = PartitionEngine.partitionEngine(SELF, MARGIN, LAG_TIMEOUT).unwrap();
 
     private static StorageId storage(int n) {
         return StorageId.storageId("00000000-0000-7000-8000-00000000000" + n).unwrap();
@@ -156,7 +161,15 @@ class PartitionEngineTest {
 
     @Test
     void partitionEngine_refusesANegativeLeaseMargin() {
-        assertThat(PartitionEngine.partitionEngine(SELF, -1).isFailure()).isTrue();
+        assertThat(PartitionEngine.partitionEngine(SELF, -1, LAG_TIMEOUT).isFailure()).isTrue();
+    }
+
+    /// With no timeout every replica would be lagging at the first tick after an append.
+    @Test
+    void partitionEngine_refusesALagTimeoutThatIsNotPositive() {
+        assertThat(PartitionEngine.partitionEngine(SELF, MARGIN, 0).isFailure()).isTrue();
+        assertThat(PartitionEngine.partitionEngine(SELF, MARGIN, -1).isFailure()).isTrue();
+        assertThat(PartitionEngine.partitionEngine(SELF, MARGIN, 1).isSuccess()).isTrue();
     }
 
     @Nested
@@ -323,7 +336,7 @@ class PartitionEngineTest {
             var state = run(owner(meta(2, SELF, B, C)), append(2)).state();
             var result = run(state, acked(B, 1), replicaAck(UID, EPOCH, B, 0, NOW + 5), replicaAck(UID, EPOCH, B, 1, NOW + 6));
 
-            assertThat(ownerIn(result).followers()).isEqualTo(Map.of(B, ReplicaProgress.replicaProgress(1, NOW)));
+            assertThat(ownerIn(result).followers()).isEqualTo(Map.of(B, replicaProgress(1, NOW), C, replicaProgress(-1, NOW)));
         }
     }
 
@@ -399,14 +412,14 @@ class PartitionEngineTest {
             assertThat(run(owner(meta(2, SELF, B)), committed(meta(B, epoch(4), REVISION + 1, 2, SELF, B))).effects()).isEmpty();
         }
 
-        /// A replica that cannot be reached is only silent. Whatever else happens to the owner meanwhile, the applied metadata stays as it is
-        /// and no change to it is proposed.
+        /// A replica that cannot be reached is only silent. Until its lag clock runs out, whatever else happens to the owner, the applied metadata
+        /// stays as it is and no change to it is proposed.
         @Test
         void step_neverRemovesASilentMember() {
             var before = owner(meta(1, SELF, B, C));
             PartitionState state = before;
 
-            for (var event : List.of(append(2), synced(1), acked(C, 1), leaseExpired(NOW), leaseRenewed(LEASE_END, NOW), append(1))) {
+            for (var event : List.of(append(2), synced(1), acked(C, 1), leaseExpired(NOW), leaseRenewed(LEASE_END, NOW), append(1), ticked(LAGGED - 1))) {
                 var result = run(state, event);
 
                 assertThat(result.effects()).noneMatch(PartitionEffect.ProposeMeta.class::isInstance);
@@ -416,6 +429,156 @@ class PartitionEngineTest {
 
             assertThat(((Owner) state).highOffset()).isEqualTo(2);
             assertThat(((Owner) state).highWatermark()).isEqualTo(-1);
+        }
+    }
+
+    /// Time alone: no append, sync or ack comes any more.
+    @Nested
+    class Tick {
+        private static final long LATE = 1_000_000L;
+
+        private static StepResult lagged(PartitionState state) {
+            return run(state, ticked(LAGGED));
+        }
+
+        private static void assertProposesNothing(StepResult result) {
+            assertThat(result.effects()).noneMatch(PartitionEffect.ProposeMeta.class::isInstance);
+        }
+
+        private static PartitionMetaValue proposedIn(StepResult result) {
+            return result.effects()
+                         .stream()
+                         .filter(PartitionEffect.ProposeMeta.class::isInstance)
+                         .map(PartitionEffect.ProposeMeta.class::cast)
+                         .map(PartitionEffect.ProposeMeta::proposed)
+                         .findFirst()
+                         .orElseThrow();
+        }
+
+        @Test
+        void step_endsAParkedAppendAtItsDeadline_whenNothingElseHappens() {
+            var parked = run(owner(meta(2, SELF, B)), append(1), synced(0)).state();
+
+            assertParked(run(parked, ticked(DEADLINE - 1)), 0);
+            assertThat(run(parked, ticked(DEADLINE)).effects()).containsExactly(completed(outcomeUnknown(0)));
+        }
+
+        @Test
+        void step_proposesToRemoveASilentMember_onceItLaggedForTheTimeout() {
+            var applied = meta(2, SELF, B, C);
+            var parked = run(owner(applied), append(1), synced(0), acked(B, 0)).state();
+
+            assertThat(run(parked, ticked(LAGGED - 1)).effects()).isEmpty();
+            assertThat(lagged(parked).effects()).containsExactly(proposeMeta(nextMeta(2, SELF, B)));
+            assertThat(proposedIn(lagged(parked)).admitsFrom(some(applied))).isTrue();
+        }
+
+        /// The set may shrink to `cf` members and never further, however long the others are silent.
+        @Test
+        void step_neverProposesFewerMembersThanCf() {
+            assertProposesNothing(lagged(run(owner(meta(2, SELF, B)), append(1), synced(0)).state()));
+            assertProposesNothing(lagged(run(owner(meta(3, SELF, B, C)), append(1), synced(0)).state()));
+            assertProposesNothing(lagged(run(owner(meta(1, SELF)), append(1)).state()));
+        }
+
+        @Test
+        void step_proposesOneRemovalAtATime_theMemberFurthestBehindFirst() {
+            var appended = run(owner(meta(1, SELF, B, C)), append(2)).state();
+
+            assertThat(lagged(run(appended, acked(B, 0)).state()).effects()).containsExactly(proposeMeta(nextMeta(1, SELF, B)));
+            assertThat(lagged(run(appended, acked(C, 0)).state()).effects()).containsExactly(proposeMeta(nextMeta(1, SELF, C)));
+            assertThat(lagged(appended).effects()).containsExactly(proposeMeta(nextMeta(1, SELF, C)));
+        }
+
+        /// The proposal is lost. The owner still counts the member: its append stays parked on it, the next tick proposes the same again, and the
+        /// member's late ack publishes.
+        @Test
+        void step_stillWaitsForTheMember_whenItsRemovalIsNotCommitted() {
+            var parked = run(owner(meta(2, SELF, B, C)), append(1), synced(0), acked(B, 0)).state();
+            var proposed = lagged(parked);
+
+            assertThat(proposed.effects()).containsExactly(proposeMeta(nextMeta(2, SELF, B)));
+            assertThat(proposed.state()).isEqualTo(parked);
+            assertThat(run(proposed.state(), ticked(LAGGED + 1)).effects()).isEqualTo(proposed.effects());
+
+            var caughtUp = run(proposed.state(), leaseRenewed(2 * LATE, LAGGED + 1), replicaAck(UID, EPOCH, C, 0, LAGGED + 2));
+
+            assertThat(caughtUp.effects()).containsExactly(completed(published(0)));
+            assertThat(run(caughtUp.state(), ticked(LATE)).effects()).isEmpty();
+        }
+
+        /// A member that holds everything is never behind, however long the partition was idle; its clock starts at the append it then misses.
+        @Test
+        void step_neverProposesToRemoveACaughtUpMember_afterALongIdleTime() {
+            var idle = run(owner(meta(2, SELF, B, C)), append(1), synced(0), acked(B, 0), acked(C, 0), ticked(LATE));
+
+            assertThat(idle.effects()).isEmpty();
+
+            var appended = run(idle.state(),
+                               leaseRenewed(2 * LATE, LATE),
+                               appendRequested(REQUEST, raw(1), 2 * LATE, LATE),
+                               replicaAck(UID, EPOCH, B, 1, LATE)).state();
+
+            assertThat(run(appended, ticked(LATE + LAG_TIMEOUT - 1)).effects()).isEmpty();
+            assertThat(run(appended, ticked(LATE + LAG_TIMEOUT)).effects()).containsExactly(proposeMeta(nextMeta(2, SELF, B)));
+        }
+
+        /// The log has records from before this ownership, and no member has acked in it yet.
+        @Test
+        void step_givesAMemberNeverHeardOfTheWholeTimeout() {
+            var first = run(owner(meta(2, SELF, B, C), 4, none()), ticked(NOW));
+
+            assertThat(first.effects()).isEmpty();
+            assertThat(run(first.state(), ticked(LAGGED - 1)).effects()).isEmpty();
+            assertThat(lagged(first.state()).effects()).containsExactly(proposeMeta(nextMeta(2, SELF, C)));
+        }
+
+        /// Progress restarts the clock; repeating an old ack does not.
+        @Test
+        void step_restartsTheLagClock_onlyWhenTheMemberAdvances() {
+            var advanced = run(owner(meta(2, SELF, B, C)),
+                               append(2),
+                               acked(B, 1),
+                               replicaAck(UID, EPOCH, C, 0, LAGGED - 1),
+                               replicaAck(UID, EPOCH, C, 0, LAGGED + 5)).state();
+
+            assertThat(run(advanced, ticked(LAGGED + 6)).effects()).isEmpty();
+            assertThat(run(advanced, ticked(LAGGED - 1 + LAG_TIMEOUT - 1)).effects()).noneMatch(PartitionEffect.ProposeMeta.class::isInstance);
+            assertThat(proposedIn(run(advanced, ticked(LAGGED - 1 + LAG_TIMEOUT)))).isEqualTo(nextMeta(2, SELF, B));
+        }
+
+        /// The raise committed first. The removal was built on the revision before it, so it is no legal step any more, and none is proposed
+        /// again: every member is needed now.
+        @Test
+        void step_dropsTheRemoval_whenACfRaiseCommitsBeforeIt() {
+            var proposed = lagged(run(owner(meta(2, SELF, B, C)), append(1), synced(0), acked(B, 0)).state());
+            var raise = nextMeta(3, SELF, B, C);
+            var raised = run(proposed.state(), leaseRenewed(LATE, LAGGED), metaCommitted(raise, LAGGED));
+
+            assertThat(proposedIn(proposed).admitsFrom(some(raise))).isFalse();
+            assertThat(proposedIn(proposed).revision()).isEqualTo(raise.revision());
+            assertParked(raised, 0);
+            assertProposesNothing(lagged(raised.state()));
+            assertThat(run(raised.state(), replicaAck(UID, EPOCH, C, 0, LAGGED + 1)).effects()).containsExactly(completed(published(0)));
+        }
+
+        /// The removal committed first, then the raise to what is left. The record published without the removed member is held by both members
+        /// the raise counts, and neither of them can be removed after it.
+        @Test
+        void step_keepsEveryRemainingMember_whenACfRaiseCommitsAfterTheRemoval() {
+            var proposed = lagged(run(owner(meta(1, SELF, B, C)), append(1), synced(0), acked(B, 0)).state());
+            var removed = run(proposed.state(), leaseRenewed(LATE, LAGGED), metaCommitted(proposedIn(proposed), LAGGED));
+
+            assertThat(removed.effects()).containsExactly(completed(published(0)));
+
+            var raised = run(removed.state(),
+                             metaCommitted(meta(SELF, EPOCH, REVISION + 2, 2, SELF, B), LAGGED),
+                             appendRequested(REQUEST, raw(1), LATE, LAGGED),
+                             localSyncDone(1, LAGGED));
+
+            assertParked(raised, 1);
+            assertThat(ownerIn(raised).followers().get(B).durableOffset()).isGreaterThanOrEqualTo(ownerIn(raised).highWatermark());
+            assertThat(run(raised.state(), ticked(LAGGED + LAG_TIMEOUT)).effects()).isEmpty();
         }
     }
 

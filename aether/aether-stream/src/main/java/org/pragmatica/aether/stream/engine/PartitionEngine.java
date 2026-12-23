@@ -71,12 +71,13 @@ import static org.pragmatica.lang.Option.some;
 /// - `Owner` with [FenceProbed] and [LogDamaged]: `fencedAt` is respected, but no step sets it;
 /// - `Owner` with [ReplicateAppend], [RangeFetched] and [ProbeReplied];
 /// - every event in `Unproven`, `Follower` and `Promoting`. In `Closed` that is final.
-public record PartitionEngine(StorageId self, long leaseMarginMs) {
+public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTimeoutMs) {
     private static final Cause NEGATIVE_LEASE_MARGIN = Causes.cause("The lease margin must not be negative");
 
-    public static Result<PartitionEngine> partitionEngine(StorageId self, long leaseMarginMs) {
+    public static Result<PartitionEngine> partitionEngine(StorageId self, long leaseMarginMs, long isrLagTimeoutMs) {
         return Verify.ensure(leaseMarginMs, Verify.Is::greaterThanOrEqualTo, 0L, NEGATIVE_LEASE_MARGIN).map(margin -> new PartitionEngine(self,
-                                                                                                                                          margin));
+                                                                                                                                          margin,
+                                                                                                                                          isrLagTimeoutMs));
     }
 
     public StepResult step(PartitionState state, PartitionEvent event) {
