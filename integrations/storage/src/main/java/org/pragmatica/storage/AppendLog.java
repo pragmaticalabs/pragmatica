@@ -710,7 +710,8 @@ public final class AppendLog implements AutoCloseable {
     /// replayable. The seal bound is not the caller's to lift (see the class doc): a `uptoOffset` past
     /// it discards only up to it, and before any seal nothing is discarded. Threshold-lazy: O(1) watermark bump until the file grows past the compaction
     /// threshold -- or, at any size, while the volume is too full for ordinary writes (#4212) -- then a single survivors-rewrite
-    /// reclaims disk. A rewrite the disk guard refuses is skipped, not failed (#4212):
+    /// reclaims disk. A rewrite the disk guard refuses, or that finds another log
+    /// reclaiming on the volume, is skipped, not failed (#4212):
     /// the truncate stays the watermark bump and a later one tries again. Refused once fail-stopped:
     /// compaction re-reads the file through a page cache the failed fsync may have desynchronized
     /// from disk, and its `syncedSeq = writtenSeq` publication would un-freeze the fail-stop for an
@@ -718,7 +719,19 @@ public final class AppendLog implements AutoCloseable {
     public Result<Unit> truncate(long uptoOffset) {
         return closed
                ? WalError.General.WAL_CLOSED.result()
-               : syncFailure.fold(() -> advanceWatermark(Math.min(uptoOffset, sealedThrough.get())),
+               : syncFailure.fold(() -> advanceWatermark(Math.min(uptoOffset, sealedThrough.get()),
+                                                         this::compactInOwnTurn),
+                                  Cause::result);
+    }
+
+    /// [#truncate(long)] inside `turn`, the volume's reclaim turn its caller already holds ([AhseDiskGuard#inReclaimTurn]): a
+    /// compaction runs in that turn, which stays the caller's to end. A turn of another guard, or one that has ended, is not
+    /// used, and the compaction asks for its own.
+    public Result<Unit> truncate(long uptoOffset, AhseDiskGuard.ReclaimTurn turn) {
+        return closed
+               ? WalError.General.WAL_CLOSED.result()
+               : syncFailure.fold(() -> advanceWatermark(Math.min(uptoOffset, sealedThrough.get()),
+                                                         () -> compactInTurn(turn)),
                                   Cause::result);
     }
 
@@ -1830,12 +1843,25 @@ public final class AppendLog implements AutoCloseable {
     }
 
     // === truncate / compaction path ===
-    private Result<Unit> advanceWatermark(long uptoOffset) {
+    private Result<Unit> advanceWatermark(long uptoOffset, Supplier<Result<Unit>> compaction) {
         truncatedUpto = Math.max(truncatedUpto, uptoOffset);
 
         return shouldCompact()
-               ? compact()
+               ? compaction.get()
                : unitResult();
+    }
+
+    /// One log at a time reclaims on a volume (#4212). FER while another holds the turn: this compaction is skipped as a refused
+    /// one is, and a later truncate tries again. The turn is taken and ended outside the log's locks.
+    private Result<Unit> compactInOwnTurn() {
+        return diskGuard.tryReclaimTurn()
+                        .fold(Result::unitResult, turn -> turn.endWith(compact()));
+    }
+
+    private Result<Unit> compactInTurn(AhseDiskGuard.ReclaimTurn turn) {
+        return turn.isHeldOn(diskGuard)
+               ? compact()
+               : compactInOwnTurn();
     }
 
     /// The size threshold saves rewrites, not space, so it is dropped when the volume is short (#4212): many logs below it would

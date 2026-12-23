@@ -258,16 +258,17 @@ class AhseDiskGuardWiringTest {
 
         @Test
         void walAttributedWrite_whoseFrameWriteFails_givesItsReservationBack() throws Exception {
-            var guard = guardWithRoomFor(WAL_PAYLOAD.length + 24);
-            var wal = AppendLog.open(dir.resolve("p.log")).unwrap().withDiskGuard(guard);
             var key = AppendLog.EpochKey.epochKey("1").unwrap();
+            var sidecar = EpochHistory.encode(List.of(new AppendLog.EpochStart(key, 0))).length;
+            var guard = guardWithRoomFor(WAL_PAYLOAD.length + 24 + sidecar);
+            var wal = AppendLog.open(dir.resolve("p.log")).unwrap().withDiskGuard(guard);
 
             channelOf(wal).close();
             var failed = failureOf(wal.write(0, WAL_PAYLOAD, 1L, key, (later, earlier) -> true));
 
             assertThat(failed).as("the frame write was attempted: not a refusal").isNotInstanceOf(StorageError.StorageFull.class);
             assertThat(wal.failStopped()).as("control: the frame write failed after admission").isTrue();
-            assertNextAdmitted(guard, WAL_PAYLOAD.length + 24L);
+            assertNextAdmitted(guard, WAL_PAYLOAD.length + 24L + sidecar);
         }
 
         private static FileChannel channelOf(AppendLog wal) throws ReflectiveOperationException {
@@ -357,15 +358,41 @@ class AhseDiskGuardWiringTest {
             assertThat(linesBetween(instance, sealOffset, siteOffset)).as("the creation sits in the body of seal").isBetween(1L, 6L);
         }
 
+        /// The log's capability ([AhseDiskGuard.LogRewrite], #4212) has one package-private constructor and one creation site, in
+        /// AppendLog.java.
+        @Test
+        void logRewrite_isCreatedOnlyByAppendLog() throws IOException {
+            var constructors = AhseDiskGuard.LogRewrite.class.getDeclaredConstructors();
+            var creation = Pattern.compile(CREATION.pattern().replace("ReclaimProgress", "LogRewrite"));
+
+            assertThat(constructors).hasSize(1);
+            assertThat(constructors[0].getModifiers() & (Modifier.PUBLIC | Modifier.PROTECTED | Modifier.PRIVATE)).as("package-private")
+                      .isZero();
+            assertThat(creation.matcher("new AhseDiskGuard.LogRewrite()").find()).as("control: the detector sees a creation").isTrue();
+            var sites = SourceWalk.files(REPOSITORY)
+                                  .stream()
+                                  .filter(path -> path.toString().endsWith(".java"))
+                                  .filter(path -> path.toString().replace('\\', '/').contains("/src/main/java/"))
+                                  .flatMap(path -> creationSites(creation, path))
+                                  .toList();
+
+            assertThat(sites).hasSize(1);
+            assertThat(sites.getFirst()).startsWith("AppendLog.java:");
+        }
+
         private static long linesBetween(String text, int from, int to) {
             return text.substring(from, to).chars().filter(c -> c == '\n').count();
         }
 
         /// `file:line:offset` of every creation in `file`.
         private static Stream<String> creationSites(Path file) {
+            return creationSites(CREATION, file);
+        }
+
+        private static Stream<String> creationSites(Pattern creation, Path file) {
             var text = Result.lift(() -> new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).unwrap();
 
-            return CREATION.matcher(text)
+            return creation.matcher(text)
                            .results()
                            .map(match -> file.getFileName() + ":" + (linesBetween(text, 0, match.start()) + 1) + ":" + match.start());
         }

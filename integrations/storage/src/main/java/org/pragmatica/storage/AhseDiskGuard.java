@@ -9,6 +9,8 @@ import java.util.function.LongSupplier;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn0;
+import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -34,6 +36,12 @@ import static org.pragmatica.lang.Unit.unit;
 /// The band is at least three maximum blocks plus two maximum anchor writes, refused at construction otherwise: with the
 /// volume at the critical watermark, one seal is written, the log it sealed is compacted down to a suffix of at most one
 /// block, and the room of one more seal is still left.
+///
+/// Space is reclaimed by one log at a time: a seal, its anchor write and the compaction after it take the volume's one
+/// [ReclaimTurn], which reads the volume again as it ends.
+///
+/// One guard serves one volume: every log and tier on it is given the same instance. Two guards on one volume each count only
+/// their own writes, and nothing here detects that.
 ///
 /// Deletes need no admission. The usable space is read again at most once per second ([#REFRESH_NANOS]), at the first
 /// admission after the reading turned a second old, and a changed [Pressure] level is handed to the listener then. The
@@ -211,6 +219,36 @@ public final class AhseDiskGuard {
         }
     }
 
+    /// The volume's one turn at reclaiming space (#4212): the seal of a log, its anchor write and the compaction that follows,
+    /// or a compaction alone. While one turn is held no other begins, so the band has to hold one seal and one compaction,
+    /// not one per log. Taken with [#tryReclaimTurn] or [#inReclaimTurn].
+    public static final class ReclaimTurn {
+        private final AhseDiskGuard guard;
+        private final Promise<Unit> ended = Promise.promise();
+
+        private ReclaimTurn(AhseDiskGuard guard) {
+            this.guard = guard;
+        }
+
+        /// Ends this turn and returns `outcome` unchanged, whatever it is.
+        public <T> Result<T> endWith(Result<T> outcome) {
+            return outcome.onResultRun(this::end);
+        }
+
+        /// Whether this turn is on `volumeGuard` and has not ended.
+        boolean isHeldOn(AhseDiskGuard volumeGuard) {
+            return guard == volumeGuard && !ended.isResolved();
+        }
+
+        /// The volume is read again before the next turn begins, so that turn is admitted against what this one freed. FER: when
+        /// it cannot be read the turn ends all the same, and the next [#admit] whose reading is due reads it again.
+        private Unit end() {
+            return guard.refresh(guard.ledger.get())
+                        .onResultRun(() -> ended.succeed(unit()))
+                        .or(unit());
+        }
+    }
+
     /// What the guard knows of the volume: the last reading, the bytes admitted and still in flight, the bytes of writes
     /// completed since the reading, when the reading was taken, and a generation that orders readings.
     private record Ledger(long reading, long reserved, long consumed, long readAtNanos, long generation) {
@@ -254,6 +292,7 @@ public final class AhseDiskGuard {
     private final long maxBlockBytes;
     private final long sealReserveBytes;  // one seal: a maximum block and a maximum anchor write
     private final AtomicReference<Ledger> ledger;
+    private final AtomicReference<ReclaimTurn> lastTurn = new AtomicReference<>(new ReclaimTurn(this));
     private final AtomicReference<Pressure> pressure = new AtomicReference<>(Pressure.CLEAR);
 
     private AhseDiskGuard(Fn0<Result<Long>> reading,
@@ -270,6 +309,7 @@ public final class AhseDiskGuard {
         this.maxBlockBytes = maxBlockBytes;
         this.sealReserveBytes = sealReserveBytes;
         this.ledger = new AtomicReference<>(Ledger.ledger(initialReading, nanoClock.getAsLong()));
+        this.lastTurn.get().ended.succeed(unit());
     }
 
     /// The guard of the volume holding `volume`, reading its usable space through [java.nio.file.FileStore#getUsableSpace].
@@ -331,6 +371,29 @@ public final class AhseDiskGuard {
     private boolean lacksRoomForOneBlock() {
         return ! ledger.get()
                        .fits(maxBlockBytes, watermarks.criticalBytes());
+    }
+
+    /// The volume's reclaim turn, or none while another holds it. The holder ends it with [ReclaimTurn#endWith]. For a caller
+    /// that cannot wait and has a later occasion: a compaction outside a seal.
+    Option<ReclaimTurn> tryReclaimTurn() {
+        var last = lastTurn.get();
+        var next = new ReclaimTurn(this);
+
+        return last.ended.isResolved() && lastTurn.compareAndSet(last, next)
+               ? Option.some(next)
+               : Option.none();
+    }
+
+    /// Runs `work` in the volume's reclaim turn, once every turn asked for before has ended, and ends the turn when the promise
+    /// `work` returns resolves, before the returned one does. For a seal: `work` writes the block and the anchor and then calls
+    /// [AppendLog#truncate(long, ReclaimTurn)] with the turn it is given, so the compaction runs in this turn. `work` must not
+    /// ask for another turn of this guard and wait for it, and a promise it never resolves keeps the turn.
+    public <T> Promise<T> inReclaimTurn(Fn1<Promise<T>, ReclaimTurn> work) {
+        var turn = new ReclaimTurn(this);
+        var previous = lastTurn.getAndSet(turn);
+
+        return previous.ended.flatMap(_ -> work.apply(turn))
+                       .withResult(turn::endWith);
     }
 
     private long floorOf(WriteClass writeClass) {
