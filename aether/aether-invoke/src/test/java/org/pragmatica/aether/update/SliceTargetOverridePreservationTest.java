@@ -92,6 +92,7 @@ class SliceTargetOverridePreservationTest {
             seedLeaderAndOwner(kvStore);
             seed(kvStore, SliceTargetKey.sliceTargetKey(BASE), targetWithOverrides(V2));
             seed(kvStore, DeploymentKey.deploymentKey(DEPLOYMENT_ID), deployedDeploymentValue());
+            seed(kvStore, VersionRoutingKey.versionRoutingKey(BASE), AetherValue.VersionRoutingValue.versionRoutingValue(V1, V2));
 
             manager = DeploymentManager.deploymentManager(rabiaNode, kvStore);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
@@ -125,7 +126,6 @@ class SliceTargetOverridePreservationTest {
         void rollback_removesTheRoutingEntry_afterRestoringTheOldTarget() {
             var routingKey = VersionRoutingKey.versionRoutingKey(BASE);
 
-            seed(kvStore, routingKey, AetherValue.VersionRoutingValue.versionRoutingValue(V1, V2));
             manager.rollback(DEPLOYMENT_ID).onFailure(cause -> Assertions.fail(cause.message()));
 
             var mutations = rabiaNode.appliedCommands.stream()
@@ -302,7 +302,11 @@ class SliceTargetOverridePreservationTest {
     }
 
     static AppBlueprintValue ownerBlueprint() {
-        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V1), 3, false).unwrap();
+        return ownerBlueprint(V1);
+    }
+
+    static AppBlueprintValue ownerBlueprint(Version sliceVersion) {
+        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(sliceVersion), 3, false).unwrap();
 
         return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice)));
     }
