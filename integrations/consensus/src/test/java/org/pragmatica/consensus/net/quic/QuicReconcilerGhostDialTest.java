@@ -156,7 +156,7 @@ class QuicReconcilerGhostDialTest {
     @Test
     void refutedIdentity_isWarnedOnce_untilTheIdLeavesTheDesiredSet() {
         try (var network = LogCapture.capture(QuicClusterNetwork.class, Level.DEBUG, false);
-             var client = LogCapture.capture(QuicClusterClient.class, Level.DEBUG, false)) {
+             var client = LogCapture.capture(QuicClusterClientInstance.class, Level.DEBUG, false)) {
             arm();
 
             tick(6);
@@ -167,6 +167,9 @@ class QuicReconcilerGhostDialTest {
             assertThat(network.messages(Level.DEBUG).stream().filter(line -> line.startsWith("Failed to connect from")))
                 .as("control: the 5 repeats are there, at DEBUG")
                 .hasSize(5);
+            assertThat(client.messages(Level.DEBUG).stream().filter(line -> line.startsWith("QUIC dialer Hello identity")))
+                .as("control: the client's line of all 6 dials is captured, at DEBUG")
+                .hasSize(6);
 
             desired.set(List.of());
             tick(1);
