@@ -3,11 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.consensus.rabia;
 
-import org.pragmatica.lang.Unit;
-import org.pragmatica.utility.ULID;
-
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
+
+import org.pragmatica.lang.Unit;
+import org.pragmatica.utility.ULID;
 
 
 /// The source of one node's submission ids (#4334). Every id is above every id minted here before and above every stamp given to

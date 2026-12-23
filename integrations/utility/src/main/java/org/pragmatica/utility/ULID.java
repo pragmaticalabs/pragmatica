@@ -79,7 +79,6 @@ public final class ULID implements Comparable<ULID> {
     /// Monotonic generator state, guarded by MONOTONIC_LOCK.
     private static final int MAX_COUNTER = 0xFFFF;
     private static final int FRESH_COUNTER_BOUND = 0x8000;
-
     private static final Object MONOTONIC_LOCK = new Object();
     private static long lastTimestamp = -1L;
     private static final byte[] lastRandom = new byte[PAYLOAD_LENGTH];
