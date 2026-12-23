@@ -184,16 +184,18 @@ class CstNodesTraversalTest {
     private static List<Cursor> preorder(Cursor start) {
         var nodes = new ArrayList<Cursor>();
 
-        collect(start.cst(), start.idx(), nodes);
+        collect(start.tree(), start.idx(), nodes);
 
         return nodes;
     }
 
-    private static void collect(CstArray cst, int idx, List<Cursor> into) {
-        into.add(Cursor.wrap(cst, idx));
+    private static void collect(CstTree tree, int idx, List<Cursor> into) {
+        var cst = tree.cst();
+
+        into.add(Cursor.wrap(tree, idx));
 
         for (int child = cst.firstChildAt(idx); child != CstArray.NO_NODE; child = cst.nextSiblingAt(child)) {
-            collect(cst, child, into);
+            collect(tree, child, into);
         }
     }
 

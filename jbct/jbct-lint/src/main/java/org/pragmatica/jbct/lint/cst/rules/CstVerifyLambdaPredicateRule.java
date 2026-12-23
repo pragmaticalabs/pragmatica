@@ -38,6 +38,9 @@ public class CstVerifyLambdaPredicateRule implements CstLintRule {
     private static final String VERIFY_IS = "Verify.Is::";
     /// How far back from an argument list the callee name is looked for; every call in the file is asked, so it stays small.
     private static final int CALLEE_WINDOW = 160;
+    /// Part of every callee [#VERIFY_CALLEE] and [#BARE_CALLEE] accept. Whitespace is allowed around the dots of a callee but
+    /// never inside an identifier, so a window without this text holds no such callee and needs no regex (#4336).
+    private static final String CALLEE_TEXT = "ensure";
     private static final String PARAMETER = "%P%";
     private static final String ZERO = "0(?:[lL]|[fFdD]|\\.0+[fFdD]?)?";
     private static final String BIG_ZERO = "[\\w.]*(?:BigDecimal|BigInteger)\\.ZERO";
@@ -113,12 +116,13 @@ public class CstVerifyLambdaPredicateRule implements CstLintRule {
         return VERIFY_CALLEE.matcher(name).matches() || file.staticImport() && BARE_CALLEE.matcher(name).matches();
     }
 
-    /// The (possibly qualified) name of the call whose `(` immediately precedes the argument list starting at `argsStart`.
+    /// The (possibly qualified) name of the call whose `(` immediately precedes the argument list starting at `argsStart`;
+    /// `none` when it cannot be a `Verify.ensure*` call.
     private Option<String> calleeBefore(String code, int argsStart) {
         var end = Math.min(argsStart, code.length());
         var head = code.substring(Math.max(0, end - CALLEE_WINDOW), end).stripTrailing();
 
-        return head.endsWith("(")
+        return head.endsWith("(") && head.contains(CALLEE_TEXT)
                ? lastMatch(CALLEE_BEFORE_PAREN,
                            head.substring(0, head.length() - 1))
                : none();
