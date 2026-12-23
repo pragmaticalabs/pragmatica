@@ -19,7 +19,6 @@ import org.pragmatica.utility.ULID;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -43,15 +42,16 @@ class ForwardingClusterNodeMintFloorTest {
     @Test
     void onForwardApplyResponse_refusal_nextSubmissionIsAboveTheRefusingStampWhenTheCallerIsTold() {
         var node = node();
-        var mintedByCaller = new AtomicReference<ULID>();
+        var mintedByCaller = node.apply(List.of(new Cmd("a")))
+                                 .map(_ -> ULID.NIL)
+                                 .recover(_ -> node.submissionIds().next().stamp().unwrap());
 
-        node.apply(List.of(new Cmd("a"))).onFailure(_ -> mintedByCaller.set(node.submissionIds().next().stamp().unwrap()));
         assertThat(sent.getFirst().submissionId().stamp().unwrap()).isLessThan(REFUSING);
         node.onForwardApplyResponse(ForwardApplyResponse.forwardApplyResponse(CORE,
                                                                              sent.getFirst().correlationId(),
                                                                              StaleSubmission.staleSubmission(new Key("k"), REFUSING, 7L)));
 
-        assertThat(mintedByCaller.get()).isGreaterThan(REFUSING);
+        assertThat(mintedByCaller.await(timeSpan(10).seconds()).unwrap()).isGreaterThan(REFUSING);
         node.apply(List.of(new Cmd("b")));
         assertThat(sent.getLast().submissionId().stamp().unwrap()).isGreaterThan(REFUSING);
     }
