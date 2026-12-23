@@ -8,18 +8,22 @@ import java.util.Comparator;
 import java.util.List;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.config.PlacementPolicy;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.GoalMode;
 import org.pragmatica.aether.deployment.cluster.fsm2.TimerId.Kind;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 
 
 /// Drain evictions (C18, reconcile step 4, B-060, B-072): a draining node's instances are replaced elsewhere, one at a time.
 ///
 /// For the first instance on the node, a replacement is placed on the least-loaded eligible node that does not hold the
-/// artifact; once an ACTIVE replacement exists the original gets goal UNLOADED (NT-41). The loop steps every
+/// artifact; the original gets goal UNLOADED (NT-41) once the ACTIVE instances elsewhere reach the desired count, or the number of
+/// eligible nodes when that is smaller. The loop steps every
 /// `drainStep` (2 s) until the node holds nothing, and is abandoned when the node is no longer draining. A drain report
 /// that repeats while the loop runs starts nothing new (the loop is a set member).
 public sealed interface Drains {
@@ -100,54 +104,79 @@ public sealed interface Drains {
                   .toList();
     }
 
+    /// C18: the original is unloaded once the ACTIVE instances on counted, non-draining nodes reach `required`; until then a replacement is
+    /// placed whenever fewer than that are placed, one per step.
     private static ClusterModel evict(ClusterModel m, Ctx ctx, SlicePair original) {
         var artifact = original.artifact();
+        var target = committedTarget(m, artifact);
+        var eligible = eligible(m, target);
+        var required = required(target, eligible.size());
+        var elsewhere = instancesElsewhere(m, artifact);
 
-        if (hasActiveReplacement(m, artifact)) {
+        if (activeAmong(m, elsewhere) >= required) {
             Outbox.goal(m, original, SliceGoal.UNLOADED, GoalMode.FRESH, Option.none(), "drain");
 
             return m;
         }
 
-        if (replacementPlaced(m, artifact)) {
-            return m;
+        if (elsewhere.size() < required) {
+            replacementNode(m, artifact, eligible).onPresent(node -> deployReplacement(m, ctx, artifact, node));
         }
-
-        replacementNode(m, artifact).onPresent(node -> deployReplacement(m, ctx, artifact, node));
 
         return m;
     }
 
-    private static boolean hasActiveReplacement(ClusterModel m, Artifact artifact) {
-        return Idx.members(m.observedByArtifact, artifact)
-                  .toList()
-                  .stream()
-                  .filter(node -> !m.seams.draining()
-                                          .contains(node))
-                  .map(node -> SlicePair.slicePair(node, artifact))
-                  .filter(pair -> Rows.counts(m,
-                                              pair.node()))
-                  .anyMatch(pair -> Rows.current(m, pair)
-                                        .map(row -> row.state() == SliceObservedState.ACTIVE)
-                                        .or(false));
+    /// The committed target that names this exact version. An older version (a rolling update) has none.
+    private static Option<SliceTargetValue> committedTarget(ClusterModel m, Artifact artifact) {
+        return m.targets.get(artifact.base())
+                        .filter(target -> target.currentVersion()
+                                                .equals(artifact.version()));
     }
 
-    private static boolean replacementPlaced(ClusterModel m, Artifact artifact) {
+    /// The nodes a replacement may run on: the audience of the target's placement; the cores without a target or when it does not parse
+    /// (FER: the drain goes on; the reconcile reports the unparsable placement, `Placement.reconcileTarget`).
+    private static List<NodeId> eligible(ClusterModel m, Option<SliceTargetValue> target) {
+        return target.flatMap(Drains::policyOf)
+                     .map(policy -> Placement.audience(m, policy))
+                     .or(() -> Placement.cores(m));
+    }
+
+    private static Option<PlacementPolicy> policyOf(SliceTargetValue target) {
+        return Result.lift(() -> PlacementPolicy.valueOf(target.effectivePlacement())).option();
+    }
+
+    /// The desired count, capped by the eligible nodes: without the cap a slice on every node would hold the drain for ever. At least one while
+    /// any is desired, so with no eligible node the last ACTIVE instance stays. No target counts as one desired.
+    private static int required(Option<SliceTargetValue> target, int eligible) {
+        var desired = target.map(SliceTargetValue::targetInstances).or(1);
+
+        return Math.min(desired, Math.max(1, eligible));
+    }
+
+    private static List<SlicePair> instancesElsewhere(ClusterModel m, Artifact artifact) {
         return Rows.allInstances(m, artifact)
                    .stream()
-                   .anyMatch(pair -> !m.seams.draining()
-                                             .contains(pair.node()) && Rows.counts(m,
-                                                                                   pair.node()));
+                   .filter(pair -> !m.seams.draining()
+                                           .contains(pair.node()) && Rows.counts(m,
+                                                                                 pair.node()))
+                   .toList();
     }
 
-    private static Option<NodeId> replacementNode(ClusterModel m, Artifact artifact) {
-        return Placement.cores(m)
-                        .stream()
-                        .filter(node -> !Rows.occupies(m,
-                                                       SlicePair.slicePair(node, artifact)))
-                        .min(Comparator.<NodeId, Integer> comparing(node -> Placement.load(m, node)).thenComparing(Comparator.naturalOrder()))
-                        .map(Option::some)
-                        .orElse(Option.none());
+    private static long activeAmong(ClusterModel m, List<SlicePair> instances) {
+        return instances.stream()
+                        .filter(pair -> Rows.current(m, pair)
+                                            .map(row -> row.state() == SliceObservedState.ACTIVE)
+                                            .or(false))
+                        .count();
+    }
+
+    private static Option<NodeId> replacementNode(ClusterModel m, Artifact artifact, List<NodeId> eligible) {
+        return eligible.stream()
+                       .filter(node -> !Rows.occupies(m,
+                                                      SlicePair.slicePair(node, artifact)))
+                       .min(Comparator.<NodeId, Integer> comparing(node -> Placement.load(m, node)).thenComparing(Comparator.naturalOrder()))
+                       .map(Option::some)
+                       .orElse(Option.none());
     }
 
     private static ClusterModel deployReplacement(ClusterModel m, Ctx ctx, Artifact artifact, NodeId node) {
