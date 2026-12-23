@@ -16,7 +16,17 @@ import org.pragmatica.lang.Result;
 /// read slices, and the sealed tail is reclaimed. The sealed form of a range of records is a [StreamBlock]
 /// ([StreamBlockCodec]); the ordered block list of a partition is its [AnchorBlockIndex].
 ///
-/// Streams Wave 1 lane P1 defines the contract and the two persisted formats only; nothing implements or calls it yet.
+/// [AhsePartitionStorage] and [MemoryPartitionStorage] implement it; no stream engine calls it yet.
+///
+/// Who calls what. These are the caller's rules; an implementation is not able to check all of them:
+/// - Only the partition's owner appends.
+/// - A caller of [#truncateFrom] does not append until its Promise has resolved ([AhsePartitionStorage] refuses such an
+///   append with [PartitionStorageError.CutPending]).
+/// - Whoever seals ([AhsePartitionStorage#seal], not a member here) seals at or below the committed offset only, and passes
+///   the committed offset it holds itself (the owner: the one it committed; a follower: the one it learned from the owner),
+///   never its log end: a durable record is not yet a committed one, and a sealed record is not cut any more.
+/// - [#close] does not wait. The caller awaits the Promises of the seals, reclaims and cuts it started before it opens the
+///   partition again.
 ///
 /// Synchronous members fail with a typed [PartitionStorageError] or a storage cause as `Result`; members that wait for a
 /// disk or a tier answer with `Promise`.
