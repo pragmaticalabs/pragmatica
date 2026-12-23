@@ -8,9 +8,13 @@ import java.util.Map;
 
 import org.pragmatica.lang.Option;
 
+
 /// Every type below this record is named by no method signature (#4004).
 public record Canvas(Option<Shade> shade, List<Leaf> leaves, Map<String, Figure> figures, Option<Tree> tree) {
-    public static Canvas canvas(Option<Shade> shade, List<Leaf> leaves, Map<String, Figure> figures, Option<Tree> tree) {
+    public static Canvas canvas(Option<Shade> shade,
+                                List<Leaf> leaves,
+                                Map<String, Figure> figures,
+                                Option<Tree> tree) {
         return new Canvas(shade, List.copyOf(leaves), Map.copyOf(figures), tree);
     }
 }

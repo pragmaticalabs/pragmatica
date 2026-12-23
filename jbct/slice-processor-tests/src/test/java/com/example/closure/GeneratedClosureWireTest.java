@@ -7,8 +7,6 @@ import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.JsonCodecSettings;
 import org.pragmatica.aether.slice.ResourceProviderFacade;
 import org.pragmatica.aether.slice.SliceCreationContext;
@@ -18,7 +16,11 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #4004: the generated codec covers every type a signature reaches, not only the types it names.
 class GeneratedClosureWireTest {
@@ -38,8 +40,12 @@ class GeneratedClosureWireTest {
     void roundTrip_typesReachedOnlyThroughComponents_succeeds() {
         var canvas = Canvas.canvas(Option.some(Shade.DARK),
                                    List.of(Leaf.leaf("a"), Leaf.leaf("b")),
-                                   Map.of("c", new Figure.Circle(Shade.LIGHT), "s", new Figure.Square(Depth.depth(3))),
-                                   Option.some(Tree.tree("root", List.of(Tree.tree("child", List.of())))));
+                                   Map.of("c",
+                                          new Figure.Circle(Shade.LIGHT),
+                                          "s",
+                                          new Figure.Square(Depth.depth(3))),
+                                   Option.some(Tree.tree("root",
+                                                         List.of(Tree.tree("child", List.of())))));
 
         assertThat((Canvas) codec.decode(codec.encode(canvas))).isEqualTo(canvas);
     }
@@ -49,7 +55,8 @@ class GeneratedClosureWireTest {
         return (ResourceProviderFacade) Proxy.newProxyInstance(ResourceProviderFacade.class.getClassLoader(),
                                                                new Class[]{ResourceProviderFacade.class},
                                                                (_, method, args) -> {
-                                                                   if (method.getName().equals("provide")
+                                                                   if (method.getName()
+                                                                             .equals("provide")
                                                                        && args[0] == JsonCodecSettings.class
                                                                        && "json".equals(args[1])) {
                                                                        return Promise.success(JsonCodecSettings.defaults());
@@ -63,8 +70,8 @@ class GeneratedClosureWireTest {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(),
                                                 new Class[]{type},
                                                 (_, method, _) -> {
-                                                    throw new UnsupportedOperationException(type.getSimpleName() + "."
-                                                                                            + method.getName());
+                                                    throw new UnsupportedOperationException(type.getSimpleName()
+                                                                                           + "." + method.getName());
                                                 }));
     }
 }

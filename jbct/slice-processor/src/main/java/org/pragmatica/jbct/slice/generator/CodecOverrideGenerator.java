@@ -55,7 +55,6 @@ final class CodecOverrideGenerator {
 
     /// Past this many steps from a signature a type is taken to expand without end (`Node<List<T>>`).
     private static final int MAX_CLOSURE_DEPTH = 64;
-
     private static final String PATCH = "org.pragmatica.lang.Patch";
 
     CodecOverrideGenerator(GeneratorContext context) {
@@ -364,16 +363,15 @@ final class CodecOverrideGenerator {
     /// type arguments and array elements. A record or enum gets an entry; a type the runtime registers is only looked
     /// through; a type no codec can exist for is a build error naming the path to it.
     private void collectClosure(SliceModel model, Map<String, List<ProxyMethodInfo>> proxyMethodsCache, Walk walk) {
-        model.methods()
-             .forEach(method -> followMethod(method, walk));
-        model.streamSubscriptionMethods()
-             .forEach(method -> followStreamEvent(method, walk));
-
+        model.methods().forEach(method -> followMethod(method, walk));
+        model.streamSubscriptionMethods().forEach(method -> followStreamEvent(method, walk));
         for (var dep : model.dependencies()) {
             if (dep.isResource() && !dep.isConfigurationSection()) {
                 followResourceArguments(dep, walk);
             } else if (proxyMethodsCache.containsKey(dep.interfaceQualifiedName())) {
-                followProxiedMethods(dep, proxyMethodsCache.get(dep.interfaceQualifiedName()), walk);
+                followProxiedMethods(dep,
+                                     proxyMethodsCache.get(dep.interfaceQualifiedName()),
+                                     walk);
             }
         }
     }
@@ -385,7 +383,8 @@ final class CodecOverrideGenerator {
               .forEach(param -> follow(Reach.root(param.type(),
                                                   "method '" + method.name() + "' parameter '" + param.name() + "'"),
                                        walk));
-        follow(Reach.root(method.responseType(), "method '" + method.name() + "' return"), walk);
+        follow(Reach.root(method.responseType(), "method '" + method.name() + "' return"),
+               walk);
     }
 
     /// A batch subscription takes `List<T>`; the event the signature names is `T`.
@@ -405,13 +404,15 @@ final class CodecOverrideGenerator {
     private static boolean isList(DeclaredType type) {
         return type.asElement()
                    .toString()
-                   .equals("java.util.List") && !type.getTypeArguments().isEmpty();
+                   .equals("java.util.List") && !type.getTypeArguments()
+                                                     .isEmpty();
     }
 
     private void followResourceArguments(DependencyModel dep, Walk walk) {
         if (dep.interfaceType() instanceof DeclaredType dt) {
             dt.getTypeArguments()
-              .forEach(argument -> follow(Reach.root(argument, "resource '" + dep.parameterName() + "' type argument"),
+              .forEach(argument -> follow(Reach.root(argument,
+                                                     "resource '" + dep.parameterName() + "' type argument"),
                                           walk));
         }
     }
@@ -421,14 +422,15 @@ final class CodecOverrideGenerator {
             return;
         }
 
-        var names = proxied.stream()
-                           .map(ProxyMethodInfo::name)
-                           .collect(Collectors.toSet());
+        var names = proxied.stream().map(ProxyMethodInfo::name).collect(Collectors.toSet());
 
         ElementFilter.methodsIn(te.getEnclosedElements())
                      .stream()
                      .filter(method -> names.contains(method.getSimpleName().toString()))
-                     .forEach(method -> followProxiedMethod(dep, (ExecutableType) types.asMemberOf(dt, method), method, walk));
+                     .forEach(method -> followProxiedMethod(dep,
+                                                            (ExecutableType) types.asMemberOf(dt, method),
+                                                            method,
+                                                            walk));
     }
 
     private void followProxiedMethod(DependencyModel dep,
@@ -440,16 +442,17 @@ final class CodecOverrideGenerator {
         signature.getParameterTypes()
                  .stream()
                  .filter(type -> !isSecurityType(type))
-                 .forEach(type -> follow(Reach.root(type, path + " parameter"), walk));
-
+                 .forEach(type -> follow(Reach.root(type, path + " parameter"),
+                                         walk));
         if (signature.getReturnType() instanceof DeclaredType promise && !promise.getTypeArguments().isEmpty()) {
-            follow(Reach.root(promise.getTypeArguments().getFirst(), path + " return"), walk);
+            follow(Reach.root(promise.getTypeArguments().getFirst(),
+                              path + " return"),
+                   walk);
         }
     }
 
     private boolean isSecurityType(TypeMirror type) {
-        var name = types.erasure(type)
-                        .toString();
+        var name = types.erasure(type).toString();
 
         return name.equals(MethodModel.SECURITY_CONTEXT_TYPE) || name.equals(MethodModel.PRINCIPAL_TYPE);
     }
@@ -473,7 +476,8 @@ final class CodecOverrideGenerator {
 
     private void followBound(Reach reach, WildcardType wildcard, Walk walk) {
         if (wildcard.getExtendsBound() != null) {
-            follow(reach.narrowed(wildcard.getExtendsBound()), walk);
+            follow(reach.narrowed(wildcard.getExtendsBound()),
+                   walk);
         }
     }
 
@@ -488,8 +492,7 @@ final class CodecOverrideGenerator {
             followArguments(reach, type, walk);
         } else if (te.getKind() == ElementKind.RECORD) {
             register(reach, te, name, walk);
-            te.getRecordComponents()
-              .forEach(component -> followComponent(reach, type, te, component, walk));
+            te.getRecordComponents().forEach(component -> followComponent(reach, type, te, component, walk));
         } else if (te.getKind() == ElementKind.ENUM) {
             register(reach, te, name, walk);
         } else {
@@ -499,21 +502,16 @@ final class CodecOverrideGenerator {
     }
 
     private void followArguments(Reach reach, DeclaredType type, Walk walk) {
-        var container = type.asElement()
-                            .getSimpleName()
-                            .toString();
+        var container = type.asElement().getSimpleName().toString();
 
-        type.getTypeArguments()
-            .forEach(argument -> follow(reach.step(argument, container + " element"), walk));
+        type.getTypeArguments().forEach(argument -> follow(reach.step(argument, container + " element"), walk));
     }
 
     /// Neither record nor enum: a sealed type is its variants; an open interface or abstract class has no codec of its
     /// own, which only the runtime's and the platform's polymorphic types may rely on; a concrete class needs a codec
     /// the node supplies.
     private void followOtherType(Reach reach, TypeElement te, TypeRef name, Walk walk) {
-        var fqn = te.getQualifiedName()
-                    .toString();
-
+        var fqn = te.getQualifiedName().toString();
         // Known gap: `Patch<T>` has no codec anywhere and its `Value(T)` cannot be generated here. Refusing it would
         // stop slices that only take it over HTTP, so it stays as before: a remote call carrying one fails.
         if (PATCH.equals(fqn)) {
@@ -522,7 +520,9 @@ final class CodecOverrideGenerator {
 
         if (!te.getPermittedSubclasses().isEmpty() && !PlatformTypes.isPlatformClass(fqn)) {
             te.getPermittedSubclasses()
-              .forEach(variant -> follow(reach.step(variant, "variant of " + te.getSimpleName()), walk));
+              .forEach(variant -> follow(reach.step(variant,
+                                                    "variant of " + te.getSimpleName()),
+                                         walk));
         } else if (isAbstract(te)) {
             if (!reach.isNamedBySignature() && !isSuppliable(te)) {
                 refuse(reach,
@@ -545,8 +545,7 @@ final class CodecOverrideGenerator {
     /// Whether the node can hold a codec for this type: a platform or runtime type, or a subtype of one the runtime
     /// already registers. An application's own class never has one.
     private boolean isSuppliable(TypeElement te) {
-        var fqn = te.getQualifiedName()
-                    .toString();
+        var fqn = te.getQualifiedName().toString();
 
         return PlatformTypes.isPlatformClass(fqn) || fqn.startsWith("org.pragmatica.") || extendsRegisteredType(te.asType());
     }
@@ -554,8 +553,7 @@ final class CodecOverrideGenerator {
     private boolean extendsRegisteredType(TypeMirror type) {
         return types.directSupertypes(type)
                     .stream()
-                    .anyMatch(supertype -> RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(supertype)))
-                                           || extendsRegisteredType(supertype));
+                    .anyMatch(supertype -> RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(supertype))) || extendsRegisteredType(supertype));
     }
 
     private void followArray(Reach reach, ArrayType array, Walk walk) {
@@ -565,8 +563,8 @@ final class CodecOverrideGenerator {
             return;
         }
 
-        follow(reach.step(array.getComponentType(), "array element"), walk);
-
+        follow(reach.step(array.getComponentType(), "array element"),
+               walk);
         var element = array.getComponentType();
 
         while (element instanceof ArrayType nested) {
@@ -608,7 +606,8 @@ final class CodecOverrideGenerator {
     }
 
     private void register(Reach reach, TypeElement te, TypeRef name, Walk walk) {
-        if (!isVisibleFrom(te, walk.model().packageName())) {
+        if (!isVisibleFrom(te,
+                           walk.model().packageName())) {
             refuse(reach, walk, "it is not visible to the generated factory; make it public");
         } else if (walk.seen().add(name)) {
             walk.entries().add(buildCodecEntryFromElement(te, name));
@@ -616,9 +615,7 @@ final class CodecOverrideGenerator {
     }
 
     private boolean isVisibleFrom(TypeElement te, String packageName) {
-        var samePackage = elements.getPackageOf(te)
-                                  .getQualifiedName()
-                                  .contentEquals(packageName);
+        var samePackage = elements.getPackageOf(te).getQualifiedName().contentEquals(packageName);
 
         for (Element element = te; element instanceof TypeElement; element = element.getEnclosingElement()) {
             var modifiers = element.getModifiers();
@@ -635,7 +632,7 @@ final class CodecOverrideGenerator {
         processingEnv.getMessager()
                      .printMessage(Diagnostic.Kind.ERROR,
                                    "Slice %s: no codec can be generated for %s, reached via %s: %s.".formatted(walk.model()
-                                                                                                                  .simpleName(),
+                                                                                                                   .simpleName(),
                                                                                                                reach.type(),
                                                                                                                reach.path(),
                                                                                                                reason));

@@ -6,6 +6,7 @@ package com.example.closure;
 import org.pragmatica.aether.slice.annotation.Slice;
 import org.pragmatica.lang.Promise;
 
+
 /// Fixture for the codec closure (#4004): the signature names [Canvas] only.
 @Slice
 public interface CanvasSlice {

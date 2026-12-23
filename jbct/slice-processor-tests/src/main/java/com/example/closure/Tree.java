@@ -5,6 +5,7 @@ package com.example.closure;
 
 import java.util.List;
 
+
 /// A self-referencing type: the closure walk must end (#4004).
 public record Tree(String name, List<Tree> children) {
     public static Tree tree(String name, List<Tree> children) {
