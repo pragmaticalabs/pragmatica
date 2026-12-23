@@ -25,8 +25,10 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValu
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.hlc.HlcClock;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
@@ -121,6 +123,9 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     private static final Logger log = LoggerFactory.getLogger(BootstrapModuleRecord.class);
     private static final int SEED_CORE_MIN = 3;
     private static final int SEED_CORE_MAX = 15;
+    /// How many new submissions may follow a refused core-ownership write (#4334). One is normally enough, because the refusal raises the
+    /// floor of this node's submission ids; the bound ends a write that newer ones overtake every time, with a warning in the log.
+    private static final int MAX_RESUBMISSIONS = 3;
 
     @Contract
     @Override
@@ -215,11 +220,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         var commandCount = batch.size();
 
         clusterNode.apply(List.copyOf(batch))
-                   .withFailure(cause -> log.warn("Leader-change bootstrap batch failed ({} commands, attempt {}/{}): {}",
-                                                  commandCount,
-                                                  bootstrapAttempts.get(),
-                                                  BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS,
-                                                  cause.message()))
+                   .withFailure(cause -> onCoreWriteFailed(cause, MAX_RESUBMISSIONS))
                    .withSuccess(_ -> onLeaderChangeBootstrapCommitted(hasCore, provisional, commandCount));
     }
 
@@ -253,12 +254,14 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
             return;
         }
 
-        cluster.onPresent(clusterNode -> applyCoreBootstrapRetry(clusterNode, coreMembers));
+        cluster.onPresent(clusterNode -> applyCoreBootstrapRetry(clusterNode, coreMembers, MAX_RESUBMISSIONS));
     }
 
     @Contract
-    private void applyCoreBootstrapRetry(ClusterNode<KVCommand<AetherKey>> clusterNode, Set<NodeId> coreMembers) {
-        planCoreBootstrap(coreMembers).onPresent(plan -> writeCoreBootstrap(clusterNode, plan));
+    private void applyCoreBootstrapRetry(ClusterNode<KVCommand<AetherKey>> clusterNode,
+                                         Set<NodeId> coreMembers,
+                                         int resubmissionsLeft) {
+        planCoreBootstrap(coreMembers).onPresent(plan -> writeCoreBootstrap(clusterNode, plan, resubmissionsLeft));
     }
 
     private Option<CoreBootstrapPlan> planCoreBootstrap(Set<NodeId> coreMembers) {
@@ -498,7 +501,9 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     }
 
     @Contract
-    private void writeCoreBootstrap(ClusterNode<KVCommand<AetherKey>> clusterNode, CoreBootstrapPlan plan) {
+    private void writeCoreBootstrap(ClusterNode<KVCommand<AetherKey>> clusterNode,
+                                    CoreBootstrapPlan plan,
+                                    int resubmissionsLeft) {
         var capturedEpoch = leaderEpochSupplier.get();
 
         if (leaderEpochChanged(capturedEpoch)) {
@@ -512,11 +517,52 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         logCoreBootstrap(plan);
         bootstrapAttempts.incrementAndGet();
         clusterNode.apply(List.of(plan.command()))
-                   .onFailure(cause -> log.warn("Core DhtPartitionOwnership bootstrap failed (attempt {}/{}): {}",
-                                                bootstrapAttempts.get(),
-                                                BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS,
-                                                cause.message()))
+                   .withFailure(cause -> onCoreWriteFailed(cause, resubmissionsLeft))
                    .withSuccess(_ -> onCoreBootstrapCommitted(plan.provisional()));
+    }
+
+    /// FER (degrade forward): a failed write leaves the core partition as the store has it, and the next membership or incarnation
+    /// event plans it again within the attempt budget. No event follows a [SubmissionRefusal], so that one is decided again here.
+    @Contract
+    private void onCoreWriteFailed(Cause cause, int resubmissionsLeft) {
+        if (cause instanceof SubmissionRefusal) {
+            onCoreWriteRefused(cause, resubmissionsLeft);
+        } else {
+            log.warn("Core DhtPartitionOwnership bootstrap failed (attempt {}/{}): {}",
+                     bootstrapAttempts.get(),
+                     BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS,
+                     cause.message());
+        }
+    }
+
+    /// #4334: a refused write applied nothing, so it gives its attempt back: the budget counts real failures. It never goes below zero,
+    /// because a leader change may have reset it in between.
+    @Contract
+    private void onCoreWriteRefused(Cause cause, int resubmissionsLeft) {
+        bootstrapAttempts.updateAndGet(attempts -> Math.max(0, attempts - 1));
+        if (resubmissionsLeft > 0) {
+            log.info("Core DhtPartitionOwnership bootstrap is decided again: {}", cause.message());
+            react.get().react("bootstrap-resubmit", () -> decideCoreAgain(resubmissionsLeft - 1));
+        } else {
+            log.warn("Core DhtPartitionOwnership bootstrap was refused after {} repeats; the next membership or incarnation event plans it again: {}",
+                     MAX_RESUBMISSIONS,
+                     cause.message());
+        }
+    }
+
+    /// The members, the epoch and the record are all read again, so a record that is right as it stands is left alone; the refused
+    /// command is never sent again.
+    @Contract
+    private void decideCoreAgain(int resubmissionsLeft) {
+        if (!isLeaderSupplier.getAsBoolean()) {
+            log.info("Refused core DhtPartitionOwnership bootstrap is not decided again: this node no longer leads");
+
+            return;
+        }
+
+        cluster.onPresent(clusterNode -> applyCoreBootstrapRetry(clusterNode,
+                                                                 coreMembersSupplier.get(),
+                                                                 resubmissionsLeft));
     }
 
     /// A provisional record owns the partition but does not complete the bootstrap: the incarnation commit must still
