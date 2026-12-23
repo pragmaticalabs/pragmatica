@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -12,9 +13,11 @@ import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.lang.Option;
@@ -35,9 +38,21 @@ class BlueprintRemovalReplayTest {
     private static final SliceTargetKey ORDERS_TARGET = new SliceTargetKey(ORDERS.base());
     private static final SliceTargetKey BILLING_TARGET = new SliceTargetKey(BILLING.base());
     private static final DeploymentApplyKey APPLY = new DeploymentApplyKey(blueprintId(APP));
+    private static final ArtifactJudgmentKey ORDERS_JUDGMENT = new ArtifactJudgmentKey(ORDERS);
 
     private static AppBlueprintValue app(String id, String attempt, Artifact artifact) {
         return blueprint(id, false, attempt, slice(artifact, 1, 1, Set.of()));
+    }
+
+    /// A deployed blueprint whose artifact has a judgment, so its delete removes three keys.
+    private static FsmHarness deployedAndJudged() {
+        var h = deployed(1);
+
+        h.seed(ORDERS_JUDGMENT,
+               new ArtifactJudgmentValue(false, Map.of(CORE_1, 1), Map.of(), Set.of()));
+        h.drain();
+
+        return h;
     }
 
     /// The operator's delete; the removal batch the leader sends for it settles by `policy`.
@@ -87,7 +102,8 @@ class BlueprintRemovalReplayTest {
     }
 
     private static void assertRepublishedStands(FsmHarness h) {
-        assertThat(targetVersion(h, ORDERS_TARGET)).as("the republished target stays").isEqualTo(Option.some(ORDERS.version()));
+        assertThat(targetVersion(h, ORDERS_TARGET)).as("the republished target stays")
+                  .isEqualTo(Option.some(ORDERS.version()));
         assertThat(applyAttempt(h, APPLY)).as("the republished apply record stays").isEqualTo(Option.some(REPUBLISHED));
         assertThat(removals(h)).as("nothing of the live blueprint is removed").hasSize(1);
     }
@@ -126,21 +142,40 @@ class BlueprintRemovalReplayTest {
 
         h.advance(1L);
         publish(h, app(APP, REPUBLISHED, ORDERS));
-        h.settle(removal, h.applyHeld(removal.correlationId()));
+        h.settle(removal,
+                 h.applyHeld(removal.correlationId()));
         h.drain();
         pastTheRetry(h);
         assertRepublishedStands(h);
     }
 
-    // Red when: the replay asks only for the deleted id: another version of the blueprint owns the base now.
+    // Red when: the replay removes the judgment of an artifact the republished blueprint declares.
+    @Test
+    void failedRemoval_ofAJudgedArtifact_republishedBeforeTheReplay_removesNothing() {
+        var h = deployedAndJudged();
+
+        deleteUnder(h, FsmHarness.SettlePolicy.FAIL_AND_HOLD);
+        assertThat(removedKeys(removals(h).getFirst())).as("control: the delete names the judgment")
+                  .contains(ORDERS_JUDGMENT);
+        h.advance(1L);
+        publish(h, app(APP, REPUBLISHED, ORDERS));
+        pastTheRetry(h);
+        assertRepublishedStands(h);
+    }
+
+    // Red when: the replay asks only for the deleted id (another version of the blueprint owns the base now), or keeps the judgment of a
+    // version the owner of the base does not declare.
     @Test
     void failedRemoval_anotherVersionPublishedBeforeTheReplay_leavesItsTarget_andTakesTheOldApply() {
-        var h = deployed(1);
+        var h = deployedAndJudged();
 
         deleteUnder(h, FsmHarness.SettlePolicy.FAIL_AND_HOLD);
         h.advance(1L);
         publish(h, app(APP_V2, REPUBLISHED, ORDERS_V2));
         pastTheRetry(h);
+        assertThat(removals(h)).as("sent again once").hasSize(2);
+        assertThat(removedKeys(removals(h).getLast())).as("the replay names only what the new version does not declare")
+                  .containsExactlyInAnyOrder(APPLY, ORDERS_JUDGMENT);
         assertThat(targetVersion(h, ORDERS_TARGET)).as("the target of the version published now stays")
                   .isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(applyAttempt(h, new DeploymentApplyKey(blueprintId(APP_V2)))).isEqualTo(Option.some(REPUBLISHED));
@@ -160,12 +195,32 @@ class BlueprintRemovalReplayTest {
         assertThat(h.store.get(APPLY)).isEqualTo(Option.none());
     }
 
+    // Red when: the replay removes a target at a value the delete did not see, or a moved target of a deleted blueprint is left for good.
+    @Test
+    void failedRemoval_targetMovedSinceTheDelete_isLeftToTheOrphanStep() {
+        var h = deployed(1);
+
+        deleteUnder(h, FsmHarness.SettlePolicy.FAIL_AND_HOLD);
+        h.advance(1L);
+        target(h, ORDERS_TARGET).onPresent(target -> h.seed(ORDERS_TARGET, target.withInstances(3)));
+        h.drain();
+        assertThat(target(h, ORDERS_TARGET).map(SliceTargetValue::targetInstances)).as("control: the target moved")
+                  .isEqualTo(Option.some(3));
+        pastTheRetry(h);
+        assertThat(removals(h)).as("sent again once").hasSize(2);
+        assertThat(removedKeys(removals(h).getLast())).as("the replay leaves the moved target").containsExactly(APPLY);
+        h.advance(h.settings.timing().tick() * 6);
+        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).as("the orphan step removes it").hasSize(1);
+        assertThat(h.store.get(ORDERS_TARGET)).isEqualTo(Option.none());
+    }
+
     // Red when: a republish keeps the target of a slice it no longer declares.
     @Test
     void failedRemoval_republishedWithoutASlice_stillRemovesThatSlicesTarget() {
         var h = active();
 
-        publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
+        publish(h,
+                blueprint(APP, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
         deleteUnder(h, FsmHarness.SettlePolicy.FAIL_AND_HOLD);
         assertThat(targetVersion(h, BILLING_TARGET)).as("control: billing's target is committed")
                   .isEqualTo(Option.some(BILLING.version()));
@@ -184,8 +239,7 @@ class BlueprintRemovalReplayTest {
 
         deleteUnder(h, FsmHarness.SettlePolicy.FAIL_AND_HOLD);
         h.advance(1L);
-        h.seed(new AppBlueprintKey(blueprintId(APP)),
-               blueprint(APP, true, REPUBLISHED, slice(ORDERS, 1, 1, Set.of())));
+        h.seed(new AppBlueprintKey(blueprintId(APP)), blueprint(APP, true, REPUBLISHED, slice(ORDERS, 1, 1, Set.of())));
         h.drain();
         pastTheRetry(h);
         assertThat(h.store.get(ORDERS_TARGET)).isEqualTo(Option.none());
@@ -203,6 +257,7 @@ class BlueprintRemovalReplayTest {
         h.seed(APPLY, new DeploymentApplyValue(REPUBLISHED, Option.none(), h.wallMs));
         h.drain();
         pastTheRetry(h);
-        assertThat(applyAttempt(h, APPLY)).as("a newer publish's apply record stays").isEqualTo(Option.some(REPUBLISHED));
+        assertThat(applyAttempt(h, APPLY)).as("a newer publish's apply record stays")
+                  .isEqualTo(Option.some(REPUBLISHED));
     }
 }
