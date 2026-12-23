@@ -184,7 +184,9 @@ public class TestCluster {
     }
 
     private void countPut(NodeId id, KVStoreNotification.ValuePut<?, ?> put) {
-        putCounts.get(id).computeIfAbsent((StringKey) put.cause().key(), _ -> new AtomicInteger()).incrementAndGet();
+        if (put.cause().key() instanceof StringKey key) {
+            putCounts.get(id).computeIfAbsent(key, _ -> new AtomicInteger()).incrementAndGet();
+        }
     }
 
     private Consumer<RabiaProtocolMessage> recording(NodeId id, Consumer<RabiaProtocolMessage> next) {
