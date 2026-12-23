@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementValue;
@@ -36,8 +37,9 @@ public sealed interface UpgradeRunPlanner {
         }
     }
 
-    /// The cluster as the run reads it: live members and every committed replacement record (original → record).
-    record Observation(Map<NodeId, Member> members, Map<NodeId, NodeReplacementValue> records) {}
+    /// The cluster as the run reads it: live members, every committed replacement record (original → record), and the nodes of the run's
+    /// order whose committed departure record says DEPARTED.
+    record Observation(Map<NodeId, Member> members, Map<NodeId, NodeReplacementValue> records, Set<NodeId> departed) {}
 
     /// What the reconciler must do before committing `next`.
     sealed interface Action {

@@ -358,4 +358,24 @@ class UpgradeRunServiceTest {
         assertThat(service().abort().await().isFailure()).isTrue();
         assertThat(committed).isEmpty();
     }
+
+    /// The operator's requests rewrite the reason; the nodes the run passed unseen stay in it.
+    @Test
+    void resumeAndAbortOfAPausedRun_keepTheNodesItPassedUnseen() {
+        var pausing = new UpgradeRunValue("2.0.0", List.of(A, B), 0, "a", UpgradeRunState.RUNNING, UpgradeStop.PAUSE, "", 1L, 1L, 1L);
+        var view = new org.pragmatica.aether.deployment.cluster.UpgradeRunPlanner.Observation(
+            Map.of(B, new org.pragmatica.aether.deployment.cluster.UpgradeRunPlanner.Member("core", "1.0.0")), Map.of(), java.util.Set.of());
+        var paused = org.pragmatica.aether.deployment.cluster.UpgradeRunPlanner.plan(pausing, view, 2L).next().unwrap();
+
+        assertThat(paused.state()).isEqualTo(UpgradeRunState.PAUSED);
+
+        index.put(paused);
+        service().resume().await();
+        index.put(paused);
+        service().abort().await();
+
+        assertThat(committed).extracting(UpgradeRunValue::state).containsExactly(UpgradeRunState.RUNNING, UpgradeRunState.ABORTED);
+        assertThat(committed.getFirst().reason()).contains("a (").doesNotContain("paused");
+        assertThat(committed.getLast().reason()).contains("aborted by an operator").contains("a (");
+    }
 }

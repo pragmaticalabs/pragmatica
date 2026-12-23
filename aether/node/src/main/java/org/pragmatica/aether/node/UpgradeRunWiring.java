@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -210,7 +211,8 @@ public final class UpgradeRunWiring {
         @Override
         public UpgradeRunPlanner.Observation observe() {
             return new UpgradeRunPlanner.Observation(members(in),
-                                                     in.replacements().all());
+                                                     in.replacements().all(),
+                                                     Set.of());
         }
 
         @Override

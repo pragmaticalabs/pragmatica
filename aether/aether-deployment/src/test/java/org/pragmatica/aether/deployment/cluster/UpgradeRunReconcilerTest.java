@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.cluster;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -71,7 +72,7 @@ class UpgradeRunReconcilerTest {
                 throw new IllegalStateException("bad observation");
             }
 
-            return new Observation(Map.of(C1, new Member("core", "1.0.0"), C2, new Member("core", "1.0.0")), Map.<NodeId, NodeReplacementValue> of());
+            return new Observation(Map.of(C1, new Member("core", "1.0.0"), C2, new Member("core", "1.0.0")), Map.<NodeId, NodeReplacementValue> of(), Set.of());
         }
 
         @Override
