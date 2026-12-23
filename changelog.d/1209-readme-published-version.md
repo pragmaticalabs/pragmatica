@@ -7,3 +7,6 @@
 - `core/README.md` and `jbct/README.md` named `1.0.0-rc5` too; they now name `1.0.0-rc4`, except `micrometer`, which was not
   published for rc4 and names `1.0.0-rc3`. The same CI step refuses another `org.pragmatica*` version or Maven badge in
   these two files. [mechanism: `module_violation` in `tools/check-readme-versions.py`]
+- Dependency blocks in other module READMEs no longer name `1.0.0-rc5`: `slice-annotations` names `1.0.0-rc4`; `cluster`,
+  `consensus`, `dht`, `messaging` and `serialization` name `1.0.0-rc3`, the latest release on Maven Central that has them.
+  No CI check reads these files.

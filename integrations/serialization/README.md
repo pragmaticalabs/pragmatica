@@ -73,11 +73,14 @@ becomes a gate; see the `MODE` line in that test.
 
 ## Dependencies
 
+`serialization-codec-processor` was not published for 1.0.0-rc4; 1.0.0-rc3 is the latest release on Maven Central
+that has both artifacts.
+
 ```xml
 <dependency>
     <groupId>org.pragmatica-lite</groupId>
     <artifactId>serialization-api</artifactId>
-    <version>1.0.0-rc5</version>
+    <version>1.0.0-rc3</version>
 </dependency>
 ```
 
@@ -92,7 +95,7 @@ The processor goes on the compiler's processor path, not on the class path:
             <path>
                 <groupId>org.pragmatica-lite</groupId>
                 <artifactId>serialization-codec-processor</artifactId>
-                <version>1.0.0-rc5</version>
+                <version>1.0.0-rc3</version>
             </path>
         </annotationProcessorPaths>
     </configuration>

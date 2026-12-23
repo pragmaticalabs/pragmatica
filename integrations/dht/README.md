@@ -75,11 +75,13 @@ the protocol-versioning tracking issue for GA plans).
 
 ## Dependencies
 
+`dht` was not published for 1.0.0-rc4; 1.0.0-rc3 is its latest release on Maven Central.
+
 ```xml
 <dependency>
     <groupId>org.pragmatica-lite</groupId>
     <artifactId>dht</artifactId>
-    <version>1.0.0-rc5</version>
+    <version>1.0.0-rc3</version>
 </dependency>
 ```
 

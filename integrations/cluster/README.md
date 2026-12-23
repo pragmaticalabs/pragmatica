@@ -18,11 +18,13 @@ A batch id names one submission: `StateMachine.createBatch` builds `batch-<submi
 
 ## Dependencies
 
+`cluster` was not published for 1.0.0-rc4; 1.0.0-rc3 is its latest release on Maven Central.
+
 ```xml
 <dependency>
     <groupId>org.pragmatica-lite</groupId>
     <artifactId>cluster</artifactId>
-    <version>1.0.0-rc5</version>
+    <version>1.0.0-rc3</version>
 </dependency>
 ```
 
