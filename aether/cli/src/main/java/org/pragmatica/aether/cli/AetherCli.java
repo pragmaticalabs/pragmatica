@@ -207,7 +207,8 @@ public class AetherCli implements Runnable {
 
     /// The one place the CLI picks its endpoint (#3936): `-c` or `--config`, then `AETHER_ENDPOINT`, then the active
     /// context, then the built-in default. Every command of the session dials what is chosen here, except those that
-    /// name a registry cluster (`--cluster`, `cluster destroy`) or create one (`cluster bootstrap`).
+    /// name a registry cluster (`--cluster`), work on the registered active one (`cluster destroy`, which refuses a named
+    /// address) or create one (`cluster bootstrap`).
     @SuppressWarnings("JBCT-UTIL-02")
     private void lookupConnection(CommandLine.ParseResult arguments) {
         Option<String> connectArg = given(arguments, "-c");
@@ -235,10 +236,7 @@ public class AetherCli implements Runnable {
 
     /// A blank variable counts as unset: an unfilled `AETHER_ENDPOINT="$HOST"` in a script must not become a target.
     private void setAddressFromVariableOrBelow() {
-        option(System.getenv(ENDPOINT_VARIABLE)).filter(Verify.Is::present)
-              .map(String::trim)
-              .onPresent(this::useVariableAddress)
-              .onEmpty(this::setAddressFromContextOrDefault);
+        endpointVariable().onPresent(this::useVariableAddress).onEmpty(this::setAddressFromContextOrDefault);
     }
 
     /// A `--config` the operator named is an explicit, LOCAL choice: a path that does not exist takes
@@ -441,6 +439,17 @@ public class AetherCli implements Runnable {
 
     public EndpointSource endpointSource() {
         return endpointSource;
+    }
+
+    /// The address `-c`/`--connect` gave this session, if it did.
+    public Option<String> connectAddress() {
+        return option(nodeAddress).filter(_ -> endpointSource == EndpointSource.FLAG);
+    }
+
+    /// `AETHER_ENDPOINT` when set, whether or not a source above it won. A blank value counts as unset.
+    public static Option<String> endpointVariable() {
+        return option(System.getenv(ENDPOINT_VARIABLE)).filter(Verify.Is::present)
+                     .map(String::trim);
     }
 
     /// #3936 — a deploy changes a cluster, so it says which one it is about to change and why that one. On stderr, so

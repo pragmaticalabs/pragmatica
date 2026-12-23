@@ -4,9 +4,11 @@
 package org.pragmatica.aether.cli.cluster;
 
 import org.pragmatica.aether.cli.AetherCli;
-import org.pragmatica.aether.cli.EndpointSource;
 import org.pragmatica.aether.cli.OutputOptions;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -22,8 +24,9 @@ public class ClusterCommand implements Runnable {
         return parent.outputOptions();
     }
 
-    EndpointSource endpointSource() {
-        return parent.endpointSource();
+    /// The one check of the commands that work on a registered cluster ([TargetConflict]).
+    Result<Unit> requireOneTarget(Option<String> cluster) {
+        return TargetConflict.requireOneTarget(parent.connectAddress(), AetherCli.endpointVariable(), cluster);
     }
 
     @Contract

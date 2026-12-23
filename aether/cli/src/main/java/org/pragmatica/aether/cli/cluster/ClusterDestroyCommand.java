@@ -22,8 +22,10 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.utils.Causes;
 
+import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import tools.jackson.databind.JsonNode;
@@ -82,6 +84,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// that are still billing) without writing to the real `~/.aether/clusters.toml`.
     static BiFunction<ClusterRegistry, ClusterName, Result<ClusterRegistry>> registryRemover = ClusterDestroyCommand::removeRegistryEntry;
 
+    @CommandLine.ParentCommand
+    private ClusterCommand parent;
+
     @Option(names = "--yes", description = "Skip interactive confirmation")
     private boolean skipConfirmation;
 
@@ -138,7 +143,14 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     private Result<Integer> executeDestroy(ClusterRegistry registry) {
-        return resolveTarget(registry).flatMap(entry -> destroyCluster(registry, entry));
+        return requireOneTarget().flatMap(_ -> resolveTarget(registry))
+                               .flatMap(entry -> destroyCluster(registry, entry));
+    }
+
+    /// A command built without a parent is not part of a CLI session and has no session endpoint to conflict with.
+    private Result<Unit> requireOneTarget() {
+        return option(parent).map(cluster -> cluster.requireOneTarget(option(clusterNameOverride).filter(Verify.Is::present)))
+                     .or(Result::unitResult);
     }
 
     private Result<ClusterRegistry.ClusterEntry> resolveTarget(ClusterRegistry registry) {
