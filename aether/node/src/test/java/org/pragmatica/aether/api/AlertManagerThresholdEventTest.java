@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AlertThresholdKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AlertThresholdValue;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
@@ -58,7 +59,7 @@ class AlertManagerThresholdEventTest {
 
     @SuppressWarnings("unchecked")
     private static AlertManager newManager() {
-        return AlertManager.alertManager(Mockito.mock(org.pragmatica.cluster.node.rabia.RabiaNode.class),
+        return AlertManager.alertManager(Mockito.mock(ClusterNode.class),
                                          (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class));
     }
 
