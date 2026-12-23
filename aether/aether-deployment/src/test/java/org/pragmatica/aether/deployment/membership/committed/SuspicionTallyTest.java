@@ -86,6 +86,19 @@ class SuspicionTallyTest {
         assertThat(lastDeparture(voters(A, B), names(A, 1), names(A, 1, B), names(L1, 1, B))).isEqualTo(none());
     }
 
+    /// Failing input: A's withdrawal has expired, then an older frame of A that names B arrives.
+    @Test
+    void expiredReport_doesNotLetALowerSeqIn() {
+        var state = voters(A, B);
+        var withdrawn = arrive(SuspicionTally.emptyTally(), state, names(A, 5), 0L).tally();
+        var older = arrive(withdrawn, state, names(A, 4, B), EXPIRY + 1).tally();
+        var newer = arrive(withdrawn, state, names(A, 6, B), EXPIRY + 1).tally();
+
+        assertThat(arrive(older, state, names(L1, 1, B), EXPIRY + 1).departure()).isEqualTo(none());
+        assertThat(arrive(newer, state, names(L1, 1, B), EXPIRY + 1).departure()).as("control: a higher seq is taken")
+                  .isEqualTo(some(unplanned(B)));
+    }
+
     /// Failing input: A reports B, then reports nothing.
     @Test
     void latestReplaces_notAccumulates() {
