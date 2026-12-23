@@ -201,7 +201,9 @@ class RepeatableHistoryLiveTest {
         }
 
         static void assertApplied(Result<SchemaResult> result, int count) {
-            assertThat(result.fold(cause -> cause.message(), applied -> "applied " + applied.appliedCount()))
+            String outcome = result.fold(cause -> cause.message(), applied -> "applied " + applied.appliedCount());
+
+            assertThat(outcome)
                 .isEqualTo("applied " + count);
         }
 
