@@ -5,6 +5,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Command;
+import org.pragmatica.jbct.lint.cst.RunOutcome.Crashed;
 import org.pragmatica.jbct.lint.cst.RunOutcome.DensityLimit;
 import org.pragmatica.jbct.lint.cst.RunOutcome.FileResult;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Invocation;
@@ -32,7 +33,7 @@ sealed interface RunScore permits RunScore.unused {
         var scored = files.stream().filter(file -> file.lint() instanceof Linted).toList();
 
         return invocation.command() == Command.SCORE && !scored.isEmpty()
-               ? some(ScoreCalculator.calculate(scan(scored, unanalysed(files))))
+               ? some(ScoreCalculator.calculate(scan(scored, unanalysed(files), crashed(files))))
                : none();
     }
 
@@ -49,11 +50,12 @@ sealed interface RunScore permits RunScore.unused {
                : none();
     }
 
-    private static SourceScan scan(List<FileResult> scored, int unanalysed) {
+    private static SourceScan scan(List<FileResult> scored, int unanalysed, int crashed) {
         return new SourceScan(scored.stream().flatMap(RunScore::diagnosticsOf).toList(),
                               scored.stream().mapToInt(FileResult::linesOfCode).sum(),
                               scored.size(),
-                              unanalysed);
+                              unanalysed,
+                              crashed);
     }
 
     private static Stream<Diagnostic> diagnosticsOf(FileResult file) {
@@ -64,7 +66,17 @@ sealed interface RunScore permits RunScore.unused {
 
     private static int unanalysed(List<FileResult> files) {
         return (int) files.stream()
-                          .filter(file -> file.lint() instanceof ReadFailed || file.lint() instanceof ParseFailed)
+                          .filter(RunScore::notAnalysed)
+                          .count();
+    }
+
+    private static boolean notAnalysed(FileResult file) {
+        return file.lint() instanceof ReadFailed || file.lint() instanceof ParseFailed || file.lint() instanceof Crashed;
+    }
+
+    private static int crashed(List<FileResult> files) {
+        return (int) files.stream()
+                          .filter(file -> file.lint() instanceof Crashed)
                           .count();
     }
 }
