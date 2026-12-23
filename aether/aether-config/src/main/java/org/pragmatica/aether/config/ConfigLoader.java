@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
@@ -19,7 +20,10 @@ import org.pragmatica.aether.environment.CloudConfig;
 import org.pragmatica.aether.environment.ClusterIdentityEnv;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
+import org.pragmatica.config.toml.layer.ConfigLayer;
+import org.pragmatica.config.toml.layer.LayerDocument;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -44,8 +48,6 @@ public final class ConfigLoader {
     /// node's stream settings, not from this section.
     private static final Set<String> STREAMS_SECTION_KEYS = Set.of("wal_path");
 
-    private static final List<String> REMOVED_CONSENSUS_TIMEOUT_KEYS = List.of("phase_stall_check", "git_persistence");
-
     private ConfigLoader() {}
 
     public static Result<AetherConfig> load(Path path) {
@@ -58,7 +60,15 @@ public final class ConfigLoader {
 
     /// [#loadFromString] against a supplied environment (the test seam for env-fed values such as the HS256 secret).
     static Result<AetherConfig> loadFromString(String content, Fn1<String, String> env) {
-        return TomlParser.parse(content).flatMap(doc -> loadNode(doc, Map.of(), env));
+        return loadFromString(content, env, ConfigLoader::logResourceBound);
+    }
+
+    /// [#loadFromString] with the resource-bound sections the node layer admitted handed to `resourceBoundSink`
+    /// (the test seam of the boot log line).
+    static Result<AetherConfig> loadFromString(String content,
+                                               Fn1<String, String> env,
+                                               Consumer<List<String>> resourceBoundSink) {
+        return TomlParser.parse(content).flatMap(doc -> loadNode(doc, Map.of(), env, resourceBoundSink));
     }
 
     public static Result<AetherConfig> loadWithOverrides(Path path, Map<String, String> overrides) {
@@ -70,7 +80,14 @@ public final class ConfigLoader {
     private static Result<AetherConfig> loadNode(TomlDocument doc,
                                                  Map<String, String> overrides,
                                                  Fn1<String, String> env) {
-        return loadDocument(doc, overrides, env, FileOps::exists).flatMap(ConfigLoader::requireJwtSecret);
+        return loadNode(doc, overrides, env, ConfigLoader::logResourceBound);
+    }
+
+    private static Result<AetherConfig> loadNode(TomlDocument doc,
+                                                 Map<String, String> overrides,
+                                                 Fn1<String, String> env,
+                                                 Consumer<List<String>> resourceBoundSink) {
+        return loadDocument(doc, overrides, env, FileOps::exists, resourceBoundSink).flatMap(ConfigLoader::requireJwtSecret);
     }
 
     private static Result<AetherConfig> requireJwtSecret(AetherConfig config) {
@@ -86,7 +103,8 @@ public final class ConfigLoader {
     }
 
     /// THE node load path, shared by every entry point and by cluster bootstrap's pre-flight ([#checkNodeDocument]):
-    /// parse the document into a config, then run the configuration and storage-encryption validators. One function, so
+    /// open the document through the node layer ([NodeLayer], #3922: an unregistered, removed or misplaced key refuses
+    /// before any reader runs), parse it into a config, then run the configuration and storage-encryption validators. One function, so
     /// pre-flight and boot cannot drift apart; only the environment and the filesystem differ.
     ///
     /// ASSUMPTION (guarded by `ConfigLoaderPreflightTest#preflightVerdict_doesNotDependOnTheValuesTheEnvironmentSupplies`): the
@@ -96,10 +114,29 @@ public final class ConfigLoader {
     private static Result<AetherConfig> loadDocument(TomlDocument doc,
                                                      Map<String, String> overrides,
                                                      Fn1<String, String> env,
-                                                     Predicate<Path> fileExists) {
-        return fromDocumentWithOverrides(doc, overrides, env).flatMap(config -> ConfigValidator.validate(config,
-                                                                                                         fileExists))
-                                        .flatMap(StorageEncryptionConfigValidator::validate);
+                                                     Predicate<Path> fileExists,
+                                                     Consumer<List<String>> resourceBoundSink) {
+        return openNodeLayer(doc, resourceBoundSink).flatMap(_ -> fromDocumentWithOverrides(doc, overrides, env))
+                            .flatMap(config -> ConfigValidator.validate(config, fileExists))
+                            .flatMap(StorageEncryptionConfigValidator::validate);
+    }
+
+    /// The node layer's verdict on the document: every offender at once as one invalid-configuration refusal. The
+    /// resource-bound sections the layer admitted go to `resourceBoundSink`, only when the document opened.
+    /// The reason is the layer cause's CLIENT text (#2108), so anything that cause hides from a client stays hidden here.
+    private static Result<LayerDocument> openNodeLayer(TomlDocument doc, Consumer<List<String>> resourceBoundSink) {
+        return ConfigLayer.open(NodeLayer.layer(),
+                                doc)
+                          .onSuccess(opened -> resourceBoundSink.accept(opened.resourceBoundSections()))
+                          .mapError(cause -> ConfigError.invalidConfig(cause.clientMessage()));
+    }
+
+    /// One INFO line at boot naming the sections the node does not own and so did not check (a resource's own config).
+    @Contract
+    private static void logResourceBound(List<String> sections) {
+        if (!sections.isEmpty()) {
+            log.info("Config sections admitted as resource-bound, not checked by the node layer: {}", sections);
+        }
     }
 
     public static AetherConfig aetherConfig(Environment env) {
@@ -135,49 +172,15 @@ public final class ConfigLoader {
 
             mergeCliOverrides(overrides, builder);
 
-            return refuseRemovedTargetRf(doc).flatMap(_ -> refuseRemovedConsensusTimeouts(doc))
-                                        .flatMap(_ -> refuseUnknownUploadKeys(doc))
-                                        .flatMap(_ -> refuseNonPositiveStreamingMemory(doc))
-                                        .flatMap(_ -> refuseUnsupportedSecurityModes(doc))
-                                        .flatMap(_ -> parseReadLinearization(doc))
-                                        .map(mode -> applyReadLinearization(builder.build(),
-                                                                            mode))
-                                        .flatMap(config -> refuseUnknownStorageSubSections(doc).flatMap(_ -> refuseBlankStoragePaths(doc))
-                                                                                          .flatMap(_ -> attachSharedTiers(doc,
-                                                                                                                          config)));
+            return refuseNonPositiveStreamingMemory(doc).flatMap(_ -> refuseUnsupportedSecurityModes(doc))
+                                                   .flatMap(_ -> parseReadLinearization(doc))
+                                                   .map(mode -> applyReadLinearization(builder.build(),
+                                                                                       mode))
+                                                   .flatMap(config -> refuseBlankStoragePaths(doc).flatMap(_ -> attachSharedTiers(doc,
+                                                                                                                                  config)));
         } catch (IllegalArgumentException e) {
             return ConfigError.rejectedValue(e).result();
         }
-    }
-
-    /// #1777 track 1: the DHT takes its replication from the cluster's committed `[replication]` section, like
-    /// streams. A node-local `[dht.replication] target_rf` would be a second source of truth — and one that
-    /// could differ between nodes, which then disagree on placement — so a config that still sets it is refused,
-    /// naming where the setting lives now, rather than silently ignored.
-    private static Result<Unit> refuseRemovedTargetRf(TomlDocument doc) {
-        return doc.getString("dht.replication", "target_rf")
-                  .isPresent() || doc.getInt("dht.replication", "target_rf")
-                                     .isPresent()
-               ? ConfigError.invalidConfig("[dht.replication] target_rf is removed: the DHT replication factor and "
-                                          + "confirmation factor come from the cluster's [replication] section "
-                                          + "(replication_factor, confirmation_factor)").result()
-               : Result.unitResult();
-    }
-
-    /// C-DEL-1218 (#4096): the Rabia stall check is fixed by the protocol (`SlotResendTick`) and `git_persistence`
-    /// had no consumer, so a config that still sets either `[timeouts.consensus]` key is refused, not ignored.
-    private static Result<Unit> refuseRemovedConsensusTimeouts(TomlDocument doc) {
-        return REMOVED_CONSENSUS_TIMEOUT_KEYS.stream()
-                                             .filter(key -> doc.hasKey("timeouts.consensus", key))
-                                             .findFirst()
-                                             .map(ConfigLoader::removedConsensusTimeoutKey)
-                                             .orElseGet(Result::unitResult);
-    }
-
-    private static Result<Unit> removedConsensusTimeoutKey(String key) {
-        return ConfigError.invalidConfig("[timeouts.consensus] " + key
-                                        + " is removed: the Rabia stall check is fixed "
-                                        + "by the protocol, not configurable").result();
     }
 
     /// Parse the `[durable-entity] read-linearization` ops knob (spec §8.1, durable-entity primitive).
@@ -552,7 +555,7 @@ public final class ConfigLoader {
     }
 
     /// `[app-http.upload]`: the node-wide bounds on routes that receive an upload body. Values are checked by
-    /// [ConfigValidator]; an unknown key is refused by [#refuseUnknownUploadKeys].
+    /// [ConfigValidator]; an unknown key is refused by the node layer ([NodeLayer]).
     private static UploadConfig parseUploadConfig(TomlDocument doc) {
         var section = "app-http.upload";
         var defaults = UploadConfig.DEFAULT;
@@ -568,26 +571,6 @@ public final class ConfigLoader {
                                          parseDataSize(doc, section, "max_in_flight_size", defaults.maxInFlightBytes()),
                                          doc.getBoolean(section, "streaming_ingest").or(defaults.streamingIngest()),
                                          parseTimeSpan(doc, section, "unclaimed_ttl", defaults.unclaimedTtl()));
-    }
-
-    private static final Set<String> UPLOAD_KEYS = Set.of("max_size_ceiling",
-                                                          "max_concurrent",
-                                                          "max_concurrent_per_principal",
-                                                          "idle_timeout",
-                                                          "min_body_rate",
-                                                          "max_in_flight_size",
-                                                          "streaming_ingest",
-                                                          "unclaimed_ttl");
-
-    /// A mistyped `[app-http.upload]` key (`max_concurent = 8`) would leave the cap at its default with nothing to say
-    /// so, so it is refused, naming the keys that exist.
-    private static Result<Unit> refuseUnknownUploadKeys(TomlDocument doc) {
-        var unknown = doc.keys("app-http.upload").stream().filter(key -> !UPLOAD_KEYS.contains(key)).sorted().toList();
-
-        return unknown.isEmpty()
-               ? Result.unitResult()
-               : ConfigError.invalidConfig("[app-http.upload] unknown key(s) " + String.join(", ", unknown)
-                                          + "; valid keys: " + String.join(", ", new java.util.TreeSet<>(UPLOAD_KEYS))).result();
     }
 
     /// `[management] security_mode` (#962): optional, `none` or `api-key`. Absent, the Management API inherits
@@ -923,8 +906,8 @@ public final class ConfigLoader {
         return SharedTierConfig.sharedTierConfig(doc, name).map(shared -> Map.entry(name, shared));
     }
 
-    /// Instances with a `[storage.<name>.shared]` section or anything nested under it (a sub-table, or a dotted key,
-    /// which the TOML parser stores as one), so a sub-table alone still reaches the shared-tier refusals.
+    /// Instances with a `[storage.<name>.shared]` section. A sub-table under it, or a dotted key (which the TOML parser
+    /// stores as one), is refused by the node layer before this runs.
     private static List<String> sharedSectionInstances(TomlDocument doc) {
         return doc.sectionNames()
                   .stream()
@@ -937,44 +920,9 @@ public final class ConfigLoader {
     }
 
     private static boolean isUnderSharedSection(String[] parts) {
-        return parts.length >= 3
+        return parts.length == 3
                && "storage".equals(parts[0])
                && "shared".equals(parts[2]);
-    }
-
-    /// #249: a `[storage.<name>.<sub>]` section that is neither the keyring's key table (`[storage.encryption.keys]`)
-    /// nor a shared tier (`[storage.<name>.shared...]`) is refused, naming every such section. Before #249 it was read
-    /// as an instance literally named `<name>.<sub>`; ignoring it instead would let a typo such as
-    /// `[storage.content.shard]` boot without the tier the operator meant to configure, or `[storage.encryption.kyes]`
-    /// boot with no keys. A section nested under `.shared` is left to the shared tier's own refusals
-    /// ([SharedTierConfig]), which name the offending key.
-    private static Result<Unit> refuseUnknownStorageSubSections(TomlDocument doc) {
-        var unknown = doc.sectionNames()
-                         .stream()
-                         .filter(section -> section.startsWith("storage."))
-                         .map(section -> section.split("\\."))
-                         .filter(ConfigLoader::isUnknownSubSection)
-                         .map(parts -> "[" + String.join(".", parts) + "]")
-                         .sorted()
-                         .toList();
-
-        return unknown.isEmpty()
-               ? Result.unitResult()
-               : ConfigError.invalidConfig("Unknown storage sub-sections " + String.join(", ", unknown)
-                                          + ": only [storage.<name>.shared] and [storage.encryption.keys] sub-sections are accepted").result();
-    }
-
-    private static boolean isUnknownSubSection(String[] parts) {
-        return parts.length >= 3
-               && !"shared".equals(parts[2])
-               && !isKeyringKeys(parts);
-    }
-
-    /// `[storage.encryption.keys]`, the one keyring sub-section [#populateStorageEncryptionConfig] reads.
-    private static boolean isKeyringKeys(String[] parts) {
-        return parts.length == 3
-               && "encryption".equals(parts[1])
-               && "keys".equals(parts[2]);
     }
 
     /// #249: an explicit blank `disk_path` or `snapshot_path` is refused. It names no directory, and the node places a
@@ -1293,16 +1241,11 @@ public final class ConfigLoader {
         return new TimeoutsConfig(parseInvocationTimeouts(doc, defaults.invocation()),
                                   parseForwardingTimeouts(doc, defaults.forwarding()),
                                   parseDeploymentTimeouts(doc, defaults.deployment()),
-                                  parseRollingUpdateTimeouts(doc, defaults.rollingUpdate()),
                                   parseClusterTimeouts(doc, defaults.cluster()),
-                                  parseConsensusTimeouts(doc, defaults.consensus()),
                                   parseElectionTimeouts(doc, defaults.election()),
                                   parseSwimTimeouts(doc, defaults.swim()),
                                   parseObservabilityTimeouts(doc, defaults.observability()),
                                   parseDhtTimeouts(doc, defaults.dht()),
-                                  parseWorkerTimeouts(doc, defaults.worker()),
-                                  parseSecurityTimeouts(doc, defaults.security()),
-                                  parseRepositoryTimeouts(doc, defaults.repository()),
                                   parseScalingTimeouts(doc, defaults.scaling()),
                                   parseStorageMaintenanceTimeouts(doc, defaults.storageMaintenance()));
     }
@@ -1314,10 +1257,6 @@ public final class ConfigLoader {
                                                                    "timeouts.invocation",
                                                                    "invoker_timeout",
                                                                    d.invokerTimeout()),
-                                                     parseTimeSpan(doc,
-                                                                   "timeouts.invocation",
-                                                                   "retry_base_delay",
-                                                                   d.retryBaseDelay()),
                                                      parseInt(doc, "timeouts.invocation", "max_retries", d.maxRetries()));
     }
 
@@ -1387,22 +1326,6 @@ public final class ConfigLoader {
                                                                    d.applySchemaPauseMax()));
     }
 
-    private static TimeoutsConfig.RollingUpdateTimeouts parseRollingUpdateTimeouts(TomlDocument doc,
-                                                                                   TimeoutsConfig.RollingUpdateTimeouts d) {
-        return new TimeoutsConfig.RollingUpdateTimeouts(parseTimeSpan(doc,
-                                                                      "timeouts.rolling_update",
-                                                                      "kv_operation",
-                                                                      d.kvOperation()),
-                                                        parseTimeSpan(doc,
-                                                                      "timeouts.rolling_update",
-                                                                      "terminal_retention",
-                                                                      d.terminalRetention()),
-                                                        parseTimeSpan(doc,
-                                                                      "timeouts.rolling_update",
-                                                                      "cleanup_grace_period",
-                                                                      d.cleanupGracePeriod()));
-    }
-
     private static TimeoutsConfig.ClusterTimeouts parseClusterTimeouts(TomlDocument doc,
                                                                        TimeoutsConfig.ClusterTimeouts d) {
         // Ordering of core_absence vs community_absence (#590) is checked by ConfigValidator, so an
@@ -1429,22 +1352,6 @@ public final class ConfigLoader {
                                                                 "timeouts.cluster",
                                                                 "offline_buffer_cap",
                                                                 d.offlineBufferCap()));
-    }
-
-    private static TimeoutsConfig.ConsensusTimeouts parseConsensusTimeouts(TomlDocument doc,
-                                                                           TimeoutsConfig.ConsensusTimeouts d) {
-        return new TimeoutsConfig.ConsensusTimeouts(parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "sync_retry_interval",
-                                                                  d.syncRetryInterval()),
-                                                    parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "cleanup_interval",
-                                                                  d.cleanupInterval()),
-                                                    parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "proposal_timeout",
-                                                                  d.proposalTimeout()));
     }
 
     private static TimeoutsConfig.ElectionTimeouts parseElectionTimeouts(TomlDocument doc,
@@ -1475,20 +1382,8 @@ public final class ConfigLoader {
                                                                       d.eventLoopProbe()),
                                                         parseTimeSpan(doc,
                                                                       "timeouts.observability",
-                                                                      "sampler_recalculation",
-                                                                      d.samplerRecalculation()),
-                                                        parseTimeSpan(doc,
-                                                                      "timeouts.observability",
                                                                       "invocation_cleanup",
-                                                                      d.invocationCleanup()),
-                                                        parseInt(doc,
-                                                                 "timeouts.observability",
-                                                                 "trace_store_capacity",
-                                                                 d.traceStoreCapacity()),
-                                                        parseInt(doc,
-                                                                 "timeouts.observability",
-                                                                 "alert_history_size",
-                                                                 d.alertHistorySize()));
+                                                                      d.invocationCleanup()));
     }
 
     private static TimeoutsConfig.DhtTimeouts parseDhtTimeouts(TomlDocument doc, TimeoutsConfig.DhtTimeouts d) {
@@ -1499,66 +1394,9 @@ public final class ConfigLoader {
                                                             d.antiEntropyInterval()));
     }
 
-    private static TimeoutsConfig.WorkerTimeouts parseWorkerTimeouts(TomlDocument doc,
-                                                                     TimeoutsConfig.WorkerTimeouts d) {
-        return new TimeoutsConfig.WorkerTimeouts(parseTimeSpan(doc,
-                                                               "timeouts.worker",
-                                                               "heartbeat_interval",
-                                                               d.heartbeatInterval()),
-                                                 parseTimeSpan(doc,
-                                                               "timeouts.worker",
-                                                               "heartbeat_timeout",
-                                                               d.heartbeatTimeout()),
-                                                 parseTimeSpan(doc,
-                                                               "timeouts.worker",
-                                                               "metrics_aggregation",
-                                                               d.metricsAggregation()));
-    }
-
-    private static TimeoutsConfig.SecurityTimeouts parseSecurityTimeouts(TomlDocument doc,
-                                                                         TimeoutsConfig.SecurityTimeouts d) {
-        return new TimeoutsConfig.SecurityTimeouts(parseTimeSpan(doc,
-                                                                 "timeouts.security",
-                                                                 "websocket_auth",
-                                                                 d.websocketAuth()),
-                                                   parseTimeSpan(doc, "timeouts.security", "dns_query", d.dnsQuery()),
-                                                   parseTimeSpan(doc,
-                                                                 "timeouts.security",
-                                                                 "cert_renewal_retry",
-                                                                 d.certRenewalRetry()));
-    }
-
-    private static TimeoutsConfig.RepositoryTimeouts parseRepositoryTimeouts(TomlDocument doc,
-                                                                             TimeoutsConfig.RepositoryTimeouts d) {
-        return new TimeoutsConfig.RepositoryTimeouts(parseTimeSpan(doc,
-                                                                   "timeouts.repository",
-                                                                   "http_timeout",
-                                                                   d.httpTimeout()),
-                                                     parseTimeSpan(doc,
-                                                                   "timeouts.repository",
-                                                                   "locate_timeout",
-                                                                   d.locateTimeout()));
-    }
-
     private static TimeoutsConfig.ScalingTimeouts parseScalingTimeouts(TomlDocument doc,
                                                                        TimeoutsConfig.ScalingTimeouts d) {
         return new TimeoutsConfig.ScalingTimeouts(parseTimeSpan(doc,
-                                                                "timeouts.scaling",
-                                                                "evaluation_interval",
-                                                                d.evaluationInterval()),
-                                                  parseTimeSpan(doc,
-                                                                "timeouts.scaling",
-                                                                "warmup_period",
-                                                                d.warmupPeriod()),
-                                                  parseTimeSpan(doc,
-                                                                "timeouts.scaling",
-                                                                "slice_cooldown",
-                                                                d.sliceCooldown()),
-                                                  parseTimeSpan(doc,
-                                                                "timeouts.scaling",
-                                                                "community_cooldown",
-                                                                d.communityCooldown()),
-                                                  parseTimeSpan(doc,
                                                                 "timeouts.scaling",
                                                                 "auto_heal_startup_cooldown",
                                                                 d.autoHealStartupCooldown()),
@@ -1729,7 +1567,11 @@ public final class ConfigLoader {
     }
 
     static Result<Unit> checkNodeDocument(TomlDocument doc, Fn1<String, String> env, Predicate<Path> fileExists) {
-        return loadDocument(doc, Map.of(), env, fileExists).mapToUnit();
+        return loadDocument(doc,
+                            Map.of(),
+                            env,
+                            fileExists,
+                            _ -> {}).mapToUnit();
     }
 
     public static boolean toBooleanValue(String s) {

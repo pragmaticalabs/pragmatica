@@ -6,6 +6,4 @@
 [cluster]
 tls = true
 
-[app-http]
-# Bare metal: bind to all interfaces by default
-bind = "0.0.0.0"
+# Bare metal: the app HTTP server binds all interfaces by default; no [app-http] key is needed or read for it.
