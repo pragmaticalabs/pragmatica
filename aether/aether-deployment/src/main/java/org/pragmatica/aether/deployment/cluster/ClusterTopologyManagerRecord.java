@@ -3579,7 +3579,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Contract
     private static void logEnded(NodeId nodeId) {
-        log.debug("CTM: a step of the reap of {} ignored — its attempt was ended meanwhile", nodeId);
+        log.debug("CTM: a step of the reap of {} dropped — its attempt was ended meanwhile", nodeId);
     }
 
     /// A deferred re-check stops once this CTM is deactivated, or re-activated since the chain began (N2 of
@@ -5241,7 +5241,19 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                         carried,
                         held -> !held.refusalPending(),
                         held -> held.withRefusalPending(true))
-             .onPresent(attempt -> scheduleRefusedRetry(nodeId, epoch, attempt, retriesLeft));
+             .onPresent(attempt -> scheduleRefusedRetry(nodeId, epoch, attempt, retriesLeft))
+             .onEmpty(() -> logNotScheduled(nodeId, carried));
+    }
+
+    @Contract
+    private void logNotScheduled(NodeId nodeId, Attempt carried) {
+        if (marks.read(nodeId).attempt().equals(carried)) {
+            log.debug("CTM: retry of the refused reap of {} not scheduled — one is pending", nodeId);
+
+            return;
+        }
+
+        logEnded(nodeId);
     }
 
     @Contract
@@ -5389,8 +5401,20 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                       .warningOpen();
     }
 
+    /// The node can join on the membership thread after the second read found no life. The attempt is asked before the evidence is read again: a join before the
+    /// ask shows as life, one after it has ended the attempt ([#terminateDeparted]).
     @Contract
     private void terminateOrphan(NodeId nodeId, long epoch) {
+        var carried = asked(nodeId, epoch);
+
+        if (liveness.replayProtected(nodeId)) {
+            log.info("CTM: activation replay — {} shows life after its second read ({}); terminating nothing",
+                     nodeId,
+                     liveness.evidence(nodeId));
+
+            return;
+        }
+
         log.warn("CTM: activation replay — instance of {} was untracked, not live and not in flight at two reads {}ms apart; terminating",
                  nodeId,
                  activationReplayGrace().millis());
@@ -5398,7 +5422,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // leader left is inherited ([#adoptPersistedMarks]) and closed by whichever leader confirms.
         // The sweep listed an instance under the id at both reads: evidence for a confirmed node's reap to look again ([#reuseEvidence]).
         reuseEvidence.add(nodeId);
-        terminateDeparted(nodeId, epoch, asked(nodeId, epoch));
+        terminateDeparted(nodeId, epoch, carried);
     }
 
     /// The unprotected core instances of THIS cluster, or none when the read must not act: a stale activation,
@@ -5447,13 +5471,30 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return true;
         }
 
-        if (liveness.swimOnlyProtected(nodeId) && !asked(nodeId, epoch, held -> held.withParked(true)).before().parked()) {
-            log.info("CTM: activation replay — instance of {} is protected only by SWIM life ({}); parked, re-armed by the next SWIM FAULTY for it",
-                     nodeId,
-                     liveness.evidence(nodeId));
+        if (liveness.swimOnlyProtected(nodeId)) {
+            parkProtected(nodeId, asked(nodeId, epoch, held -> held));
         }
 
         return false;
+    }
+
+    /// The node can join on the membership thread at any point of the replay. The attempt is asked before the evidence is read again: a join before the ask
+    /// shows as a counted member, one after it has ended the attempt, so nothing is parked for the new incarnation.
+    @Contract
+    private void parkProtected(NodeId nodeId, MarkRecords.Asked asked) {
+        if (!liveness.swimOnlyProtected(nodeId)) {
+            return;
+        }
+
+        park(nodeId, asked.attempt()).filter(_ -> !asked.before()
+                                                        .parked()).onPresent(_ -> logReplayParked(nodeId));
+    }
+
+    @Contract
+    private void logReplayParked(NodeId nodeId) {
+        log.info("CTM: activation replay — instance of {} is protected only by SWIM life ({}); parked, re-armed by the next SWIM FAULTY for it",
+                 nodeId,
+                 liveness.evidence(nodeId));
     }
 
     /// The parseable node ids carried by listed instances. An instance without a node-id label cannot be
