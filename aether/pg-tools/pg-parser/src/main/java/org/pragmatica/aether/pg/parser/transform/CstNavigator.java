@@ -48,6 +48,16 @@ public record CstNavigator(CstNode.NonTerminal node) {
                    .toList();
     }
 
+    /// Texts of the direct children other than those named `operandRule`, in source order: the operators of a flat
+    /// operator level. The grammar's operator rules are made of literals only and leave no node of their own.
+    public List<String> operatorTexts(String operandRule) {
+        return node.children()
+                   .stream()
+                   .filter(c -> !hasRule(c, operandRule))
+                   .map(CstNavigator::leavesJoined)
+                   .toList();
+    }
+
     public boolean has(String ruleName) {
         return node.children()
                    .stream()

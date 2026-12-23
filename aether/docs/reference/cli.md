@@ -50,9 +50,10 @@ Interactive CLI for managing Aether clusters.
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `-c, --connect <host:port>` | Node address to connect to | active cluster context, else `localhost:8080` |
+| `-c, --connect, --endpoint <host:port>` | Node address to connect to | active cluster context, else `localhost:8080` |
 | `--config <path>` | Path to aether.toml config file | |
-| `-k, --api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `--api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `-k, --tls-skip-verify` | Skip TLS certificate verification (insecure) | off |
 | `-h, --help` | Show help | |
 | `-V, --version` | Show version | |
 
@@ -62,9 +63,11 @@ Interactive CLI for managing Aether clusters.
 and `cluster use`) is dialled with the credential its `api_key_env` names; only when no context is set
 does the built-in `localhost:8080` default apply. `cluster` subcommands that take `--cluster <name>`
 target that entry instead of the context. So with a context set, a local compose node needs
-`--connect localhost:8080` explicitly. **The credential follows the endpoint's source:** the
+`--connect localhost:8080` explicitly. A blank `--connect`/`--endpoint` or `--cluster` value (an empty
+shell variable, `-c=`) is not an absent option: it is refused before anything is sent. **The credential follows the endpoint's source:** the
 context's `api_key_env` is sent only when the context supplied the endpoint; `--connect` sends only
-`--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key or nothing. A `--config` path that
+`--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key, or the explicit key when X has none. An explicit
+`--api-key`/`AETHER_API_KEY` takes precedence over the context's key. A `--config` path that
 does not exist warns and uses the localhost default, never the context. A registry that cannot be
 read, a context naming no entry, or an entry without an endpoint each warn on stderr and fall back
 to the localhost default; `--cluster` on an entry without an endpoint is refused by name.
@@ -1056,6 +1059,13 @@ aether> nodes
 
 aether> exit
 ```
+
+Each line stands on its own: its `--api-key` and the cluster its `--cluster` names end with the line. A session
+started without `--connect`/`--config` follows the active cluster context, so the lines after `cluster use <name>`
+or `cluster bootstrap` target that cluster with its key. A session started with `--connect` or `--config` stays
+on that endpoint. An explicit key (`--api-key` or `AETHER_API_KEY` given to the session) takes precedence: it is
+sent by every line without its own `--api-key`, and follows `cluster use` to the new cluster. A `--cluster X`
+line still uses X's saved key when X has one.
 
 ### Examples
 
