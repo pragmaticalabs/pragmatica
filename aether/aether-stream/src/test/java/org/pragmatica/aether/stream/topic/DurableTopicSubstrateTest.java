@@ -91,6 +91,26 @@ class DurableTopicSubstrateTest {
                  .onFailure(cause -> assertThat(cause.message()).contains(".dlq"));
     }
 
+    /// The other direction of the two refusals above: a raise on the topic stream, a lowering on the dead-letter one.
+    @Test
+    void activateTopic_redeclaredWithHigherFactors_isRefused() {
+        substrate.activateTopic(ADDRESS, specWith(1, 3, 2, "7d")).onFailure(cause -> fail(cause.message()));
+
+        substrate.activateTopic(ADDRESS, specWith(1, 3, 3, "7d"))
+                 .onSuccess(_ -> fail("a raised replication policy must be refused"))
+                 .onFailure(cause -> assertThat(cause).isInstanceOf(org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource.class));
+    }
+
+    @Test
+    void activateTopic_deadLetterStreamCommittedWithLowerFactors_isRefused() {
+        manager.createStream(DurableTopicSubstrate.dlqStreamConfig(ADDRESS, specWith(1, 3, 2, "7d")))
+               .onFailure(cause -> fail(cause.message()));
+
+        substrate.activateTopic(ADDRESS, specWith(1, 3, 3, "7d"))
+                 .onSuccess(_ -> fail("a raised dead-letter replication policy must be refused"))
+                 .onFailure(cause -> assertThat(cause.message()).contains(".dlq", "is not changed in place"));
+    }
+
     private static DurableTopicSpec specWith(int partitions, int factor, int confirmation, String retention) {
         return DurableTopicSpec.durableTopicSpec(partitions,
                                                  new org.pragmatica.aether.slice.ReplicationDeclaration.Resolved(new org.pragmatica.aether.slice.ReplicationFactors(factor,

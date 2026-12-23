@@ -68,6 +68,25 @@ class StreamEntityLogSubstrateTest {
         assertThat(changed.<Object> fold(cause -> cause, _ -> "accepted")).isInstanceOf(org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource.class);
     }
 
+    @Test
+    void ensureLog_existingStreamDeclaredWithLowerFactors_isRefused() {
+        var partitionManager = StreamPartitionManager.streamPartitionManager(64L * 1024 * 1024);
+        var substrate = streamEntityLogSubstrate(partitionManager, (_, _) -> new StreamPartitionManager.ReplicaCatchupSource.CatchupView(0,
+                                                                                                                                          false),
+                                                 null,
+                                                 null,
+                                                 EvictionListener.NOOP,
+                                                 null,
+                                                 null,
+                                                 null);
+
+        substrate.ensureLog("orders", 8, new org.pragmatica.aether.slice.ReplicationFactors(3, 3)).unwrap();
+
+        var changed = substrate.ensureLog("orders", 8, new org.pragmatica.aether.slice.ReplicationFactors(3, 2));
+
+        assertThat(changed.<Object> fold(cause -> cause, _ -> "accepted")).isInstanceOf(org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource.class);
+    }
+
     /// #596 review S4: `ensureLog` is idempotent, and idempotent must not mean SHAPE-BLIND. A redeploy
     /// declaring a different partition_count re-hashes every key against a stream laid out for the old
     /// count — keys land on partitions whose history lives elsewhere and read back as absent. The
