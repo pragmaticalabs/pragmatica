@@ -69,6 +69,7 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
     private final List<Attempt> slots = new ArrayList<>();
     private final Applier applier;
     private Runnable eachAttempt = () -> {};
+    private long refusalRevision = 1;
     private Option<Predicate<KVCommand<AetherKey>>> held = Option.none();
 
     private TwoCoreCluster(NodeId self, IntUnaryOperator coreOfAttempt, Applier applier) {
@@ -94,6 +95,11 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
 
     public synchronized void script(Fate... fates) {
         script.addAll(List.of(fates));
+    }
+
+    /// The revision every later refusal carries: the one after the slot of the refused batch.
+    public synchronized void refuseAt(long revision) {
+        refusalRevision = revision;
     }
 
     /// The next attempt carrying a command that matches `write` is [Fate#STAYS_PENDING]; the script is not consulted for it.
@@ -171,12 +177,12 @@ public final class TwoCoreCluster implements ClusterNode<KVCommand<AetherKey>> {
             }
             case OUTCOME_UNKNOWN -> new ConsensusError.CommittedOutcomeUnknown(self, "batch").promise();
             case COMMITTED_NOT_APPLIED -> alreadyCommitted(CommittedOutcome.UNKNOWN);
-            case REFUSED -> refusal(commands.getFirst().key()).promise();
+            case REFUSED -> refusal(commands.getFirst().key(), refusalRevision).promise();
         };
     }
 
-    static StaleSubmission refusal(AetherKey key) {
-        return StaleSubmission.staleSubmission(key, REFUSING_STAMP, 1);
+    static StaleSubmission refusal(AetherKey key, long revision) {
+        return StaleSubmission.staleSubmission(key, REFUSING_STAMP, revision);
     }
 
     private <R> Promise<List<R>> alreadyCommitted(CommittedOutcome outcome) {

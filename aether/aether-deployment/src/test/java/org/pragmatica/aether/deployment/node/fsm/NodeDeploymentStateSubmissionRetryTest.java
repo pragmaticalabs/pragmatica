@@ -15,6 +15,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.TwoCoreCluster;
 import org.pragmatica.aether.deployment.TwoCoreCluster.Attempt;
 import org.pragmatica.aether.deployment.TwoCoreCluster.Fate;
+import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentEvents.NodeArtifactPutReceived;
 import org.pragmatica.aether.invoke.InvocationHandler;
 import org.pragmatica.aether.invoke.InvocationMessage.InvokeRequest;
 import org.pragmatica.aether.metrics.invocation.InvocationMetricsCollector;
@@ -33,12 +34,16 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeArtifactValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceNodeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
+import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumDisappeared;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumEstablished;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -84,6 +89,7 @@ class NodeDeploymentStateSubmissionRetryTest {
 
     private final AtomicLong clock = new AtomicLong(10_000_000L);
     private final HandSeam seam = new HandSeam();
+    private final LoadsAnything slices = new LoadsAnything();
 
     @Nested
     class StateWrite {
@@ -181,17 +187,19 @@ class NodeDeploymentStateSubmissionRetryTest {
             assertThat(cluster.slotCount()).isEqualTo(2);
         }
 
-        /// A later round would repeat the refused submission (#4334).
+        /// The refused submission is not repeated (#4334): the round after it only looks at the row, and an absent row needs no FAILED.
         @Test
-        void refusedRound_armsNoFurtherRound() {
+        void refusedRound_rowAbsent_endsAfterOneLook() {
             var cluster = TwoCoreCluster.oneCore(SELF);
-            var active = active(cluster);
+            var store = store();
+            var active = active(harness(cluster, store));
             cluster.script(Fate.REFUSED);
 
             assertRefused(failed(active));
-            await().during(300, MILLISECONDS).atMost(10, SECONDS).until(() -> seam.wrappers.isEmpty());
+            applied(store, 0, List.of());
+            runLook(1);
 
-            assertThat(cluster.attempts()).hasSize(1);
+            assertSettled(cluster, 1);
         }
 
         @Test
@@ -204,6 +212,104 @@ class NodeDeploymentStateSubmissionRetryTest {
 
             assertThat(cluster.attempts()).extracting(Attempt::submissionId).doesNotHaveDuplicates();
             assertThat(cluster.slotCount()).as("a new failure with an equal value is a new decision").isEqualTo(2);
+        }
+    }
+
+    /// #4334: a refused FAILED is decided by the row. It is written again over a state of the failed attempt, never over a command of the
+    /// leader, and never before the store has applied what refused it. Every test starts from a reactivation that fails.
+    @Nested
+    class RefusedFailed {
+        @Test
+        void rowStillActive_becomesFailed_withoutAnotherEvent() {
+            var store = store();
+            var cluster = TwoCoreCluster.oneCore(SELF, store);
+
+            failReactivation(harness(cluster, store), cluster, store, 1);
+            assertThat(storedState(cluster)).as("control: the refused FAILED changed nothing").isEqualTo(SliceState.ACTIVE);
+            runLook(1);
+            await().atMost(10, SECONDS).until(() -> storedState(cluster) == SliceState.FAILED);
+
+            assertThat(failures(cluster)).as("a new submission, not the refused one")
+                                         .hasSize(2)
+                                         .extracting(Attempt::submissionId)
+                                         .doesNotHaveDuplicates();
+            assertThat(seam.wrappers).as("the written FAILED ends the rounds").hasSize(1);
+        }
+
+        @Test
+        void newerWriteIsUnload_noSecondFailed_theUnloadIsCarriedOut() {
+            var store = store();
+            var cluster = TwoCoreCluster.oneCore(SELF, store);
+            var harness = harness(cluster, store);
+
+            failReactivation(harness, cluster, store, 2);
+            applied(store, 1, putState(SliceState.UNLOAD));
+            runLook(1);
+            assertSettled(cluster, 1);
+            assertThat(storedState(cluster)).isEqualTo(SliceState.UNLOAD);
+
+            harness.dispatch(received(SliceState.UNLOAD));
+            await().atMost(10, SECONDS).until(() -> cluster.stored(STATE_KEY) == null);
+            assertThat(failures(cluster)).hasSize(1);
+        }
+
+        @Test
+        void newerWriteIsLoad_noSecondFailed_theLoadIsCarriedOut() {
+            var store = store();
+            var cluster = TwoCoreCluster.oneCore(SELF, store);
+            var harness = harness(cluster, store);
+
+            failReactivation(harness, cluster, store, 2);
+            applied(store, 1, putState(SliceState.LOAD));
+            runLook(1);
+            assertSettled(cluster, 1);
+            assertThat(storedState(cluster)).isEqualTo(SliceState.LOAD);
+
+            harness.dispatch(received(SliceState.LOAD));
+            await().atMost(10, SECONDS).until(() -> storedState(cluster) == SliceState.LOADED);
+            assertThat(failures(cluster)).hasSize(1);
+        }
+
+        /// The cores hold the UNLOAD, the worker's mirror still shows ACTIVE: a FAILED decided from the mirror would lie over the UNLOAD.
+        @Test
+        void workerMirrorLags_newerWriteIsUnload_noFailedBeforeOrAfterItCatchesUp() {
+            var mirror = store();
+            var cluster = TwoCoreCluster.alternatingCores(SELF);
+            var harness = harness(cluster, mirror);
+
+            failReactivation(harness, cluster, mirror, 2);
+            assertSucceeds(cluster.apply(putState(SliceState.UNLOAD)));
+            runLook(1);
+            assertSettled(cluster, 2);
+            assertThat(storedState(cluster)).as("the mirror is behind").isEqualTo(SliceState.UNLOAD);
+
+            applied(mirror, 1, putState(SliceState.UNLOAD));
+            runLook(2);
+            assertSettled(cluster, 2);
+            assertThat(storedState(cluster)).as("the mirror caught up").isEqualTo(SliceState.UNLOAD);
+
+            harness.dispatch(received(SliceState.UNLOAD));
+            await().atMost(10, SECONDS).until(() -> cluster.stored(STATE_KEY) == null);
+            assertThat(failures(cluster)).hasSize(1);
+        }
+
+        /// The store shows the slice ACTIVE at revision 1; quorum goes and returns, the slice is no longer loaded, and its FAILED is refused.
+        private void failReactivation(FsmTestHarness<NodeDeploymentState, ClusterFsmEvent> harness,
+                                      TwoCoreCluster cluster,
+                                      KVStore<AetherKey, AetherValue> store,
+                                      long refusalRevision) {
+            cluster.refuseAt(refusalRevision);
+            cluster.script(Fate.REFUSED);
+            applied(store, 0, putState(SliceState.ACTIVE));
+            slices.loaded = List.of(new Loaded(ARTIFACT));
+            harness.dispatch(received(SliceState.ACTIVE));
+            harness.dispatch(new QuorumDisappeared());
+            slices.loaded = List.of();
+            harness.dispatch(new QuorumEstablished());
+            await().atMost(10, SECONDS).until(() -> !cluster.attempts().isEmpty());
+
+            assertThat(failures(cluster)).as("control: the refused attempt is the FAILED").hasSize(1);
+            assertThat(cluster.attempts()).hasSize(1);
         }
     }
 
@@ -306,6 +412,48 @@ class NodeDeploymentStateSubmissionRetryTest {
         return active.transitionToFailedWithRetry(active.failedWrite(KEY, Causes.cause("boom"), Unrecognised.RETRY), 0);
     }
 
+    /// Runs the `number`-th round the lifetime holds, once it is armed.
+    private void runLook(int number) {
+        await().atMost(10, SECONDS).until(() -> seam.wrappers.size() == number);
+        seam.wrappers.get(number - 1).run();
+    }
+
+    /// One FAILED submission in all, and `rounds` rounds armed in all, for as long as a wrong one would take to show.
+    private void assertSettled(TwoCoreCluster cluster, int rounds) {
+        await().atMost(10, SECONDS).until(() -> seam.wrappers.size() == rounds);
+        await().during(300, MILLISECONDS)
+               .atMost(10, SECONDS)
+               .until(() -> failures(cluster).size() == 1 && seam.wrappers.size() == rounds);
+    }
+
+    private static List<Attempt> failures(TwoCoreCluster cluster) {
+        return cluster.attempts()
+                      .stream()
+                      .filter(attempt -> attempt.commands().stream().anyMatch(NodeDeploymentStateSubmissionRetryTest::putsFailed))
+                      .toList();
+    }
+
+    private static boolean putsFailed(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.Put<AetherKey, ?> put
+               && put.value() instanceof NodeArtifactValue value
+               && value.state() == SliceState.FAILED;
+    }
+
+    private static List<KVCommand<AetherKey>> putState(SliceState state) {
+        return List.of(new KVCommand.Put<>(STATE_KEY, NodeArtifactValue.nodeArtifactValue(state)));
+    }
+
+    private static NodeArtifactPutReceived received(SliceState state) {
+        return new NodeArtifactPutReceived(new ValuePut<>(new KVCommand.Put<>(STATE_KEY, NodeArtifactValue.nodeArtifactValue(state)),
+                                                          Option.none()));
+    }
+
+    /// Moves the node's store as the feed does: the effects of `slot`, and the revision after it.
+    private static void applied(KVStore<AetherKey, AetherValue> store, long slot, List<KVCommand<AetherKey>> effects) {
+        store.applyEffects(new ReplicaEntry(IncarnationTag.incarnationTag(1, "incarnation", "lineage"), slot, slot, "batch-" + slot, List.copyOf(effects)))
+             .onFailure(cause -> Assertions.fail("control: the store must take the entry: " + cause.message()));
+    }
+
     private static KVCommand<AetherKey> putTarget(int instances) {
         return new KVCommand.Put<>(EXTRA_KEY, target(instances));
     }
@@ -323,8 +471,20 @@ class NodeDeploymentStateSubmissionRetryTest {
 
     /// The Active state of a node whose consensus writes go to `cluster`; the slice's target is committed, so a LOAD is permitted.
     private NodeDeploymentState.Active active(TwoCoreCluster cluster) {
+        return active(harness(cluster, store()));
+    }
+
+    private static NodeDeploymentState.Active active(FsmTestHarness<NodeDeploymentState, ClusterFsmEvent> harness) {
+        return Assertions.assertInstanceOf(NodeDeploymentState.Active.class, harness.state());
+    }
+
+    private static KVStore<AetherKey, AetherValue> store() {
+        return new KVStore<>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
+    }
+
+    /// The node behind [#active(TwoCoreCluster)], with `kvStore` as its own store.
+    private FsmTestHarness<NodeDeploymentState, ClusterFsmEvent> harness(TwoCoreCluster cluster, KVStore<AetherKey, AetherValue> kvStore) {
         var router = MessageRouter.mutable();
-        var kvStore = new KVStore<AetherKey, AetherValue>(router, stubSerializer(), stubDeserializer());
         var harness = FsmTestHarness.<NodeDeploymentState, ClusterFsmEvent>harness("submission-retry-" + SELF.id(),
                                                                                    fsm -> dormant(fsm, cluster, kvStore, router));
 
@@ -334,7 +494,7 @@ class NodeDeploymentStateSubmissionRetryTest {
         harness.dispatch(new QuorumEstablished());
         assertThat(cluster.attempts()).as("control: becoming active wrote nothing").isEmpty();
 
-        return Assertions.assertInstanceOf(NodeDeploymentState.Active.class, harness.state());
+        return harness;
     }
 
     private NodeDeploymentState dormant(Fsm<NodeDeploymentState, ClusterFsmEvent> fsm,
@@ -344,7 +504,7 @@ class NodeDeploymentStateSubmissionRetryTest {
         return new NodeDeploymentContext(fsm,
                                          SELF,
                                          new NodeAddress("localhost", 9000),
-                                         new LoadsAnything(),
+                                         slices,
                                          SliceActionConfig.sliceActionConfig(),
                                          SliceCodec.sliceCodec(List.of()),
                                          cluster,
@@ -379,7 +539,9 @@ class NodeDeploymentStateSubmissionRetryTest {
     }
 
     private static final class LoadsAnything implements SliceStore {
-        @Override public List<LoadedSlice> loaded() {return List.of();}
+        private volatile List<LoadedSlice> loaded = List.of();
+
+        @Override public List<LoadedSlice> loaded() {return loaded;}
 
         @Override public Promise<LoadedSlice> loadSlice(Artifact artifact) {return Promise.success(new Loaded(artifact));}
 
