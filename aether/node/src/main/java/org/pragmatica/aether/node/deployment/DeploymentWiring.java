@@ -125,13 +125,11 @@ public final class DeploymentWiring {
         }
 
         /// Not a broadcast: that one also reaches the workers, which have no route for the report and would warn about every one.
+        @Contract
         private void deliver(SuspicionReportMessage message) {
             var connected = connectedPeers.get();
 
-            cores.get()
-                 .stream()
-                 .filter(connected::contains)
-                 .forEach(peer -> send.accept(peer, message));
+            cores.get().stream().filter(connected::contains).forEach(peer -> send.accept(peer, message));
             local.accept(message);
         }
     }
@@ -433,7 +431,9 @@ public final class DeploymentWiring {
     /// [#stop()]. On a worker, or under LEGACY, nothing is bound. The timings are the production ones: [Fsm2System#timing] leaves the
     /// suspicion timings of [Timing#DEFAULT] as they are, so the leader expires a report by the same interval.
     @Contract
-    public void bindSuspicionReports(SuspicionReportSender.Facts facts, SuspicionLinks links, FsmTimers.TimerService clock) {
+    public void bindSuspicionReports(SuspicionReportSender.Facts facts,
+                                     SuspicionLinks links,
+                                     FsmTimers.TimerService clock) {
         if (isFsm2() && !worker) {
             suspicionReports = Option.some(SuspicionReportSender.suspicionReportSender(self,
                                                                                        facts,
