@@ -233,7 +233,7 @@ sequenceDiagram
 **Key Points:**
 - **Any node** can receive external HTTP requests
 - **EndpointRegistry** provides service discovery with load balancing
-- **Local preference** - route to local slice if available
+- **In-process when selected** - a call runs without a network hop only when the selected endpoint is on the caller's node
 - **Transparent remoting** - caller doesn't know if slice is local or remote
 
 ---
