@@ -5,6 +5,7 @@
 package org.pragmatica.aether.stream;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testlogging.LogCapture;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -177,6 +179,27 @@ class StreamDeleteCreateOrderTest {
                                      .isTrue();
         assertThat(node.submitted()).as("both creates reached the engine").isEqualTo(2);
         assertThat(manager.commitLaneCount()).as("every lane settled").isZero();
+    }
+
+    /// #4334: the publish path does not read the commit's failure, so the log is the only trace of a refused `Put`.
+    @Test
+    void asyncConfigPublish_refused_isLoggedAtWarn_withTheStreamAndTheCause() {
+        wireNotifications();
+        node.failNext();
+
+        try (var logs = LogCapture.capture(StreamPartitionManager.class, Level.ALL, false)) {
+            manager.ensureStreamMaterialized(config());
+
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+
+            while (logs.messages().stream().noneMatch(line -> line.contains("not yet committed"))) {
+                spinOrFail(deadline, "the failed publish to be logged");
+            }
+
+            assertThat(logs.messages(Level.WARN)).anySatisfy(line -> assertThat(line).contains("not yet committed")
+                                                                                     .contains(config().name())
+                                                                                     .contains("commit rejected"));
+        }
     }
 
     private static Object replaced(long incarnation) {

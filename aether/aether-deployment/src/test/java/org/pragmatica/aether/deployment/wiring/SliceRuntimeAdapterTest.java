@@ -522,6 +522,8 @@ class SliceRuntimeAdapterTest {
             assertThat(store.calls).containsExactly("deactivate " + ORDERS, "unload " + ORDERS);
             assertThat(logs.entries()).as("the refusal is logged, not swallowed silently")
                                     .anySatisfy(line -> assertThat(line.message()).contains("Could not release the legs of " + ORDERS).contains("quorum paused"));
+            assertThat(logs.messages(Level.WARN)).as("#4334: the warning names the key left behind")
+                                               .anySatisfy(line -> assertThat(line).contains(cluster.applied.getFirst().getFirst().key().toString()));
         }
     }
 

@@ -40,6 +40,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import org.apache.logging.log4j.Level;
+import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -60,6 +63,7 @@ class ConsumerGroupStreamLifeReclaimTest {
     private ConsumerGroupCoordinator coordinator;
     private final List<KVCommand<AetherKey>> deferred = new ArrayList<>();
     private boolean deferRemovals;
+    private boolean refuseRemovals;
     private long life = 10;
 
     @BeforeEach
@@ -131,6 +135,10 @@ class ConsumerGroupStreamLifeReclaimTest {
             @Override
             @SuppressWarnings("unchecked")
             public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
+                if (refuseRemovals && commands.stream().allMatch(KVCommand.Remove.class::isInstance)) {
+                    deferred.addAll(commands);
+                    return Causes.cause("older than the floor").promise();
+                }
                 if (deferRemovals && commands.stream().allMatch(KVCommand.Remove.class::isInstance)) {
                     deferred.addAll(commands);
                     return Promise.success((List<R>) List.of());
@@ -388,6 +396,29 @@ class ConsumerGroupStreamLifeReclaimTest {
         store.replayNotifications();
 
         assertThat(recordsOf("events")).as("a dormant coordinator reclaims nothing").hasSize(PARTITIONS);
+    }
+
+    /// #4334: a refused reclaim leaves the dead life's records until the next sweep, so the warning names each of them.
+    @Test
+    void refusedReclaim_isLogged_withEveryRecordKeyAndTheCause() {
+        createStream("events");
+        coordinator.joinGroup("g", "events", PARTITIONS, "c1", NODE_A);
+        refuseRemovals = true;
+
+        try (var logs = LogCapture.capture(ConsumerGroupCoordinator.class.getPackageName(), Level.ALL, false)) {
+            deleteStream("events");
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+
+            while (logs.messages().stream().noneMatch(line -> line.contains("Reclaim proposal failed"))) {
+                assertThat(System.nanoTime() - deadline).as("the refused reclaim is logged").isNegative();
+                Thread.onSpinWait();
+            }
+
+            assertThat(deferred).as("fixture: the reclaim was proposed").isNotEmpty();
+            assertThat(logs.messages(Level.ERROR)).anySatisfy(line -> assertThat(line).contains("events")
+                                                                                      .contains(deferred.getFirst().key().toString())
+                                                                                      .contains("older than the floor"));
+        }
     }
 
     /// F5, no overreach: a record of the committed life that arrives (a join) proposes no removal at all; the applier's fence
