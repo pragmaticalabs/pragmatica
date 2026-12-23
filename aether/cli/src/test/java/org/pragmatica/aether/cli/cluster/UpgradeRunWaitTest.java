@@ -117,8 +117,16 @@ class UpgradeRunWaitTest {
 
         assertThat(outcome).isEqualTo(new UpgradeRunWait.Completed("2.0.0", "core-2 was not seen"));
         assertThat(captured(true, () -> ClusterUpgradeCommand.exitFor(outcome))).contains("Warning").contains("core-2 was not seen");
-        assertThat(captured(false, () -> ClusterUpgradeCommand.exitFor(outcome))).doesNotContain("every node reports it");
+        assertThat(captured(false, () -> ClusterUpgradeCommand.exitFor(outcome))).doesNotContain("every node in the leader's view");
         assertThat(ClusterUpgradeCommand.exitFor(outcome)).isEqualTo(ExitCode.SUCCESS);
+    }
+
+    /// A node absent from the leader's view for the whole run is in no record the run reads, so the claim is about the view.
+    @Test
+    void aCompletedRunThatNamesNobody_claimsOnlyTheLeadersView() {
+        var outcome = run(60_000L, Result.success(status("COMPLETED", 3, "", "")));
+
+        assertThat(captured(false, () -> ClusterUpgradeCommand.exitFor(outcome))).contains("completed: every node in the leader's view reports it.");
     }
 
     @Test

@@ -89,7 +89,7 @@ class UpgradeRunAnnouncementsTest {
         var clean = before.with(2, "", UpgradeRunState.COMPLETED, before.stop(), "", 5L);
 
         assertThat(UpgradeRunAnnouncements.upgradeRunAnnouncements(Option.some(before), named).getFirst().message())
-            .contains("core-2 was not seen").doesNotContain("every node reports it");
-        assertThat(UpgradeRunAnnouncements.upgradeRunAnnouncements(Option.some(before), clean).getFirst().message()).contains("every node reports it");
+            .contains("core-2 was not seen").doesNotContain("every node in the leader's view");
+        assertThat(UpgradeRunAnnouncements.upgradeRunAnnouncements(Option.some(before), clean).getFirst().message()).endsWith("completed: every node in the leader's view reports it");
     }
 }
