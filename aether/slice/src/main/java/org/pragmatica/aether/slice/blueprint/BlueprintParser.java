@@ -14,6 +14,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.blueprint.DeploymentConfig.CanaryStageConfig;
 import org.pragmatica.aether.slice.blueprint.DeploymentConfig.Strategy;
+import org.pragmatica.config.toml.BlueprintSections;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
@@ -337,16 +338,6 @@ public interface BlueprintParser {
                : none();
     }
 
-    Set<String> KNOWN_SECTIONS = Set.of("",
-                                        "slices",
-                                        "security",
-                                        "security.overrides",
-                                        "resources",
-                                        "config",
-                                        "deployment");
-
-    Set<String> KNOWN_TABLE_ARRAYS = Set.of("slices", "deployment.canary.stages");
-
     /// Whether `toml` holds a `[deployment]` table in any form. Text that does not parse holds none.
     static boolean declaresDeploymentTable(String toml) {
         return TomlParser.parse(toml)
@@ -374,14 +365,14 @@ public interface BlueprintParser {
 
         doc.sectionNames()
            .stream()
-           .filter(name -> !KNOWN_SECTIONS.contains(name))
+           .filter(name -> !BlueprintSections.SECTIONS.contains(name))
            .filter(name -> !name.startsWith("deployment."))
            .filter(name -> !name.startsWith("security."))
            .sorted()
            .forEach(name -> warnings.add("Unrecognized config section: [" + name + "]"));
         doc.tableArrayNames()
            .stream()
-           .filter(name -> !KNOWN_TABLE_ARRAYS.contains(name))
+           .filter(name -> !BlueprintSections.TABLE_ARRAYS.contains(name))
            .sorted()
            .forEach(name -> warnings.add("Unrecognized config table array: [[" + name + "]]"));
 

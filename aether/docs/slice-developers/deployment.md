@@ -127,6 +127,20 @@ mvn jbct:generate-blueprint -Djbct.blueprint.id="my-system:prod:2.0.0"
 mvn jbct:generate-blueprint -Djbct.blueprint.output=deploy/my-blueprint.toml
 ```
 
+### Deployment and Security Settings
+
+Write `[deployment]` and `[security.overrides]` in `src/main/blueprint/additions.toml`; the plugin copies the file into the generated `blueprint.toml`:
+
+```toml
+[deployment]
+schema_required = false
+
+[security.overrides]
+"GET /api/orders/*" = "role:admin"
+```
+
+The build checks form and section names, publishing checks the values. `id`, `version` and `slices` are generated and fail the build, as does a section a blueprint does not have. `-Djbct.blueprint.additions=<file>` names another file.
+
 ## Blueprint Assembly from External Slices
 
 When teams publish slices independently (each team owns their slice as a separate Maven artifact), an ops team or platform team can assemble a deployment blueprint without writing any slice code.
