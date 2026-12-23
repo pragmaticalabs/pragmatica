@@ -10,6 +10,7 @@ import java.util.List;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Option;
 
 import static org.pragmatica.lang.Option.none;
@@ -19,7 +20,12 @@ import static org.pragmatica.lang.Option.some;
 /// The one observed write in flight for a key (spec R-3.4.9 (2)). `commands` is resubmitted unchanged on a retry, so a
 /// retry is the same version-fenced Put (R-3.4.4); `cycle` counts FAILED-write cycles (N19). `probing` is the write probe's
 /// state for the current attempt (spec O1, R-3.4.4).
+///
+/// `submissionId` is minted with `commands`, before the first attempt, and every retry keeps both (#4333): however many attempts
+/// reach consensus they are one submission, so an attempt that commits late cannot apply these commands over a later write.
+/// `correlation` names one attempt, for its settlement and its timers.
 public record InFlight(long correlation,
+                       CorrelationId submissionId,
                        long version,
                        SliceObservedState state,
                        List<KVCommand<AetherKey>> commands,
@@ -123,30 +129,48 @@ public record InFlight(long correlation,
     }
 
     public static InFlight inFlight(long correlation,
+                                    CorrelationId submissionId,
                                     long version,
                                     SliceObservedState state,
                                     List<KVCommand<AetherKey>> commands,
                                     Purpose purpose,
                                     int cycle) {
-        return inFlight(correlation, version, state, commands, purpose, cycle, List.of());
+        return inFlight(correlation, submissionId, version, state, commands, purpose, cycle, List.of());
     }
 
     public static InFlight inFlight(long correlation,
+                                    CorrelationId submissionId,
                                     long version,
                                     SliceObservedState state,
                                     List<KVCommand<AetherKey>> commands,
                                     Purpose purpose,
                                     int cycle,
                                     List<LocalStep> builders) {
-        return new InFlight(correlation, version, state, commands, 1, purpose, cycle, Probing.probing(builders));
+        return new InFlight(correlation,
+                            submissionId,
+                            version,
+                            state,
+                            commands,
+                            1,
+                            purpose,
+                            cycle,
+                            Probing.probing(builders));
     }
 
     public InFlight retried(long newCorrelation) {
-        return new InFlight(newCorrelation, version, state, commands, attempt + 1, purpose, cycle, probing.restarted());
+        return new InFlight(newCorrelation,
+                            submissionId,
+                            version,
+                            state,
+                            commands,
+                            attempt + 1,
+                            purpose,
+                            cycle,
+                            probing.restarted());
     }
 
     public InFlight withProbing(Probing next) {
-        return new InFlight(correlation, version, state, commands, attempt, purpose, cycle, next);
+        return new InFlight(correlation, submissionId, version, state, commands, attempt, purpose, cycle, next);
     }
 
     /// The observed command of the batch: the fenced Put, or the witnessed Remove of a tombstone. It is always first.

@@ -91,6 +91,7 @@ sealed interface Writes {
                                                            next,
                                                            artifact,
                                                            InFlight.inFlight(correlation,
+                                                                             fsm.newSubmissionId(),
                                                                              value.version(),
                                                                              value.state(),
                                                                              commands,
@@ -116,6 +117,7 @@ sealed interface Writes {
                            .emit(new NodeFsmEffect.Submit(t.incarnation(),
                                                           artifact,
                                                           stamped.correlation(),
+                                                          stamped.submissionId(),
                                                           1,
                                                           stamped.commands()))
                            .emit(confirmTimer(fsm,
@@ -142,6 +144,7 @@ sealed interface Writes {
                                                                  next,
                                                                  artifact,
                                                                  InFlight.inFlight(correlation,
+                                                                                   fsm.newSubmissionId(),
                                                                                    tombstone.version(),
                                                                                    SliceObservedState.UNLOADED,
                                                                                    List.of(remove),
@@ -158,6 +161,7 @@ sealed interface Writes {
                            .emit(new NodeFsmEffect.Submit(t.incarnation(),
                                                           artifact,
                                                           stamped.correlation(),
+                                                          stamped.submissionId(),
                                                           1,
                                                           stamped.commands()))
                            .emit(confirmTimer(fsm,
@@ -188,7 +192,8 @@ sealed interface Writes {
     }
 
     /// One attempt did not confirm: its timer ran out or consensus reported a failure. A late apply the notification path
-    /// missed counts as confirmation; otherwise the same version-fenced write is resubmitted, up to the attempt bound.
+    /// missed counts as confirmation; otherwise the same version-fenced write is resubmitted under the same
+    /// submission id (#4333), up to the attempt bound.
     static Transition attemptFailed(NodeFsm fsm, Transition t, Artifact artifact) {
         var rec = t.instance(artifact);
 
@@ -243,6 +248,7 @@ sealed interface Writes {
                            .emit(new NodeFsmEffect.Submit(t.incarnation(),
                                                           artifact,
                                                           stamped.correlation(),
+                                                          stamped.submissionId(),
                                                           stamped.attempt(),
                                                           stamped.commands()))
                            .emit(confirmTimer(fsm,

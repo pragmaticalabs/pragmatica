@@ -20,6 +20,8 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.ConsensusError;
+import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 
@@ -27,9 +29,12 @@ import org.pragmatica.lang.Promise;
 /// The write path of both deployment FSM interpreters (phase-3 design 4.2, 5.2): `ClusterNode.apply(List)` on the switchable cluster
 /// (`RabiaNode` on a core, `ForwardingClusterNode` on a worker), the outcome-to-settlement mapping, and `reRead`.
 ///
-/// **One `apply` per step.** The caller hands over every write of one FSM step; they leave in one `apply(List)`. An empty step never
-/// calls `apply` (an empty batch would fail with `CommandBatchIsEmpty`). `[guess: taste; one apply per Submit is equally correct. Settled
-/// by E-01 rounds against spec 7.1.]`
+/// **Cluster FSM: one `apply` per step.** The caller hands over every write of one FSM step; they leave in one `apply(List)`. An empty
+/// step never calls `apply` (an empty batch would fail with `CommandBatchIsEmpty`). A failed step is re-derived into new transactions, never
+/// resubmitted, so each `apply` is a submission of its own.
+///
+/// **Node FSM: one `apply(submissionId, List)` per Submit (#4333).** The node FSM resubmits a write under its submission id, and consensus
+/// recognises a repeat only by equal id and equal commands. A write merged with the step's other writes could not be repeated alone.
 ///
 /// **Settlement of the cluster FSM (CI-14).** Results are matched on `transactionId`, never by position: consensus batch merging makes the
 /// returned list unattributable by index.
@@ -109,12 +114,21 @@ public final class Submitter {
 
     // -- node FSM ----------------------------------------------------------------------------------------------------
     /// The node FSM's write: success includes a silently fenced refusal (`VersionFenced`; the FSM confirms only on its own `ObservedPut`),
-    /// any failure is `Failed(cause)`.
-    public Promise<WriteOutcome> submitBatch(List<KVCommand<AetherKey>> commands) {
+    /// any failure is `Failed(cause)`, except the answer that an earlier attempt of this submission was applied (#4333): the results are not
+    /// used here, so that is `Accepted`. An unknown outcome is `Failed`.
+    public Promise<WriteOutcome> submitBatch(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
         return commands.isEmpty()
                ? Promise.success(WriteOutcome.failed(new ConsensusError.CommandBatchIsEmpty()))
-               : applied(commands).map(_ -> WriteOutcome.accepted())
-                        .recover(WriteOutcome::failed);
+               : cluster.get()
+                        .<Object> apply(submissionId, commands)
+                        .map(_ -> WriteOutcome.accepted())
+                        .recover(Submitter::outcomeOf);
+    }
+
+    private static WriteOutcome outcomeOf(Cause cause) {
+        return ConsensusError.confirmsApplied(cause)
+               ? WriteOutcome.accepted()
+               : WriteOutcome.failed(cause);
     }
 
     // -- cluster FSM -------------------------------------------------------------------------------------------------

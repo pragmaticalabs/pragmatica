@@ -9,6 +9,7 @@ import java.util.List;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Option;
 
 import static org.pragmatica.lang.Option.none;
@@ -275,12 +276,21 @@ sealed interface Probes {
                 .emit(new NodeFsmEffect.Submit(t.incarnation(),
                                                artifact,
                                                correlation,
+                                               submissionOf(fsm, write, batch),
                                                write.attempt(),
                                                probe,
                                                batch))
                 .emit(new NodeFsmEffect.Log(NodeFsmEffect.Level.INFO,
                                             line(fsm, PROBE_LINE, artifact, write, probe)))
                 .emit(NodeFsm.submission("probe_resubmit"));
+    }
+
+    /// #4333: a batch equal to the attempt's own is the same submission and keeps its id. A batch the rebuild changed is a new
+    /// decision from a newer mirror and gets its own id; the attempt's batch can still commit late (#4334).
+    private static CorrelationId submissionOf(NodeFsm fsm, InFlight write, List<KVCommand<AetherKey>> batch) {
+        return batch.equals(write.commands())
+               ? write.submissionId()
+               : fsm.newSubmissionId();
     }
 
     /// The attempt's `WRITE_CONFIRM` ran out: one line and one metric arm, whether or not the expiry then confirms from the mirror.

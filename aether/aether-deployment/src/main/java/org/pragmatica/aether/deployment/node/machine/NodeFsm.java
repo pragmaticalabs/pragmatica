@@ -6,26 +6,34 @@ package org.pragmatica.aether.deployment.node.machine;
 
 import java.util.Map;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.consensus.rabia.CorrelationId;
 
 
 /// The node deployment state machine as a pure function (spec R-3.1.1): `step(model, input)` returns the next model and
 /// the effects as data (R-3.1.2). Nothing here touches a clock, a scheduler, a store or the network except through the
-/// injected `wallClock` (R-3.1.4: committed timestamps and the escalation age) and the effects it returns.
+/// injected `wallClock` (R-3.1.4: committed timestamps and the escalation age), the injected `submissionIds` (#4333: one id per
+/// decided batch) and the effects it returns.
 ///
 /// The node needs no monotonic clock: its only intervals are timers it asks the interpreter to run, and the park age,
 /// which is a committed-time comparison on the wall clock as B-158 has it.
-public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock) {
+public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock, Supplier<CorrelationId> submissionIds) {
     private static final String INPUTS_TOTAL = "aether_deployment_fsm_inputs_total";
     private static final String SUBMISSIONS_TOTAL = "aether_deployment_fsm_submissions_total";
 
     public static NodeFsm nodeFsm(NodeFsmConfig config, LongSupplier wallClock) {
-        return new NodeFsm(config, wallClock);
+        return new NodeFsm(config, wallClock, CorrelationId::randomCorrelationId);
     }
 
     public long now() {
         return wallClock.getAsLong();
+    }
+
+    /// The id of a batch decided now. Ids sort in the order they were minted, so batches decided in one step are proposed in order.
+    CorrelationId newSubmissionId() {
+        return submissionIds.get();
     }
 
     /// One transition. Every input yields an `inputs_total{fsm="node", input, result}` metric (R-1.3.1).
