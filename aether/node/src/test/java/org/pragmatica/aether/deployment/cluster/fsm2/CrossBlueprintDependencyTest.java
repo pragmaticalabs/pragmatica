@@ -15,7 +15,6 @@ import java.util.Set;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
-import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -27,10 +26,13 @@ import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
@@ -70,6 +72,7 @@ class CrossBlueprintDependencyTest {
     private static final String SHOP_V2 = "org.example:shop:2.0.0";
     private static final String PAYMENTS = "org.example:payments:1.0.0";
     private static final Set<NodeId> CORES = Set.of(CORE_1, CORE_2, CORE_3);
+    private static final List<Artifact> SLICES = List.of(ORDERS, ORDERS_V2, BILLING);
 
     @TempDir
     Path tempDir;
@@ -118,14 +121,17 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutCompletion_neverUnloadsAVersionARunningSliceIsCompiledAgainst() {
         publish(PAYMENTS, BILLING);
+        nodesFollowTheirGoals();
+        assertThat(running(ORDERS)).as("control: the shop runs").containsExactlyInAnyOrderElementsOf(CORES);
         start(PAYMENTS).onSuccess(this::finish);
         h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
                blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
         h.drain();
         start(SHOP_V2).onSuccess(this::finish).onFailure(cause -> Assertions.fail("control: " + cause.message()));
 
-        assertThat(goals(ORDERS).contains(SliceGoal.UNLOADED) && !goals(BILLING).isEmpty()).as("goals after the shop's rollout: " + goals())
-                  .isFalse();
+        assertThat(running(ORDERS)).as("nodes running ORDERS 1.0.0, which must include every node running BILLING; goals: " + goals())
+                  .containsAll(running(BILLING));
+        assertThat(running(ORDERS_V2)).as("control: the shop's rollout finished").containsExactlyInAnyOrderElementsOf(CORES);
     }
 
     /// Red when: a new leader deploys the blueprint the previous leader refused.
@@ -179,10 +185,44 @@ class CrossBlueprintDependencyTest {
     private void finish(Deployment started) {
         var manager = manager();
 
+        nodesFollowTheirGoals();
         manager.promote(started.deploymentId())
                .flatMap(_ -> manager.complete(started.deploymentId()))
                .onFailure(cause -> Assertions.fail(cause.message()));
         h.drain();
+        nodesFollowTheirGoals();
+    }
+
+    /// The nodes execute their goals and drop their observed row once it reports UNLOADED. Without them the FSM collects the goal of an
+    /// unloaded slice at once, and an unload leaves no trace to assert on.
+    private void nodesFollowTheirGoals() {
+        for (var round = 0; round < 10; round++) {
+            CORES.forEach(this::followGoals);
+            h.drain();
+            CORES.forEach(this::dropUnloaded);
+            h.drain();
+            h.advanceBySeconds(5);
+        }
+    }
+
+    private void followGoals(NodeId core) {
+        var node = LcSupport.node(h, core, 11);
+
+        SLICES.forEach(node::follows);
+    }
+
+    private void dropUnloaded(NodeId core) {
+        SLICES.stream()
+              .filter(artifact -> observed(core, artifact).equals(Option.some(SliceObservedState.UNLOADED)))
+              .forEach(artifact -> h.seedRemove(new SliceObservedKey(core, artifact)));
+    }
+
+    private List<NodeId> running(Artifact artifact) {
+        return CORES.stream().filter(core -> observed(core, artifact).equals(Option.some(SliceObservedState.ACTIVE))).toList();
+    }
+
+    private Option<SliceObservedState> observed(NodeId core, Artifact artifact) {
+        return h.store.getTyped(new SliceObservedKey(core, artifact), SliceObservedValue.class).map(SliceObservedValue::state);
     }
 
     private List<Artifact> storedSlices(String blueprint) {
@@ -211,7 +251,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private String goals() {
-        return Stream.of(ORDERS, ORDERS_V2, BILLING).map(artifact -> artifact.asString() + "=" + goals(artifact)).toList().toString();
+        return SLICES.stream().map(artifact -> artifact.asString() + "=" + goals(artifact)).toList().toString();
     }
 
     private Path jar(Artifact artifact, String dependencies) throws IOException {
