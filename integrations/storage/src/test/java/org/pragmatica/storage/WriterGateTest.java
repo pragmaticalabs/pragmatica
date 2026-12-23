@@ -21,6 +21,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.pragmatica.lang.Option.some;
 
@@ -116,6 +117,25 @@ class WriterGateTest {
         assertThat(storage(WriterGateTest::throwingSink).openLog(LOG).isFailure()).isTrue();
         gate.close();
         assertReleasedOnce();
+    }
+
+    /// `Result.lift` does not turn a `VirtualMachineError` into a failure: it passes through, and the permit still comes back.
+    @Test
+    void openLog_thatThrowsAFatalError_returnsThePermit_andTheErrorPropagates() {
+        writeTornLog();
+
+        assertThatThrownBy(() -> storage(WriterGateTest::fatalSink).openLog(LOG)).isInstanceOf(InternalError.class);
+        gate.close();
+        assertReleasedOnce();
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void openLog_thatThrowsAFatalError_closesItsChannel() {
+        writeTornLog();
+
+        assertThatThrownBy(() -> storage(WriterGateTest::fatalSink).openLog(LOG)).isInstanceOf(InternalError.class);
+        assertThat(descriptorsOfTheLog()).isZero();
     }
 
     /// A descriptor left behind by a failed open is one no close will ever reach.
@@ -241,6 +261,10 @@ class WriterGateTest {
 
     private static void throwingSink(AppendLog.TornTail tail) {
         throw new IllegalStateException("injected: the sink throws for " + tail.file());
+    }
+
+    private static void fatalSink(AppendLog.TornTail tail) {
+        throw new InternalError("injected: a fatal error for " + tail.file());
     }
 
     private Unit countedRelease(MountClaim claim) {
