@@ -19,7 +19,8 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 
 
-/// Core-owned reporting-path recovery. Losing a report never declares any community member dead.
+/// Core-owned reporting-path recovery, the only path that replaces a rostered governor for its absence.
+/// Losing a report never declares any community member dead.
 /// Each community has one cursor and at most one in-flight grant; probes share the bounded candidate cache.
 public final class GovernorRecovery {
     private record Attempt(long term, long missingSince, long lastProbe, int cursor, boolean committing) {}
@@ -107,7 +108,7 @@ public final class GovernorRecovery {
         var attempt = attempts.computeIfAbsent(community,
                                                _ -> new Attempt(term, now, now - probeInterval.nanos(), 0, false));
 
-        if (attempt.term() != term || reports.hasFreshReport(community)) {
+        if (attempt.term() != term || incumbentReportsReady(community, current)) {
             attempts.put(community, new Attempt(term, now, now - probeInterval.nanos(), 0, false));
 
             return;
@@ -160,6 +161,14 @@ public final class GovernorRecovery {
         if (candidates.request(candidate, community)) {
             probe.accept(candidate);
         }
+    }
+
+    /// A fresh report proves the reporting path, not the governor: one that answers every challenge but stays not READY
+    /// counts as missing too (#4408), because the request path keeps a rostered incumbent and nothing else replaces it.
+    private boolean incumbentReportsReady(String community, Option<GovernorAnnouncementValue> current) {
+        return reports.hasFreshReport(community) && current.map(GovernorAnnouncementValue::governorId)
+                                                           .filter(reports::isReady)
+                                                           .isPresent();
     }
 
     private synchronized void grantFinished(String community, long term) {
