@@ -854,7 +854,8 @@ public record Main(String[] args) {
 
         if (!stopping.isResolved()) {
             log.error("Node did not stop within {}; halting with code {} (shutdown timeout -- see "
-                     + "aether/docs/reference/node-operations.md#exit-codes). Thread dump follows.",
+                     + "aether/docs/reference/node-operations.md#exit-codes); replace the node under a fresh NodeId: the "
+                     + "peers refuse a restarted one. Thread dump follows.",
                       timeout,
                       SHUTDOWN_TIMEOUT_EXIT_CODE);
             dumpThreads();

@@ -35,8 +35,9 @@ A supervisor should treat these codes as follows:
   Exclude 69 from automatic restart-on-failure policies (for example systemd `RestartPreventExitStatus=69`).
 - `2`: a normal drain-completed exit. The node has left the cluster. Bring capacity back as a **new node
   under a fresh NodeId**, never by restarting under the drained NodeId: identity removal is terminal.
-- `3`: the process was killed while still trying to stop. It is safe to restart, but check the thread
-  dump the process logged first.
+- `3`: the process was killed while still trying to stop. **Replace the node with a new one under a fresh NodeId; do not
+  restart it** (the reason is the one given for `70`). Keep the thread dump the process logged first: it shows what the stop
+  was waiting for. Exclude `3` from automatic restart-on-failure policies, as for `78`.
 - `70`: **replace the node with a new one under a fresh NodeId; do not restart it.** A restart draws a new boot token, the
   peers refuse it, and the process exits `78`. Alert on the code and keep the FATAL line and the thread dump before it: they
   name the handler that failed, and a defect that stopped one node can stop the next on the same input. Exclude `70` from
