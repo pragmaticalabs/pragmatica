@@ -202,6 +202,7 @@ Fix it by restarting the node with the cluster's `[backup]`, or by moving leader
 writes what it has, over `NO_REMOTE` a leader with a remote writes `REMOTE`, and over `REMOTE` nobody writes. A first leader that lacks
 the remote by mistake therefore records `NO_REMOTE` until a node with the remote leads. Every node whose own `[backup]` differs logs
 `BACKUP_REMOTE_SETTING_DIFFERS` once per leadership `[verified: BackupRemoteRegistrarTest]`.
+Once the cluster is recorded as having a remote, this version has no command that turns it off; a cluster whose remote was removed on purpose keeps the warning.
 
 ## Storage metadata snapshots — a separate mechanism, per node, per storage instance
 
