@@ -42,7 +42,9 @@ public interface DeploymentManager {
     Result<Deployment> promote(String deploymentId);
     Result<Deployment> rollback(String deploymentId);
     Result<Deployment> complete(String deploymentId);
-    Option<Deployment> status(String deploymentId);
+    /// Fails with [DeploymentError.DeploymentNotFound] for an id that has no record, and with [DeploymentError.DeploymentUnreadable] for one
+    /// whose record cannot be read.
+    Result<Deployment> status(String deploymentId);
     List<Deployment> list();
     Option<ActiveRouting> activeRouting(ArtifactBase artifactBase);
 

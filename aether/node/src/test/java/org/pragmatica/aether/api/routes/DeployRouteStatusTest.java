@@ -34,6 +34,7 @@ import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.server.ResponseWriter;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -183,6 +184,21 @@ class DeployRouteStatusTest {
                       .contains(DEPLOYMENT_ID)
                       .contains("Deployment not found")
                       .contains("404");
+        }
+    }
+
+    /// A committed record that cannot be read is neither a missing deployment nor the caller's error, and the answer names the field.
+    @Nested
+    class DeploymentRecordUnreadable {
+        @Test
+        void statusRoute_respondsServerErrorAndNamesTheField_whenTheRecordCannotBeRead() {
+            var cause = statusCauseFrom(new StubDeploymentManager(NOT_CALLED, DeployRouteStatusTest::unreadable),
+                                        DEPLOYMENT_ID);
+
+            assertThat(statusOf(cause, STATUS_INSTANCE)).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+            assertThat(bodyOf(cause, STATUS_INSTANCE)).contains(DEPLOYMENT_ID)
+                      .contains("cannot be read")
+                      .contains("the stored state");
         }
     }
 
@@ -406,9 +422,19 @@ class DeployRouteStatusTest {
                          new StubRequestContext(List.of(), Option.some(request), START_INSTANCE));
     }
 
+    private static Result<Deployment> unreadable(String deploymentId) {
+        return DeploymentError.DeploymentUnreadable.deploymentUnreadable(deploymentId,
+                                                                         Causes.cause("the stored state is not valid"))
+                                                   .result();
+    }
+
     private static Cause statusCauseFrom(String deploymentId) {
+        return statusCauseFrom(new StubDeploymentManager(NOT_CALLED), deploymentId);
+    }
+
+    private static Cause statusCauseFrom(DeploymentManager manager, String deploymentId) {
         return causeFrom(ManagementRoute.DEPLOY_STATUS,
-                         new StubDeploymentManager(NOT_CALLED),
+                         manager,
                          new StubRequestContext(List.of(deploymentId), Option.none(), STATUS_INSTANCE));
     }
 
@@ -435,13 +461,15 @@ class DeployRouteStatusTest {
     private static DeployRoutes.DeploymentResponse statusResponseFrom(Deployment known) {
         var holder = new AtomicReference<Object>();
 
-        deployRoute(ManagementRoute.DEPLOY_STATUS, new StubDeploymentManager(NOT_CALLED, Option.some(known))).handler()
-                                                                                                             .handle(new StubRequestContext(List.of(DEPLOYMENT_ID),
-                                                                                                                                            Option.none(),
-                                                                                                                                            STATUS_INSTANCE))
-                                                                                                             .await()
-                                                                                                             .onFailure(cause -> Assertions.fail(cause.message()))
-                                                                                                             .onSuccess(holder::set);
+        deployRoute(ManagementRoute.DEPLOY_STATUS,
+                    new StubDeploymentManager(NOT_CALLED,
+                                              _ -> Result.success(known))).handler()
+                   .handle(new StubRequestContext(List.of(DEPLOYMENT_ID),
+                                                  Option.none(),
+                                                  STATUS_INSTANCE))
+                   .await()
+                   .onFailure(cause -> Assertions.fail(cause.message()))
+                   .onSuccess(holder::set);
 
         return (DeployRoutes.DeploymentResponse) holder.get();
     }
@@ -484,16 +512,19 @@ class DeployRouteStatusTest {
         throw new UnsupportedOperationException("Not touched by the deploy route handlers: " + methodName);
     }
 
-    /// Fails every operation the tests exercise with the supplied cause, and reports every deployment
-    /// id as `known` (unknown unless a deployment is supplied), recording the instance count `start` was
-    /// handed. `status` returning `none()` is precisely what `getDeployment` converts into
-    /// `DeploymentNotFound(id)`.
-    private record StubDeploymentManager(Cause failure, AtomicInteger startedWith, Option<Deployment> known) implements DeploymentManager {
+    /// Fails every operation the tests exercise with the supplied cause, and answers `status` with
+    /// `known` (not found unless an answer is supplied), recording the instance count `start` was
+    /// handed.
+    private record StubDeploymentManager(Cause failure,
+                                         AtomicInteger startedWith,
+                                         Fn1<Result<Deployment>, String> known) implements DeploymentManager {
         StubDeploymentManager(Cause failure) {
-            this(failure, new AtomicInteger(NOT_STARTED), Option.none());
+            this(failure,
+                 new AtomicInteger(NOT_STARTED),
+                 id -> DeploymentError.DeploymentNotFound.deploymentNotFound(id).result());
         }
 
-        StubDeploymentManager(Cause failure, Option<Deployment> known) {
+        StubDeploymentManager(Cause failure, Fn1<Result<Deployment>, String> known) {
             this(failure, new AtomicInteger(NOT_STARTED), known);
         }
 
@@ -540,8 +571,8 @@ class DeployRouteStatusTest {
         }
 
         @Override
-        public Option<Deployment> status(String deploymentId) {
-            return known;
+        public Result<Deployment> status(String deploymentId) {
+            return known.apply(deploymentId);
         }
 
         @Override

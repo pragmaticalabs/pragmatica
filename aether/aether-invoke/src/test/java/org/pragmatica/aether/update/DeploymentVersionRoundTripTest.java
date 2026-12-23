@@ -61,7 +61,7 @@ class DeploymentVersionRoundTripTest {
     @Test
     void activate_restoresQualifiedVersions_fromCanonicalFormat() {
         var restored = manager.status(DEPLOYMENT_ID)
-                              .onEmpty(() -> Assertions.fail("active deployment was not restored"))
+                              .onFailure(cause -> Assertions.fail("active deployment was not restored: " + cause.message()))
                               .unwrap();
 
         assertThat(restored.oldVersion()).isEqualTo(OLD_VERSION);

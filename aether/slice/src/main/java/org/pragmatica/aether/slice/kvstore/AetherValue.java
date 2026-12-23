@@ -1461,6 +1461,25 @@ public sealed interface AetherValue {
             canaryStageMinutes = List.copyOf(canaryStageMinutes);
         }
 
+        /// The same record in another state. Every other field keeps its stored value, readable or not.
+        public DeploymentValue withState(String newState, long newUpdatedAt) {
+            return new DeploymentValue(deploymentId,
+                                       blueprintId,
+                                       oldVersion,
+                                       newVersion,
+                                       strategy,
+                                       newState,
+                                       routing,
+                                       canaryStagePercents,
+                                       canaryStageMinutes,
+                                       thresholds,
+                                       cleanupPolicy,
+                                       artifacts,
+                                       newInstances,
+                                       createdAt,
+                                       newUpdatedAt);
+        }
+
         public static DeploymentValue deploymentValue(String deploymentId,
                                                       String blueprintId,
                                                       String oldVersion,

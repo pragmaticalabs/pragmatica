@@ -6,10 +6,14 @@ package org.pragmatica.aether.update;
 
 import java.util.List;
 
+import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
@@ -23,6 +27,8 @@ import static org.pragmatica.aether.update.CanaryRollouts.committedRecord;
 import static org.pragmatica.aether.update.CanaryRollouts.leaderChange;
 import static org.pragmatica.aether.update.CanaryRollouts.startCanary;
 import static org.pragmatica.aether.update.CanaryRollouts.succeeded;
+import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.BASE;
+import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.V1;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.seed;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -77,7 +83,7 @@ class UnreadableDeploymentRecordTest {
 
         assertThat(promoted.manager().promote(promoted.deploymentId()).isSuccess()).isTrue();
         assertThat(completed.manager().complete(completed.deploymentId()).isSuccess()).isTrue();
-        assertThat(reported.manager().status(reported.deploymentId()).isPresent()).isTrue();
+        assertThat(reported.manager().status(reported.deploymentId()).isSuccess()).isTrue();
     }
 
     @Test
@@ -125,6 +131,38 @@ class UnreadableDeploymentRecordTest {
         assertReportedUnreadable(StoredField.ARTIFACTS);
     }
 
+    /// A rollback needs the versions, not the stages: the way out of a canary stays open, and what could not be read is left as found.
+    @Test
+    void rollback_corruptCanaryStages_restoresTheOldVersionAndChangesOnlyTheRecordsState() {
+        var resumed = Resumed.resumed(StoredField.CANARY_STAGES);
+        var rolledBack = succeeded(resumed.manager().rollback(resumed.deploymentId()));
+
+        assertThat(rolledBack.state()).isEqualTo(DeploymentState.ROLLED_BACK);
+        assertThat(committedRecord(resumed.store(), resumed.deploymentId())).isEqualTo(resumed.stored()
+                                                                                              .withState(DeploymentState.ROLLED_BACK.name(),
+                                                                                                         rolledBack.updatedAt()));
+        assertThat(resumed.store().get(VersionRoutingKey.versionRoutingKey(BASE)).isEmpty()).as("the traffic split is gone")
+                  .isTrue();
+        assertThat(runningVersion(resumed.store())).isEqualTo(V1);
+    }
+
+    @Test
+    void rollback_corruptOldVersion_reportsTheRecordUnreadableAndChangesNothing() {
+        var resumed = Resumed.resumed(StoredField.OLD_VERSION);
+        var before = resumed.store().snapshot();
+
+        assertThat(outcome(resumed.manager().rollback(resumed.deploymentId()))).contains(CANNOT_BE_READ);
+        assertThat(resumed.store().snapshot()).isEqualTo(before);
+    }
+
+    private static Version runningVersion(KVStore<AetherKey, AetherValue> store) {
+        return store.get(SliceTargetKey.sliceTargetKey(BASE))
+                    .filter(SliceTargetValue.class::isInstance)
+                    .map(SliceTargetValue.class::cast)
+                    .map(SliceTargetValue::currentVersion)
+                    .unwrap();
+    }
+
     /// Each operation gets its own cluster, so one that wrongly succeeds does not change what the next one sees.
     private static void assertReportedUnreadable(StoredField corrupted) {
         var promoted = Resumed.resumed(corrupted);
@@ -132,7 +170,7 @@ class UnreadableDeploymentRecordTest {
         var reported = Resumed.resumed(corrupted);
         var promote = outcome(promoted.manager().promote(promoted.deploymentId()));
         var complete = outcome(completed.manager().complete(completed.deploymentId()));
-        var status = String.valueOf(reported.manager().status(reported.deploymentId()));
+        var status = outcome(reported.manager().status(reported.deploymentId()));
 
         SoftAssertions.assertSoftly(softly -> {
             softly.assertThat(promote)

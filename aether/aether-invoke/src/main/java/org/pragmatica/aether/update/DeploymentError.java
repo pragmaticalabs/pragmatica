@@ -7,6 +7,7 @@ package org.pragmatica.aether.update;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 
 
 /// Failure causes raised by the deployment domain, each projecting itself onto the HTTP status its
@@ -114,8 +115,36 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
-    /// 500 — the ONLY genuinely server-side variant: the request was fine and the cluster failed to
-    /// apply it. Keeping this at 500 is what makes the other variants' codes meaningful.
+    /// 500 — the request was fine and the committed record of the deployment is not: a field of it cannot be parsed. The cause names the
+    /// field. The deployment exists, so this is not a 404, and nothing the caller sends differently would help.
+    record DeploymentUnreadable(String deploymentId, Cause cause) implements DeploymentError {
+        public static DeploymentUnreadable deploymentUnreadable(String deploymentId, Cause cause) {
+            return new DeploymentUnreadable(deploymentId, cause);
+        }
+
+        @Override
+        public String message() {
+            return "Deployment " + deploymentId + " cannot be read: " + cause.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Deployment " + deploymentId + " cannot be read: " + cause.clientMessage();
+        }
+
+        @Override
+        public Option<Cause> source() {
+            return Option.some(cause);
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.INTERNAL_SERVER_ERROR;
+        }
+    }
+
+    /// 500 — the request was fine and the cluster failed to apply it. This and [DeploymentUnreadable] are the only server-side variants;
+    /// keeping them at 500 is what makes the other variants' codes meaningful.
     record ConsensusFailure(Cause cause) implements DeploymentError {
         public static ConsensusFailure consensusFailure(Cause cause) {
             return new ConsensusFailure(cause);

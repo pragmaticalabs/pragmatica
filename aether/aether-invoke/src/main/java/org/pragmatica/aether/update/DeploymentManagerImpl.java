@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -39,7 +40,9 @@ import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn0;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -54,14 +57,15 @@ import static org.pragmatica.aether.update.DeploymentError.BlueprintNotFound.blu
 import static org.pragmatica.aether.update.DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.aether.update.DeploymentError.DeploymentNotFound.deploymentNotFound;
+import static org.pragmatica.aether.update.DeploymentError.DeploymentUnreadable.deploymentUnreadable;
 import static org.pragmatica.aether.update.DeploymentError.NoCurrentVersion.noCurrentVersion;
 import static org.pragmatica.aether.update.DeploymentError.SameVersionDeployment.sameVersionDeployment;
-import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 
 
 final class DeploymentManagerImpl implements DeploymentManager {
     private static final Logger log = LoggerFactory.getLogger(DeploymentManager.class);
+    private static final Cause THRESHOLDS_FORMAT = Causes.cause("Expected 'error rate:latency:manual approval'");
 
     private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
@@ -136,9 +140,7 @@ final class DeploymentManagerImpl implements DeploymentManager {
 
     @Override
     public Result<Deployment> rollback(String deploymentId) {
-        return requireActive().flatMap(_ -> findDeployment(deploymentId))
-                            .flatMap(Deployment::rollback)
-                            .flatMap(this::applyRollbackRouting);
+        return requireActive().flatMap(_ -> rollbackKnown(deploymentId));
     }
 
     @Override
@@ -154,8 +156,8 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// therefore the fallback: read-only reconstruction, nothing is cached. Every other reader of the
     /// map (`list`, `activeRouting`, `checkNoActiveDeployment`) keeps filtering `isActive`.
     @Override
-    public Option<Deployment> status(String deploymentId) {
-        return option(activeDeployments.get(deploymentId)).orElse(() -> committedDeployment(deploymentId));
+    public Result<Deployment> status(String deploymentId) {
+        return option(activeDeployments.get(deploymentId)).fold(() -> committedDeployment(deploymentId), Result::success);
     }
 
     @Override
@@ -476,15 +478,61 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private Result<Deployment> applyRollbackRouting(Deployment deployment) {
         return deployment.rolledBack()
                          .flatMap(finalized -> applyFenced("deployment-rollback " + finalized.deploymentId(),
-                                                           () -> rollbackTransaction(finalized)).map(_ -> cacheDeployment(finalized)));
+                                                           () -> rollbackTransaction(finalized,
+                                                                                     deploymentPut(finalized))).map(_ -> cacheDeployment(finalized)));
     }
 
-    private Result<LeaderTransaction<AetherKey, AetherValue>> rollbackTransaction(Deployment finalized) {
+    private Result<Deployment> rollbackKnown(String deploymentId) {
+        return option(activeDeployments.get(deploymentId)).fold(() -> rollbackUntracked(deploymentId),
+                                                                this::rollbackTracked);
+    }
+
+    private Result<Deployment> rollbackTracked(Deployment deployment) {
+        return deployment.rollback()
+                         .flatMap(this::applyRollbackRouting);
+    }
+
+    private Result<Deployment> rollbackUntracked(String deploymentId) {
+        return committedRecord(deploymentId).fold(() -> deploymentNotFound(deploymentId).result(),
+                                                  this::rollbackCommitted);
+    }
+
+    private Result<Deployment> rollbackCommitted(DeploymentValue stored) {
+        return reconstructDeployment(stored).fold(_ -> rollbackUnreadable(stored),
+                                                  _ -> deploymentNotFound(stored.deploymentId()).result());
+    }
+
+    /// A record that cannot be read still names the versions to go back to as long as its identity is readable. The transaction expects
+    /// the stored record and changes only its state, so what could not be read stays as it was found. The result is not cached: its
+    /// unreadable settings are stand-ins for the answer to the caller.
+    private Result<Deployment> rollbackUnreadable(DeploymentValue stored) {
+        return parseIdentity(stored).mapError(cause -> deploymentUnreadable(stored.deploymentId(),
+                                                                            cause))
+                            .map(identity -> withStandInSettings(stored, identity))
+                            .flatMap(Deployment::rollback)
+                            .flatMap(Deployment::rolledBack)
+                            .flatMap(finalized -> applyUnreadableRollback(stored, finalized));
+    }
+
+    private Result<Deployment> applyUnreadableRollback(DeploymentValue stored, Deployment finalized) {
+        return applyFenced("deployment-rollback " + finalized.deploymentId(),
+                           () -> rollbackTransaction(finalized, stateChange(stored, finalized))).map(_ -> finalized);
+    }
+
+    private static Mutation<AetherKey, AetherValue> stateChange(DeploymentValue stored, Deployment finalized) {
+        return new Mutation<>(DeploymentKey.deploymentKey(stored.deploymentId()),
+                              Option.some(stored),
+                              Option.some(stored.withState(finalized.state().name(),
+                                                           finalized.updatedAt())));
+    }
+
+    private Result<LeaderTransaction<AetherKey, AetherValue>> rollbackTransaction(Deployment finalized,
+                                                                                  Mutation<AetherKey, AetherValue> recordChange) {
         var bases = finalized.artifacts().stream().distinct().toList();
         var others = new ArrayList<Mutation<AetherKey, AetherValue>>();
 
         bases.forEach(base -> routingRemoval(base).onPresent(others::add));
-        others.add(deploymentPut(finalized));
+        others.add(recordChange);
         var writes = bases.stream().flatMap(base -> rollbackTargetWrite(base, finalized).stream()).toList();
 
         return SliceTargetFence.transaction(kvStore, writes, others);
@@ -652,7 +700,12 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     private Result<Deployment> findDeployment(String deploymentId) {
-        return option(activeDeployments.get(deploymentId)).toResult(deploymentNotFound(deploymentId));
+        return option(activeDeployments.get(deploymentId)).fold(() -> reportUntracked(deploymentId), Result::success);
+    }
+
+    /// Why a deployment this leader does not hold cannot be changed: its record cannot be read, or there is no active one.
+    private Result<Deployment> reportUntracked(String deploymentId) {
+        return committedDeployment(deploymentId).flatMap(_ -> deploymentNotFound(deploymentId).result());
     }
 
     @SuppressWarnings("JBCT-RET-01")
@@ -667,71 +720,143 @@ final class DeploymentManagerImpl implements DeploymentManager {
         }
     }
 
-    private Option<Deployment> committedDeployment(String deploymentId) {
+    private Result<Deployment> committedDeployment(String deploymentId) {
+        return committedRecord(deploymentId).toResult(deploymentNotFound(deploymentId))
+                              .flatMap(this::reconstructDeployment);
+    }
+
+    private Option<DeploymentValue> committedRecord(String deploymentId) {
         return kvStore.get(DeploymentKey.deploymentKey(deploymentId))
                       .filter(DeploymentValue.class::isInstance)
-                      .map(DeploymentValue.class::cast)
-                      .flatMap(this::reconstructDeployment);
+                      .map(DeploymentValue.class::cast);
     }
 
     @SuppressWarnings("JBCT-RET-01")
     private void restoreDeployment(DeploymentValue dv) {
-        reconstructDeployment(dv).filter(Deployment::isActive)
-                             .onPresent(deployment -> activeDeployments.put(deployment.deploymentId(),
-                                                                            deployment));
+        reconstructDeployment(dv).onSuccess(this::restoreActive)
+                             .onFailure(cause -> dropUnreadable(dv.deploymentId(),
+                                                                cause));
     }
 
-    private record StoredNames(DeploymentState state, DeploymentStrategy strategy, CleanupPolicy cleanupPolicy) {}
-
-    /// A stored enum name that no longer parses is corrupt data, not a caller error: it is absent here
-    /// (`status` answers 404, `activate()` skips the one record) exactly like an unparsable version or
-    /// routing, instead of throwing out of the request or aborting the whole restore.
-    private Result<StoredNames> parseStoredNames(DeploymentValue dv) {
-        return Result.lift(Causes::fromThrowable,
-                           () -> new StoredNames(DeploymentState.valueOf(dv.state()),
-                                                 DeploymentStrategy.valueOf(dv.strategy()),
-                                                 CleanupPolicy.valueOf(dv.cleanupPolicy())));
+    @Contract
+    private void restoreActive(Deployment deployment) {
+        if (deployment.isActive()) {
+            activeDeployments.put(deployment.deploymentId(), deployment);
+        }
     }
 
-    private Option<Deployment> reconstructDeployment(DeploymentValue dv) {
-        var names = parseStoredNames(dv);
-        var routing = VersionRouting.versionRouting(dv.routing());
-        var version = Version.version(dv.oldVersion());
-        var newVersion = Version.version(dv.newVersion());
+    /// The committed record is the authority: a copy this leader held from before a restore is not served in its place. The deployment
+    /// stays addressable by id, and `status` and every operation on it report the reason logged here.
+    @Contract
+    private void dropUnreadable(String deploymentId, Cause cause) {
+        activeDeployments.remove(deploymentId);
+        log.warn("{}", cause.message());
+    }
 
-        if (names.isFailure() || routing.isFailure() || version.isFailure() || newVersion.isFailure()) {
-            log.warn("Failed to restore deployment {}: invalid stored data", dv.deploymentId());
-
-            return none();
+    /// What a rollback needs to know of a stored deployment.
+    private record StoredIdentity(Version oldVersion,
+                                  Version newVersion,
+                                  DeploymentState state,
+                                  DeploymentStrategy strategy,
+                                  List<ArtifactBase> artifacts) {
+        static StoredIdentity storedIdentity(Version oldVersion,
+                                             Version newVersion,
+                                             DeploymentState state,
+                                             DeploymentStrategy strategy,
+                                             List<ArtifactBase> artifacts) {
+            return new StoredIdentity(oldVersion, newVersion, state, strategy, artifacts);
         }
+    }
 
-        var stored = names.unwrap();
-        var strategyConfig = parseStrategyConfig(stored.strategy(), dv);
+    /// A stored field that does not parse is corrupt data, not a caller error and not an absent deployment: the failure names the field,
+    /// and nothing is replaced by a default.
+    private Result<Deployment> reconstructDeployment(DeploymentValue dv) {
+        return parseIdentity(dv).flatMap(identity -> withStoredSettings(dv, identity))
+                            .mapError(cause -> deploymentUnreadable(dv.deploymentId(),
+                                                                    cause));
+    }
 
-        if (strategyConfig.isFailure()) {
-            log.warn("Failed to restore deployment {}: invalid canary stages", dv.deploymentId());
+    private static Result<StoredIdentity> parseIdentity(DeploymentValue dv) {
+        return Result.all(storedField("old version",
+                                      dv.oldVersion(),
+                                      Version::version),
+                          storedField("new version",
+                                      dv.newVersion(),
+                                      Version::version),
+                          storedField("state",
+                                      dv.state(),
+                                      text -> Result.lift(() -> DeploymentState.valueOf(text))),
+                          storedField("strategy",
+                                      dv.strategy(),
+                                      text -> Result.lift(() -> DeploymentStrategy.valueOf(text))),
+                          storedField("artifacts",
+                                      dv.artifacts(),
+                                      DeploymentManagerImpl::parseArtifacts))
+                     .map(StoredIdentity::storedIdentity);
+    }
 
-            return none();
-        }
+    private Result<Deployment> withStoredSettings(DeploymentValue dv, StoredIdentity identity) {
+        return Result.all(parseStrategyConfig(identity.strategy(),
+                                              dv),
+                          parseRouting(dv),
+                          storedField("thresholds",
+                                      dv.thresholds(),
+                                      DeploymentManagerImpl::parseThresholds),
+                          storedField("cleanup policy",
+                                      dv.cleanupPolicy(),
+                                      text -> Result.lift(() -> CleanupPolicy.valueOf(text))))
+                     .map((config, routing, thresholds, cleanupPolicy) -> storedDeployment(dv,
+                                                                                           identity,
+                                                                                           config,
+                                                                                           routing,
+                                                                                           thresholds,
+                                                                                           cleanupPolicy));
+    }
 
-        var artifacts = parseArtifacts(dv.artifacts());
-        var thresholds = parseThresholds(dv.thresholds());
+    /// For the answer to a rollback only, never stored: the traffic split when it is readable, and no stages.
+    private Deployment withStandInSettings(DeploymentValue dv, StoredIdentity identity) {
+        return storedDeployment(dv,
+                                identity,
+                                new CanaryConfig(List.of(), CanaryAnalysisConfig.DEFAULT),
+                                parseRouting(dv).or(VersionRouting.ALL_OLD),
+                                HealthThresholds.DEFAULT,
+                                CleanupPolicy.GRACE_PERIOD);
+    }
 
-        return Option.some(new Deployment(dv.deploymentId(),
-                                          dv.blueprintId(),
-                                          version.unwrap(),
-                                          newVersion.unwrap(),
-                                          stored.state(),
-                                          stored.strategy(),
-                                          strategyConfig.unwrap(),
-                                          routing.unwrap(),
-                                          thresholds,
-                                          stored.cleanupPolicy(),
-                                          artifacts,
-                                          committedVersions(artifacts),
-                                          dv.newInstances(),
-                                          dv.createdAt(),
-                                          dv.updatedAt()));
+    private Deployment storedDeployment(DeploymentValue dv,
+                                        StoredIdentity identity,
+                                        StrategyConfig config,
+                                        VersionRouting routing,
+                                        HealthThresholds thresholds,
+                                        CleanupPolicy cleanupPolicy) {
+        return new Deployment(dv.deploymentId(),
+                              dv.blueprintId(),
+                              identity.oldVersion(),
+                              identity.newVersion(),
+                              identity.state(),
+                              identity.strategy(),
+                              config,
+                              routing,
+                              thresholds,
+                              cleanupPolicy,
+                              identity.artifacts(),
+                              committedVersions(identity.artifacts()),
+                              dv.newInstances(),
+                              dv.createdAt(),
+                              dv.updatedAt());
+    }
+
+    private static Result<VersionRouting> parseRouting(DeploymentValue dv) {
+        return storedField("routing", dv.routing(), VersionRouting::versionRouting);
+    }
+
+    private static <T> Result<T> storedField(String field, String text, Fn1<Result<T>, String> parser) {
+        return parser.apply(text)
+                     .mapError(cause -> unreadableField(field, text, cause));
+    }
+
+    private static Cause unreadableField(String field, String text, Cause origin) {
+        return Causes.cause("the stored " + field + " '" + text + "' is not valid", Option.some(origin));
     }
 
     /// The slices' own versions, from the version routing the start committed with the deployment record. A terminal deployment has none:
@@ -752,40 +877,28 @@ final class DeploymentManagerImpl implements DeploymentManager {
                                                                             routing.newVersion())));
     }
 
-    private List<ArtifactBase> parseArtifacts(String artifactsStr) {
+    private static Result<List<ArtifactBase>> parseArtifacts(String artifactsStr) {
         if (artifactsStr.isEmpty()) {
-            return List.of();
+            return Result.success(List.of());
         }
 
-        var results = new ArrayList<ArtifactBase>();
-
-        for (var part : artifactsStr.split(",")) {
-            ArtifactBase.artifactBase(part.trim())
-                        .onSuccess(results::add)
-                        .onFailure(cause -> log.warn("Failed to parse artifact '{}': {}",
-                                                     part,
-                                                     cause.message()));
-        }
-
-        return List.copyOf(results);
+        return Result.allOf(Stream.of(artifactsStr.split(",", -1)).map(String::trim).map(ArtifactBase::artifactBase));
     }
 
-    private HealthThresholds parseThresholds(String thresholdsStr) {
+    private static Result<HealthThresholds> parseThresholds(String thresholdsStr) {
         if (thresholdsStr.isEmpty()) {
-            return HealthThresholds.DEFAULT;
+            return Result.success(HealthThresholds.DEFAULT);
         }
 
         var parts = thresholdsStr.split(":");
 
         if (parts.length != 3) {
-            return HealthThresholds.DEFAULT;
+            return THRESHOLDS_FORMAT.result();
         }
 
         return Result.lift(() -> HealthThresholds.healthThresholds(Double.parseDouble(parts[0]),
                                                                    Long.parseLong(parts[1]),
-                                                                   Boolean.parseBoolean(parts[2])))
-                     .flatMap(r -> r)
-                     .or(HealthThresholds.DEFAULT);
+                                                                   Boolean.parseBoolean(parts[2]))).flatMap(r -> r);
     }
 
     private static Result<StrategyConfig> parseStrategyConfig(DeploymentStrategy strategy, DeploymentValue dv) {
@@ -800,7 +913,12 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return CanaryStage.risingStages(dv.canaryStagePercents(),
                                         dv.canaryStageMinutes())
                           .flatMap(stages -> CanaryConfig.canaryConfig(stages, CanaryAnalysisConfig.DEFAULT))
-                          .map(StrategyConfig.class::cast);
+                          .map(StrategyConfig.class::cast)
+                          .mapError(cause -> unreadableField("canary stages",
+                                                             dv.canaryStagePercents()
+                                                            + " percent, " + dv.canaryStageMinutes()
+                                                            + " minutes",
+                                                             cause));
     }
 
     private boolean containsArtifact(Deployment deployment, ArtifactBase artifactBase) {

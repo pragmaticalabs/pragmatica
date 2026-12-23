@@ -119,7 +119,6 @@ public final class DeployRoutes implements RouteSource {
 
     private Result<DeploymentResponse> getDeployment(String deploymentId) {
         return deploymentManager().status(deploymentId)
-                                .toResult(DeploymentError.DeploymentNotFound.deploymentNotFound(deploymentId))
                                 .map(DeployRoutes::toResponse);
     }
 
