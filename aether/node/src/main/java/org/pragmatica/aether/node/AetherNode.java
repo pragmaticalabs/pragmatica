@@ -35,7 +35,6 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.worker.isolation.CoreAbsenceSnapshot;
 import org.pragmatica.aether.api.AlertManager;
-import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.api.ClusterEventAggregator;
 import org.pragmatica.aether.api.LogLevelRegistry;
 import org.pragmatica.aether.api.ManagementServer;
