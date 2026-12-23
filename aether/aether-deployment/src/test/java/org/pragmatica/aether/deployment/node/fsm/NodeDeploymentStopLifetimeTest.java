@@ -366,7 +366,7 @@ class NodeDeploymentStopLifetimeTest {
             assertThat(written.isFailure()).as("the door refused the write").isTrue();
             written.onFailure(cause -> assertThat(cause).as("with the gate's own refusal, not a timeout").isInstanceOf(LifetimeGatedCluster.WriteRefused.class));
             assertThat(cluster.batches).as("nothing reached consensus").isEmpty();
-            assertThat(log.entries()).as("logged once, at DEBUG").filteredOn(e -> e.message().contains("refused after stop"))
+            assertThat(log.entries()).as("logged once, at DEBUG").filteredOn(e -> e.message().contains("refused, not retried"))
                                      .hasSize(1)
                                      .allMatch(e -> e.level() == Level.DEBUG);
             assertThat(log.messages()).as("never retried, never given up on").noneMatch(m -> m.startsWith(RETRIED)).noneMatch(m -> m.contains(GAVE_UP));
