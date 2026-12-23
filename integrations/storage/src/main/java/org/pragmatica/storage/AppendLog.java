@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.Channels;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -443,12 +444,7 @@ public final class AppendLog implements AutoCloseable {
         return Files.exists(file)
                ? Result.lift(t -> new FileError.ReadFailed(file,
                                                            String.valueOf(t.getMessage())),
-                             () -> rangeScan(file,
-                                             fromOffset,
-                                             maxRecords,
-                                             startPosition,
-                                             heldBound,
-                                             endWindowProbe))
+                             () -> rangeScan(file, fromOffset, maxRecords, startPosition, heldBound, endWindowProbe))
                        .flatMap(scan -> scan)
                : missingFileEnd(file, false, heldBound).map(_ -> RangePage.EMPTY);
     }
@@ -465,14 +461,15 @@ public final class AppendLog implements AutoCloseable {
                                                 int bufferBytes,
                                                 long processPromise,
                                                 Supplier<Result<Unit>> endWindowProbe) throws IOException {
-        var size = Files.size(file);
         var chunk = new byte[Math.max(bufferBytes, HEADER_BYTES)];
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
         var low = -1L;
         var last = -1L;
         var validEnd = 0L;
 
-        try (var in = Files.newInputStream(file)) {
+        try (var channel = FileChannel.open(file, StandardOpenOption.READ); var in = Channels.newInputStream(channel)) {
+            var size = channel.size();
+
             while (size - validEnd >= HEADER_BYTES && in.readNBytes(chunk, 0, HEADER_BYTES) == HEADER_BYTES) {
                 header.clear();
                 var payloadLen = header.getInt();
@@ -497,17 +494,18 @@ public final class AppendLog implements AutoCloseable {
                       ? offset
                       : low;
             }
+
+            var extent = new LogExtent(low, last, validEnd, size);
+
+            return endWindowProbe.get()
+                                 .flatMap(_ -> endAt(file,
+                                                     channel,
+                                                     extent.validBytes(),
+                                                     extent.fileBytes(),
+                                                     extent.headOffset(),
+                                                     processPromise))
+                                 .map(_ -> extent);
         }
-
-        var extent = new LogExtent(low, last, validEnd, size);
-
-        return endWindowProbe.get()
-                             .flatMap(_ -> endAt(file,
-                                                 extent.validBytes(),
-                                                 extent.fileBytes(),
-                                                 extent.headOffset(),
-                                                 processPromise))
-                             .map(_ -> extent);
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -1566,29 +1564,29 @@ public final class AppendLog implements AutoCloseable {
                 var storedCrc = header.getInt();
 
                 if (payloadLen < 0) {
-                    return endAt(file, position, size, last, promised);
+                    return endAt(file, channel, position, size, last, promised);
                 }
 
                 if (payloadLen > size - position - HEADER_BYTES) {
-                    return endAt(file, position, size, last, promised);
+                    return endAt(file, channel, position, size, last, promised);
                 }
 
                 var crc = new CRC32();
 
                 crc.update(chunk, 4, CRC_HEADER_BYTES);
                 if (!crcOfPayloadAt(channel, window, position + HEADER_BYTES, payloadLen, crc)) {
-                    return endAt(file, position, size, last, promised);
+                    return endAt(file, channel, position, size, last, promised);
                 }
 
                 if ((int) crc.getValue() != storedCrc) {
-                    return endAt(file, position, size, last, promised);
+                    return endAt(file, channel, position, size, last, promised);
                 }
 
                 if (offset > afterOffset) {
                     var payload = new byte[payloadLen];
 
                     if (readAt(channel, ByteBuffer.wrap(payload), payloadLen, position + HEADER_BYTES) != payloadLen) {
-                        return endAt(file, position, size, last, promised);
+                        return endAt(file, channel, position, size, last, promised);
                     }
 
                     consumer.accept(new WalRecord(offset, timestampMillis, payload));
@@ -1598,7 +1596,7 @@ public final class AppendLog implements AutoCloseable {
                 last = offset;
             }
 
-            return endAt(file, position, size, last, promised);
+            return endAt(file, channel, position, size, last, promised);
         }
     }
 
@@ -1615,13 +1613,13 @@ public final class AppendLog implements AutoCloseable {
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
         var records = new ArrayList<WalRecord>();
         var position = startPosition;
-        var size = 0L;
         var last = startPosition == 0
                    ? -1L
                    : fromOffset - 1;
 
         try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
-            size = channel.size();
+            var size = channel.size();
+
             while (records.size() < maxRecords && size - position >= HEADER_BYTES) {
                 if (readAt(channel, window, HEADER_BYTES, position) != HEADER_BYTES) {
                     break;
@@ -1657,16 +1655,17 @@ public final class AppendLog implements AutoCloseable {
                 position += HEADER_BYTES + payloadLen;
                 last = offset;
             }
+
+            var page = new RangePage(List.copyOf(records), position);
+
+            return records.size() == maxRecords
+                   ? success(page)
+                   : rangeEnd(file, channel, page, size, last, processPromise, endWindowProbe);
         }
-
-        var page = new RangePage(List.copyOf(records), position);
-
-        return records.size() == maxRecords
-               ? success(page)
-               : rangeEnd(file, page, size, last, processPromise, endWindowProbe);
     }
 
     private static Result<RangePage> rangeEnd(Path file,
+                                              FileChannel scanned,
                                               RangePage page,
                                               long size,
                                               long last,
@@ -1674,6 +1673,7 @@ public final class AppendLog implements AutoCloseable {
                                               Supplier<Result<Unit>> endWindowProbe) {
         return endWindowProbe.get()
                              .flatMap(_ -> endAt(file,
+                                                 scanned,
                                                  page.endPosition(),
                                                  size,
                                                  last,
@@ -1684,16 +1684,45 @@ public final class AppendLog implements AutoCloseable {
     /// The one end decision of every AppendLog reader (C-A2-5): a reader of WAL file `file` may end an answer after record
     /// `lastGood` (the last good offset; `-1` when none) without failing only if `lastGood` reaches every promise on the file --
     /// `processPromise`, the highest record offset the caller's process has published as durable, and the offset of the last
-    /// tail-index entry the WAL confirms. Any other end is [WalError.LogDamaged] at `stopPosition` of `fileBytes`. Both promises
+    /// tail-index entry the WAL confirms within the first `fileBytes` bytes, the size the reader scanned up to. Any other end is
+    /// [WalError.LogDamaged] at `stopPosition` of `fileBytes`. Both promises
     /// are compared by record offset; a bad frame's own offset is never read from its bytes. `processPromise` covers only offsets
     /// above the compaction point ([#promisedHead]), `-1` when the caller has published nothing.
     ///
     /// The hint is read only when `processPromise` has not already decided: a sidecar that cannot be read is no hint, a WAL that
     /// cannot be read fails with [FileError.ReadFailed]. A scan that fills its page is not an end and does not come here.
+    ///
+    /// This form confirms the hint in the file now at `file`: for a caller no append or compaction can overlap (open, or under
+    /// `writeLock`). A scan that a live writer can overlap passes the channel it read.
     static Result<Unit> endAt(Path file, long stopPosition, long fileBytes, long lastGood, long processPromise) {
+        return endAt(file, stopPosition, fileBytes, lastGood, processPromise, entry -> frameEndIn(file, entry));
+    }
+
+    /// [#endAt] for a scan of `scanned` that a live writer can overlap (#4410): the hint is loaded after the scan, so it may name a
+    /// frame appended after `fileBytes` was taken, or a frame of the compacted file that has since replaced the one scanned. It is
+    /// confirmed in `scanned` itself, never in the file now at `file`, and neither kind says anything about this scan.
+    private static Result<Unit> endAt(Path file,
+                                      FileChannel scanned,
+                                      long stopPosition,
+                                      long fileBytes,
+                                      long lastGood,
+                                      long processPromise) {
+        return endAt(file, stopPosition, fileBytes, lastGood, processPromise, entry -> frameEndOf(file, scanned, entry));
+    }
+
+    private static Result<Unit> endAt(Path file,
+                                      long stopPosition,
+                                      long fileBytes,
+                                      long lastGood,
+                                      long processPromise,
+                                      Fn1<Result<Long>, TailIndex.Entry> frameEnd) {
         return lastGood < processPromise
                ? damagedAt(file, stopPosition, fileBytes)
-               : confirmedHintOffset(file).flatMap(hint -> endBelowHint(file, stopPosition, fileBytes, lastGood, hint));
+               : confirmedHintOffset(file, fileBytes, frameEnd).flatMap(hint -> endBelowHint(file,
+                                                                                             stopPosition,
+                                                                                             fileBytes,
+                                                                                             lastGood,
+                                                                                             hint));
     }
 
     private static Result<Unit> endBelowHint(Path file, long stopPosition, long fileBytes, long lastGood, long hint) {
@@ -1706,22 +1735,47 @@ public final class AppendLog implements AutoCloseable {
         return new WalError.LogDamaged(file, stopPosition, fileBytes).result();
     }
 
-    /// The offset of the last entry of the tail-index sidecar of `file` whose WAL frame decodes with a valid CRC and carries exactly
-    /// the entry's offset (open's `hintHolds`), else `-1`.
-    private static Result<Long> confirmedHintOffset(Path file) {
-        return TailIndex.load(file)
-                        .hint()
-                        .fold(() -> Result.success(-1L),
-                              entry -> confirmedOffset(file, entry));
+    /// The offset of the last entry of the tail-index sidecar of `file` that starts below `fileBytes`, when its WAL frame decodes with
+    /// a valid CRC and carries exactly the entry's offset (open's `hintHolds`), else `-1`. A frame that decodes but ends above
+    /// `fileBytes` was still being written when that size was taken; the entry before it is asked instead, whose frame ends below.
+    private static Result<Long> confirmedHintOffset(Path file,
+                                                    long fileBytes,
+                                                    Fn1<Result<Long>, TailIndex.Entry> frameEnd) {
+        var loaded = TailIndex.load(file);
+
+        return loaded.hintBelow(fileBytes)
+                     .fold(() -> Result.success(-1L),
+                           entry -> frameEnd.apply(entry)
+                                            .flatMap(end -> end > fileBytes
+                                                            ? hintBefore(loaded, entry, frameEnd)
+                                                            : Result.success(confirmedOffset(entry, end))));
     }
 
-    private static Result<Long> confirmedOffset(Path file, TailIndex.Entry entry) {
+    private static Result<Long> hintBefore(TailIndex.Loaded loaded,
+                                           TailIndex.Entry straddling,
+                                           Fn1<Result<Long>, TailIndex.Entry> frameEnd) {
+        return loaded.hintBelow(straddling.filePos())
+                     .fold(() -> Result.success(-1L),
+                           entry -> frameEnd.apply(entry)
+                                            .map(end -> confirmedOffset(entry, end)));
+    }
+
+    private static long confirmedOffset(TailIndex.Entry entry, long frameEnd) {
+        return frameEnd == NO_FRAME
+               ? -1L
+               : entry.offset();
+    }
+
+    private static Result<Long> frameEndIn(Path file, TailIndex.Entry entry) {
         return Result.lift(t -> new FileError.ReadFailed(file,
                                                          String.valueOf(t.getMessage())),
-                           () -> frameHolds(file, entry))
-                     .map(holds -> holds
-                                   ? entry.offset()
-                                   : -1L);
+                           () -> openedFrameEnd(file, entry));
+    }
+
+    private static Result<Long> frameEndOf(Path file, FileChannel scanned, TailIndex.Entry entry) {
+        return Result.lift(t -> new FileError.ReadFailed(file,
+                                                         String.valueOf(t.getMessage())),
+                           () -> frameEnd(scanned, entry));
     }
 
     /// What this log promises a reader of its WAL file: the last appended offset, or `-1` when compaction has emptied the file or
@@ -1734,37 +1788,46 @@ public final class AppendLog implements AutoCloseable {
                : -1L;
     }
 
-    /// The frame at `entry.filePos()` is whole inside the file, has a valid CRC and carries exactly `entry.offset()`. Imperative
-    /// I/O leaf, as [#replayScan].
+    /// [#frameEnd]'s answer when there is no such frame.
+    private static final long NO_FRAME = -1L;
+
     @SuppressWarnings("JBCT-EX-01")
-    private static boolean frameHolds(Path file, TailIndex.Entry entry) throws IOException {
+    private static long openedFrameEnd(Path file, TailIndex.Entry entry) throws IOException {
+        try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
+            return frameEnd(channel, entry);
+        }
+    }
+
+    /// The position behind the frame at `entry.filePos()` when that frame is whole inside the file, has a valid CRC and carries
+    /// exactly `entry.offset()`, else [#NO_FRAME]. Imperative I/O leaf, as [#replayScan].
+    @SuppressWarnings("JBCT-EX-01")
+    private static long frameEnd(FileChannel channel, TailIndex.Entry entry) throws IOException {
         var chunk = new byte[REPLAY_BUFFER_BYTES];
         var window = ByteBuffer.wrap(chunk);
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
         var at = entry.filePos();
+        var size = channel.size();
 
-        try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
-            var size = channel.size();
-
-            if (at < 0 || size - at < HEADER_BYTES || readAt(channel, window, HEADER_BYTES, at) != HEADER_BYTES) {
-                return false;
-            }
-
-            var payloadLen = header.getInt();
-            var offset = header.getLong();
-
-            header.getLong();
-            var storedCrc = header.getInt();
-            var crc = new CRC32();
-
-            crc.update(chunk, 4, CRC_HEADER_BYTES);
-
-            return payloadLen >= 0
-                   && payloadLen <= size - at - HEADER_BYTES
-                   && offset == entry.offset()
-                   && crcOfPayloadAt(channel, window, at + HEADER_BYTES, payloadLen, crc)
-                   && (int) crc.getValue() == storedCrc;
+        if (at < 0 || size - at < HEADER_BYTES || readAt(channel, window, HEADER_BYTES, at) != HEADER_BYTES) {
+            return NO_FRAME;
         }
+
+        var payloadLen = header.getInt();
+        var offset = header.getLong();
+
+        header.getLong();
+        var storedCrc = header.getInt();
+        var crc = new CRC32();
+
+        crc.update(chunk, 4, CRC_HEADER_BYTES);
+
+        return payloadLen >= 0 && payloadLen <= size - at - HEADER_BYTES && offset == entry.offset() && crcOfPayloadAt(channel,
+                                                                                                                       window,
+                                                                                                                       at + HEADER_BYTES,
+                                                                                                                       payloadLen,
+                                                                                                                       crc) && (int) crc.getValue() == storedCrc
+               ? at + HEADER_BYTES + payloadLen
+               : NO_FRAME;
     }
 
     @SuppressWarnings("JBCT-EX-01")
