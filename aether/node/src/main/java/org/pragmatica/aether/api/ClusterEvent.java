@@ -532,8 +532,9 @@ public sealed interface ClusterEvent permits ClusterEvent.NodeJoined, ClusterEve
         }
     }
 
-    /// #1883: a committed config lowered a running stream's confirmation factor, which is not applied online
-    /// (durability only increases), so the stream keeps enforcing the higher factor. A point event; no resolved pair.
+    /// #1883: a committed config names other replication factors (higher or lower) or another partition count than a
+    /// running stream enforces, and is not applied: neither changes on an existing stream (#3564), so the stream keeps
+    /// enforcing what it has. A point event; no resolved pair.
     /// `details`: `stream`, `requestedConfirmationFactor`, `effectiveConfirmationFactor`, `reason`.
     record StreamConfigChangeNotApplied(HlcTimestamp at,
                                         Severity severity,

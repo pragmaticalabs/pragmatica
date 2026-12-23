@@ -125,12 +125,12 @@ public interface StreamIsrAnnouncer {
                           .toList();
     }
 
-    /// A committed config that does not take effect over what the node ENFORCES (a different partition count, or not
-    /// stronger durability: `StreamPartitionManager#notAppliedReason`) is an operator-attention condition: the operator
+    /// A committed config that does not take effect over what the node ENFORCES (a different partition count, or other
+    /// replication factors, higher or lower: `StreamPartitionManager#notAppliedReason`) is an operator-attention condition: the operator
     /// asked for something the system will not do, and the stream keeps its enforced shape. Announced once per committed
     /// Put, compared with what is enforced (not with the previously committed config), so a second unapplied value
-    /// announces too; the reason names the actual cause. Silent for an adopted change (including a lowering that came
-    /// with a replication-factor raise), an unchanged config, a new life and a stream not held here. A later change does
+    /// announces too; the reason names the actual cause. Silent for an adopted change, an unchanged config, a
+    /// new life and a stream not held here. A later change does
     /// not resolve it: it is a point event.
     static Option<OperationalEvent> notApplied(StreamConfigValue value, Option<StreamConfig> enforced) {
         var config = value.config();
