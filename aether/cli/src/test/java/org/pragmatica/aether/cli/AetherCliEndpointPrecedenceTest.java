@@ -320,12 +320,135 @@ class AetherCliEndpointPrecedenceTest {
     @Test
     void rotateKey_endpointFromTheVariable_isRefusedBeforeAnythingIsSent() throws Exception {
         writeRegistry("fresh");
+        addCluster("other", explicit);
+        var registry = registryContent();
         var output = runCliWithVariable(endpointOf(variable), "cluster", "rotate-key");
 
-        assertThat(output).contains("AETHER_ENDPOINT").contains("--cluster");
+        assertRefused(output, registry, "AETHER_ENDPOINT", "active context 'fresh'", "--cluster <name>");
+    }
+
+    @Test
+    void rotateKey_connectOption_isRefusedBeforeAnythingIsSent() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var registry = registryContent();
+        var output = runCli("--connect", endpointOf(explicit), "cluster", "rotate-key");
+
+        assertRefused(output, registry, "--connect", "active context 'fresh'", "--cluster <name>");
+    }
+
+    @Test
+    void rotateKey_clusterFlagWithConnect_isRefusedAsTwoTargets() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var registry = registryContent();
+        var output = runCli("--connect", endpointOf(variable), "cluster", "rotate-key", "--cluster", "other");
+
+        assertRefused(output, registry, "--connect", "--cluster other", "two targets");
+    }
+
+    @Test
+    void destroy_endpointFromTheVariable_isRefusedBeforeAnythingIsSent() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var registry = registryContent();
+        var output = runCliWithVariable(endpointOf(variable), "cluster", "destroy", "--yes", "--keep-resources");
+
+        assertRefused(output, registry, "AETHER_ENDPOINT", "active context 'fresh'", "--cluster <name>");
+    }
+
+    @Test
+    void destroy_connectOption_isRefusedBeforeAnythingIsSent() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var registry = registryContent();
+        var output = runCli("--connect", endpointOf(explicit), "cluster", "destroy", "--yes", "--keep-resources");
+
+        assertRefused(output, registry, "--connect", "active context 'fresh'", "--cluster <name>");
+    }
+
+    @Test
+    void destroy_clusterFlagWithConnect_isRefusedAsTwoTargets() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var registry = registryContent();
+        var output = runCli("--connect",
+                            endpointOf(variable),
+                            "cluster",
+                            "destroy",
+                            "--yes",
+                            "--keep-resources",
+                            "--cluster",
+                            "other");
+
+        assertRefused(output, registry, "--connect", "--cluster other", "two targets");
+    }
+
+    @Test
+    void destroy_configFileBesideTheVariable_isStillRefused() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var registry = registryContent();
+        var output = runCliWithVariable(endpointOf(variable),
+                                        "--config",
+                                        home.resolve("absent.toml").toString(),
+                                        "cluster",
+                                        "destroy",
+                                        "--yes",
+                                        "--keep-resources");
+
+        assertRefused(output, registry, "AETHER_ENDPOINT", "active context 'fresh'", "--cluster <name>");
+    }
+
+    @Test
+    void rotateKey_clusterFlagWithTheVariable_rotatesTheNamedCluster() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        runCliWithVariable(endpointOf(variable), "cluster", "rotate-key", "--cluster", "other");
+        assertThat(explicitRequests).isNotEmpty();
         assertThat(variableRequests).isEmpty();
         assertThat(contextRequests).isEmpty();
+        assertThat(keyFile("other")).exists();
+    }
+
+    @Test
+    void destroy_clusterFlagWithTheVariable_destroysTheNamedCluster() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        runCliWithVariable(endpointOf(variable), "cluster", "destroy", "--yes", "--keep-resources", "--cluster", "other");
+        assertThat(explicitRequests).isNotEmpty();
+        assertThat(variableRequests).isEmpty();
+        assertThat(contextRequests).isEmpty();
+    }
+
+    @Test
+    void rotateKey_blankEnvironmentVariable_rotatesTheActiveContext() throws Exception {
+        writeRegistry("fresh");
+        runCliWithVariable("", "cluster", "rotate-key");
+        assertThat(contextRequests).isNotEmpty();
+        assertThat(keyFile("fresh")).exists();
+    }
+
+    @Test
+    void destroy_blankEnvironmentVariable_destroysTheActiveContext() throws Exception {
+        writeRegistry("fresh");
+        runCliWithVariable("", "cluster", "destroy", "--yes", "--keep-resources");
+        assertThat(contextRequests).isNotEmpty();
+    }
+
+    /// Refused means refused: no listener heard anything, the registry is as it was and no key was filed.
+    private void assertRefused(String output, String registry, String... named) throws IOException {
+        assertThat(output).contains(named);
+        assertThat(contextRequests).isEmpty();
+        assertThat(explicitRequests).isEmpty();
+        assertThat(variableRequests).isEmpty();
+        assertThat(registryContent()).isEqualTo(registry);
         assertThat(keyFile("fresh")).doesNotExist();
+        assertThat(keyFile("other")).doesNotExist();
+    }
+
+    private String registryContent() throws IOException {
+        return Files.readString(home.resolve(".aether").resolve("clusters.toml"));
     }
 
     @Test
