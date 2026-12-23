@@ -1,6 +1,5 @@
 package org.pragmatica.jbct.parser;
 
-import java.io.IOException;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +13,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.jbct.parser.v6.Java25Lexer;
 import org.pragmatica.jbct.parser.v6.Java25ParserV6;
+import org.pragmatica.lang.Result;
 import org.pragmatica.peg.cst.CstArray;
 
 import org.junit.jupiter.api.Test;
@@ -61,8 +61,8 @@ class CstTreeTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"src/main/java/org/pragmatica/jbct/parser/CstNodes.java", "src/main/java/org/pragmatica/jbct/parser/Cursor.java", "src/main/java/org/pragmatica/jbct/parser/Java25Parser.java", "src/main/java/org/pragmatica/jbct/parser/LineIndex.java", "src/main/java/org/pragmatica/jbct/parser/RuleKind.java", "src/main/java/org/pragmatica/jbct/parser/TriviaToken.java", "../jbct-lint/src/main/java/org/pragmatica/jbct/lint/cst/LintRun.java", "../jbct-lint/src/main/java/org/pragmatica/jbct/lint/cst/rules/MapperSafety.java", "../jbct-format/src/main/java/org/pragmatica/jbct/format/flow/FlowPrinter.java", "../jbct-format/src/test/resources/format-examples/Annotations.java", "../jbct-format/src/test/resources/format-examples/Enums.java", "../jbct-format/src/test/resources/format-examples/Records.java", "../jbct-format/src/test/resources/format-examples/SwitchExpressions.java"})
-    void lookups_matchPlainWalk_inRealFiles(String file) throws IOException {
-        var root = parse(Files.readString(Path.of(file)));
+    void lookups_matchPlainWalk_inRealFiles(String file) {
+        var root = parse(Result.lift(() -> Files.readString(Path.of(file))).unwrap());
 
         assertThat(mismatches(root)).isEmpty();
         assertThat(kindsBelow(root)).hasSizeGreaterThan(20);
