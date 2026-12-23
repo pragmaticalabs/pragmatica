@@ -68,7 +68,7 @@ class NodeHealthAlertForwardingTest {
         NodeDepartureNotifier.nodeDepartureNotifier(Mockito.mock(ClusterEventAggregator.class),
                                                     alertManager,
                                                     OBSERVER,
-                                                    Mockito.mock(OperatorWarningSink.class))
+                                                    OperatorWarningSink.handingOffTo(_ -> {}))
                              .onConfirmedDeparture(FAILED);
         assertThat(nextRequest()).contains("NODE_FAILED")
                   .contains(ALERT_ID)
