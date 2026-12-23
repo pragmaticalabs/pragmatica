@@ -168,11 +168,6 @@ class RoutePermissionRegistryTest {
         }
 
         @Test
-        void resolve_operatorAndAbove_forAbTestCreate() {
-            assertThat(RoutePermissionRegistry.resolve("POST", "/api/v1/ab-tests/create")).isEqualTo(OPERATOR_AND_ABOVE);
-        }
-
-        @Test
         void resolve_operatorAndAbove_forScale() {
             assertThat(RoutePermissionRegistry.resolve("POST", "/api/v1/scale")).isEqualTo(OPERATOR_AND_ABOVE);
         }

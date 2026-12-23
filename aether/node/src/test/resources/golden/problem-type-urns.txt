@@ -133,13 +133,6 @@ org.pragmatica.aether.update.DeploymentError$General=urn:pragmatica:problem:depl
 org.pragmatica.aether.update.DeploymentError$NoCurrentVersion=urn:pragmatica:problem:deployment-error.no-current-version
 org.pragmatica.aether.update.DeploymentError$SameVersionDeployment=urn:pragmatica:problem:deployment-error.same-version-deployment
 
-# root org.pragmatica.aether.update.AbTestDeploymentError (6 leaves)
-org.pragmatica.aether.update.AbTestDeploymentError$InitialDeployment=urn:pragmatica:problem:ab-test-deployment-error.initial-deployment
-org.pragmatica.aether.update.AbTestDeploymentError$InvalidTestState=urn:pragmatica:problem:ab-test-deployment-error.invalid-test-state
-org.pragmatica.aether.update.AbTestDeploymentError$NotLeader=urn:pragmatica:problem:ab-test-deployment-error.not-leader
-org.pragmatica.aether.update.AbTestDeploymentError$TestAlreadyExists=urn:pragmatica:problem:ab-test-deployment-error.test-already-exists
-org.pragmatica.aether.update.AbTestDeploymentError$TestNotFound=urn:pragmatica:problem:ab-test-deployment-error.test-not-found
-org.pragmatica.aether.update.AbTestDeploymentError$VariantNotFound=urn:pragmatica:problem:ab-test-deployment-error.variant-not-found
 
 # root org.pragmatica.aether.api.routes.SchemaRouteError (7 leaves)
 org.pragmatica.aether.api.routes.SchemaRouteError$InvalidVersionParameter=urn:pragmatica:problem:schema-route-error.invalid-version-parameter

@@ -197,8 +197,8 @@ final class CliSurface {
                 || !node.spec().positionalParameters().isEmpty()
                 || looksLikeArgument(token)) {
                 // A positional argument. Stop descending, but keep walking the line: options written
-                // AFTER the first positional are the common shape (`aether ab-tests create -a <x>
-                // --variants <y>`) and stopping here would leave them unchecked.
+                // AFTER the first positional are the common shape (`aether <group> <command> <positional>
+                // --option <value>`) and stopping here would leave them unchecked.
                 descending = false;
                 continue;
             }

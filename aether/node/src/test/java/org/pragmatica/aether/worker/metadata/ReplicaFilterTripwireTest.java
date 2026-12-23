@@ -53,7 +53,6 @@ class ReplicaFilterTripwireTest {
         keys.put("ArtifactVersionsKey", new AetherKey.ArtifactVersionsKey(ARTIFACT_BASE));
         keys.put("ArtifactContentKey", new AetherKey.ArtifactContentKey(ARTIFACT_BASE, "1.0.0", "slice.jar"));
         keys.put("DeploymentKey", new AetherKey.DeploymentKey("deployment-1"));
-        keys.put("AbTestKey", new AetherKey.AbTestKey("test-1"));
         keys.put("ApiKeyAuditKey", new AetherKey.ApiKeyAuditKey("entry-1"));
         keys.put("ClusterConfigKey", AetherKey.ClusterConfigKey.CURRENT);
         keys.put("ClusterIncarnationKey", new AetherKey.ClusterIncarnationKey());

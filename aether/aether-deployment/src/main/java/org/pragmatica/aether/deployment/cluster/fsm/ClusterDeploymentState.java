@@ -1831,9 +1831,9 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
             // Kept after #698, and still load-bearing: SliceTargetValue carries no schemaRequired
             // field, so resolving through the owner is the only route back to the deployed value.
             // What #698 changed is this line's INPUT, not its need — the autoscaler
-            // (ControlLoopContext.applyScaling) and the A/B writer (AbTestManager) used to hand it
-            // an owner-less value, so it fell through to `true` on every real autoscale. With the
-            // producers fixed, `.or(true)` now means "genuinely unowned slice".
+            // (ControlLoopContext.applyScaling) used to hand it an owner-less value, so it fell
+            // through to `true` on every real autoscale. With the producer fixed, `.or(true)` now
+            // means "genuinely unowned slice".
             boolean schemaRequired = owner.map(this::resolveSchemaRequired).or(true);
 
             log.info("Slice target changed for {}: {} instances (min: {})", newArtifact, desiredInstances, minInstances);
@@ -2604,7 +2604,7 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         ///
         /// An unresolved owner here is not a degraded record, it is NO record: there is no
         /// `DeploymentOutcomeKey` to write against, so the failure goes unrecorded entirely. #698
-        /// closed one route to that — the autoscaler and A/B writer erasing
+        /// closed one route to that — the autoscaler erasing
         /// `SliceTargetValue.owningBlueprint`, fixed in #940. This closes the other: the mirror is
         /// rebuilt from KV notifications and can be stale, or simply absent for an artifact whose
         /// entry `removeNonTargetVersions` dropped, or during the window after a leader failover
@@ -2795,8 +2795,8 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// artifact ever been healthy?" and each was defeated by a different store failing to answer:
         /// present-tense liveness (erased by [#handleSliceFailure] before either branch runs), an
         /// in-memory `everActiveArtifacts` (empty on a new leader), and a durable SUCCEEDED record
-        /// reached through `Blueprint::owner` (a pointer the autoscaler and the A/B lifecycle
-        /// overwrite with `Option.none()` — #698). Every one of those failures is silent, and
+        /// reached through `Blueprint::owner` (a pointer the autoscaler
+        /// overwrites with `Option.none()` — #698). Every one of those failures is silent, and
         /// silence on that question meant CONDEMN, which is the irreversible direction.
         ///
         /// `ALL_OR_NOTHING` is a promise about a blueprint APPLY — an operation with a beginning and
@@ -2949,9 +2949,9 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// `AppBlueprintValue` rather than from `SliceTargetValue.owningBlueprint`.
         ///
         /// This is deliberate and it is the fix for #924 round 4's BLOCKING. The `owner` pointer is
-        /// written `Option.none()` unconditionally by `ControlLoopContext.applyScaling` and
-        /// `AbTestManager.targetPreservingOverrides` (#698), so from an artifact's first autoscale
-        /// or A/B event onward it is erased durably and across failover, and every consumer reaching
+        /// written `Option.none()` unconditionally by `ControlLoopContext.applyScaling` (#698), so
+        /// from an artifact's first autoscale onward it is erased durably and across failover, and
+        /// every consumer reaching
         /// the blueprint through it silently loses the artifact. `ExpandedBlueprint.loadOrder()` is
         /// the blueprint's own declaration of its slices, written once by `BlueprintService` and
         /// owned by no other subsystem.
