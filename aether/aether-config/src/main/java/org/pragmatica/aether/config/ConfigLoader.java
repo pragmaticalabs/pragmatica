@@ -123,11 +123,12 @@ public final class ConfigLoader {
 
     /// The node layer's verdict on the document: every offender at once as one invalid-configuration refusal. The
     /// resource-bound sections the layer admitted go to `resourceBoundSink`, only when the document opened.
+    /// The reason is the layer cause's CLIENT text (#2108), so anything that cause hides from a client stays hidden here.
     private static Result<LayerDocument> openNodeLayer(TomlDocument doc, Consumer<List<String>> resourceBoundSink) {
         return ConfigLayer.open(NodeLayer.layer(),
                                 doc)
                           .onSuccess(opened -> resourceBoundSink.accept(opened.resourceBoundSections()))
-                          .mapError(cause -> ConfigError.invalidConfig(cause.message()));
+                          .mapError(cause -> ConfigError.invalidConfig(cause.clientMessage()));
     }
 
     /// One INFO line at boot naming the sections the node does not own and so did not check (a resource's own config).
