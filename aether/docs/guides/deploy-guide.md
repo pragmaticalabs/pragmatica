@@ -267,7 +267,7 @@ Check logs and metrics of the new version before `promote` and `complete`. No st
 - `aether deploy list` does not show such a deployment. Take the id from the answer to `aether deploy`, or from the error that refuses a new rollout.
 - `aether deploy rollback <id>` still works while the versions, state, strategy and slices in the record are readable. It restores the old version and ends the rollout.
 - Until it is rolled back, a new rollout of any of its slices is refused with the same error.
-- When one of those fields is itself corrupt, the rollback is refused with the same error and nothing is changed.
+- When one of those fields is itself corrupt, the rollback is refused with the same error and nothing is changed. Such a record does not block a new rollout.
 
 ### Deployment Stuck in DEPLOYING
 
