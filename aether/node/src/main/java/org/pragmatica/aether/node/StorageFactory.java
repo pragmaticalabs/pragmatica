@@ -1288,10 +1288,17 @@ public final class StorageFactory {
     }
 
     /// The size of the streams memory tier on this node (#4381), decided once: the tier is built with `bytes` and the other
-    /// instances' heap share is reduced by the same `bytes`.
-    record StreamsMemory(long bytes) {
+    /// instances' heap share is reduced by the same `bytes`. A written size above [#MEMORY_TIER_HEAP_FRACTION] of the heap
+    /// is cut to that share, never below [StorageConfig#MIN_STREAMS_MEMORY_MAX_BYTES]; `clamp` then says so.
+    record StreamsMemory(long bytes, Option<MemoryClamp> clamp) {
         static StreamsMemory streamsMemory(long configured, long heapBytes) {
-            return new StreamsMemory(StorageConfig.effectiveStreamsMemoryMaxBytes(configured, heapBytes));
+            var wanted = StorageConfig.effectiveStreamsMemoryMaxBytes(configured, heapBytes);
+            var limit = Math.max(StorageConfig.MIN_STREAMS_MEMORY_MAX_BYTES,
+                                 (long)(heapBytes * MEMORY_TIER_HEAP_FRACTION));
+
+            return configured == StorageConfig.DERIVE_STREAMS_MEMORY_MAX_BYTES || wanted <= limit
+                   ? new StreamsMemory(wanted, Option.none())
+                   : new StreamsMemory(limit, Option.some(new MemoryClamp(wanted, limit, heapBytes)));
         }
     }
 
@@ -1337,6 +1344,8 @@ public final class StorageFactory {
         var segmentsDir = request.streamDataDir().resolve("segments");
         var snapshotDir = request.streamDataDir().resolve("snapshots");
         var degrade = DegradeReporter.degradeReporter(STREAMS_NAME);
+
+        memory.clamp().onPresent(cut -> reportClamp(degrade, cut));
 
         return request.keyring()
                       .fold(() -> EncryptingStorageTier.refuseIfEncryptedWithoutKeyring(segmentsDir, STREAMS_NAME)
