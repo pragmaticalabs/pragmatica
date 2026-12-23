@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementService;
@@ -89,7 +90,7 @@ class UpgradeRunServiceTest {
 
         @Override
         public UpgradeRunPlanner.Observation observe() {
-            return new UpgradeRunPlanner.Observation(Map.of(), records);
+            return new UpgradeRunPlanner.Observation(Map.of(), records, Set.of());
         }
 
         @Override
@@ -363,9 +364,8 @@ class UpgradeRunServiceTest {
     @Test
     void resumeAndAbortOfAPausedRun_keepTheNodesItPassedUnseen() {
         var pausing = new UpgradeRunValue("2.0.0", List.of(A, B), 0, "a", UpgradeRunState.RUNNING, UpgradeStop.PAUSE, "", 1L, 1L, 1L);
-        var view = new org.pragmatica.aether.deployment.cluster.UpgradeRunPlanner.Observation(
-            Map.of(B, new org.pragmatica.aether.deployment.cluster.UpgradeRunPlanner.Member("core", "1.0.0")), Map.of(), java.util.Set.of());
-        var paused = org.pragmatica.aether.deployment.cluster.UpgradeRunPlanner.plan(pausing, view, 2L).next().unwrap();
+        var view = new UpgradeRunPlanner.Observation(Map.of(B, new UpgradeRunPlanner.Member("core", "1.0.0")), Map.of(), Set.of());
+        var paused = UpgradeRunPlanner.plan(pausing, view, 2L).next().unwrap();
 
         assertThat(paused.state()).isEqualTo(UpgradeRunState.PAUSED);
 
