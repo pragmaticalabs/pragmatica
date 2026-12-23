@@ -30,6 +30,7 @@ import org.pragmatica.aether.node.ClusterIncarnationRegistrar;
 import org.pragmatica.aether.node.DhtReplicationSettlement;
 import org.pragmatica.aether.node.LeaderTerm;
 import org.pragmatica.aether.node.ObservedIncarnation;
+import org.pragmatica.aether.node.backup.BackupRemoteRegistrar;
 import org.pragmatica.aether.node.backup.BackupRestoreCoordinator;
 import org.pragmatica.aether.node.backup.BackupWarning;
 import org.pragmatica.aether.node.backup.GitBackupRepository;
@@ -301,6 +302,13 @@ public sealed interface ClusterBootstrapAssembly {
         var kvBackupService = createKvBackupService(config, kvStore, nodeCodec, backupWarnings, clusterCommandApplier);
 
         kvBackupService.onPresent(service -> routeKvBackup(allEntries, service));
+        // #2981: on EVERY node, so a leader without [backup] still commits "no remote" and what waits for a backup stops waiting.
+        routeBackupRemote(allEntries,
+                          BackupRemoteRegistrar.backupRemoteRegistrar(config.self(),
+                                                                      kvStore,
+                                                                      clusterCommandApplier,
+                                                                      hasRemote(kvBackupService),
+                                                                      backupWarnings));
         // #1533: the restore decision precedes every cluster-state seeder — on EVERY node, so a leader
         // without [backup] still commits DISABLED and opens the gate its backup-enabled peers hold closed.
         var backupRestoreCoordinator = BackupRestoreCoordinator.backupRestoreCoordinator(config.self(),
@@ -366,6 +374,19 @@ public sealed interface ClusterBootstrapAssembly {
         allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValuePut.class, service::onValuePut));
         allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValueRemove.class, service::onValueRemove));
         allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class, service::onLeaderChange));
+    }
+
+    /// #2981 — whether this node backs up to a remote: the same repository answers here and in the backup service.
+    private static boolean hasRemote(Option<KvBackupService> kvBackupService) {
+        return kvBackupService.map(service -> service.repository()
+                                                     .hasRemote())
+                              .or(false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void routeBackupRemote(List<MessageRouter.Entry<?>> allEntries, BackupRemoteRegistrar registrar) {
+        allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValuePut.class, registrar::onValuePut));
+        allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class, registrar::onLeaderChange));
     }
 
     /// `ClusterConfigKey` KV-commit fan-out. CTM keeps its config-changed notification, AND —

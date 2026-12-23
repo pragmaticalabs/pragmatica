@@ -198,6 +198,11 @@ once per leadership term). It raises `BACKUP_CONFIG_RESTORED` (INFO, only after 
 refuse the decision: that would hold the restore gate closed and refuse every cluster-state write for as long as the node leads.
 Fix it by restarting the node with the cluster's `[backup]`, or by moving leadership to a node that has it.
 
+**Whether the cluster has a remote is one committed setting (#2981).** The leader commits it from its own `[backup]`: over no setting it
+writes what it has, over `NO_REMOTE` a leader with a remote writes `REMOTE`, and over `REMOTE` nobody writes. A first leader that lacks
+the remote by mistake therefore records `NO_REMOTE` until a node with the remote leads. Every node whose own `[backup]` differs logs
+`BACKUP_REMOTE_SETTING_DIFFERS` once per leadership `[verified: BackupRemoteRegistrarTest]`.
+
 ## Storage metadata snapshots — a separate mechanism, per node, per storage instance
 
 Each storage instance (`artifacts`, `content`, `streams`, …) also keeps its OWN metadata snapshots
@@ -339,6 +344,7 @@ offered for this case. One control run restored a backup written by rc5 into the
 | `BACKUP_COMMIT_FAILED` | The local repository cannot take a commit | Check disk, permissions, git |
 | `BACKUP_RESTORE_BLOCKED` | A cold start cannot read the backup, or the backup holds a value it may not install; cluster-state writes are refused. The warning names the failed step | No marker: fix what the step names, or restart with `restore = "fresh"` (for `document undecodable`, with a new or moved-aside backup repository: *Backups across releases*). Marker committed: the restore resumes once what the failed step names is readable again at the remote; if it cannot be repaired there, the whole-cluster cold start is the exit (see above). For `value inadmissible` under a marker the pinned commit does not change, so the cold start is the exit |
 | `BACKUP_RESTORE_SOURCE_LOCAL` | No remote: the restore reads one node's local repository | Configure `remote` |
+| `BACKUP_REMOTE_SETTING_DIFFERS` | `[backup]` of this node and the setting committed for the cluster (`REMOTE` or `NO_REMOTE`) disagree on whether there is a remote. A leader with a remote turns `NO_REMOTE` into `REMOTE`; no leader turns `REMOTE` back (#2981) | Give every node the same `[backup] remote` and restart the node the warning came from |
 | `BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED` | A restore withheld entity checkpoints; entity state restarts empty | None — this is the documented limit |
 | `BACKUP_RECOVERED` | A failing backup is current again | — |
 
