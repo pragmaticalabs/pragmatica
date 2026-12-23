@@ -91,6 +91,8 @@ class CrossBlueprintDependencyTest {
     private FsmHarness h;
     private ClusterNode<KVCommand<AetherKey>> cluster;
     private BlueprintService service;
+    /// What another node commits between the read and the write of the next batch.
+    private Runnable beforeTheNextWrite = () -> {};
 
     @BeforeEach
     void setUp() throws IOException {
@@ -635,6 +637,175 @@ class CrossBlueprintDependencyTest {
                                     .isEqualTo(Option.some(ORDERS.version()));
     }
 
+    /// The removal of the shop is in flight while the payments blueprint takes the slice, so the store refuses it. Red when: the removal is sent
+    /// again at the target's new value, which removes the slice of its new owner.
+    @Test
+    void refusedRemoval_ofASliceAnotherBlueprintOwnsByNow_leavesItsTarget() {
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.BLUEPRINT_REMOVAL);
+        h.clearLog();
+        h.seedRemove(new AppBlueprintKey(blueprintId(SHOP)));
+        h.drain();
+        var removal = h.submits(ClusterModel.SubmitKind.BLUEPRINT_REMOVAL).getFirst();
+
+        h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+        h.seed(new SliceTargetKey(ORDERS.base()),
+               SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 2, Option.some(blueprintId(PAYMENTS))));
+        h.drain();
+        h.holdKinds = Set.of();
+        var refused = h.applyHeld(removal.correlationId());
+
+        assertThat(refused).as("control: the removal is refused").isInstanceOf(Settlement.Refused.class);
+        h.settle(removal, refused);
+        h.drain();
+        h.advanceBySeconds(30);
+
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+    }
+
+    /// The next version of the shop is published and its target is in flight when the running version is deleted. Red when: the delete removes the
+    /// target the next version is about to take over, which unloads the slice in between.
+    @Test
+    void ownerDeleted_whileItsNextVersionsTargetIsInFlight_leavesTheTarget() {
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        h.clearLog();
+        LcSupport.publish(h, blueprint(SHOP_V2, false, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
+        var targets = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
+
+        h.seedRemove(new AppBlueprintKey(blueprintId(SHOP)));
+        h.drain();
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS.version()));
+
+        h.settle(targets, h.applyHeld(targets.correlationId()));
+        h.drain();
+        assertThat(ownerOf(ORDERS)).as("control: the next version takes the slice over").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
+    /// The delete of the next version makes the store refuse its target. Red when: the delete removes the target of the version that runs.
+    @Test
+    void nextVersionDeleted_whileItsTargetIsInFlight_leavesTheTargetOfTheRunningVersion() {
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        h.clearLog();
+        LcSupport.publish(h, blueprint(SHOP_V2, false, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
+        var targets = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
+
+        h.seedRemove(new AppBlueprintKey(blueprintId(SHOP_V2)));
+        h.drain();
+        h.holdKinds = Set.of();
+        h.settle(targets, h.applyHeld(targets.correlationId()));
+        h.drain();
+        h.advanceBySeconds(30);
+
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    /// The payments blueprint deploys BILLING after the start of the shop's rollout checked its slices and before it writes. Red when: the start
+    /// takes the slice anyway.
+    @Test
+    void rolloutStart_ofASliceAnotherBlueprintTookAfterTheCheck_isRefused() {
+        h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
+               blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of()), slice(BILLING, 5, 2, Set.of(ORDERS_V2))));
+        h.drain();
+        var manager = manager();
+
+        beforeTheNextWrite = () -> {
+            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), blueprint(PAYMENTS, false, "attempt-p", slice(BILLING, 2, 1, Set.of())));
+            h.seed(new SliceTargetKey(BILLING.base()),
+                   SliceTargetValue.sliceTargetValue(BILLING.version(), 2, 1, Option.some(blueprintId(PAYMENTS))));
+        };
+        var started = start(manager, SHOP_V2);
+
+        started.onSuccess(deployment -> Assertions.fail("started: " + deployment))
+               .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(SliceOwnershipConflict.class,
+                                                                            conflict -> assertThat(conflict.owners()).isEqualTo(Map.of(BILLING.base(),
+                                                                                                                                       blueprintId(PAYMENTS)))));
+        assertThat(target(BILLING).map(SliceTargetValue::targetInstances)).as("the payments blueprint's target").isEqualTo(Option.some(2));
+        assertThat(targetOf(ORDERS)).as("nothing of the rollout is written").isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    /// A new leader reads a refusal that is closed, while the target names another version of the refused blueprint. Red when: the refused
+    /// version takes its slices back.
+    @Test
+    void newLeader_keepsAClosedRefusal_whenTheTargetNamesAnotherVersionOfTheBlueprint() throws IOException {
+        var next = "org.example:payments:1.1.0";
+
+        emptyCluster();
+        changeLeader(() -> {
+            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Option.some(blueprintId(next))));
+            h.seed(new AppBlueprintKey(blueprintId(next)), blueprint(next, false, "attempt-n", slice(ORDERS, 3, 2, Set.of())));
+            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+            h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
+                   DeploymentOutcomeValue.failed(List.of(BILLING.asString()), "blueprint-rejected", h.wallMs, 2L, "attempt-p"));
+        });
+
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(next))).as("control: the version the target names").isFalse();
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).isTrue();
+    }
+
+    private Deployment startOfTheNextShop() {
+        nodesFollowTheirGoals();
+        h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
+               blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
+        h.drain();
+
+        return start(SHOP_V2).onFailure(cause -> Assertions.fail(cause.message())).unwrap();
+    }
+
+    private void delete(String id) {
+        h.seedRemove(new AppBlueprintKey(blueprintId(id)));
+        h.advanceBySeconds(30);
+        nodesFollowTheirGoals();
+    }
+
+    /// Red when: a completed rollout leaves the slice to the version it replaced, so that deleting that version removes the running one.
+    @Test
+    void rolloutCompleted_thenTheReplacedVersionIsDeleted_theRunningVersionStays() {
+        finish(startOfTheNextShop());
+        delete(SHOP);
+
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(running(ORDERS_V2)).containsExactlyInAnyOrderElementsOf(CORES);
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
+    /// Red when: the version a completed rollout deployed keeps running after its delete.
+    @Test
+    void rolloutCompleted_thenItsVersionIsDeleted_theSliceIsRemoved() {
+        finish(startOfTheNextShop());
+        delete(SHOP_V2);
+
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.none());
+        assertThat(running(ORDERS_V2)).isEmpty();
+    }
+
+    /// Red when: deleting the version a rollback took back removes the version it went back to.
+    @Test
+    void rolloutRolledBack_thenItsVersionIsDeleted_thePreviousVersionStays() {
+        var started = startOfTheNextShop();
+
+        nodesFollowTheirGoals();
+        manager().rollback(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+        nodesFollowTheirGoals();
+        delete(SHOP_V2);
+
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS.version()));
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
+    }
+
+    /// Red when: either version of a rollout that is not finished can be deleted, although the target names only one of them.
+    @Test
+    void rolloutActive_theDeleteOfEitherVersionIsRefused() {
+        startOfTheNextShop();
+        h.clearLog();
+        delete(SHOP_V2);
+        assertThat(h.warns("blueprint-delete-refused")).as("the new version").hasSize(1);
+        delete(SHOP);
+        assertThat(h.warns("blueprint-delete-refused")).as("and the old version").hasSize(2);
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
     private void changeLeader(Runnable whileThereIsNone) {
         h.deliver(new ClusterInput.Deactivate());
         whileThereIsNone.run();
@@ -734,13 +905,17 @@ class CrossBlueprintDependencyTest {
     }
 
     private Result<Deployment> start(String blueprint) {
-        var started = manager().start(blueprint,
-                                      artifact(blueprint).version(),
-                                      DeploymentStrategy.BLUE_GREEN,
-                                      new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
-                                      HealthThresholds.DEFAULT,
-                                      CleanupPolicy.IMMEDIATE,
-                                      3);
+        return start(manager(), blueprint);
+    }
+
+    private Result<Deployment> start(DeploymentManager manager, String blueprint) {
+        var started = manager.start(blueprint,
+                                    artifact(blueprint).version(),
+                                    DeploymentStrategy.BLUE_GREEN,
+                                    new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
+                                    HealthThresholds.DEFAULT,
+                                    CleanupPolicy.IMMEDIATE,
+                                    3);
 
         h.drain();
 
@@ -877,6 +1052,11 @@ class CrossBlueprintDependencyTest {
 
         @Override
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
+            var before = beforeTheNextWrite;
+
+            beforeTheNextWrite = () -> {};
+            before.run();
+
             return Promise.success(h.store.process(h.store.createBatch(batch)));
         }
     }
