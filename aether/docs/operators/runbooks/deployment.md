@@ -129,6 +129,33 @@
 
 ### Upgrade Aether Version
 
+#### Upgrading to 1.0.0-rc6: storage identity
+
+**This upgrade is stop-the-world: do not use the rolling upgrade below.** A node now refuses to boot on a stream volume
+that holds data but has no `storage-id` file, in production and in Forge. The cluster stays down until every node has
+either its own id or an empty volume. The volume, the id file and `wal_path` are described in
+[Stream Storage Identity and WAL Directory](../../reference/configuration.md#stream-storage-identity-and-wal-directory).
+
+1. Stop every node. Back up what you want to keep.
+2. For each node with data in its volume, choose one:
+   - **Empty volume:** remove the volume's contents (and `<wal_path>/<nodeId>`, when `wal_path` is set). The node mints
+     an id at boot.
+   - **Keep the files:** write an id, as the node's user, with the node stopped. Replace `<volume>` with the node's
+     stream volume (`/data/aether/stream-segments` by default):
+     ```bash
+     sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && printf %s "$id" > "<volume>/storage-id" && sync "<volume>/storage-id" && sync "<volume>"'
+     ```
+     With an explicit `wal_path`, use this form instead:
+     ```bash
+     sh -c 'set -C; id=$(cat /proc/sys/kernel/random/uuid) && mkdir "<wal_path>/$id" && sync "<wal_path>" && printf %s "$id" > "<volume>/storage-id" && sync "<volume>/storage-id" && sync "<volume>"'
+     ```
+     The command never replaces an existing id. Never copy one id to two nodes. A refused production node prints the
+     same command with its own paths.
+   - **Forge:** delete the directory named in the refusal message.
+3. Start the cluster as in a
+   [whole-cluster restart](backup-recovery.md). Keeping the files does not by itself make old stream records readable
+   again: see the data-plane limits in that runbook.
+
 Upgrade by rolling replacement, not by restarting nodes. A node id never returns: stopping a node,
 copying a new jar over it and starting it again under the same id is refused by the cluster (fresh
 boot token). Each node is replaced under a **new** NodeId, one at a time:
