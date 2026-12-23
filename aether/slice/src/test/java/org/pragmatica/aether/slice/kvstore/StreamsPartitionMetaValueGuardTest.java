@@ -406,6 +406,7 @@ class StreamsPartitionMetaValueGuardTest {
         var dropsOld = meta(B, B, E2, Set.of(B), List.of(start(E1, 0), start(E2, 0)), fence(A), 1);
 
         assertRefused(movedOne, dropsOld, "the old owner leaves by a shrink, not by the start");
+        assertRefused(movedOne, meta(B, B, E2, ABC, List.of(start(E1, 0), start(E2, 0)), fence(A), 1), "C joins by an expand, not by the start");
         assertThat(admits(movedOne, meta(B, B, E2, AB, List.of(start(E1, 0), start(E2, 0)), fence(A), 1)))
                   .as("the legal twin").isTrue();
     }
