@@ -149,7 +149,7 @@ class SliceTargetOverridePreservationTest {
             var now = System.currentTimeMillis();
 
             return DeploymentValue.deploymentValue(DEPLOYMENT_ID,
-                                                   "org.test:my-slice:2.0.0",
+                                                   OWNER.asString(),
                                                    V1.bareVersion(),
                                                    V2.bareVersion(),
                                                    DeploymentStrategy.ROLLING.name(),
