@@ -359,6 +359,64 @@ class NodeFsmSubmissionRetryTest {
                                                         .doesNotContain(probes.getFirst().submissionId());
         }
 
+        /// Both probes carry one id. The first one's answer names an id that was sent again since; it is not sent a third time.
+        @Test
+        void aProbeRefusedAfterTheNextProbeRepeatedItsId_isFollowedByANewSubmission() {
+            var h = scripted(_ -> NodeHarness.WriteMode.LOST);
+
+            h.advance(h.timings.probeDelayAfter(0).unwrap());
+            h.advance(h.timings.probeDelayAfter(1).unwrap());
+
+            var submits = activeSubmits(h);
+
+            assertThat(submits).as("control: the attempt and two probes are one submission").hasSize(3);
+            assertOneSubmission(submits);
+            assertTheNextSubmissionIsNew(h, submits.get(1));
+        }
+
+        /// The first attempt ran out unanswered and the second repeated its id; then the first one's answer arrives.
+        @Test
+        void anAttemptRefusedAfterTheNextAttemptRepeatedItsId_isFollowedByANewSubmission() {
+            var h = scripted(_ -> NodeHarness.WriteMode.LOST);
+
+            h.advance(h.timings.writeAttemptMs());
+
+            var submits = activeSubmits(h);
+
+            assertThat(submits.getLast().attempt()).as("control: the second attempt is sent").isEqualTo(2);
+            assertOneSubmission(submits);
+            assertTheNextSubmissionIsNew(h, submits.getFirst());
+        }
+
+        /// The probe's id was minted before the refusal arrived, so it may be below the stamp that refused the attempt.
+        @Test
+        void anAttemptRefusedAfterAProbeSentAnotherList_isFollowedByANewSubmissionOfThatList() {
+            var h = scripted(_ -> NodeHarness.WriteMode.LOST);
+
+            h.applyBatch(List.of(Probe.acquire(1).command()));
+            h.advance(h.timings.probeDelayAfter(0).unwrap());
+
+            var submits = activeSubmits(h);
+
+            assertThat(submits).as("control: the attempt and one probe").hasSize(2);
+            assertThat(submits.getLast().submissionId()).as("control: another list, another id").isNotEqualTo(submits.getFirst().submissionId());
+            assertTheNextSubmissionIsNew(h, submits.getFirst());
+        }
+
+        private static void assertTheNextSubmissionIsNew(NodeHarness h, NodeFsmEffect.Submit refused) {
+            var before = activeSubmits(h);
+
+            h.feed(NodeHarness.refusalOf(refused));
+            h.advance(h.timings.writeAttemptMs());
+
+            var next = activeSubmits(h).get(before.size());
+
+            assertThat(next.commands()).as("control: the list did not change").isEqualTo(before.getLast().commands());
+            assertThat(before).extracting(NodeFsmEffect.Submit::submissionId)
+                              .as("no id from before the refusal is used again")
+                              .doesNotContain(next.submissionId());
+        }
+
         /// A refused write that lands through a probe confirms, and the chain goes on.
         @Test
         void aProbeAcceptedAfterARefusal_confirmsTheWrite() {
