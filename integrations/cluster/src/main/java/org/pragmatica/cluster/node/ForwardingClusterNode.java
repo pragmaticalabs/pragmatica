@@ -108,8 +108,13 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
     }
 
     /// Handle a response from a core node. Called by the message router.
+    ///
+    /// The mint floor is raised before the waiting call is looked up (#4334): a refusal that arrives after the wait ended still tells this
+    /// node which stamp its later submissions have to pass.
     @Contract
     public void onForwardApplyResponse(ForwardApplyResponse<?> response) {
+        response.outcome().onPresent(submissionIds()::raiseTo);
+
         var pending = pendingRequests.remove(response.correlationId());
 
         if (pending == null) {
@@ -118,7 +123,6 @@ public final class ForwardingClusterNode<C extends Command> implements ClusterNo
             return;
         }
 
-        response.outcome().onPresent(submissionIds()::raiseTo);
         pending.complete(response);
     }
 
