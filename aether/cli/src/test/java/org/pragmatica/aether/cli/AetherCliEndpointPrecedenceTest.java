@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -41,6 +43,10 @@ import static org.junit.jupiter.api.Assertions.fail;
 class AetherCliEndpointPrecedenceTest {
     private static final String ONE_ACTIVE_KEY = "[{\"keyId\":\"ak_old\",\"status\":\"ACTIVE\",\"source\":\"cluster\"}]";
     private static final String COORDINATES = "org.example:app:1.0.0";
+    private static final String CONTEXT_KEY = "fresh-secret-123";
+    private static final String SAVED_FRESH_KEY = "saved-fresh-key-456";
+    private static final String SAVED_OTHER_KEY = "saved-other-key-789";
+    private static final String GIVEN_KEY = "given-key-321";
 
     @TempDir
     Path home;
@@ -96,8 +102,7 @@ class AetherCliEndpointPrecedenceTest {
     }
 
     private String endpointOf(HttpServer server) {
-        return "http://127.0.0.1:" + server.getAddress()
-                                           .getPort();
+        return "http://127.0.0.1:" + portOf(server);
     }
 
     /// The post-bootstrap registry exactly as `BootstrapPhasePost.registerAndActivate` writes it: the
@@ -125,6 +130,15 @@ class AetherCliEndpointPrecedenceTest {
     }
 
     private String runCliWithVariable(Option<String> endpointVariable, String... args) throws IOException, InterruptedException {
+        return runCliReading(Path.of("/dev/null"), endpointVariable, args);
+    }
+
+    /// A REPL session: started without a subcommand, reading `lines` from stdin.
+    private String runRepl(String lines, String... args) throws IOException, InterruptedException {
+        return runCliReading(Files.writeString(home.resolve("repl-input"), lines), Option.empty(), args);
+    }
+
+    private String runCliReading(Path input, Option<String> endpointVariable, String... args) throws IOException, InterruptedException {
         var command = new ArrayList<String>();
 
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -134,18 +148,18 @@ class AetherCliEndpointPrecedenceTest {
         command.add(System.getProperty("java.class.path"));
         command.add(AetherCli.class.getName());
         command.addAll(List.of(args));
-        // Output goes to a file and stdin comes from /dev/null so `waitFor` is the FIRST blocking call:
+        // Output goes to a file and stdin comes from a file so `waitFor` is the FIRST blocking call:
         // reading the pipe before waiting made the 60 s guard unreachable (a child hung on the network
         // or on stdin hung the whole surefire fork — review of #1079, SF-4).
         var output = Files.createTempFile(home, "cli-", ".out");
         var builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile());
 
-        builder.environment().put("PROBE_FRESH_KEY", "fresh-secret-123");
+        builder.environment().put("PROBE_FRESH_KEY", CONTEXT_KEY);
         builder.environment().remove("AETHER_API_KEY");
         builder.environment().remove("AETHER_ENDPOINT");
         endpointVariable.onPresent(value -> builder.environment()
                                                    .put("AETHER_ENDPOINT", value));
-        var process = builder.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null"))).start();
+        var process = builder.redirectInput(input.toFile()).start();
 
         if (!process.waitFor(60, TimeUnit.SECONDS)) {
             process.destroyForcibly();
@@ -321,57 +335,57 @@ class AetherCliEndpointPrecedenceTest {
     void rotateKey_endpointFromTheVariable_isRefusedBeforeAnythingIsSent() throws Exception {
         writeRegistry("fresh");
         addCluster("other", explicit);
-        var registry = registryContent();
+        var state = stateWithSavedKeys();
         var output = runCliWithVariable(endpointOf(variable), "cluster", "rotate-key");
 
-        assertRefused(output, registry, "AETHER_ENDPOINT", "active context 'fresh'", "--cluster <name>");
+        assertRefused(output, state, "AETHER_ENDPOINT", "active context 'fresh'", "--cluster <name>");
     }
 
     @Test
     void rotateKey_connectOption_isRefusedBeforeAnythingIsSent() throws Exception {
         writeRegistry("fresh");
         addCluster("other", explicit);
-        var registry = registryContent();
+        var state = stateWithSavedKeys();
         var output = runCli("--connect", endpointOf(explicit), "cluster", "rotate-key");
 
-        assertRefused(output, registry, "--connect", "active context 'fresh'", "--cluster <name>");
+        assertRefused(output, state, "--connect", "active context 'fresh'", "--cluster <name>");
     }
 
     @Test
     void rotateKey_clusterFlagWithConnect_isRefusedAsTwoTargets() throws Exception {
         writeRegistry("fresh");
         addCluster("other", explicit);
-        var registry = registryContent();
+        var state = stateWithSavedKeys();
         var output = runCli("--connect", endpointOf(variable), "cluster", "rotate-key", "--cluster", "other");
 
-        assertRefused(output, registry, "--connect", "--cluster other", "two targets");
+        assertRefused(output, state, "--connect", "--cluster other", "two targets");
     }
 
     @Test
     void destroy_endpointFromTheVariable_isRefusedBeforeAnythingIsSent() throws Exception {
         writeRegistry("fresh");
         addCluster("other", explicit);
-        var registry = registryContent();
+        var state = stateWithSavedKeys();
         var output = runCliWithVariable(endpointOf(variable), "cluster", "destroy", "--yes", "--keep-resources");
 
-        assertRefused(output, registry, "AETHER_ENDPOINT", "active context 'fresh'", "--cluster <name>");
+        assertRefused(output, state, "AETHER_ENDPOINT", "active context 'fresh'", "--cluster <name>");
     }
 
     @Test
     void destroy_connectOption_isRefusedBeforeAnythingIsSent() throws Exception {
         writeRegistry("fresh");
         addCluster("other", explicit);
-        var registry = registryContent();
+        var state = stateWithSavedKeys();
         var output = runCli("--connect", endpointOf(explicit), "cluster", "destroy", "--yes", "--keep-resources");
 
-        assertRefused(output, registry, "--connect", "active context 'fresh'", "--cluster <name>");
+        assertRefused(output, state, "--connect", "active context 'fresh'", "--cluster <name>");
     }
 
     @Test
     void destroy_clusterFlagWithConnect_isRefusedAsTwoTargets() throws Exception {
         writeRegistry("fresh");
         addCluster("other", explicit);
-        var registry = registryContent();
+        var state = stateWithSavedKeys();
         var output = runCli("--connect",
                             endpointOf(variable),
                             "cluster",
@@ -381,14 +395,14 @@ class AetherCliEndpointPrecedenceTest {
                             "--cluster",
                             "other");
 
-        assertRefused(output, registry, "--connect", "--cluster other", "two targets");
+        assertRefused(output, state, "--connect", "--cluster other", "two targets");
     }
 
     @Test
     void destroy_configFileBesideTheVariable_isStillRefused() throws Exception {
         writeRegistry("fresh");
         addCluster("other", explicit);
-        var registry = registryContent();
+        var state = stateWithSavedKeys();
         var output = runCliWithVariable(endpointOf(variable),
                                         "--config",
                                         home.resolve("absent.toml").toString(),
@@ -397,7 +411,7 @@ class AetherCliEndpointPrecedenceTest {
                                         "--yes",
                                         "--keep-resources");
 
-        assertRefused(output, registry, "AETHER_ENDPOINT", "active context 'fresh'", "--cluster <name>");
+        assertRefused(output, state, "AETHER_ENDPOINT", "active context 'fresh'", "--cluster <name>");
     }
 
     @Test
@@ -436,19 +450,132 @@ class AetherCliEndpointPrecedenceTest {
         assertThat(contextRequests).isNotEmpty();
     }
 
-    /// Refused means refused: no listener heard anything, the registry is as it was and no key was filed.
-    private void assertRefused(String output, String registry, String... named) throws IOException {
-        assertThat(output).contains(named);
+    @Test
+    void rotateKey_configFile_isRefusedBeforeAnythingIsSent() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var config = writeConfig(explicit);
+        var state = stateWithSavedKeys();
+        var output = runCli("--config", config.toString(), "cluster", "rotate-key");
+
+        assertRefused(output, state, "--config (localhost:" + portOf(explicit) + ")", "active context 'fresh'", "--cluster <name>");
+    }
+
+    @Test
+    void rotateKey_clusterFlagWithAConfigForAnotherCluster_isRefusedAsTwoTargets() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var config = writeConfig(variable);
+        var state = stateWithSavedKeys();
+        var output = runCli("--config", config.toString(), "cluster", "rotate-key", "--cluster", "other");
+
+        assertRefused(output, state, "--config localhost:" + portOf(variable), "--cluster other", "two targets");
+    }
+
+    @Test
+    void rotateKey_clusterFlagWithAConfigForTheSameCluster_rotatesIt() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var output = runCli("--config", writeConfig(explicit).toString(), "cluster", "rotate-key", "--cluster", "other");
+
+        assertThat(output).doesNotContain("two targets", "Failed to load");
+        assertThat(explicitRequests).isNotEmpty();
+        assertThat(contextRequests).isEmpty();
+        assertThat(keyFile("other")).exists();
+    }
+
+    @Test
+    void scale_clusterFlagWithConnect_isRefusedAsTwoTargets() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var state = stateWithSavedKeys();
+        var output = runCli("--connect",
+                            endpointOf(variable),
+                            "--api-key",
+                            GIVEN_KEY,
+                            "cluster",
+                            "scale",
+                            "--cluster",
+                            "other",
+                            "--count",
+                            "3",
+                            "--yes");
+
+        assertRefused(output, state, "--connect", "--cluster other", "two targets");
+        assertThat(output).doesNotContain(GIVEN_KEY);
+    }
+
+    /// The REPL puts its own `--connect` in front of every line; that one is not a target the operator gave.
+    @Test
+    void repl_clusterFlag_reachesTheNamedCluster() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var output = runRepl("cluster scale --cluster other --count 3 --yes\ncluster rotate-key --cluster other\nexit\n");
+
+        assertThat(output).doesNotContain("two targets");
+        assertThat(explicitRequests).anyMatch(request -> request.startsWith("GET /api/v1/cluster/config"))
+                  .anyMatch(request -> request.contains("/cluster/keys"))
+                  .allMatch(request -> request.endsWith("key=null"));
+        assertThat(contextRequests).isEmpty();
+        assertThat(keyFile("other")).exists();
+    }
+
+    @Test
+    void repl_sessionStartedWithConnect_refusesAClusterFlagLine() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var state = stateWithSavedKeys();
+        var output = runRepl("cluster scale --cluster other --count 3 --yes\nexit\n", "--connect", endpointOf(variable));
+
+        assertRefused(output, state, "--connect", "--cluster other", "two targets");
+    }
+
+    /// Refused means refused: no listener heard anything, the registry and the saved keys are as they were and no key
+    /// was printed.
+    private void assertRefused(String output, Map<String, String> state, String... named) throws IOException {
+        assertThat(output).contains(named).doesNotContain(CONTEXT_KEY, SAVED_FRESH_KEY, SAVED_OTHER_KEY);
         assertThat(contextRequests).isEmpty();
         assertThat(explicitRequests).isEmpty();
         assertThat(variableRequests).isEmpty();
-        assertThat(registryContent()).isEqualTo(registry);
-        assertThat(keyFile("fresh")).doesNotExist();
-        assertThat(keyFile("other")).doesNotExist();
+        assertThat(aetherState()).isEqualTo(state);
     }
 
-    private String registryContent() throws IOException {
-        return Files.readString(home.resolve(".aether").resolve("clusters.toml"));
+    private Map<String, String> stateWithSavedKeys() throws IOException {
+        saveKey("fresh", SAVED_FRESH_KEY);
+        saveKey("other", SAVED_OTHER_KEY);
+
+        return aetherState();
+    }
+
+    private void saveKey(String cluster, String key) throws IOException {
+        Files.createDirectories(keyFile(cluster).getParent());
+        Files.writeString(keyFile(cluster), key);
+    }
+
+    /// Every file the CLI keeps: the registry and the saved keys.
+    private Map<String, String> aetherState() throws IOException {
+        var root = home.resolve(".aether");
+        var state = new TreeMap<String, String>();
+
+        try (var paths = Files.walk(root)) {
+            for (var path : paths.filter(Files::isRegularFile).toList()) {
+                state.put(root.relativize(path).toString(), Files.readString(path));
+            }
+        }
+
+        return state;
+    }
+
+    /// A node configuration as `--config` reads it: the CLI takes `localhost:<management port>` from it.
+    private Path writeConfig(HttpServer server) throws IOException {
+        return Files.writeString(home.resolve("local.toml"),
+                                 "[cluster]\nenvironment = \"local\"\n\n[cluster.ports]\nmanagement = " + portOf(server)
+                                 + "\n");
+    }
+
+    private static int portOf(HttpServer server) {
+        return server.getAddress()
+                     .getPort();
     }
 
     @Test
