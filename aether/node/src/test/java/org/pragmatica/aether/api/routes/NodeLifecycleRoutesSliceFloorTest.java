@@ -37,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -602,6 +603,75 @@ class NodeLifecycleRoutesSliceFloorTest {
 
         assertThat(settledWarnings()).extracting(OperatorWarning::code)
                                      .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED);
+    }
+
+    /// A departed target whose refusal is closed is forgotten: a drain in a later term reads the log for its own target only.
+    @Test
+    void departedTargetWithAClosedRefusal_isForgotten_soALaterTermDoesNotReadItAgain() {
+        var routes = routesWithLog(answering(Promise.success(false)));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        depart(routes, node(4));
+        assertThat(reads).as("control: the departure reads the log once").containsExactly(node(4).id());
+        reads.clear();
+        term.set(3);
+
+        assertThat(routes.drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
+        settledWarnings();
+
+        assertThat(reads).containsExactly(node(2).id());
+    }
+
+    /// While the log is unreadable a departed target stays unknown, so its entry is kept: the next drain asks again, raises the recovery
+    /// the log then shows as owed, and forgets the target.
+    @Test
+    void departedTargetWithAnUnreadableLog_isKept_untilALaterDrainClosesIt() {
+        var answer = new AtomicReference<Promise<Boolean>>(Causes.cause("event log unreadable").promise());
+        var routes = routesWithLog(target -> recordRead(target, answer.get()));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        depart(routes, node(4));
+        assertThat(warnings).as("control: nothing is raised for an unknown target").isEmpty();
+        reads.clear();
+        answer.set(Promise.success(true));
+
+        assertThat(routes.drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
+
+        assertThat(settledWarnings()).filteredOn(warning -> warning.subject().equals(node(4).id()))
+                                     .extracting(OperatorWarning::code)
+                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+        assertThat(reads).containsExactlyInAnyOrder(node(4).id(), node(2).id());
+        reads.clear();
+        term.set(3);
+
+        routes.shutdownNodeForTest(node(3).id()).await();
+        settledWarnings();
+
+        assertThat(reads).as("closed, so forgotten").doesNotContain(node(4).id());
+    }
+
+    /// A transition of an earlier term that settles late removes only its own entry: the one a later term left is still being read, and
+    /// the next transition follows it on that one read.
+    @Test
+    void departedTargetWithANewerEntry_keepsIt_whenTheOlderOneSettles() {
+        var earlier = Promise.<Boolean> promise();
+        var later = Promise.<Boolean> promise();
+        var routes = routesWithLog(target -> recordRead(target, term.get() == 1 ? earlier : later));
+        depart(routes, node(4));
+        term.set(3);
+        depart(routes, node(4));
+        assertThat(reads).as("control: one read per term").hasSize(2);
+
+        earlier.succeed(false);
+        settledWarnings();
+        depart(routes, node(4));
+
+        assertThat(reads).as("the third departure follows the entry of its term").hasSize(2);
+        later.succeed(false);
+    }
+
+    private void depart(NodeLifecycleRoutes routes, NodeId node) {
+        fsm.onSwimDeparted(node, 2L);
+        routes.onMemberDeparted(node);
+        settledWarnings();
     }
 
     /// A refused target that leaves the membership is never admitted, so its recovery fires when the next admission
