@@ -45,6 +45,9 @@ import static org.pragmatica.aether.ember.StreamTripwireSupport.awaitUntil;
 /// node serves again within a minute (#4509), and that every node notices each loss in time (#4508).
 ///
 /// The gate holds the reactivation in the bridge registration, the call of [Slice#codec] made there, so the second loss always lands inside it.
+///
+/// The cuts are short on purpose. A node that stays without a majority for the split timeout (15 s) stops itself and never returns, by design
+/// (aether/docs/architecture/14-consistency-and-partitions.md), so a cluster is promised to serve again only after cuts that end before that.
 @PortBudget
 class EmberQuorumFlapServesAgainTest {
     private static final int CORES = 3;
@@ -62,10 +65,12 @@ class EmberQuorumFlapServesAgainTest {
     private static final TimeSpan CALL_BOUND = TimeSpan.timeSpan(10).seconds();
     private static final long STATE_BOUND_MS = 60_000L;
     private static final long GATE_BOUND_MS = 4 * STATE_BOUND_MS;
-    /// A loss reaches every node in 16 to 18 s, except when a node notices it late (#4508). A cut held until then lasts 48 s and more, and the
-    /// nodes drain in it, so the cut ends here whatever was noticed.
-    private static final long CUT_BOUND_MS = 20_000L;
-    /// Measured on #4049 (12 flaps): calls started in the first 4 s after the return can fail or hang while the views refill, none later.
+    /// No node may stop itself in a cut. Nodes stop 17 to 18 s after the start of a cut, also when it has just ended; a cut of 10 s stopped 0 of
+    /// 25 cores (aether/docs/operators/runbooks/incident-response.md). One node notices such a cut, after 5 to 7 s; the others would need 16 to
+    /// 18 s, which is too close to the stop.
+    private static final long CUT_MS = 10_000L;
+    /// Measured on #4049 (12 flaps): calls started in the first 4 s after the return can fail or hang while the views refill, none later. The
+    /// second cut waits as long: a peer seen too briefly to be admitted again is not reported lost in time (#4508).
     private static final long SETTLE_MS = 10_000L;
     private static final long SERVING_WINDOW_MS = 10_000L;
     private static final String REGISTERING_THREAD = "local-op-REGISTER_BRIDGE";
@@ -128,12 +133,15 @@ class EmberQuorumFlapServesAgainTest {
     @Timeout(600)
     void secondLoss_whileTheSlicesRegisterAgain_callsFromAServingNodeSucceed() throws IOException {
         startWithTheSlice();
-        flapTwice(List.copyOf(cluster.allNodes()));
+        var nodes = List.copyOf(cluster.allNodes());
+
+        flapTwice(nodes);
 
         awaitUntil(() -> !servingNodes().isEmpty(), STATE_BOUND_MS, "a node serves the slice after the second return");
         StreamTripwireSupport.sleepQuietly(SETTLE_MS);
         assertCallsKeepSucceeding();
         assertThat(servingNodes()).as("at least one instance serves: %s", clusterView()).isNotEmpty();
+        assertThat(ids(cluster.allNodes())).as("no node stopped itself in a cut shorter than the split timeout").containsAll(ids(nodes));
     }
 
     @Test
@@ -165,11 +173,12 @@ class EmberQuorumFlapServesAgainTest {
         returnQuorum(nodes);
     }
 
-    /// Two cuts, the second one while at least one node is held in the registration of its slice.
+    /// Two cuts, the second one while at least one node is held in the registration of its slice. The gate keeps it there while the views settle.
     private static void flapTwice(List<AetherNode> nodes) {
         closeGate();
         cut(nodes);
         awaitUntil(() -> HELD.get() > 0, STATE_BOUND_MS, "a node registers the slice again after the first return");
+        StreamTripwireSupport.sleepQuietly(SETTLE_MS);
         cut(nodes);
         gate.countDown();
     }
@@ -179,15 +188,16 @@ class EmberQuorumFlapServesAgainTest {
         gate = new CountDownLatch(1);
     }
 
-    /// Every node goes silent until each has noticed the loss, for [#CUT_BOUND_MS] at most.
+    /// Every node goes silent for [#CUT_MS], and at least one has to notice the loss: without that there was no flap.
     private static void cut(List<AetherNode> nodes) {
         var before = silence(nodes);
-        var deadline = System.currentTimeMillis() + CUT_BOUND_MS;
 
-        while (!lossReachedAll(nodes, before) && System.currentTimeMillis() < deadline) {
-            StreamTripwireSupport.sleepQuietly(200L);
-        }
+        StreamTripwireSupport.sleepQuietly(CUT_MS);
+
+        var noticed = IntStream.range(0, CORES).filter(i -> losses(nodes.get(i)) > before.get(i)).count();
+
         nodes.forEach(node -> node.blackhole(false));
+        assertThat(noticed).as("nodes that noticed the loss within %d ms", CUT_MS).isPositive();
     }
 
     /// Typed calls through the normal endpoint selection. A node that starts or stops serving during its call is not a serving node, so its
