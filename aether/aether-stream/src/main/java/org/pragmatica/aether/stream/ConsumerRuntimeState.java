@@ -375,6 +375,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     /// the flush: it is no longer the assignee, and the store would refuse it the same way. So does one whose final
     /// commit [#flushCursors] has already issued (#4259).
     private void cleanupConsumer(ConsumerKey key, ConsumerState state, PendingDetaches held) {
+        checkpointIssueProbe.accept(CheckpointIssuePoint.DETACH_UNREGISTERED);
         detachWithoutFlush(key, state);
         flushFinalCursor(key, state).withResult(_ -> releaseDetach(key, held));
     }
@@ -1072,7 +1073,9 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         /// After the slot holds this commit, before the cancellation check.
         SLOT_ASSIGNED,
         /// After the cancellation check, before the store call.
-        BEFORE_STORE_CALL
+        BEFORE_STORE_CALL,
+        /// #4259: a detach has left [#consumers] and has not yet registered its final commit.
+        DETACH_UNREGISTERED
     }
 
     /// Retries on a failed commit AND on a [CommitOutcome.LocalOnly] one: a commit whose cluster

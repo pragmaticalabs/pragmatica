@@ -1732,6 +1732,80 @@ class StreamConsumerRuntimeTest {
             assertThat(observedRuntime.cursorCommitFailureCount()).isZero();
         }
 
+        /// #4259: a detach that has left the registry and not yet registered its commit: the stop's flush still waits for that commit.
+        @Test
+        void flushCursors_waitsForTheCommitOfADetachInProgress() throws InterruptedException {
+            createTestStream("orders");
+            var commits = new CopyOnWriteArrayList<Long>();
+            Promise<CommitOutcome> commit = Promise.promise();
+            var observedRuntime = streamConsumerRuntime(manager, DeadLetterHandler.deadLetterHandler(), recording(commits, commit));
+            var release = new CountDownLatch(1);
+            var detach = parkedDetach(observedRuntime, release);
+            var flush = observedRuntime.flushCursors(timeSpan(30).seconds());
+
+            release.countDown();
+            detach.join(5_000);
+
+            assertThat(commits).describedAs("the detach issued its final commit").hasSize(1);
+            assertThat(flush.isResolved()).describedAs("the flush waits for that commit").isFalse();
+
+            commit.succeed(CommitOutcome.persisted());
+
+            assertThat(flush.await().isSuccess()).isTrue();
+            assertThat(observedRuntime.cursorCommitFailureCount()).isZero();
+            observedRuntime.close();
+        }
+
+        /// #4259: the same detach, whose commit never settles: it is counted at the flush's bound.
+        @Test
+        void flushCursors_countsTheUnsettledCommitOfADetachInProgress() throws InterruptedException {
+            createTestStream("orders");
+            var commits = new CopyOnWriteArrayList<Long>();
+            var observedRuntime = streamConsumerRuntime(manager, DeadLetterHandler.deadLetterHandler(), recording(commits, Promise.promise()));
+            var release = new CountDownLatch(1);
+            var detach = parkedDetach(observedRuntime, release);
+            var flush = observedRuntime.flushCursors(timeSpan(2).seconds());
+
+            release.countDown();
+            detach.join(5_000);
+
+            assertThat(flush.await().isSuccess()).isTrue();
+            assertThat(commits).hasSize(1);
+            assertThat(observedRuntime.cursorCommitFailureCount()).describedAs("the open commit is counted").isEqualTo(1L);
+            observedRuntime.close();
+        }
+
+        /// An unsubscribe parked between leaving the registry and registering its final commit, until `release`.
+        private Thread parkedDetach(StreamConsumerRuntime runtime, CountDownLatch release) throws InterruptedException {
+            var parked = new CountDownLatch(1);
+
+            ((ConsumerRuntimeState) runtime).checkpointIssueProbe(point -> parkDetach(point, parked, release));
+            runtime.subscribe("orders", 0, ConsumerConfig.consumerConfig("group-1"), (_, _, _) -> Promise.unitPromise());
+
+            var detach = Thread.ofVirtual().start(() -> runtime.unsubscribe("orders", 0, "group-1"));
+
+            assertThat(parked.await(5, TimeUnit.SECONDS)).isTrue();
+
+            return detach;
+        }
+
+        private static void parkDetach(ConsumerRuntimeState.CheckpointIssuePoint point, CountDownLatch parked, CountDownLatch release) {
+            if (point != ConsumerRuntimeState.CheckpointIssuePoint.DETACH_UNREGISTERED) {
+                return;
+            }
+
+            parked.countDown();
+            awaitRelease(release);
+        }
+
+        private static void awaitRelease(CountDownLatch release) {
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
         private static long elapsedMs(Runnable action) {
             var start = System.nanoTime();
 
