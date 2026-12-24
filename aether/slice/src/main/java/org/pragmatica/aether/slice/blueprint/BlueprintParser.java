@@ -14,13 +14,19 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.blueprint.DeploymentConfig.CanaryStageConfig;
 import org.pragmatica.aether.slice.blueprint.DeploymentConfig.Strategy;
+import org.pragmatica.config.toml.BlueprintSections;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.io.FileOps.readString;
 import static org.pragmatica.lang.Option.none;
@@ -37,13 +43,135 @@ public interface BlueprintParser {
     Fn1<Cause, String> INVALID_SLICE = Causes.forOneValue("Invalid slice definition: %s");
     Fn1<Cause, String> MISSING_ARTIFACT = Causes.forOneValue("Missing artifact for slice: %s");
     Fn1<Cause, String> INVALID_ARTIFACT = Causes.forOneValue("Invalid artifact format: %s");
+    Logger log = LoggerFactory.getLogger(BlueprintParser.class);
+    Set<String> SECURITY_LEVELS = Set.of("public", "optional", "authenticated", "api_key", "bearer_token");
+    String ROLE_PREFIX = "role:";
 
+    /// A `[deployment]` or `[security]` value a submitted blueprint wrote that parsing would ignore or replace.
+    record UnappliableValue(String key, String expected) implements Cause {
+        static UnappliableValue unappliableValue(String key, String expected) {
+            return new UnappliableValue(key, expected);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint value '" + key + "' cannot be applied, expected " + expected;
+        }
+    }
+
+    /// Reads a blueprint being submitted (publish, validate): a value that cannot be applied is refused.
     static Result<Blueprint> parse(String dsl) {
+        return tomlDocument(dsl).flatMap(doc -> parseDocument(doc).flatMap(blueprint -> requireApplicable(doc).map(_ -> blueprint)));
+    }
+
+    /// Re-reads an already published blueprint: the refusals of [#parse] are only logged, so a stored artifact
+    /// stays readable.
+    static Result<Blueprint> parseStored(String dsl) {
+        return tomlDocument(dsl).flatMap(doc -> parseDocument(doc).onSuccess(_ -> requireApplicable(doc).onFailure(cause -> log.warn("Stored blueprint: {}",
+                                                                                                                                     cause.message()))));
+    }
+
+    private static Result<TomlDocument> tomlDocument(String dsl) {
         return option(dsl).filter(s -> !s.isBlank())
                      .toResult(MISSING_ID)
-                     .flatMap(content -> TomlParser.parse(content)
-                                                   .mapError(cause -> cause("TOML parse error: " + cause.clientMessage()))
-                                                   .flatMap(BlueprintParser::parseDocument));
+                     .flatMap(content -> TomlParser.parse(content).mapError(cause -> cause("TOML parse error: " + cause.clientMessage())));
+    }
+
+    private static Result<Unit> requireApplicable(TomlDocument written) {
+        var doc = expandDeploymentInlineTables(written);
+        var refusals = new ArrayList<Cause>();
+
+        written.rawValue("", "deployment")
+               .filter(value -> !(value instanceof Map<?, ?>))
+               .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment", "a table")));
+        written.rawValue("", "security")
+               .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("security", "a [security] section")));
+        doc.rawValue("deployment", "canary")
+           .filter(value -> !(value instanceof Map<?, ?>))
+           .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary", "a table")));
+        collectTableArrayRefusals(written, refusals);
+        collectQuotedKeyRefusals(written, refusals);
+        doc.rawValue("deployment.canary", "stages")
+           .filter(value -> !isTableList(value))
+           .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("deployment.canary.stages", "a list of tables")));
+        collectStageRefusals(doc, refusals);
+        doc.rawValue("security", "overrides")
+           .onPresent(_ -> refusals.add(UnappliableValue.unappliableValue("security.overrides",
+                                                                          "a [security.overrides] section")));
+        doc.getSection("security.overrides").forEach((route, level) -> requireSecurityLevel(route, level, refusals));
+        // Read unconditionally: [#parseDeploymentConfig] skips them when the table has no strategy or schema_required.
+        var _ = doc.getDouble("deployment", "max_error_rate");
+        var _ = doc.getLong("deployment", "max_latency_ms");
+        var _ = doc.getLong("deployment", "drain_timeout_ms");
+
+        return Result.allOf(Stream.concat(refusals.stream().map(Cause::<Unit> result),
+                                          Stream.of(doc.requireNoTypeMismatches().mapToUnit()))
+                                  .toList()).mapToUnit();
+    }
+
+    /// A section written as `[[name]]` is read by nothing.
+    @Contract
+    private static void collectTableArrayRefusals(TomlDocument written, List<Cause> refusals) {
+        written.tableArrayNames()
+               .stream()
+               .filter(BlueprintParser::isSectionOnly)
+               .sorted()
+               .forEach(name -> refusals.add(UnappliableValue.unappliableValue("[[" + name + "]]",
+                                                                               "a [" + name + "] section")));
+    }
+
+    private static boolean isSectionOnly(String name) {
+        return BlueprintSections.SECTIONS.contains(name) && !BlueprintSections.TABLE_ARRAYS.contains(name);
+    }
+
+    /// An unquoted dotted key lands in its section, so a root key holding a dot was quoted and names no section.
+    @Contract
+    private static void collectQuotedKeyRefusals(TomlDocument written, List<Cause> refusals) {
+        written.keys("")
+               .stream()
+               .filter(key -> key.contains("."))
+               .sorted()
+               .forEach(key -> refusals.add(UnappliableValue.unappliableValue("\"" + key + "\"",
+                                                                              "a section header or an unquoted dotted key")));
+    }
+
+    @Contract
+    private static void requireSecurityLevel(String route, String level, List<Cause> refusals) {
+        if (!isSecurityLevel(level)) {
+            refusals.add(UnappliableValue.unappliableValue("security.overrides." + route,
+                                                           "one of: public, optional, authenticated, api_key, bearer_token, role:<name>"));
+        }
+    }
+
+    @Contract
+    private static void collectStageRefusals(TomlDocument doc, List<Cause> refusals) {
+        var stages = doc.getTableArray("deployment.canary.stages").orElse(() -> inlineCanaryStages(doc)).or(List.of());
+
+        for (int index = 0; index < stages.size(); index++) {
+            for (var key : List.of("traffic_percent", "observation_minutes")) {
+                var value = stages.get(index).get(key);
+
+                if (value != null && !isInt(value)) {
+                    refusals.add(UnappliableValue.unappliableValue("deployment.canary.stages[" + index + "]." + key,
+                                                                   "an integer"));
+                }
+            }
+        }
+    }
+
+    private static boolean isInt(Object value) {
+        return value instanceof Integer || value instanceof Long number && number == number.intValue();
+    }
+
+    private static boolean isTableList(Object value) {
+        return value instanceof List<?> list && list.stream()
+                                                    .allMatch(Map.class::isInstance);
+    }
+
+    private static boolean isSecurityLevel(String value) {
+        var level = value.strip().toLowerCase(Locale.ROOT);
+
+        return SECURITY_LEVELS.contains(level) || level.startsWith(ROLE_PREFIX) && level.length() > ROLE_PREFIX.length();
     }
 
     static Result<Blueprint> parseFile(Path path) {
@@ -152,7 +280,7 @@ public interface BlueprintParser {
     @SuppressWarnings("unchecked")
     private static Option<List<Map<String, Object>>> inlineCanaryStages(TomlDocument doc) {
         return doc.rawValue("deployment.canary", "stages")
-                  .filter(value -> value instanceof List<?>)
+                  .filter(BlueprintParser::isTableList)
                   .map(value -> (List<Map<String, Object>>) value);
     }
 
@@ -238,16 +366,6 @@ public interface BlueprintParser {
                : none();
     }
 
-    Set<String> KNOWN_SECTIONS = Set.of("",
-                                        "slices",
-                                        "security",
-                                        "security.overrides",
-                                        "resources",
-                                        "config",
-                                        "deployment");
-
-    Set<String> KNOWN_TABLE_ARRAYS = Set.of("slices", "deployment.canary.stages");
-
     /// Whether `toml` holds a `[deployment]` table in any form. Text that does not parse holds none.
     static boolean declaresDeploymentTable(String toml) {
         return TomlParser.parse(toml)
@@ -275,14 +393,14 @@ public interface BlueprintParser {
 
         doc.sectionNames()
            .stream()
-           .filter(name -> !KNOWN_SECTIONS.contains(name))
+           .filter(name -> !BlueprintSections.SECTIONS.contains(name))
            .filter(name -> !name.startsWith("deployment."))
            .filter(name -> !name.startsWith("security."))
            .sorted()
            .forEach(name -> warnings.add("Unrecognized config section: [" + name + "]"));
         doc.tableArrayNames()
            .stream()
-           .filter(name -> !KNOWN_TABLE_ARRAYS.contains(name))
+           .filter(name -> !BlueprintSections.TABLE_ARRAYS.contains(name))
            .sorted()
            .forEach(name -> warnings.add("Unrecognized config table array: [[" + name + "]]"));
 
