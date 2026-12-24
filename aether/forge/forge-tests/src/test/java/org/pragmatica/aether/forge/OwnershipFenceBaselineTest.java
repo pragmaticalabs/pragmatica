@@ -89,7 +89,9 @@ import static org.awaitility.Awaitility.await;
 class OwnershipFenceBaselineTest {
     private static final Logger log = LoggerFactory.getLogger(OwnershipFenceBaselineTest.class);
     private static final int SIZE = 5;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String PREFIX = "ofb";
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);

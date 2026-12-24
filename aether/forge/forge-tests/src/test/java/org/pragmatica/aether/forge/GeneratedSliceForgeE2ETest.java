@@ -58,6 +58,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class GeneratedSliceForgeE2ETest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String PLATFORM_VERSION = System.getProperty("project.version", "UNKNOWN");
     private static final String BLUEPRINT_COORDS = "org.example:hello:1.0.0-SNAPSHOT:blueprint";
     private static final String SLICE_ARTIFACT = "org.example:hello-hello-world:1.0.0-SNAPSHOT";

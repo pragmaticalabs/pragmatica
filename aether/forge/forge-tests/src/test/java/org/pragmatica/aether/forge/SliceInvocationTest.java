@@ -56,6 +56,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SliceInvocationTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final TimeSpan WAIT_BOUND = TimeSpan.timeSpan(240).seconds();
     private static final Duration WAIT_TIMEOUT = WAIT_BOUND.duration();
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);

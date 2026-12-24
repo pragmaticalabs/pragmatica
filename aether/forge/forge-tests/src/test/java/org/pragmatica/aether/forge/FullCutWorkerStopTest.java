@@ -71,7 +71,13 @@ class FullCutWorkerStopTest {
     private static final String FENCE_CODE = "core-absence-fence";
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "full-cut");
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "full-cut");
+
     private Set<NodeId> coreIds = Set.of();
 
     @AfterEach

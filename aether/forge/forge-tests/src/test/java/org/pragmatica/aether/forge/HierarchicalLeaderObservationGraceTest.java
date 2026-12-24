@@ -39,7 +39,12 @@ class HierarchicalLeaderObservationGraceTest {
     private static final Duration GRACE = Duration.ofSeconds(19);
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "observation-grace");
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "observation-grace");
 
     @AfterEach
     void stop() {

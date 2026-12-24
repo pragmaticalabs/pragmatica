@@ -105,7 +105,9 @@ import static org.awaitility.Awaitility.await;
 class MembershipChaosCycleTest {
     private static final Logger log = LoggerFactory.getLogger(MembershipChaosCycleTest.class);
     private static final int SIZE = 5;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     /// `AutoHealConfig.DEFAULT` startupCooldown is 15s: the reconciler will not fill a deficit until a
     /// node has been up that long. Killing inside that window would measure the cooldown, not
     /// detection, so the run settles past it before the kill.

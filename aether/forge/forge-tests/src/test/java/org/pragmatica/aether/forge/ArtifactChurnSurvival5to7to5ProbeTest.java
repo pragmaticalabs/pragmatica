@@ -101,7 +101,9 @@ class ArtifactChurnSurvival5to7to5ProbeTest {
     private static final Logger log = LoggerFactory.getLogger(ArtifactChurnSurvival5to7to5ProbeTest.class);
     private static final int INITIAL_CORES = 5;
     private static final int TARGET_CORES = 7;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String TEST_ARTIFACT = TestArtifacts.ECHO_SLICE;
     private static final String BLUEPRINT_ID = "forge.test:artifact-churn:1.0.0";
     private static final String ERROR_FALLBACK = "{\"error\":\"request failed\"}";

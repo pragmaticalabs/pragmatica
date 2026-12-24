@@ -90,6 +90,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class DeclarativeConsumerPlacementTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 7;
     /// Three instances (the #1495 floor) against a FIVE-partition stream on seven nodes: every partition
     /// whose owner is not one of the three hosts must be consumed by reading through its owner.
@@ -151,7 +152,12 @@ class DeclarativeConsumerPlacementTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "dcp", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "dcp",
+                               Option.some(configProvider));
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()
                                                                                     .isPresent());

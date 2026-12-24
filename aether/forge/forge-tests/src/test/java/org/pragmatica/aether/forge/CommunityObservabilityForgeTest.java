@@ -57,7 +57,13 @@ class CommunityObservabilityForgeTest {
     private static final int WORKERS = 3;
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "community-obs");
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "community-obs");
+
     private final HttpClient http = HttpClient.newHttpClient();
 
     @AfterEach

@@ -62,6 +62,7 @@ class StreamConfirmationEqualsFactorAvailabilityTest {
     private static final System.Logger LOG = System.getLogger(StreamConfirmationEqualsFactorAvailabilityTest.class.getName());
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 3;
     private static final int INSTANCES = 3;
     private static final int N_EVENTS = 20;
@@ -95,7 +96,12 @@ class StreamConfirmationEqualsFactorAvailabilityTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "stre", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "stre",
+                               Option.some(configProvider));
         startAndAwaitReady();
     }
 

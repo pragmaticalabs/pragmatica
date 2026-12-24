@@ -107,7 +107,9 @@ import static org.awaitility.Awaitility.await;
 class StreamOwnershipDriverFenceTest {
     private static final Logger log = LoggerFactory.getLogger(StreamOwnershipDriverFenceTest.class);
     private static final int SIZE = 5;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String PREFIX = "sodf";
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(180);
     private static final Duration OBSERVE_TIMEOUT = Duration.ofSeconds(150);

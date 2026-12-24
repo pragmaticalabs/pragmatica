@@ -41,13 +41,17 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalWorkerWorkloadTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan REQUEST = TimeSpan.timeSpan(10).seconds();
-    private final ForgePorts portBlock = ForgePorts.forgePorts();
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "worker-workload");
+        cluster = EmberCluster.emberCluster(3,
+                                            portBlock.cluster(),
+                                            portBlock.mgmt(),
+                                            portBlock.appHttp(),
+                                            "worker-workload");
         LifecycleAwait.settled("start worker workload cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(), TimeUnit.MILLISECONDS).until(() -> cluster.currentLeader()
                                                                                   .isPresent());

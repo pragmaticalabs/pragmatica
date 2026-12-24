@@ -79,6 +79,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class DurableProjectionRebuildForgeTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 3;
     private static final int INSTANCES = 3;
     private static final String PROJECTION_SLICE = TestArtifacts.DURABLE_PROJECTION_SLICE;
@@ -138,7 +139,12 @@ class DurableProjectionRebuildForgeTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "dpr", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "dpr",
+                               Option.some(configProvider));
         cluster.withDataBaseDir(baseDir);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()

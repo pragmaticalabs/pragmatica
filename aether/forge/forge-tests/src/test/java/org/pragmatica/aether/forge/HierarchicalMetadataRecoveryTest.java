@@ -44,7 +44,11 @@ class HierarchicalMetadataRecoveryTest {
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(5, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "metadata-recovery");
+        cluster = EmberCluster.emberCluster(5,
+                                            portBlock.cluster(),
+                                            portBlock.mgmt(),
+                                            portBlock.appHttp(),
+                                            "metadata-recovery");
         LifecycleAwait.settled("start metadata recovery cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(), TimeUnit.MILLISECONDS).until(() -> cluster.currentLeader()
                                                                                   .isPresent());

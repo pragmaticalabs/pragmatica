@@ -57,6 +57,7 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 class KvBackupGracefulStopTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 5;
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
@@ -294,7 +295,12 @@ class KvBackupGracefulStopTest {
                                                   .build();
 
         remote = dir.resolve("kv-backup-remote.git");
-        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "scd", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "scd",
+                               Option.some(configProvider));
         cluster.withDataBaseDir(dir);
         runGit(dir, "init", "--quiet", "--bare", remote.toString());
         cluster.withKvBackup(dir.resolve("kv-backup-nodes"),

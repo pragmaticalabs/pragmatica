@@ -61,7 +61,9 @@ import static org.awaitility.Awaitility.await;
 class CoordinationSlopeInstrumentTest {
     private static final Logger log = LoggerFactory.getLogger(CoordinationSlopeInstrumentTest.class);
     private static final int CORES = 3;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration POLL = Duration.ofMillis(500);
 

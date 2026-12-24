@@ -138,9 +138,7 @@ class Fsm2EquivalenceRoundTest {
                                                          report,
                                                          this::log)
                                        .run("tick=%d quiet=%d".formatted(TICK_MS, QUIET_MS),
-                                            (engine, _, recording) -> runArm(scenario,
-                                                                             engine,
-                                                                             recording));
+                                            (engine, _, recording) -> runArm(scenario, engine, recording));
 
         assertThat(findings.verdict()).as(String.join("\n", report)).isEqualTo(EquivalenceVerdict.PASS);
     }

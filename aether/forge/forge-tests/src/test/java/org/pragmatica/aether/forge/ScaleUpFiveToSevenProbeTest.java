@@ -92,7 +92,9 @@ class ScaleUpFiveToSevenProbeTest {
     private static final Logger log = LoggerFactory.getLogger(ScaleUpFiveToSevenProbeTest.class);
     private static final int INITIAL_CORES = 5;
     private static final int TARGET_CORES = 7;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration SCALE_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration POLL = Duration.ofMillis(500);

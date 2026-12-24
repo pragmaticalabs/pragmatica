@@ -47,7 +47,9 @@ import static org.awaitility.Awaitility.await;
 class ClusterProvisioningDiagnosticsProbeTest {
     private static final Logger log = LoggerFactory.getLogger(ClusterProvisioningDiagnosticsProbeTest.class);
     private static final int CORES = 5;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration POLL = Duration.ofMillis(500);
     private static final Pattern LEADER = Pattern.compile("\"leader\"\\s*:\\s*(true|false)");

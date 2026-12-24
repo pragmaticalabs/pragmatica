@@ -67,7 +67,9 @@ import static org.awaitility.Awaitility.await;
 class LinearizableReadForgeTest {
     private static final Logger log = LoggerFactory.getLogger(LinearizableReadForgeTest.class);
     private static final int SIZE = 5;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String PREFIX = "linr";
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(180);
     private static final Duration OBSERVE_TIMEOUT = Duration.ofSeconds(150);

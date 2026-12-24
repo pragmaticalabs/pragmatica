@@ -88,7 +88,9 @@ class MultiSourceCommunitySmokeTest {
     private static final String COMMUNITY_A = SOURCE_A + "-w-0";
     private static final String COMMUNITY_B = SOURCE_B + "-w-0";
     private static final String DEFAULT_COMMUNITY = "default-w-0";
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(90);
     private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration MINT_TIMEOUT = Duration.ofSeconds(120);

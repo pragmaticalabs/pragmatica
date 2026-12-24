@@ -118,6 +118,7 @@ class DurableEntityTimerDurabilityTest {
     private static final System.Logger LOG = System.getLogger(DurableEntityTimerDurabilityTest.class.getName());
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 5;
     /// Mirrors [DurableEntityForgeTest]'s 3-of-5: fewer instances than nodes keeps the leader's hosting-set
     /// rule under test, and it is also what makes the handover gate's kill safe — three instances still fit
@@ -182,7 +183,12 @@ class DurableEntityTimerDurabilityTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "det", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "det",
+                               Option.some(configProvider));
         // The restart gate's whole premise: a restart-stable per-node data dir turns the disk tier and the
         // entity log's backing per-partition WAL on. Without it a full-cluster restart would lose the log
         // and the gate would be measuring the harness rather than the entity.

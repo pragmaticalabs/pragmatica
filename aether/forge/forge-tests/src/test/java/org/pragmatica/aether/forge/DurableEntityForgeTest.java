@@ -120,7 +120,9 @@ import static org.awaitility.Awaitility.await;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class DurableEntityForgeTest {
     private static final System.Logger LOG = System.getLogger(DurableEntityForgeTest.class.getName());
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 5;
     /// Deliberately FEWER instances than nodes (02w hosting-set fix): the leader must mint entity arc
     /// ownership over the nodes hosting the declaring slice, never the whole member view. With 5/5 the
@@ -173,7 +175,12 @@ class DurableEntityForgeTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "dur", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "dur",
+                               Option.some(configProvider));
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()
                                                                                     .isPresent());

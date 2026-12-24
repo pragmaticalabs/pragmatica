@@ -47,7 +47,11 @@ class HierarchicalLoadedMovementTest {
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(5, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "loaded-movement");
+        cluster = EmberCluster.emberCluster(5,
+                                            portBlock.cluster(),
+                                            portBlock.mgmt(),
+                                            portBlock.appHttp(),
+                                            "loaded-movement");
         LifecycleAwait.settled("start movement cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(),
                        TimeUnit.MILLISECONDS)

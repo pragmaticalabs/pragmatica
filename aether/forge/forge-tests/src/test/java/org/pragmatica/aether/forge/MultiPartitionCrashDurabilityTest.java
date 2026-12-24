@@ -85,6 +85,7 @@ class MultiPartitionCrashDurabilityTest {
     private static final System.Logger LOG = System.getLogger(MultiPartitionCrashDurabilityTest.class.getName());
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 5;
     private static final int INSTANCES = 5;
     private static final int PARTITIONS = 4;
@@ -125,7 +126,12 @@ class MultiPartitionCrashDurabilityTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "mpcd", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "mpcd",
+                               Option.some(configProvider));
         // Opt in to a writable, restart-stable per-node data dir -> disk tier + per-partition WALs ON.
         cluster.withDataBaseDir(baseDir);
         // The supported restart configuration (#1532/#1533): the KV is backed up to a git remote and restored, so the stream comes

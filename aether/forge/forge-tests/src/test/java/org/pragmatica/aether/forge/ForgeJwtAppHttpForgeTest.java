@@ -53,7 +53,9 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ForgeJwtAppHttpForgeTest {
     private static final int NODES = 3;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String SECRET = "a-test-only-shared-secret-of-32-bytes!";
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);

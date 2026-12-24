@@ -51,7 +51,9 @@ import static org.awaitility.Awaitility.await;
 class TerminatedWorkerGhostTest {
     private static final Logger log = LoggerFactory.getLogger(TerminatedWorkerGhostTest.class);
     private static final int CORES = 3;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration JOIN_TIMEOUT = Duration.ofSeconds(60);
     /// SWIM suspicion (10s) + NTT departure (15s), tripled for CI load — the same derivation

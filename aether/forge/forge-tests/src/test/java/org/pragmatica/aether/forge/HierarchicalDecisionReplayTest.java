@@ -49,7 +49,12 @@ class HierarchicalDecisionReplayTest {
     private static final AetherKey.LogLevelKey KEY = AetherKey.LogLevelKey.forLogger("hierarchy.replay.probe");
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "replay");
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "replay");
 
     private Runnable restoreObserver = () -> {};
 

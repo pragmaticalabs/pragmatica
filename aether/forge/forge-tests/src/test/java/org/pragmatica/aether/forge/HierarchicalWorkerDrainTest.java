@@ -48,8 +48,8 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalWorkerDrainTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan REQUEST = TimeSpan.timeSpan(10).seconds();
-    private final ForgePorts portBlock = ForgePorts.forgePorts();
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
     private HttpServer barrier;
     private final Promise<Unit> entered = Promise.promise();
@@ -57,7 +57,11 @@ class HierarchicalWorkerDrainTest {
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "worker-drain");
+        cluster = EmberCluster.emberCluster(3,
+                                            portBlock.cluster(),
+                                            portBlock.mgmt(),
+                                            portBlock.appHttp(),
+                                            "worker-drain");
         LifecycleAwait.settled("start worker workload cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(), TimeUnit.MILLISECONDS).until(() -> cluster.currentLeader()
                                                                                   .isPresent());

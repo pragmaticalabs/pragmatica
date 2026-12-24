@@ -101,6 +101,7 @@ class ProvisioningRecoveryAfterFailureBurstProbeTest {
     // SECOND backoff) delegates to the real provider and SUCCEEDS. This exercises the full
     // trip → backoff → re-probe → recover loop rather than just a single trip.
     private static final int INJECTED_FAILURES = 4;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
 
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);

@@ -58,7 +58,9 @@ import static org.awaitility.Awaitility.await;
 class MembershipBlackHoleSpikeTest {
     private static final Logger log = LoggerFactory.getLogger(MembershipBlackHoleSpikeTest.class);
     private static final int SIZE = 5;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL = Duration.ofMillis(500);
     private static final Duration SETTLE = Duration.ofSeconds(20);  // clear 15s auto-heal cooldown

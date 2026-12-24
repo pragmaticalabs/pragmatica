@@ -60,11 +60,7 @@ class SchemaMigrateGuardFsm2Test {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(NODES,
-                               portBlock.cluster(),
-                               portBlock.mgmt(),
-                               portBlock.appHttp(),
-                               "sg3411");
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "sg3411");
         cluster.withDeploymentEngine(DeploymentEngine.FSM2);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT)

@@ -42,7 +42,12 @@ class LeaderTermFailoverTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(120).seconds();
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
-    private final EmberCluster cluster = EmberCluster.emberCluster(5, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "leader-term");
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(5,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "leader-term");
 
     @AfterEach
     void stop() {

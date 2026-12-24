@@ -22,7 +22,9 @@ public final class ForgePortsRelease implements TestInstancePreDestroyCallback {
     }
 
     static void release(Object instance) {
-        Stream.<Class<?>> iterate(instance.getClass(), type -> type != null, Class::getSuperclass)
+        Stream.<Class<?>> iterate(instance.getClass(),
+                                  type -> type != null,
+                                  Class::getSuperclass)
               .flatMap(type -> Stream.of(type.getDeclaredFields()))
               .filter(ForgePortsRelease::holdsPorts)
               .forEach(field -> close(field, instance));

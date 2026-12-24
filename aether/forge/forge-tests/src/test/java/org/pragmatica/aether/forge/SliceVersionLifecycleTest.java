@@ -39,6 +39,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SliceVersionLifecycleTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
     private static final String TEST_ARTIFACT = TestArtifacts.VERSIONED_SLICE;

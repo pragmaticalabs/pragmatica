@@ -46,6 +46,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ClusterFormationTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
     private static final String ERROR_FALLBACK = "{\"error\":\"request failed\"}";

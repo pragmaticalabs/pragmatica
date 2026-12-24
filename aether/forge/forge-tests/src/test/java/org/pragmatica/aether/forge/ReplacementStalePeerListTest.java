@@ -72,7 +72,12 @@ class ReplacementStalePeerListTest {
     private static final String ABOVE_LEADER = "stale-peers-9-high";
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
-    private final EmberCluster cluster = EmberCluster.emberCluster(CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "stale-peers");
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(CORES,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "stale-peers");
 
     @AfterEach
     void stop() {

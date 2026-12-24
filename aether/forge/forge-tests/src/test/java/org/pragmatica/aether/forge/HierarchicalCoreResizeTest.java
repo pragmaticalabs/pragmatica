@@ -38,7 +38,12 @@ class HierarchicalCoreResizeTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "resize");
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "resize");
 
     @AfterEach
     void stop() {

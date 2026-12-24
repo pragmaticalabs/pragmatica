@@ -33,15 +33,18 @@ record ForgePorts(PortClaim claim) implements AutoCloseable {
     }
 
     int cluster() {
-        return claim.block().quicBase();
+        return claim.block()
+                    .quicBase();
     }
 
     int mgmt() {
-        return claim.block().mgmtBase();
+        return claim.block()
+                    .mgmtBase();
     }
 
     int appHttp() {
-        return claim.block().appBase();
+        return claim.block()
+                    .appBase();
     }
 
     @Override

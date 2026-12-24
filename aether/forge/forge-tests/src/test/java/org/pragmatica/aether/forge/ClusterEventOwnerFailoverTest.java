@@ -52,7 +52,13 @@ class ClusterEventOwnerFailoverTest {
     private static final Duration COLD_BOOT_MARGIN = Duration.ofSeconds(45);
 
     private final ForgePorts portBlock = ForgePorts.forgePorts();
-    private final EmberCluster cluster = EmberCluster.emberCluster(5, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "cevent");
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(5,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "cevent");
+
     private final AtomicInteger sequence = new AtomicInteger();
 
     @AfterEach

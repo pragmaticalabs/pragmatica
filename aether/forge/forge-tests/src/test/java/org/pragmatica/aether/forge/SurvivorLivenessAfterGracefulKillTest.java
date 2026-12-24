@@ -55,6 +55,7 @@ import static org.awaitility.Awaitility.await;
 class SurvivorLivenessAfterGracefulKillTest {
     private static final Logger log = LoggerFactory.getLogger(SurvivorLivenessAfterGracefulKillTest.class);
     private static final int SIZE = 5;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
 
     private static final String PIN_REASON = "#498 probe: auto-heal off so a false removal cannot be masked by a replacement";

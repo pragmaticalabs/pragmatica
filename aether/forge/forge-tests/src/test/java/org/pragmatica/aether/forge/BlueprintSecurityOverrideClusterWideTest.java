@@ -140,7 +140,9 @@ class BlueprintSecurityOverrideClusterWideTest {
     private static final int NODES = 5;
     /// The #1495 floor: the fewest instances a blueprint may declare, leaving `NODES - HOSTS` non-hosting nodes.
     private static final int HOSTS = 3;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final TimeSpan WAIT_BOUND = TimeSpan.timeSpan(240).seconds();
     private static final Duration WAIT_TIMEOUT = WAIT_BOUND.duration();
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);

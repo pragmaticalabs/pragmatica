@@ -44,6 +44,7 @@ import static org.awaitility.Awaitility.await;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class NodeLifecyclePeriodicArmingForgeTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String NODE_PREFIX = "arm";
     private static final String HELD_BACK_ID = NODE_PREFIX + "-3";
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);

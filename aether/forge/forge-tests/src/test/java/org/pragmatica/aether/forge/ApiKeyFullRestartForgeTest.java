@@ -75,6 +75,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiKeyFullRestartForgeTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 3;
     private static final String PREFIX_A = "akr";
     private static final String PREFIX_B = "akrb";

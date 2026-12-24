@@ -41,6 +41,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ForgeProxyApiKeyForgeTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 3;
     private static final String NODE_PREFIX = "fpk";
     private static final String OPERATOR_KEY = "forge-1105-operator-key";

@@ -31,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// and that statement should stay true.
 class LifecycleAwaitStartFailureTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     /// The start is expected to FAIL, not to expire; this only stops a wedge from hanging the class.
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
 

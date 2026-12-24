@@ -94,7 +94,9 @@ class CommunityFormationProbeTest {
     private static final int WORKER_COUNT = 3;
     /// Deterministic single community for the default source: `<source>-w-0`.
     private static final String COMMUNITY_ID = "default-w-0";
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(20);
     private static final Duration ACTIVE_TIMEOUT = Duration.ofSeconds(120);

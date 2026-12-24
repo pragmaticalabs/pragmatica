@@ -38,6 +38,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class PerSliceDecisionSnapshotProbeTest {
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(1);
     private static final String BLUEPRINT_ID = "forge.test:per-slice-attribution:1.0.0";

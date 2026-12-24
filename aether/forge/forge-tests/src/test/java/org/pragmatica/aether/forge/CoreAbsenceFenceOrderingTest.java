@@ -68,7 +68,9 @@ import static org.awaitility.Awaitility.await;
 class CoreAbsenceFenceOrderingTest {
     private static final Logger log = LoggerFactory.getLogger(CoreAbsenceFenceOrderingTest.class);
     private static final int INITIAL_CORES = 5;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     /// Shipped defaults from `TimeoutsConfig.ClusterTimeouts`: multiples of the 1s `pingInterval` —
     /// 10s to fence locally, 20s community-observation timeout. The configured inequality provides
     /// an operational margin; committed authority and effect fencing provide ownership safety.

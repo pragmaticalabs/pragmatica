@@ -243,7 +243,11 @@ class AutoRollbackOnAllInstancesFailedTest {
         for (int attempt = 1; attempt <= START_ATTEMPTS; attempt++) {
             portBlock = ForgePorts.forgePorts(attempted);
             attempted.add(portBlock.cluster());
-            cluster = EmberCluster.emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), prefix);
+            cluster = EmberCluster.emberCluster(NODES,
+                                                portBlock.cluster(),
+                                                portBlock.mgmt(),
+                                                portBlock.appHttp(),
+                                                prefix);
             engineOverride().onPresent(cluster::withDeploymentEngine);
             var starting = cluster.start();
             var outcome = starting.await(LifecycleAwait.LIFECYCLE_BOUND).fold(Cause::message, _ -> "started");

@@ -85,7 +85,9 @@ import static org.awaitility.Awaitility.await;
 class EmberAddNodeRoleLabelTest {
     private static final Logger log = LoggerFactory.getLogger(EmberAddNodeRoleLabelTest.class);
     private static final int INITIAL_CORES = 3;
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration OBSERVE_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration POLL = Duration.ofMillis(250);

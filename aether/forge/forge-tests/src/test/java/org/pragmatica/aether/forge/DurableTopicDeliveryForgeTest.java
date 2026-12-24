@@ -123,7 +123,9 @@ class DurableTopicDeliveryForgeTest {
     /// from the log next to the product's own attach/detach lines: rev1341's false red on a setUp move
     /// was readable only that way.
     private static final System.Logger LOG = System.getLogger(DurableTopicDeliveryForgeTest.class.getName());
+
     private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 5;
     /// Peer acks that make an append visible: the fixture's `min_sync_replicas = 3` minus the owner (#1547).
     private static final long VISIBILITY_PEER_ACKS = 2;
@@ -230,7 +232,12 @@ class DurableTopicDeliveryForgeTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "dtd", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "dtd",
+                               Option.some(configProvider));
         // The durable tier writes envelopes through per-partition WALs. Without an on-disk data dir the
         // backing streams are memory-only and "durable" would be measuring nothing.
         cluster.withDataBaseDir(baseDir);
