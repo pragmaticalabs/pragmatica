@@ -11,7 +11,6 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.HttpProtocol;
@@ -20,10 +19,13 @@ import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EntityKeyspaceRegistrationKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.NodeArtifactKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityKeyspaceRegistrationValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.NodeArtifactValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
@@ -52,7 +54,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 
 /// #2390: the wiring lines of the node assembly, each observed through the booted node. One lone node is booted for the
-/// class, on the LEGACY engine so that the committed `NodeArtifactKey` rows are the slice rows; every test drives its
+/// class; a committed `SliceObservedKey` row is a slice row of the node it names. Every test drives its
 /// own subject (a ghost node id, its own artifact) and names the line it goes red without.
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class AetherNodeAssemblyWiringBootTest {
@@ -78,7 +80,7 @@ class AetherNodeAssemblyWiringBootTest {
     @AfterAll
     static void shutDown() {
         if (node != null) {
-            node.stop().await(timeSpan(10).seconds()).onFailure(cause -> {});
+            node.stop().await(timeSpan(10).seconds()).onFailure(cause -> fail("stop() must succeed: " + cause.message()));
         }
 
         ConfigService.clear();
@@ -172,9 +174,16 @@ class AetherNodeAssemblyWiringBootTest {
     }
 
     private static KVCommand<AetherKey> activeOn(NodeId host, Artifact artifact) {
-        return put(NodeArtifactKey.nodeArtifactKey(host, artifact),
-                   NodeArtifactValue.activeNodeArtifactValue(0,
-                                                             List.of(METHOD.name())));
+        return put(SliceObservedKey.sliceObservedKey(host, artifact),
+                   new SliceObservedValue(SliceObservedState.ACTIVE,
+                                          1,
+                                          new Generation(1, 1),
+                                          new ProcessIncarnation(1, 1),
+                                          Option.none(),
+                                          false,
+                                          0,
+                                          List.of(METHOD.name()),
+                                          System.currentTimeMillis()));
     }
 
     private static KVCommand<AetherKey> put(AetherKey key, AetherValue value) {
@@ -248,7 +257,6 @@ class AetherNodeAssemblyWiringBootTest {
                                .managementHttpProtocol(HttpProtocol.H1)
                                .storageConfig(HermeticStorage.nodeStorageIn(tempDir, false))
                                .backupConfig(Option.none())
-                               .build()
-                               .withDeploymentEngine(DeploymentEngine.LEGACY);
+                               .build();
     }
 }

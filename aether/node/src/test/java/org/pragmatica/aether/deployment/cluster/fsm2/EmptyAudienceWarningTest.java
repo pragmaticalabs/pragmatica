@@ -526,8 +526,9 @@ class EmptyAudienceWarningTest {
         assertThat(w.h.warns(OPEN)).as("one second past the ACTIVE write's own bound").hasSize(1);
     }
 
-    /// A resubmission belongs to the same write as its first attempt. Red when: `TxDraft#nextAttempt` changes the write number, so that the
-    /// late refusal of the second attempt of the DEGRADED write closes the window of the ACTIVE write drafted after it.
+    /// A resubmission belongs to the same write as its first attempt. The DEGRADED write is drafted with no roster: only a draft none of whose
+    /// guards read a roster is resubmitted as its next attempt (a roster guard reads as moved, and the next pass drafts it anew). Red when:
+    /// `TxDraft#nextAttempt` changes the write number, so that the late refusal of the second attempt closes the window of the ACTIVE write.
     @Test
     void degradedWritesSecondAttemptRefusedLate_leavesTheActiveWritesWindowOpen() {
         var w = activeWorld();
@@ -535,7 +536,7 @@ class EmptyAudienceWarningTest {
 
         w.h.deliver(new ClusterInput.Reconcile());
         w.h.holdKinds = Set.of(ClusterModel.SubmitKind.COMMUNITY);
-        w.announce("east-w-0", W1, W1, W2);
+        w.h.seedRemove(new GovernorAnnouncementKey("east-w-0"));
         w.h.deliver(new ClusterInput.Reconcile());
         assertThat(w.h.held).as("the DEGRADED write is held").isNotEmpty();
         var firstAttempt = w.h.held.values().iterator().next();
