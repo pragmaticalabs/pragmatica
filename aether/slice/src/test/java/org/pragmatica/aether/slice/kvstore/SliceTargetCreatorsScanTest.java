@@ -28,9 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SliceTargetCreatorsScanTest {
     private static final Path AETHER_MODULES = Path.of("..");
     private static final Set<String> NAMES_ITS_OWNER = Set.of("AetherValue.java",
-                                                              "Blueprints.java",
-                                                              "ClusterDeploymentState.java",
-                                                              "AwaitedTargetWatch.java");
+                                                              "Blueprints.java");
     private static final List<String> OWNER_OPTIONAL = List.of("sliceTargetValue(",
                                                                "::sliceTargetValue",
                                                                "new SliceTargetValue(",
