@@ -207,6 +207,8 @@ class BlueprintRemovalReplayTest {
         var h = deployed(1);
 
         publish(h, app("org.example:other:1.0.0", REPUBLISHED, BILLING));
+        h.drain();
+        assertThat(h.store.get(BILLING_TARGET).isPresent()).as("control: both targets are committed").isTrue();
         h.seedRemove(new AppBlueprintKey(blueprintId(APP)));
         h.drain();
         assertThat(h.store.get(ORDERS_TARGET)).as("control: the delete committed").isEqualTo(Option.none());
