@@ -63,8 +63,8 @@ public interface StreamConsumerRuntime extends AutoCloseable {
     @Override
     void close();
 
-    /// #4259: the first half of [#close], for an orderly node stop: it runs while the router still carries a consensus write, which
-    /// [#close] no longer can. Every consumer stops taking events and new subscriptions are refused, then each cursor is committed once; a
+    /// #4259: the first half of [#close], for an orderly node stop: it runs before the router quiesce, while this node can still
+    /// learn each commit's outcome, which [#close] runs too late for. Every consumer stops taking events and new subscriptions are refused, then each cursor is committed once; a
     /// later [#unsubscribe] or [#close] does not commit it again. The consumers stay registered until then. The returned promise never
     /// fails and settles within `bound`: a commit still open at the bound is counted in [#cursorCommitFailureCount] and logged, per
     /// consumer. A handler still running keeps its event uncommitted, so that event is delivered again (at-least-once). A second call,

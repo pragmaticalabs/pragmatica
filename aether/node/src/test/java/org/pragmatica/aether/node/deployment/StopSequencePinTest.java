@@ -296,7 +296,7 @@ class StopSequencePinTest {
         assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> reactors.executor(\"LeaderManager\").drained(),\n router::quiesce);").sanctioned()).isZero();
     }
 
-    /// #4259: a quiesced router carries no consensus write, so a stop that does not flush the consumers' cursors before it loses them.
+    /// #4259: after the router quiesce a consensus write is not assured to reach the peers, so the stop flushes the consumers' cursors before it.
     @Test
     void aLeaveWithoutTheConsumersCursorFlush_isNotTheSanctionedForm() {
         assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> leaderDeactivation.delivered(reactors.executor(\"LeaderManager\"),\n LEADER_DEACTIVATION_BOUND),\n router::quiesce);").sanctioned()).isZero();

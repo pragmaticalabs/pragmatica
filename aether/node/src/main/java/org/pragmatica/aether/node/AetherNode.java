@@ -1324,9 +1324,9 @@ public interface AetherNode extends ManageableNode {
     /// exactly, so it costs the budget nothing and a longer one would. [guess: 3 s, that limit; nothing measured a drain]
     TimeSpan DEPLOYMENT_DRAIN_STOP_BOUND = TimeSpan.timeSpan(3).seconds();
     /// #4259: how long the quorum leave waits for the stream consumers' final cursor commits (`StreamConsumerRuntime.flushCursors`), after the PASSIVE
-    /// edge and before the router quiesce, which is the last moment a consensus write leaves this node. It runs beside the node's drain and the
-    /// leader deactivation and is no longer than [#DEPLOYMENT_DRAIN_STOP_BOUND], so it costs the budget nothing. At the bound every open
-    /// commit is reported and the stop goes on. [guess: 3 s, that limit; nothing measured it]
+    /// edge and before the router quiesce, past which this node is not assured of delivering a consensus write to the peers or of learning its
+    /// outcome. It runs beside the node's drain and the leader deactivation and is no longer than [#DEPLOYMENT_DRAIN_STOP_BOUND], so it costs the
+    /// budget nothing. At the bound every open commit is reported and the stop goes on. [guess: 3 s, that limit; nothing measured it]
     TimeSpan CONSUMER_CURSOR_STOP_FLUSH_BOUND = TimeSpan.timeSpan(3).seconds();
     /// Know 73fd8d9759: how long a graceful stop waits for the stream segment sealer to seal what it holds before it reports
     /// the unsealed ranges and stops anyway. It starts after the quorum leave and runs beside the backup flush ([#STOP_BUDGET]); one
@@ -2432,8 +2432,8 @@ public interface AetherNode extends ManageableNode {
             /// executor (D1-react), so the leader-toggled components deactivate on that thread, after route() has returned.
             /// The quiesce (a quiesced router drops that reaction) waits, bounded, for that deactivation to have been delivered
             /// (LeaderDeactivation), and every later step runs after the quiesce, in rc5's order.
-            /// #4259: the stream consumers' final cursor commits go here too, beside the drain: they are consensus writes, and a
-            /// quiesced router carries none. The quiesce waits for them, bounded.
+            /// #4259: the stream consumers' final cursor commits go here too, beside the drain: they are consensus writes, and
+            /// after the quiesce their delivery to the peers is not assured. The quiesce waits for them, bounded.
             private Promise<Unit> leaveQuorum() {
                 return deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND,
                                                     () -> router.route(ClusterStateNotification.passive()),
