@@ -39,6 +39,7 @@ import org.pragmatica.lang.Option;
 /// | IsrShrink | same owner and epoch; term started; `isr` minus one non-owner; refused when `\|isr\| <= cf` |
 /// | FinishIsrExpand | same owner and epoch; epoch started; `isr` plus one, within the committed `replicas` |
 /// | CfRaise | term started; same everything but `cf`, which rises; admitted only when the committed `\|isr\| >= newCf` |
+/// | StartAfterTotalLoss | epoch rises, its term started or not; adds exactly the start `(new epoch, offset)`; `activeOwner == owner`, `owner` in `isr`, `isr` within `replicas`, `\|isr\| >= cf`; same `cf`; no `pendingFence` |
 ///
 /// An epoch is *started* when `epochStarts` holds its own start, a term when `epochStarts` holds a start of any of its epochs. A restored value,
 /// and one under a new cluster incarnation, has an epoch whose term is not started, and so has a new partition: nothing here tells them apart.
@@ -46,6 +47,11 @@ import org.pragmatica.lang.Option;
 ///
 /// **Adding a start** at offset `s` first removes the committed starts above `s`, then appends the new one, in one step. A start may lie below the
 /// last one: it is where the best log among enough answers ends, so what it gives up was never acknowledged.
+///
+/// **StartAfterTotalLoss** is the one row that raises the epoch and adds its start in one step, and the one that replaces `replicas`: the copies of
+/// the partition are declared lost, so there is no log to promote from and no old owner to fence here. A node with a replaced disk has a new
+/// [StorageId], so an id that was never a replica may enter. Nothing in the two values says that the copies are lost or which ids were given up:
+/// that is the proposer's to check, and it commits the reason as an [AetherValue.Streams.DeclaredLossValue] in the same transaction.
 ///
 /// The table compares terms with each other only. Which term is the present one, who answered, and that the in-sync set of a first start holds
 /// the winner's log are the proposer's to check.
@@ -146,19 +152,24 @@ final class PartitionMetaTransitions {
     }
 
     private static boolean isFirstWrite(PartitionMetaValue incoming) {
-        return incoming.activeOwner()
-                       .equals(incoming.owner())
-               && incoming.cf() >= 1
-               && incoming.isr()
-                          .contains(incoming.owner())
-               && incoming.isr()
-                          .size() >= incoming.cf()
-               && incoming.replicas()
-                          .containsAll(incoming.isr())
-               && incoming.pendingFence()
-                          .isEmpty()
+        return incoming.cf() >= 1
+               && isPlacedOnFullIsr(incoming)
                && incoming.epochStarts()
                           .isEmpty();
+    }
+
+    /// Both rows that place a partition anew: the owner is the active one and in sync, enough copies are, and nobody is left to fence.
+    private static boolean isPlacedOnFullIsr(PartitionMetaValue value) {
+        return value.activeOwner()
+                    .equals(value.owner())
+               && value.isr()
+                       .contains(value.owner())
+               && value.isr()
+                       .size() >= value.cf()
+               && value.replicas()
+                       .containsAll(value.isr())
+               && value.pendingFence()
+                       .isEmpty();
     }
 
     private static boolean isStep(PartitionMetaValue from, PartitionMetaValue to) {
@@ -170,7 +181,7 @@ final class PartitionMetaTransitions {
     }
 
     private static boolean isStart(PartitionMetaValue from, PartitionMetaValue to) {
-        return isCommitFirstStartOfTerm(from, to) || isCommitEpochStart(from, to);
+        return isCommitFirstStartOfTerm(from, to) || isCommitEpochStart(from, to) || isStartAfterTotalLoss(from, to);
     }
 
     private static boolean isCopiesChange(PartitionMetaValue from, PartitionMetaValue to) {
@@ -293,7 +304,19 @@ final class PartitionMetaTransitions {
                && addsStarts(from, to);
     }
 
-    /// Both starts: the owner becomes the active one; placement, cf and the fence target stay as committed.
+    /// The declared new beginning of a partition whose copies are lost. It rests on no committed copy, so nothing of the committed placement but `cf`
+    /// is asked for; the committed starts stay as the history the new start is added to.
+    private static boolean isStartAfterTotalLoss(PartitionMetaValue from, PartitionMetaValue to) {
+        return to.epoch()
+                 .compareTo(from.epoch()) > 0
+               && to.cf() == from.cf()
+               && isPlacedOnFullIsr(to)
+               && startsAfter(from.epochStarts(),
+                              to.epochStarts()).size() == 1
+               && addsStarts(from, to);
+    }
+
+    /// Both starts of a promoted owner: the owner becomes the active one; placement, cf and the fence target stay as committed.
     private static boolean activatesOwner(PartitionMetaValue from, PartitionMetaValue to) {
         return to.activeOwner()
                  .equals(from.owner())
@@ -404,13 +427,13 @@ final class PartitionMetaTransitions {
         return grown;
     }
 
-    /// I-6: `to` holds what adding its new starts one by one leaves of the committed ones. The new starts end with the one of the committed epoch,
+    /// I-6: `to` holds what adding its new starts one by one leaves of the committed ones. The new starts end with the one of the epoch of `to`,
     /// and every other is of an older term; once the term is started no such other can be newer than the last committed start, so CommitEpochStart
     /// adds exactly one, and none for an epoch that has its start.
     private static boolean addsStarts(PartitionMetaValue from, PartitionMetaValue to) {
         var added = startsAfter(from.epochStarts(), to.epochStarts());
 
-        return endsWithEpochStart(from.epoch(), added)
+        return endsWithEpochStart(to.epoch(), added)
                && startEpochsRise(to.epochStarts())
                && startOffsetsHold(to.epochStarts())
                && to.epochStarts()

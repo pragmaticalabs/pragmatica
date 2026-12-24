@@ -93,7 +93,7 @@ class AhseCoversEveryStreamKeyTest {
                                                                        Map.entry("EntityArcWaiverKey", 43));
 
     /// This census pins the old stream-storage design §5 map; the ground-up redesign §3.2 (md5 9f264c70) supersedes it for the keys of
-    /// `AetherKey.Streams` (Wave 1 lane K, and the landing mark of #2981), so exactly those eight classes are exempt (a stray ninth record there is still caught). They are exempt BY CLASS, not by name: the legacy
+    /// `AetherKey.Streams` (Wave 1 lane K, the landing mark of #2981 and the mark of a declared loss), so exactly those nine classes are exempt (a stray tenth record there is still caught). They are exempt BY CLASS, not by name: the legacy
     /// `ConsumerGroupKey` and `EntityCheckpointKey` share their simple names and stay covered by [#KEY_ROWS]. The redesign's keys are the ground-up
     /// layout, not rows of the §5 map, and have their own census (`StreamKeysCarryStreamUidTest`).
     ///
@@ -102,6 +102,7 @@ class AhseCoversEveryStreamKeyTest {
                                                                        AetherKey.Streams.StreamDefKey.class,
                                                                        AetherKey.Streams.PartitionMetaKey.class,
                                                                        AetherKey.Streams.LandingMarkKey.class,
+                                                                       AetherKey.Streams.DeclaredLossKey.class,
                                                                        AetherKey.Streams.CursorKey.class,
                                                                        AetherKey.Streams.ConsumerGroupKey.class,
                                                                        AetherKey.Streams.EntityCheckpointKey.class,

@@ -17,6 +17,7 @@ import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -42,7 +43,7 @@ import static org.pragmatica.lang.Option.some;
 /// What the leader has to write so that the stream catalog says what the committed stream configurations say. Computed from one read of the rows
 /// and from nothing else: a change missed during a leader change is found the same way as one just announced.
 ///
-/// @param steps       writes a present configuration asks for
+/// @param steps       writes a present configuration asks for, and the removal of what an ended stream leaves behind
 /// @param retirements writes for names whose configuration is absent. Absent here can also mean "not applied here yet", so they may be
 ///                    submitted only from a read made after every committed row was applied
 /// @param alarms      configurations that get no entry, or whose change is refused
@@ -188,7 +189,8 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
                                                           named.getValue(),
                                                           mint)),
                          unconfigured(rows,
-                                      byAddress.keySet()).map(StreamCatalogPlan::retirement))
+                                      byAddress.keySet()).map(StreamCatalogPlan::retirement),
+                         marksOfEndedStreams(rows).map(StreamCatalogPlan::stepOnly))
                      .flatMap(plans -> plans)
                      .reduce(NOTHING, StreamCatalogPlan::and);
     }
@@ -377,6 +379,43 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
                                  List.of(ending(entry,
                                                 entry.active().map(_ -> retired(entry.address())))),
                                  Set.of());
+    }
+
+    /// One step per ended stream that still has marks of declared losses. The end of a stream is final, so nothing has to be waited for; the step
+    /// expects the ended definition unchanged. It follows the end in a pass of its own, and so also takes a mark committed next to the end.
+    private static Stream<Step> marksOfEndedStreams(Map<AetherKey, AetherValue> rows) {
+        return rows.keySet()
+                   .stream()
+                   .filter(DeclaredLossKey.class::isInstance)
+                   .map(DeclaredLossKey.class::cast)
+                   .collect(Collectors.groupingBy(DeclaredLossKey::uid))
+                   .entrySet()
+                   .stream()
+                   .flatMap(marked -> marksRemoval(rows,
+                                                   marked.getKey(),
+                                                   marked.getValue()).stream());
+    }
+
+    private static Option<Step> marksRemoval(Map<AetherKey, AetherValue> rows, StreamUid uid, List<DeclaredLossKey> marks) {
+        return StreamCatalog.definition(rows, uid)
+                            .filter(definition -> definition.state() == StreamLifecycleState.TOMBSTONED)
+                            .map(definition -> marksRemoval(rows,
+                                                            new ReadWitness<>(StreamDefKey.streamDefKey(uid),
+                                                                              some(definition)),
+                                                            marks));
+    }
+
+    private static Step marksRemoval(Map<AetherKey, AetherValue> rows, ReadWitness<AetherKey> ended, List<DeclaredLossKey> marks) {
+        return Step.step(ended.key(),
+                         List.of(ended),
+                         marks.stream()
+                              .map(mark -> removal(rows, mark))
+                              .toList(),
+                         none());
+    }
+
+    private static Mutation<AetherKey, AetherValue> removal(Map<AetherKey, AetherValue> rows, AetherKey key) {
+        return new Mutation<>(key, option(rows.get(key)), none());
     }
 
     /// What closes the alarms of an earlier plan that this one does not have. An alarm that only gives another reason now is not closed.

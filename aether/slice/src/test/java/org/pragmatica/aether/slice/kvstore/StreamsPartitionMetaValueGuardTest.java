@@ -642,6 +642,7 @@ class StreamsPartitionMetaValueGuardTest {
         assertOnlyTheNextRevision(moved(), meta(B, B, E2, ABC, List.of(start(E1, 0), start(E2, 5)), fence(A), 2), "CommitEpochStart");
         assertOnlyTheNextRevision(first(), meta(A, A, E1, ABC, starts, Option.none(), 3), "CfRaise");
         assertOnlyTheNextRevision(committed(meta(A, A, E1, ABC, List.of(), Option.none(), 2)), meta(A, A, E1, ABC, starts, Option.none(), 2), "CommitFirstStartOfTerm");
+        assertOnlyTheNextRevision(started(), meta(C, C, E3, ABC, List.of(start(E1, 0), start(E3, 3)), Option.none(), 2), "StartAfterTotalLoss");
     }
 
     private void assertOnlyTheNextRevision(PartitionMetaValue from, PartitionMetaValue to, String row) {
