@@ -15,7 +15,7 @@ run_case() {
     WORK="$WORK" LIB="$HERE/../lib/common.sh" bash -c '
         source "$LIB" > /dev/null 2>&1; set +e +u
         cleanup() { local rc=$?; if [ "$BASHPID" = "$$" ]; then echo "$rc" >> "$WORK/own"; else echo x >> "$WORK/foreign"; fi; }
-        pred() { command sleep 0.05; }
+        pred() { command sleep 0.05; }  # sleep-ok: fixture: keeps the signalled process alive
         # elsewhere: run the installed EXIT trap in another process, as a child caught in the window does.
         elsewhere() { eval "set -- $(trap -p EXIT)"; ( eval "$3" ); }
         hit() { local i j; for i in $(seq 1500); do proc_start pred > /dev/null 2>&1
@@ -36,7 +36,7 @@ run_case "E3 under errexit the cleanup still sees the failing status" 'set -e; t
 # The first call under a zero deadline gets a full second, also when it starts just before SECONDS ticks.
 WORK="$WORK" LIB="$HERE/../lib/common.sh" bash -c '
     source "$LIB" > /dev/null 2>&1; set +e +u
-    slow() { command sleep 0.6; }
+    slow() { command sleep 0.6; }  # sleep-ok: fixture: the call that must outlast the next tick of SECONDS
     t=$SECONDS; while [ "$SECONDS" = "$t" ]; do :; done
     command sleep 0.8  # sleep-ok: places the call 0.2 s before the next tick of SECONDS
     TIMEOUT_SCALE=0 poll_until 5 slow'
