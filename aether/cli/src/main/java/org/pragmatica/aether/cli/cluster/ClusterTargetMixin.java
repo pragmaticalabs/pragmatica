@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.cli.AetherCli;
 import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.lang.Cause;
@@ -21,6 +22,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import picocli.CommandLine;
+import picocli.CommandLine.Model.CommandSpec;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
@@ -35,6 +37,10 @@ public class ClusterTargetMixin {
 
     @CommandLine.Option(names = "--cluster", converter = NonBlankTarget.class, description = "Override active cluster — target named cluster instead (CLI > active-context)")
     private String clusterName;
+
+    /// The command that mixes this in; absent when the mixin is used without picocli.
+    @CommandLine.Spec(CommandLine.Spec.Target.MIXEE)
+    private CommandSpec mixee;
 
     @Contract
     void setClusterName(String value) {
@@ -54,9 +60,20 @@ public class ClusterTargetMixin {
             return new ClusterTargetError.InvalidClusterName(clusterName).result();
         }
 
-        return registryLoader.get()
-                             .mapError(c -> new ClusterTargetError.RegistryUnavailable(c.message()))
+        return TargetConflict.refuseSecondTarget(connectAddress(),
+                                                 clusterName)
+                             .flatMap(_ -> registryLoader.get()
+                                                         .mapError(c -> new ClusterTargetError.RegistryUnavailable(c.message())))
                              .flatMap(this::resolveAndInstall);
+    }
+
+    /// The address `-c`/`--connect` gave the session, read from the CLI root. The one a REPL puts in front of each line
+    /// is not it.
+    private Option<String> connectAddress() {
+        return option(mixee).flatMap(spec -> option(spec.root().userObject()))
+                     .filter(AetherCli.class::isInstance)
+                     .map(AetherCli.class::cast)
+                     .flatMap(AetherCli::connectAddress);
     }
 
     boolean isOverrideAcceptable() {
