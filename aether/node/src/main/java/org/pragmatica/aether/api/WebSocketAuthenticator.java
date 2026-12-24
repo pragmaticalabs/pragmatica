@@ -47,7 +47,8 @@ public final class WebSocketAuthenticator {
     private final TimeSpan recheckInterval;
     private final Map<String, AuthenticatedSession> authenticatedSessions = new ConcurrentHashMap<>();
     private final Map<String, Long> pendingSessions = new ConcurrentHashMap<>();
-    private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean started = new AtomicBoolean(false);
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
 
     private final AtomicReference<Option<ScheduledFuture<?>>> recheckTask = new AtomicReference<>(Option.none());
 
@@ -80,21 +81,27 @@ public final class WebSocketAuthenticator {
         return new WebSocketAuthenticator(securityValidator, securityEnabled, authTimeoutMs, recheckInterval);
     }
 
-    /// Starts the periodic re-check. A second call while it runs changes nothing.
+    /// Starts the periodic re-check. A second call changes nothing, and neither does a call after [#stop].
     public void start() {
-        if (!running.compareAndSet(false, true)) {
+        if (!started.compareAndSet(false, true)) {
             return;
         }
 
         recheckTask.set(Option.some(SharedScheduler.scheduleAtFixedRate(this::recheckSessions, recheckInterval)));
+
+        // Read after the task is stored: a stop() that came before, or in between, found no task to cancel.
+        if (stopped.get()) {
+            cancelRecheck();
+        }
     }
 
-    /// Stops the periodic re-check.
+    /// Stops the periodic re-check for good: a later [#start], or one running at the same time, leaves no tick behind.
     public void stop() {
-        if (!running.compareAndSet(true, false)) {
-            return;
-        }
+        stopped.set(true);
+        cancelRecheck();
+    }
 
+    private void cancelRecheck() {
         recheckTask.getAndSet(Option.none()).onPresent(task -> task.cancel(false));
     }
 

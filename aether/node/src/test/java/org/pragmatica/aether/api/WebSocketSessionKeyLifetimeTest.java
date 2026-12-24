@@ -164,6 +164,21 @@ class WebSocketSessionKeyLifetimeTest {
         assertThat(session.sent).as("never told it is in").noneMatch(text -> text.contains("AUTH_SUCCESS"));
     }
 
+    @Test
+    void start_startsNoTick_afterStop() throws InterruptedException {
+        var checks = new AtomicReference<>(new CountDownLatch(1));
+
+        authenticator = authenticator(TICK, new CountingValidator(keys.validator(Map.of()), checks));
+        keys.putActive(KEY_ID, KEY);
+        authenticated("s1", KEY);
+        authenticator.stop();
+        checks.set(new CountDownLatch(1));
+
+        authenticator.start();
+
+        assertThat(checks.get().await(500, TimeUnit.MILLISECONDS)).as("ticks after stop").isFalse();
+    }
+
     private WebSocketAuthenticator authenticator(TimeSpan recheckInterval) {
         var configured = Map.of(CONFIG_KEY, new ApiKeyEntry("config-key", Set.of("service"), "VIEWER"));
 
