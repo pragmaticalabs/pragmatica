@@ -108,7 +108,8 @@ public final class SwimTestProtocols {
                                                () -> true,
                                                id -> false,
                                                SerialExecutor.quiescingSerialExecutor(),
-                                               lifetimes));
+                                               lifetimes,
+                                               SwimClock.systemClock()));
     }
 
     /// #3754: as [#swimProtocolOnLifetimes], on the production (non-waiting) executor, for a test that holds the
@@ -127,6 +128,7 @@ public final class SwimTestProtocols {
                                                () -> true,
                                                id -> false,
                                                SerialExecutor.serialExecutor(),
-                                               lifetimes));
+                                               lifetimes,
+                                               SwimClock.systemClock()));
     }
 }

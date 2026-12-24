@@ -354,7 +354,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// would ride), and [#refreshSelfAlive] advances the self-incarnation to out-rank it.
     /// Seeded to construction time so a fresh node has a full at-risk window of grace before
     /// its first proactive bump.
-    private final AtomicLong lastInboundReachabilityAt = new AtomicLong(System.currentTimeMillis());
+    private final AtomicLong lastInboundReachabilityAt;
     /// Fix 1 (#336): epoch-ms of the last at-risk self-incarnation advance, rate-limiting the
     /// proactive bump to at most once per at-risk window so a silently-isolated node does not
     /// flood incarnation churn (over-bumping would break anti-oscillation). `0` = never bumped.
@@ -366,6 +366,8 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// loop before [#start], as it always could.
     private final AtomicReference<OwnerLifetime> lifetime;
     private final Supplier<OwnerLifetime> lifetimes;
+    /// Every time reading of this protocol (#4559): durations and ages only, no reading leaves the node.
+    private final SwimClock clock;
     private final AtomicReference<Option<Handle>> tickFuture = new AtomicReference<>(none());
     /// The join-announce loop's handle, retained so a re-announce can supersede it. [#stop] does not cancel it:
     /// ending the [#lifetime] does (#501, #3754).
@@ -613,11 +615,13 @@ public final class SwimProtocol implements SwimMessageHandler {
              isBooting,
              transportConnected,
              stateExecutor,
-             OwnerLifetime::ownerLifetime);
+             OwnerLifetime::ownerLifetime,
+             SwimClock.systemClock());
     }
 
     /// The scheduling seam, injected as the lifetime source (#3754): production passes the shared default, a test passes
-    /// a supplier of lifetimes over a fake scheduler.
+    /// a supplier of lifetimes over a fake scheduler. `clock` is the time seam (#4559): production passes the system clock, a
+    /// test passes one it can step.
     SwimProtocol(SwimConfig config,
                  SwimTransport transport,
                  SwimMembershipListener listener,
@@ -626,7 +630,10 @@ public final class SwimProtocol implements SwimMessageHandler {
                  BooleanSupplier isBooting,
                  Predicate<NodeId> transportConnected,
                  SerialExecutor stateExecutor,
-                 Supplier<OwnerLifetime> lifetimes) {
+                 Supplier<OwnerLifetime> lifetimes,
+                 SwimClock clock) {
+        this.clock = clock;
+        this.lastInboundReachabilityAt = new AtomicLong(clock.wallMillis());
         this.lifetimes = lifetimes;
         this.lifetime = new AtomicReference<>(lifetimes.get());
         this.stateExecutor = stateExecutor;
@@ -820,7 +827,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        memberFirstSeenAt.putIfAbsent(nodeId, System.currentTimeMillis());
+        memberFirstSeenAt.putIfAbsent(nodeId, clock.wallMillis());
         notifyMemberJoined(member);
     }
 
@@ -1130,7 +1137,7 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     private boolean withinAppGossipRate() {
         requireConfined("withinAppGossipRate");
-        var now = System.currentTimeMillis();
+        var now = clock.wallMillis();
         var windowStart = appGossipWindowStartMs.get();
 
         if (now - windowStart >= APP_GOSSIP_WINDOW_MS && appGossipWindowStartMs.compareAndSet(windowStart, now)) {
@@ -1343,7 +1350,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// the unchanged incarnation (today's rebroadcast behavior).
     private long refreshedSelfIncarnation(long currentIncarnation) {
         requireConfined("refreshedSelfIncarnation");
-        var now = System.currentTimeMillis();
+        var now = clock.wallMillis();
 
         if (!atRiskOfUnheardSuspicion(now) || !atRiskBumpDue(now)) {
             return currentIncarnation;
@@ -1383,7 +1390,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// verified Ack to a probe we sent), resetting the at-risk clock.
     private void recordInboundReachability() {
         requireConfined("recordInboundReachability");
-        lastInboundReachabilityAt.set(System.currentTimeMillis());
+        lastInboundReachabilityAt.set(clock.wallMillis());
     }
 
     private void probeTarget(SwimMember target, OwnerLifetime lt) {
@@ -1394,7 +1401,7 @@ public final class SwimProtocol implements SwimMessageHandler {
 
         lastProbedAt.put(target.nodeId(), probeOrdinal.incrementAndGet());
         pendingProbes.put(seq,
-                          PendingProbe.pendingProbe(target.nodeId(), System.currentTimeMillis(), false, lt));
+                          PendingProbe.pendingProbe(target.nodeId(), clock.wallMillis(), false, lt));
         // A failed probe SEND is local trouble (Wave-6 Lifeguard): this node could not even
         // get the datagram out, so it is the likely degraded party.
         transport.send(target.address(),
@@ -1407,7 +1414,7 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     private void expireSuspectMembers() {
         requireConfined("expireSuspectMembers");
-        expireSuspectMembers(System.currentTimeMillis());
+        expireSuspectMembers(clock.wallMillis());
     }
 
     private void expireSuspectMembers(long now) {
@@ -1428,7 +1435,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// purely for SWIM-map refutability/tombstone correctness.
     private void cleanupFaultyMembers() {
         requireConfined("cleanupFaultyMembers");
-        var now = System.currentTimeMillis();
+        var now = clock.wallMillis();
         var cleanupThreshold = config.suspectTimeout().millis() * 3;
         var iterator = members.entrySet().iterator();
 
@@ -1537,7 +1544,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        tombstones.put(peer, new Tombstone(incarnation, System.currentTimeMillis()));
+        tombstones.put(peer, new Tombstone(incarnation, clock.wallMillis()));
         LOG.debug("SWIM tombstone set at FAULTY edge for id {} (incarnation {}, everSeenHealthy={})",
                   peer.id(),
                   incarnation,
@@ -1618,7 +1625,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        putDeathRecord(peer, new DeathRecord(incarnation, token, System.currentTimeMillis()));
+        putDeathRecord(peer, new DeathRecord(incarnation, token, clock.wallMillis()));
     }
 
     @Contract
@@ -1701,7 +1708,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     public boolean withinJoinGrace(NodeId peer) {
         var graceMs = config.joinGrace().millis();
 
-        return option(memberFirstSeenAt.get(peer)).map(firstSeen -> System.currentTimeMillis() - firstSeen < graceMs)
+        return option(memberFirstSeenAt.get(peer)).map(firstSeen -> clock.wallMillis() - firstSeen < graceMs)
                      .or(false);
     }
 
@@ -1757,11 +1764,7 @@ public final class SwimProtocol implements SwimMessageHandler {
 
         confirmers.add(accuser);
 
-        return new Suspicion(System.currentTimeMillis(),
-                             baseMs,
-                             baseMs * lhmMultiplier(),
-                             expectedConfirmers,
-                             confirmers);
+        return new Suspicion(clock.wallMillis(), baseMs, baseMs * lhmMultiplier(), expectedConfirmers, confirmers);
     }
 
     /// Record an independent dogpile confirmation of an ACTIVE suspicion of `suspect`
@@ -1965,7 +1968,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         // isFaultyAndExpired). The pre-fix suspect start-stamp re-stamp written here was
         // removed by expireSuspectIfOverdue in the same tick, defeating the designed
         // suspectTimeout×3 residency (Wave-1 measured 2–4 ms) — so it is gone.
-        faultyStampedAtMs.put(member.nodeId(), System.currentTimeMillis());
+        faultyStampedAtMs.put(member.nodeId(), clock.wallMillis());
         tombstoneOnFaultyEdge(member.nodeId(), faulty.incarnation());
         // FIRST-HAND: this node's OWN probe cycle expired (handleProbeTimeout → markSuspect →
         // suspect-window expiry → here). Direct local evidence — the death path proceeds unconditionally.
@@ -2501,7 +2504,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     private void probeAddressCandidate(InetSocketAddress sender, Announce announce) {
         requireConfined("probeAddressCandidate");
         var id = announce.nodeInfo().id();
-        var now = System.currentTimeMillis();
+        var now = clock.wallMillis();
         var alreadyProbed = addressCandidates.values()
                                              .stream()
                                              .anyMatch(candidate -> candidate.member()
@@ -2536,7 +2539,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     }
 
     private void sweepAddressCandidates() {
-        sweepAddressCandidates(System.currentTimeMillis());
+        sweepAddressCandidates(clock.wallMillis());
     }
 
     @Contract
@@ -2596,7 +2599,7 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     private boolean dueForReport(String key) {
         requireConfined("dueForReport");
-        var now = System.currentTimeMillis();
+        var now = clock.wallMillis();
         var last = addressConflictReportedAt.get(key);
 
         if (last != null && now - last < ADDRESS_CONFLICT_REPORT_WINDOW_MS) {
@@ -2869,7 +2872,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        memberFirstSeenAt.putIfAbsent(member.nodeId(), System.currentTimeMillis());
+        memberFirstSeenAt.putIfAbsent(member.nodeId(), clock.wallMillis());
         notifyMemberJoined(member);
     }
 
@@ -3218,10 +3221,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         var relaySeq = sequenceCounter.incrementAndGet();
 
         pendingRelays.put(relaySeq,
-                          new RelayInfo(pingReq.sequence(),
-                                        requesterAddress,
-                                        target.nodeId(),
-                                        System.currentTimeMillis()));
+                          new RelayInfo(pingReq.sequence(), requesterAddress, target.nodeId(), clock.wallMillis()));
         var piggyback = withRequesterIdentity(piggybackBuffer.peekUpdates(config.maxPiggyback(), piggybackBudgetBytes),
                                               pingReq.from());
         var ping = Ping.relayedPing(selfId, relaySeq, piggyback, pingReq.from());
@@ -3427,7 +3427,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        memberFirstSeenAt.putIfAbsent(update.nodeId(), System.currentTimeMillis());
+        memberFirstSeenAt.putIfAbsent(update.nodeId(), clock.wallMillis());
         switch (update.state()) {
             case ALIVE -> applyNewAliveMember(member);
             case SUSPECT -> applyNewSuspectMember(member);
@@ -3499,7 +3499,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        faultyStampedAtMs.put(member.nodeId(), System.currentTimeMillis());
+        faultyStampedAtMs.put(member.nodeId(), clock.wallMillis());
         listener.onMemberFaulty(member, false);
         emitFaultyOrUnknown(member.nodeId(), member.incarnation(), false);
     }
@@ -3717,7 +3717,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         endSuspicion(updated.nodeId());
         // Wave-6 H8: the gossip-driven FAULTY edge stamps the residency clock too, so the member
         // stays resident (refutable) for the designed window instead of being swept on the next tick.
-        faultyStampedAtMs.put(updated.nodeId(), System.currentTimeMillis());
+        faultyStampedAtMs.put(updated.nodeId(), clock.wallMillis());
         tombstoneOnFaultyEdge(updated.nodeId(), updated.incarnation());
         listener.onMemberFaulty(updated, false);
         emitFaultyOrUnknown(updated.nodeId(), updated.incarnation(), false);
@@ -4115,7 +4115,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         requireConfined("replayFaultyEdge");
         LOG.info("SWIM cold-boot suppression lifted (#1830): replaying the deferred FAULTY edge for never-HEALTHY peer {}",
                  member.nodeId().id());
-        faultyStampedAtMs.put(member.nodeId(), System.currentTimeMillis());
+        faultyStampedAtMs.put(member.nodeId(), clock.wallMillis());
         tombstoneOnFaultyEdge(member.nodeId(), member.incarnation());
         emitFaultyOrUnknown(member.nodeId(), member.incarnation(), firstHand);
     }
