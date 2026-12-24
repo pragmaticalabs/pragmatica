@@ -46,7 +46,7 @@ class UnreadableDeploymentRecordTest {
     private static final String CANNOT_BE_READ = "cannot be read";
     private static final String WAY_OUT = "end it with: rollback ";
     private static final String GARBAGE = "#garbage#";
-    private static final BlueprintId OTHER_APP = BlueprintId.blueprintId("org.test:other-app:3.0.0").unwrap();
+    private static final BlueprintId OTHER_APP = BlueprintId.blueprintId("org.test:owning-app:3.0.0").unwrap();
     private static final Version V3 = Version.version("3.0.0").unwrap();
     /// As many stages as the canary was started with, so only their order is wrong.
     private static final List<Integer> FALLING_PERCENTS = List.of(90, 40, 10, 3, 2);
@@ -297,7 +297,8 @@ class UnreadableDeploymentRecordTest {
     private static AppBlueprintValue otherBlueprint() {
         var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V3), 3, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OTHER_APP, List.of(slice)), 1L);
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OTHER_APP, List.of(slice)),
+                                                   1L);
     }
 
     private static Result<Deployment> startOther(DeploymentManager manager) {

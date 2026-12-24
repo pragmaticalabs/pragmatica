@@ -564,11 +564,11 @@ class DeploymentRecordFenceTest {
 
         @Test
         void start_unreadableRolloutOfASharedSliceCommitsFirst_refusedNamingIt() {
-            commitTarget(SECOND_SLICE.base(), OLD);
+            commitTarget(SECOND_SLICE.base(), OLD, OTHER_BLUEPRINT);
             commitTarget(THIRD_SLICE.base(), NEW);
             publish(SLICE, THIRD_SLICE);
             publish(OTHER_BLUEPRINT, SECOND_SLICE, THIRD_SLICE);
-            beforeNextCommit(() -> makeUnreadable(succeeded(start(OTHER_BLUEPRINT, NEW)).deploymentId()));
+            beforeNextCommit(this::startUnreadablyAsTheOwnerForTheMoment);
 
             var refusal = causeOf(start());
 
@@ -577,6 +577,13 @@ class DeploymentRecordFenceTest {
                       .containsExactly(OTHER_BLUEPRINT);
             assertThat(refusal.message()).contains(activeRecords().getFirst().deploymentId());
             assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
+        }
+
+        /// A slice has one owner, so the other blueprint holds the shared slice only while its rollout is started.
+        private void startUnreadablyAsTheOwnerForTheMoment() {
+            commitTarget(THIRD_SLICE.base(), NEW, OTHER_BLUEPRINT);
+            makeUnreadable(succeeded(start(OTHER_BLUEPRINT, NEW)).deploymentId());
+            commitTarget(THIRD_SLICE.base(), NEW);
         }
 
         private String startUnreadable() {

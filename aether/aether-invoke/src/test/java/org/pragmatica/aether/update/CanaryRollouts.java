@@ -21,6 +21,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
 
@@ -60,7 +61,9 @@ final class CanaryRollouts {
         var store = emptyStore();
 
         seed(store, AppBlueprintKey.appBlueprintKey(OWNER), ownerBlueprint(V2));
-        seed(store, SliceTargetKey.sliceTargetKey(BASE), SliceTargetValue.sliceTargetValue(V1, 3));
+        seed(store,
+             SliceTargetKey.sliceTargetKey(BASE),
+             SliceTargetValue.sliceTargetValue(V1, 3, Option.some(OWNER)));
 
         return store;
     }
