@@ -4,6 +4,7 @@
 package org.pragmatica.aether.slice.kvstore;
 
 import org.pragmatica.aether.slice.ConsistencyMode;
+import org.pragmatica.aether.slice.StreamConfigChange;
 import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.TruncationDeclaration;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// #1883, durability only increases: `StreamDefValue.admitsFrom` is the one enforcer, so a leader transaction that lowers `rf` or `cf`, changes
 /// the partitions or the storage instance, or revives a tombstoned stream is refused by the applier and applies none of its mutations. So is a
 /// change of maximum event size, encryption key id or truncation, which are fixed for a stream's life. Every
@@ -28,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StreamsStreamDefValueGuardTest {
     private static final long CREATED = 1_700_000_000_000L;
     private static final long INCARNATION = 7L;
+
     private StreamsKvHarness kv;
     private StreamAddress address;
 
@@ -41,14 +44,36 @@ class StreamsStreamDefValueGuardTest {
         return def(partitions, rf, cf, instance, state, 100L);
     }
 
-    private StreamDefValue def(int partitions, int rf, int cf, String instance, StreamLifecycleState state, long maxCount) {
-        var retention = RetentionPolicy.retentionPolicy(Option.none(), Option.none(), Option.some(maxCount), false, RetentionCombinator.ANY);
+    private StreamDefValue def(int partitions,
+                               int rf,
+                               int cf,
+                               String instance,
+                               StreamLifecycleState state,
+                               long maxCount) {
+        var retention = RetentionPolicy.retentionPolicy(Option.none(),
+                                                        Option.none(),
+                                                        Option.some(maxCount),
+                                                        false,
+                                                        RetentionCombinator.ANY);
 
-        return StreamDefValue.streamDefValue(address, partitions, rf, cf, instance, retention, state, CREATED, INCARNATION, settings(1_048_576L));
+        return StreamDefValue.streamDefValue(address,
+                                             partitions,
+                                             rf,
+                                             cf,
+                                             instance,
+                                             retention,
+                                             state,
+                                             CREATED,
+                                             INCARNATION,
+                                             settings(1_048_576L));
     }
 
     private static StreamSettings settings(long maxEventSizeBytes) {
-        return StreamSettings.streamSettings(maxEventSizeBytes, ConsistencyMode.EVENTUAL, StreamCompression.NONE, Option.none(), Option.none());
+        return StreamSettings.streamSettings(maxEventSizeBytes,
+                                             ConsistencyMode.EVENTUAL,
+                                             StreamCompression.NONE,
+                                             Option.none(),
+                                             Option.none());
     }
 
     private static StreamSettings encryptedWith(String keyId) {
@@ -61,8 +86,12 @@ class StreamsStreamDefValueGuardTest {
 
     /// A declaration with truncation after `groupIdleExpiryMs`, none for none, and the expected ingress, which is not a fixed setting.
     private static StreamSettings declaring(Option<Long> groupIdleExpiryMs, long ingress) {
-        var truncation = groupIdleExpiryMs.map(idle -> TruncationDeclaration.truncationDeclaration(Option.none(), Option.some(idle)));
-        var declaration = StreamDeclaration.streamDeclaration(Option.none(), truncation, Option.none(), Option.some(ingress));
+        var truncation = groupIdleExpiryMs.map(idle -> TruncationDeclaration.truncationDeclaration(Option.none(),
+                                                                                                   Option.some(idle)));
+        var declaration = StreamDeclaration.streamDeclaration(Option.none(),
+                                                              truncation,
+                                                              Option.none(),
+                                                              Option.some(ingress));
 
         return StreamSettings.streamSettings(1_048_576L,
                                              ConsistencyMode.EVENTUAL,
@@ -96,6 +125,10 @@ class StreamsStreamDefValueGuardTest {
         assertThat(kv.step(Option.some(from), to)).as(why).isFalse();
         assertThat(kv.sidePresent).as("a refused transaction applies none of its mutations").isFalse();
         assertThat(kv.stored()).as("the committed value is untouched").isEqualTo(from);
+    }
+
+    private static void assertRefusedByName(StreamSettings from, StreamSettings to, String key) {
+        assertThat(from.refusedChange(to).map(StreamConfigChange::key)).isEqualTo(Option.some(key));
     }
 
     @Test
@@ -144,6 +177,7 @@ class StreamsStreamDefValueGuardTest {
 
         assertRefused(from, with(from, INCARNATION, settings(4_096L)), "maxEventSizeBytes 1048576 -> 4096");
         assertRefused(from, with(from, INCARNATION, settings(2_097_152L)), "maxEventSizeBytes 1048576 -> 2097152");
+        assertRefusedByName(from.settings(), settings(4_096L), "max_event_size");
     }
 
     @Test
@@ -154,6 +188,7 @@ class StreamsStreamDefValueGuardTest {
         assertRefused(plain, encrypted, "encryptionKeyId none -> key-1");
         assertRefused(encrypted, plain, "encryptionKeyId key-1 -> none");
         assertRefused(encrypted, with(plain, INCARNATION, encryptedWith("key-2")), "encryptionKeyId key-1 -> key-2");
+        assertRefusedByName(plain.settings(), encrypted.settings(), "encryption_key_id");
     }
 
     @Test
@@ -163,7 +198,10 @@ class StreamsStreamDefValueGuardTest {
 
         assertRefused(undeclared, truncated, "truncation none -> declared");
         assertRefused(truncated, undeclared, "truncation declared -> none");
-        assertRefused(truncated, with(undeclared, INCARNATION, declaring(Option.some(2_000L), 10L)), "truncation 1000 -> 2000");
+        assertRefused(truncated,
+                      with(undeclared, INCARNATION, declaring(Option.some(2_000L), 10L)),
+                      "truncation 1000 -> 2000");
+        assertRefusedByName(undeclared.settings(), truncated.settings(), "[truncation]");
     }
 
     @Test
@@ -192,12 +230,16 @@ class StreamsStreamDefValueGuardTest {
     void durabilityRaiseAndRetentionChange_areAdmitted() {
         var from = active();
 
-        assertThat(kv.step(Option.some(from), def(4, 4, 3, "streams", StreamLifecycleState.ACTIVE, 500L))).as("rf 3 -> 4, cf 2 -> 3, retention").isTrue();
+        assertThat(kv.step(Option.some(from),
+                           def(4, 4, 3, "streams", StreamLifecycleState.ACTIVE, 500L))).as("rf 3 -> 4, cf 2 -> 3, retention")
+                  .isTrue();
     }
 
     @Test
     void firstWrite_ofATombstonedStream_isRefused() {
-        assertThat(kv.step(Option.none(), def(4, 3, 2, "streams", StreamLifecycleState.TOMBSTONED))).as("a stream is created active").isFalse();
+        assertThat(kv.step(Option.none(),
+                           def(4, 3, 2, "streams", StreamLifecycleState.TOMBSTONED))).as("a stream is created active")
+                  .isFalse();
     }
 
     @Test
@@ -206,7 +248,6 @@ class StreamsStreamDefValueGuardTest {
 
         assertThat(kv.remove(live)).as("an active definition is not deleted from under its stream").isFalse();
         assertThat(kv.stored()).isEqualTo(live);
-
         var tombstoned = def(4, 3, 2, "streams", StreamLifecycleState.TOMBSTONED);
 
         assertThat(kv.step(Option.some(live), tombstoned)).isTrue();

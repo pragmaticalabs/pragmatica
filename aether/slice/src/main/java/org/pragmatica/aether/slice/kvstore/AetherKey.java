@@ -3455,8 +3455,9 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         Fn1<Cause, String> STREAM_HOLDER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams holder key format: %s");
 
-        /// Resolves a stream address of any kind to the active stream uid (spec 3.2), whose value is [AetherValue.Streams.StreamNameIndexValue]. The
-        /// address stands in the key unescaped: no address contains a `/`. Cluster state, backed up. A [LeaderAuthorizedKey]: a bare `Put` is dropped, whatever its value, so only a leader transaction writes it.
+        /// Resolves a stream address of any kind to the active stream uid, whose value is [AetherValue.Streams.StreamNameIndexValue]. The address
+        /// stands in the key unescaped: no address contains a `/`. Cluster state, backed up. A [LeaderAuthorizedKey]: a bare `Put` is dropped,
+        /// whatever its value, so only a leader transaction writes it.
         record StreamNameIndexKey(StreamAddress address) implements ClusterStateKey, LeaderAuthorizedKey {
             private static final String PREFIX = ROOT + "name-index/";
 

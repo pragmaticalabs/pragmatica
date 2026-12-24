@@ -5884,8 +5884,9 @@ public sealed interface AetherValue {
             }
         }
 
-        /// The settings of a stream a redeploy may replace, copied from its [StreamConfig]. `encryptionKeyId` NAMES the key records are encrypted
-        /// with; the key itself is never stored here.
+        /// Settings of a stream copied from its [StreamConfig]. `maxEventSizeBytes`, `encryptionKeyId` and the truncation of `declaration` are
+        /// fixed for the stream's life; the remaining settings may change. `encryptionKeyId` NAMES the key records are encrypted with; the key itself
+        /// is never stored here.
         @Codec
         record StreamSettings(long maxEventSizeBytes,
                               ConsistencyMode consistencyMode,
@@ -5899,12 +5900,23 @@ public sealed interface AetherValue {
                                                         Option<StreamDeclaration> declaration) {
                 return new StreamSettings(maxEventSizeBytes, consistencyMode, compression, encryptionKeyId, declaration);
             }
+
+            /// The first fixed setting `incoming` changes against these, none when it may replace them: [StreamConfigChange#immutableKeyChange].
+            public Option<StreamConfigChange> refusedChange(StreamSettings incoming) {
+                return StreamConfigChange.immutableKeyChange(maxEventSizeBytes,
+                                                             incoming.maxEventSizeBytes,
+                                                             encryptionKeyId,
+                                                             incoming.encryptionKeyId,
+                                                             declaration,
+                                                             incoming.declaration);
+            }
         }
 
-        /// The authoritative configuration and lifecycle of one stream (spec 3.2, `StreamDefKey`). `incarnation` is that of the [StreamConfig] the
-        /// definition is derived from: a stream deleted and created again under the same address has another one, and another definition. `cf` is the REQUESTED confirmation factor; each
-        /// partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: durability only
-        /// increases (#1883), decided by [#admitsFrom], the one enforcer.
+        /// The authoritative configuration and lifecycle of one stream (`StreamDefKey`). `incarnation` is that of the [StreamConfig] the definition
+        /// is derived from: a stream deleted and created again under the same address has another one, and another definition. `cf` is the REQUESTED
+        /// confirmation factor; each partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]:
+        /// durability only increases (#1883) and the settings fixed for a stream's life stay (see [StreamSettings]), decided by [#admitsFrom], the
+        /// one enforcer.
         record StreamDefValue(StreamAddress address,
                               int partitions,
                               int rf,
@@ -5977,7 +5989,9 @@ public sealed interface AetherValue {
                        && storageInstance.equals(from.storageInstance)
                        && address.equals(from.address)
                        && createdAtMs == from.createdAtMs
-                       && incarnation == from.incarnation;
+                       && incarnation == from.incarnation
+                       && from.settings.refusedChange(settings)
+                                       .isEmpty();
             }
         }
 
