@@ -70,6 +70,9 @@ import org.pragmatica.aether.slice.topology.SliceTopology;
 import org.pragmatica.aether.slice.topology.TopologyParser;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite.Decision;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Remove;
@@ -77,6 +80,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -536,9 +540,14 @@ class BlueprintServiceInstance implements BlueprintService {
     int MAX_OUTCOME_START_ATTEMPTS = 5;
 
     private AetherValue.DeploymentOutcomeValue startedOutcome(BlueprintId id, String attemptId) {
-        var successor = outcome(id).map(AetherValue.DeploymentOutcomeValue::outcomeVersion)
-                               .map(version -> version + 1)
-                               .or(AetherValue.DeploymentOutcomeValue.FIRST_VERSION);
+        return startedOutcome(outcome(id), attemptId);
+    }
+
+    private static AetherValue.DeploymentOutcomeValue startedOutcome(Option<AetherValue.DeploymentOutcomeValue> committed,
+                                                                     String attemptId) {
+        var successor = committed.map(AetherValue.DeploymentOutcomeValue::outcomeVersion)
+                                 .map(version -> version + 1)
+                                 .or(AetherValue.DeploymentOutcomeValue.FIRST_VERSION);
 
         return AetherValue.DeploymentOutcomeValue.inProgress(System.currentTimeMillis(), successor, attemptId);
     }
@@ -573,19 +582,16 @@ class BlueprintServiceInstance implements BlueprintService {
     /// completion or failure still writes its own terminal, and the status route does not report the
     /// earlier attempt's outcome against the live blueprint. Failing the caller here would tell it the
     /// opposite of what the cluster does.
+    ///
+    /// #4334: an attempt refused as older than a newer write is decided again from the committed values, not from the local store, which can
+    /// be behind them. When every submission of it is refused, that is exhaustion too, and it ends the same way.
     private Promise<ExpandedBlueprint> confirmOutcomeStart(ExpandedBlueprint expanded, String attemptId, int attempt) {
-        if (outcomeStartSettled(expanded.id(), attemptId)) {
+        if (attemptState(expanded.id()).outcomeStartSettled(attemptId)) {
             return Promise.success(expanded);
         }
 
         if (attempt >= MAX_OUTCOME_START_ATTEMPTS) {
-            log.warn("Blueprint {} is published; its apply-start record was fenced out after {} attempts by"
-                    + " terminal writes for a previous apply. That terminal belongs to an earlier attempt, so"
-                    + " this apply is still treated as in progress and records its own outcome when it settles.",
-                     expanded.id().asString(),
-                     attempt);
-
-            return Promise.success(expanded);
+            return outcomeStartGivenUp(expanded, attempt);
         }
 
         log.debug("Apply-start record for blueprint {} was fenced out (attempt {}), retrying against the"
@@ -593,26 +599,139 @@ class BlueprintServiceInstance implements BlueprintService {
                   expanded.id().asString(),
                   attempt);
 
-        return cluster.apply(List.<KVCommand<AetherKey>> of(new Put<>(DeploymentOutcomeKey.deploymentOutcomeKey(expanded.id()),
-                                                                      startedOutcome(expanded.id(),
-                                                                                     attemptId))))
-                      .flatMap(_ -> confirmOutcomeStart(expanded, attemptId, attempt + 1));
+        return attemptWrite(expanded.id(),
+                            held -> outcomeStartOver(expanded.id(),
+                                                     attemptId,
+                                                     held)).submit(outcomeStartWrite(expanded.id(),
+                                                                                     attemptId,
+                                                                                     outcome(expanded.id())))
+                           .fold(result -> result.fold(cause -> outcomeStartRefused(expanded, attempt + 1, cause),
+                                                       confirmation -> afterOutcomeStart(expanded,
+                                                                                         attemptId,
+                                                                                         attempt + 1,
+                                                                                         confirmation)));
     }
 
-    /// #1974 — no apply-start write may regress a terminal, so the retry stops on any of:
-    ///   - an IN_PROGRESS record (ours, or a competing publish's identical one);
-    ///   - a record that describes THIS attempt: the apply this publish started has already settled, and
-    ///     replacing its SUCCEEDED/FAILED/ROLLED_BACK with IN_PROGRESS would erase the real outcome
-    ///     (the retry used to do exactly that when the apply finished before the confirmation read);
-    ///   - a committed blueprint of ANOTHER attempt: a newer publish owns the id and its record is not ours
-    ///     to replace.
-    /// Only a terminal of an EARLIER attempt, beside this attempt's own blueprint, is retried over.
-    private boolean outcomeStartSettled(BlueprintId id, String attemptId) {
-        var inProgressOrOwn = outcome(id).filter(outcome -> outcome.status() == AetherValue.DeploymentOutcomeStatus.IN_PROGRESS || outcome.describesAttempt(attemptId))
-                                     .isPresent();
-        var superseded = committedAttempt(id).filter(committed -> !committed.equals(attemptId)).isPresent();
+    private Promise<ExpandedBlueprint> afterOutcomeStart(ExpandedBlueprint expanded,
+                                                         String attemptId,
+                                                         int attempt,
+                                                         Confirmation confirmation) {
+        return confirmation == Confirmation.SETTLED
+               ? Promise.success(expanded)
+               : confirmOutcomeStart(expanded, attemptId, attempt);
+    }
 
-        return inProgressOrOwn || superseded;
+    /// FER: only the exhausted refusals are absorbed, for the reason #972 gives on [#confirmOutcomeStart]: the apply still records its own
+    /// outcome. Every other failure is the caller's.
+    private static Promise<ExpandedBlueprint> outcomeStartRefused(ExpandedBlueprint expanded,
+                                                                  int attempt,
+                                                                  Cause cause) {
+        return cause instanceof EnsureWrite.NotSettled
+               ? outcomeStartGivenUp(expanded, attempt)
+               : cause.promise();
+    }
+
+    private static Promise<ExpandedBlueprint> outcomeStartGivenUp(ExpandedBlueprint expanded, int attempt) {
+        log.warn("Blueprint {} is published; its apply-start record was fenced out after {} attempts by"
+                + " terminal writes for a previous apply. That terminal belongs to an earlier attempt, so"
+                + " this apply is still treated as in progress and records its own outcome when it settles.",
+                 expanded.id().asString(),
+                 attempt);
+
+        return Promise.success(expanded);
+    }
+
+    private static Decision<AetherKey, Confirmation> outcomeStartOver(BlueprintId id,
+                                                                      String attemptId,
+                                                                      AttemptState held) {
+        return held.outcomeStartSettled(attemptId)
+               ? new Decision.Done<>(Confirmation.SETTLED)
+               : outcomeStartWrite(id, attemptId, held.outcome());
+    }
+
+    private static Decision.Write<AetherKey, Confirmation> outcomeStartWrite(BlueprintId id,
+                                                                             String attemptId,
+                                                                             Option<AetherValue.DeploymentOutcomeValue> committed) {
+        return confirmationWrite(new Put<>(DeploymentOutcomeKey.deploymentOutcomeKey(id),
+                                           startedOutcome(committed, attemptId)));
+    }
+
+    private static Decision.Write<AetherKey, Confirmation> confirmationWrite(KVCommand<AetherKey> put) {
+        return new Decision.Write<>(List.of(put), _ -> Confirmation.WRITTEN);
+    }
+
+    private DecidedWrite<AetherKey, AetherValue, Confirmation> attemptWrite(BlueprintId id,
+                                                                            Fn1<Decision<AetherKey, Confirmation>, AttemptState> decide) {
+        return DecidedWrite.<AetherKey, AetherValue, Confirmation> decidedWrite(cluster::apply,
+                                                                                attemptKeys(id),
+                                                                                AetherValue.class,
+                                                                                held -> decide.apply(AttemptState.attemptState(held)));
+    }
+
+    /// The order [AttemptState#attemptState] reads the values in.
+    private static List<AetherKey> attemptKeys(BlueprintId id) {
+        return List.of(DeploymentOutcomeKey.deploymentOutcomeKey(id),
+                       AetherKey.DeploymentApplyKey.deploymentApplyKey(id),
+                       AetherKey.AppBlueprintKey.appBlueprintKey(id));
+    }
+
+    private AttemptState attemptState(BlueprintId id) {
+        return AttemptState.attemptState(attemptKeys(id).stream().map(store::get).toList());
+    }
+
+    /// What a confirmation write ended with: the read after a refusal showed nothing is left to write, or the write was applied, which does not
+    /// say that it landed (a fence can still have dropped it).
+    private enum Confirmation {
+        SETTLED,
+        WRITTEN
+    }
+
+    /// What is committed about the publish attempts of one blueprint id, from the local store or from a read through the cluster.
+    private record AttemptState(Option<AetherValue.DeploymentOutcomeValue> outcome,
+                                Option<AetherValue.DeploymentApplyValue> apply,
+                                Option<AppBlueprintValue> blueprint) {
+        static AttemptState attemptState(List<Option<AetherValue>> held) {
+            return new AttemptState(typed(held.get(0), AetherValue.DeploymentOutcomeValue.class),
+                                    typed(held.get(1), AetherValue.DeploymentApplyValue.class),
+                                    typed(held.get(2), AppBlueprintValue.class));
+        }
+
+        private static <T> Option<T> typed(Option<AetherValue> held, Class<T> type) {
+            return held.filter(type::isInstance)
+                       .map(type::cast);
+        }
+
+        /// #1974 — no apply-start write may regress a terminal, so the retry stops on any of:
+        ///   - an IN_PROGRESS record (ours, or a competing publish's identical one);
+        ///   - a record that describes THIS attempt: the apply this publish started has already settled, and
+        ///     replacing its SUCCEEDED/FAILED/ROLLED_BACK with IN_PROGRESS would erase the real outcome
+        ///     (the retry used to do exactly that when the apply finished before the confirmation read);
+        ///   - a committed blueprint of ANOTHER attempt: a newer publish owns the id and its record is not ours
+        ///     to replace.
+        /// Only a terminal of an EARLIER attempt, beside this attempt's own blueprint, is retried over.
+        boolean outcomeStartSettled(String attemptId) {
+            var inProgressOrOwn = outcome.filter(value -> value.status() == AetherValue.DeploymentOutcomeStatus.IN_PROGRESS || value.describesAttempt(attemptId))
+                                         .isPresent();
+
+            return inProgressOrOwn || superseded(attemptId);
+        }
+
+        /// The apply record landed, or this attempt's apply already closed (its terminal outcome is committed), or a newer publish owns the id. In
+        /// the last two the record must not be written again: it would reopen a closed apply, or open one for an attempt that lost the id.
+        boolean applyRecordSettled(String attemptId) {
+            var landed = apply.filter(record -> record.attemptId()
+                                                      .equals(attemptId)).isPresent();
+            var closed = outcome.filter(value -> value.status() != AetherValue.DeploymentOutcomeStatus.IN_PROGRESS && value.describesAttempt(attemptId))
+                                .isPresent();
+
+            return landed || closed || superseded(attemptId);
+        }
+
+        private boolean superseded(String attemptId) {
+            return blueprint.map(AppBlueprintValue::attemptId)
+                            .filter(committed -> !committed.equals(attemptId))
+                            .isPresent();
+        }
     }
 
     @Override
@@ -722,7 +841,16 @@ class BlueprintServiceInstance implements BlueprintService {
     // -- the apply record (phase-3 design 8.3 B17, spec Q8, R-4.1.1..R-4.1.3, NT-86, NT-118) -----------------------------
     /// The failure of a publish whose apply record never landed: with no open apply the cluster FSM never writes SUCCEEDED, so the deployment
     /// would sit IN_PROGRESS for good. Reported to the publisher instead of confirming a publish that cannot complete.
-    private static final Fn1<Cause, String> APPLY_RECORD_NOT_CONFIRMED = Causes.forOneValue("Blueprint %s is published but its apply record did not land; it would never complete");
+    /// `source` is the refusal that ended the retries, none when the fence dropped each of them.
+    @SuppressWarnings("JBCT-CAUSE-04")
+    private record ApplyRecordNotConfirmed(String blueprintId, Option<Cause> source, String message) implements Cause {
+        static final Fn2<ApplyRecordNotConfirmed, String, Option<Cause>> FACTORY = Causes.forTwoValues("Blueprint %s is published but its apply record did not land; it would never complete",
+                                                                                                       ApplyRecordNotConfirmed::new);
+
+        static ApplyRecordNotConfirmed applyRecordNotConfirmed(BlueprintId id, Option<Cause> source) {
+            return FACTORY.apply(id.asString(), source);
+        }
+    }
 
     private Option<KVCommand<AetherKey>> applyRecord(ExpandedBlueprint expanded, String attemptId) {
         return recordsApply
@@ -770,31 +898,54 @@ class BlueprintServiceInstance implements BlueprintService {
                                                           String attemptId,
                                                           Option<KVCommand<AetherKey>> record,
                                                           int attempt) {
-        if (record.isEmpty() || applyRecordSettled(expanded.id(), attemptId)) {
+        if (record.isEmpty() || attemptState(expanded.id()).applyRecordSettled(attemptId)) {
             return Promise.success(expanded);
         }
 
         if (attempt >= MAX_OUTCOME_START_ATTEMPTS) {
-            return APPLY_RECORD_NOT_CONFIRMED.apply(expanded.id().asString()).promise();
+            return ApplyRecordNotConfirmed.applyRecordNotConfirmed(expanded.id(),
+                                                                   Option.none())
+                                          .promise();
         }
 
-        return record.map(put -> cluster.apply(List.of(put))
-                                        .flatMap(_ -> confirmApplyRecord(expanded, attemptId, record, attempt + 1)))
+        return record.map(put -> repeatApplyRecord(expanded, attemptId, put, attempt + 1))
                      .or(Promise.success(expanded));
     }
 
-    private boolean applyRecordSettled(BlueprintId id, String attemptId) {
-        var landed = store.get(AetherKey.DeploymentApplyKey.deploymentApplyKey(id))
-                          .filter(AetherValue.DeploymentApplyValue.class::isInstance)
-                          .map(AetherValue.DeploymentApplyValue.class::cast)
-                          .filter(record -> record.attemptId()
-                                                  .equals(attemptId))
-                          .isPresent();
-        var closed = outcome(id).filter(outcome -> outcome.status() != AetherValue.DeploymentOutcomeStatus.IN_PROGRESS && outcome.describesAttempt(attemptId))
-                            .isPresent();
-        var superseded = committedAttempt(id).filter(committed -> !committed.equals(attemptId)).isPresent();
+    /// #4334: a repeat refused as older than a newer write is decided again from the committed values. It is always the SAME put.
+    private Promise<ExpandedBlueprint> repeatApplyRecord(ExpandedBlueprint expanded,
+                                                         String attemptId,
+                                                         KVCommand<AetherKey> put,
+                                                         int attempt) {
+        return attemptWrite(expanded.id(),
+                            held -> applyRecordOver(attemptId, put, held)).submit(confirmationWrite(put))
+                           .mapError(cause -> applyRecordFailure(expanded.id(),
+                                                                 cause))
+                           .flatMap(confirmation -> afterApplyRecord(expanded, attemptId, put, attempt, confirmation));
+    }
 
-        return landed || closed || superseded;
+    private static Decision<AetherKey, Confirmation> applyRecordOver(String attemptId,
+                                                                     KVCommand<AetherKey> put,
+                                                                     AttemptState held) {
+        return held.applyRecordSettled(attemptId)
+               ? new Decision.Done<>(Confirmation.SETTLED)
+               : confirmationWrite(put);
+    }
+
+    private Promise<ExpandedBlueprint> afterApplyRecord(ExpandedBlueprint expanded,
+                                                        String attemptId,
+                                                        KVCommand<AetherKey> put,
+                                                        int attempt,
+                                                        Confirmation confirmation) {
+        return confirmation == Confirmation.SETTLED
+               ? Promise.success(expanded)
+               : confirmApplyRecord(expanded, attemptId, Option.some(put), attempt);
+    }
+
+    private static Cause applyRecordFailure(BlueprintId id, Cause cause) {
+        return cause instanceof EnsureWrite.NotSettled
+               ? ApplyRecordNotConfirmed.applyRecordNotConfirmed(id, Option.some(cause))
+               : cause;
     }
 
     /// Deploy-time single-migrator gate. Every datasource this artifact declares migrations for must
