@@ -139,12 +139,13 @@ class KvBackupLandingMarkTest {
         commitMeta(0, started(TERM, 7));
         var late = temp.resolve("late.git");
 
-        leader(Option.some(late.toString()),
-               this::applyToStore);
+        remote = late.toString();
+        leader(Option.some(remote), this::applyToStore);
         assertThat(batches).isEmpty();
         bareRemote(late);
         scheduler.advance(60_000);
         assertThat(mark(0)).isEqualTo(marked(TERM, 7));
+        assertThat(remoteCommits()).isEqualTo(1);
     }
 
     /// The remote answers reads and refuses the push, so the attempt gets as far as the push and fails there.
