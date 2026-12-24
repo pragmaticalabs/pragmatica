@@ -130,6 +130,7 @@ class AetherCliPostBootstrapKeyTest {
         var builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile());
 
         builder.environment().remove("AETHER_API_KEY");
+        builder.environment().remove("AETHER_ENDPOINT");
         builder.environment().remove("HCLOUD_TOKEN");
         builder.environment().remove("AETHER_FRESH_API_KEY");
         if (contextEnvKey != null) {
