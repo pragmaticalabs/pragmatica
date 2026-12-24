@@ -30,6 +30,7 @@ import org.pragmatica.aether.environment.InstanceId;
 import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
+import org.pragmatica.aether.environment.PlacementHint;
 import org.pragmatica.aether.environment.ProvisionRequest;
 import org.pragmatica.aether.environment.ProvisionSpec;
 import org.pragmatica.aether.environment.ProvisionedNode;
@@ -177,12 +178,16 @@ class BootstrapPhaseProvisionLedgerTest {
     }
 
     private static SourceProfile cloudSource() {
+        return cloudSource(Option.empty(), Option.empty());
+    }
+
+    private static SourceProfile cloudSource(Option<String> zone, Option<String> instanceType) {
         return SourceProfile.sourceProfile(SOURCE,
                                            SourceType.CLOUD,
                                            Option.some(CloudProviderName.HETZNER),
                                            Option.some("resolved-token-value"),
                                            Option.some("eu-central"),
-                                           Option.empty(),
+                                           zone,
                                            Option.empty(),
                                            Option.empty(),
                                            Option.empty(),
@@ -193,7 +198,7 @@ class BootstrapPhaseProvisionLedgerTest {
                                            Map.of(NodeRole.CORE,
                                                   RoleSubTable.roleSubTable(Option.some(3),
                                                                             Option.empty(),
-                                                                            Option.empty(),
+                                                                            instanceType,
                                                                             "default")),
                                            List.of());
     }
@@ -534,6 +539,57 @@ class BootstrapPhaseProvisionLedgerTest {
             assertEquals(List.of("core", "core", "core"),
                          persistedVms().stream().map(CreatedResource.ProvisionedVm::role).toList(),
                          "the role reaches the ledger from the call site's own argument, not from parsing a node id");
+        }
+    }
+
+    /// What one cloud node's provider is actually asked for: the planned identity (#1027), the role's size, the pool and the zone.
+    /// Driven through `provisionCloudRoleGroup`, the function `provisionCloudWithCompute` calls, down to the provider.
+    @Nested
+    class CloudSpecReachesTheProvider {
+
+        private ProvisionSpec specFor(SourceProfile source) {
+            seedFirewallOnlyLedger();
+            var compute = new QuotaLimitedCompute(1);
+
+            var result = BootstrapPhaseProvision.provisionCloudRoleGroup(compute,
+                                                                         contextFor(source),
+                                                                         SOURCE,
+                                                                         NodeRole.CORE,
+                                                                         1,
+                                                                         source,
+                                                                         CLUSTER_NAME,
+                                                                         0);
+
+            assertTrue(result.isSuccess(), () -> "precondition: the node is created: " + result);
+
+            return compute.provisioned.getFirst();
+        }
+
+        @Test
+        void provisionCloudRoleGroup_asksForThePlannedIdentitySizePoolAndZone() {
+            var spec = specFor(cloudSource(Option.some("fsn1"), Option.some("cx32")));
+
+            assertEquals(Option.some(SOURCE.value() + "-core-0"), spec.context().nodeId());
+            assertEquals(Option.some(CLUSTER_NAME), spec.context().clusterName());
+            assertEquals(SOURCE, spec.context().sourceName());
+            assertEquals("core", spec.context().role());
+            assertEquals("cx32", spec.instanceSize());
+            assertEquals("core", spec.pool());
+            assertEquals(Option.some(PlacementHint.zoneHint("fsn1")), spec.placement());
+        }
+
+        @Test
+        void provisionCloudRoleGroup_omitsThePlacement_whenTheSourceNamesNoZone() {
+            var spec = specFor(cloudSource());
+
+            assertTrue(spec.placement().isEmpty(), () -> "no zone, no placement hint: " + spec.placement());
+        }
+
+        @Test
+        void provisionCloudRoleGroup_omitsThePlacement_whenTheSourceZoneIsDefault() {
+            var spec = specFor(cloudSource(Option.some("default"), Option.empty()));
+
+            assertTrue(spec.placement().isEmpty(), () -> "the default zone is no placement hint: " + spec.placement());
         }
     }
 

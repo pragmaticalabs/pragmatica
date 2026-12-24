@@ -176,6 +176,13 @@ Pre-GA, this is a decision, not an oversight: a downgrade across this change is 
 [mechanism: the pre-#2263 `DefaultContentStore.get` resolves the bare name only; `DefaultSnapshotManager.parseSnapshotContent`
 dispatches on `format`; `nothingRestored` and `StorageFactory.restoreAndSignalReady` refuse the boot]
 
+### Upgrade note: applying a cluster configuration needs an ADMIN key
+
+`POST /api/v1/cluster/config`, and `aether cluster apply` which calls it, need a key with `authorization_role = "ADMIN"`.
+An `OPERATOR` key was enough before; it is now refused with HTTP 403, also with `--dry-run`. Before upgrading, give
+every script or pipeline that applies a cluster configuration an `ADMIN` key. No other route changes its minimum role
+[mechanism: `ManagementRoutePermissions`].
+
 ## Reference material
 
 - [`../contributors/envelope-versioning.md`](../contributors/envelope-versioning.md) — envelope

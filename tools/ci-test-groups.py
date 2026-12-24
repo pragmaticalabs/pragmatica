@@ -35,8 +35,6 @@ QUARANTINED_CLASS = re.compile(r'^@Tag\("quarantine"\)', re.MULTILINE)  # the on
 # *IT classes whose every testcase is skipped in CI, with the reason. An entry fails verify-reports once its class runs or is gone.
 SKIPPED_ITS = {
     "org.pragmatica.aether.environment.hetzner.HetznerCloudIT": "needs a paid Hetzner Cloud account",
-    "org.pragmatica.terra.examples.DatabaseApplicationsIT":
-        "needs a PostgreSQL server named by -Dterra.test.jdbcUrl; no CI job starts one or passes the property",
 }
 
 

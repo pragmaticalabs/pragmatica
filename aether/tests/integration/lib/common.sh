@@ -409,7 +409,7 @@ _proc_reap_body() {
     for p in ${all[@]+"${all[@]}"}; do kill -CONT "$p" 2>/dev/null; done
     for p in ${all[@]+"${all[@]}"}; do kill -TERM "$p" 2>/dev/null; done
     while [ "$ticks" -lt $(( ${PROC_REAP_TERM_WAIT_S:-2} * 10 )) ] && _proc_any_alive ${all[@]+"${all[@]}"}; do
-        sleep 0.1
+        sleep 0.1  # sleep-ok: tick of a bounded wait for TERMed processes to exit
         ticks=$((ticks + 1))
     done
     for p in ${all[@]+"${all[@]}"}; do _proc_alive "$p" && live+=("$p"); done
@@ -420,7 +420,7 @@ _proc_reap_body() {
     fi
     ticks=0
     while [ "$ticks" -lt 20 ] && _proc_any_alive "${roots[@]}"; do
-        sleep 0.1
+        sleep 0.1  # sleep-ok: tick of a bounded wait for KILLed processes to exit
         ticks=$((ticks + 1))
     done
     for p in "${roots[@]}"; do
@@ -439,7 +439,7 @@ reap_bg_job() {
     local pid="${1:-}" bound="${2:-10}" waited=0
     [ -n "$pid" ] || return 0
     while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$bound" ]; do
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for a background job to exit
         waited=$((waited + 1))
     done
     proc_reap "$pid"
@@ -498,7 +498,7 @@ _run_with_timeout() {
             rm -f "$outfile" "$errfile"
             return 124
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the child command to exit
         waited=$((waited + 1))
     done
     # `wait` returns the child's status, and callers of this function run under `set -e`
@@ -588,7 +588,7 @@ _fork_bounded() {
     # Both the watched child and the watchdog are registered (proc_track) and ended by proc_reap,
     # which walks the whole tree, so the nested `command sleep` cannot outlive its owner.
     proc_track "$cpid"
-    ( command sleep "$secs"; proc_reap "$cpid" ) &
+    ( command sleep "$secs"; proc_reap "$cpid" ) &  # sleep-ok: watchdog: the duration is the timeout being enforced
     local wpid=$!
     proc_track "$wpid"
     local rc
@@ -596,7 +596,7 @@ _fork_bounded() {
     # Under `set -m`, `wait` also returns 147 (128+SIGSTOP) while the child is merely STOPPED, and the watchdog's proc_reap
     # freezes the tree before it ends it: keep waiting until the child is really gone, or the reap is cut off half-way.
     while [ "$rc" -eq 147 ] && _proc_alive "$cpid"; do
-        command sleep 0.05
+        command sleep 0.05  # sleep-ok: poll interval of a loop with a deadline, waiting for the reaped child to be gone
         wait "$cpid" 2>/dev/null && rc=0 || rc=$?
     done
     proc_untrack "$cpid"
@@ -834,7 +834,7 @@ _resolve_live_endpoint() {
             echo "$discovered"
             return 0
         fi
-        [ "$attempt" -lt "$discover_attempts" ] && sleep 1
+        [ "$attempt" -lt "$discover_attempts" ] && sleep 1  # sleep-ok: retry pause, endpoint discovery; attempts are bounded
         attempt=$((attempt + 1))
     done
     # #426 item 4: was a silent fallback (comment-only, no logged diagnostic) — a
@@ -1241,7 +1241,7 @@ poll_until() {
                 [ -z "$POLL_UNTIL_FIRST" ] && POLL_UNTIL_FIRST=1
                 POLL_UNTIL_ELAPSED=$timeout; return 1
             fi
-            sleep 0.1
+            sleep 0.1  # sleep-ok: tick of poll_until while its predicate runs, cut at the deadline
         done
         { wait "$pid" && rc=0 || rc=$?; } 2>/dev/null
         proc_untrack "$pid"
@@ -1251,7 +1251,7 @@ poll_until() {
         fi
         [ -z "$POLL_UNTIL_FIRST" ] && POLL_UNTIL_FIRST=1
         if [ "$SECONDS" -ge "$deadline" ]; then POLL_UNTIL_ELAPSED=$timeout; return 1; fi
-        sleep 0.5
+        sleep 0.5  # sleep-ok: retry interval of poll_until itself
     done
 }
 
@@ -1430,7 +1430,7 @@ wait_for() {
         fi
         # Skip the final sleep once the deadline has already passed — avoids
         # overshooting the wall-clock ceiling by an extra `interval` for no reason.
-        [ "$SECONDS" -lt "$deadline" ] && sleep "$interval"
+        [ "$SECONDS" -lt "$deadline" ] && sleep "$interval"  # sleep-ok: poll interval of a loop with a deadline, waiting for the wait_for condition
     done
     local read_note=""
     if [ -n "$value_cmd" ]; then
