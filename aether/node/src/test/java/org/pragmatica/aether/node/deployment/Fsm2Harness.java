@@ -318,7 +318,7 @@ final class Fsm2Harness implements AutoCloseable {
                                             new SliceRuntimeAdapter.Collaborators(SELF, failingStore(), unregistering(), null, Option.none(), Option.none(), ConfigNotificationManager.configNotificationManager(), store, () -> cluster, System::currentTimeMillis, () -> OperatorWarningSink.logOnly()),
                                             Set::of,
                                             this::selfReadied,
-                                            new EffectTranslator.Targets(SELF, events::add, () -> OperatorWarningSink.handingOffTo(warnings::add), registry, _ -> {}),
+                                            new EffectTranslator.Targets(SELF, events::add, () -> OperatorWarningSink.handingOffTo(warnings::add), registry, _ -> Promise.unitPromise()),
                                             new SeamPoller.Sources(this::countedCores,
                                                                    () -> Option.some(Set.of(SELF, PEER)),
                                                                    Set::of,

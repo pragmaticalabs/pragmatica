@@ -19,6 +19,7 @@ import org.pragmatica.aether.deployment.AuditLog;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
 import org.pragmatica.aether.deployment.cluster.fsm2.RoutedEvent;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmEffect;
+import org.pragmatica.aether.deployment.schema.SchemaError;
 import org.pragmatica.aether.deployment.schema.SchemaEvent;
 import org.pragmatica.aether.deployment.wiring.BacklogSampler;
 import org.pragmatica.aether.deployment.wiring.LocalOpExecutor;
@@ -28,8 +29,11 @@ import org.pragmatica.aether.metrics.deployment.ReconciliationAdjustment;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.Message;
 import org.pragmatica.utility.warning.OperatorWarningCode;
@@ -55,7 +59,7 @@ import org.slf4j.LoggerFactory;
 /// | `Audit` | the typed `AuditLog` method with its line format (`reconciliationScaleUp/Down`, `schemaActivationBlocked`); never a free-text line |
 /// | `Metric` / `Gauge` | the Micrometer counter / gauge of that name and tags |
 /// | `Log` | the logger of that FSM, at the level the FSM chose |
-/// | `DispatchMigration` | the schema orchestrator's `migrateIfNeeded` |
+/// | `DispatchMigration` | the schema orchestrator's `migrateIfNeeded`; a failed result is logged (a refusal at node stop at INFO, any other at ERROR) |
 ///
 /// **An uncatalogued warning code.** The FSMs raise codes (`stray-instance`, `join-unmatched`, ...) that are not constants of
 /// `OperatorWarningCode`, and a warning needs a catalogued code (subsystem and level) to reach the cluster event log. Adding them is a
@@ -74,7 +78,7 @@ public final class EffectTranslator {
                           Consumer<Message> events,
                           Supplier<OperatorWarningSink> warnings,
                           MeterRegistry registry,
-                          Consumer<String> migrations) {}
+                          Fn1<Promise<Unit>, String> migrations) {}
 
     private final Targets targets;
     private final Map<String, AtomicLong> gauges = new ConcurrentHashMap<>();
@@ -211,7 +215,7 @@ public final class EffectTranslator {
             case ClusterEffect.Log line -> clusterLog.info("{}", line.message());
             case ClusterEffect.Metric metric -> counted(metric.name(), metric.tags(), metric.delta());
             case ClusterEffect.Gauge gauge -> gauged(gauge.name(), gauge.tags(), gauge.value());
-            case ClusterEffect.DispatchMigration migration -> targets.migrations().accept(migration.datasource());
+            case ClusterEffect.DispatchMigration migration -> dispatched(migration.datasource());
             // Lane L6b (C-L6B-1): the DrainCommand transport (DrainCommandSender over the cluster network) is lane L7's to arm;
             // until then no command is sent. Design-out: nothing commits a DRAINING record in production before L7, so the
             // FSM projects no command to drop here.
@@ -221,6 +225,23 @@ public final class EffectTranslator {
         }
 
         return Unit.unit();
+    }
+
+    /// FER: a failed migration is logged and dropped here. The guarantee is the log line only; the schema version record, written by
+    /// the orchestrator, is what a later dispatch reads.
+    private Unit dispatched(String datasource) {
+        targets.migrations().apply(datasource).onFailure(cause -> notMigrated(datasource, cause));
+
+        return Unit.unit();
+    }
+
+    @Contract
+    private static void notMigrated(String datasource, Cause cause) {
+        if (cause instanceof SchemaError.OrchestratorStopped) {
+            log.info("Schema migration for {} not started: {}", datasource, cause.message());
+        } else {
+            log.error("Schema migration failed for {}: {}", datasource, cause.message());
+        }
     }
 
     private Message clusterEvent(RoutedEvent event) {
