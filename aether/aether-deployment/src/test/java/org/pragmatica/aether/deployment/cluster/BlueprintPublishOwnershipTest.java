@@ -95,6 +95,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import org.assertj.core.api.InstanceOfAssertFactories;
 
+import static org.pragmatica.aether.update.DeploymentError.SliceOwnerUnknown.sliceOwnerUnknown;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #542 — the deploy-time single-migrator gate.
@@ -212,6 +213,45 @@ class BlueprintPublishOwnershipTest {
 
             assertThat(recordedOwner()).as("a non-migrating blueprint neither claims nor disturbs the record")
                                        .isEqualTo(OTHER_COORDS);
+        }
+    }
+
+    /// A committed target that names no blueprint shows nobody as its owner, so a publish that declares the slice is refused before
+    /// anything is stored.
+    @Nested
+    class SliceTargetWithoutOwner {
+        /// Red when: a publish takes over a slice whose target names no blueprint.
+        @Test
+        void publishDsl_isRefusedAndStoresNothing_whenTheTargetOfADeclaredSliceNamesNoBlueprint() {
+            seedSliceTarget(Option.none());
+
+            assertRefusedAndNothingStored(publishDsl(OWNER_COORDS));
+        }
+
+        /// Red when: the publish of a packaged blueprint takes over a slice whose target names no blueprint.
+        @Test
+        void publishFromArtifact_isRefusedAndStoresNothing_whenTheTargetOfADeclaredSliceNamesNoBlueprint() {
+            seedSliceTarget(Option.none());
+
+            assertRefusedAndNothingStored(publish(OWNER_COORDS, withoutMigrations(OWNER_COORDS)));
+        }
+
+        @Test
+        void publishDsl_isAccepted_whenTheTargetNamesAnotherVersionOfTheBlueprint() {
+            seedSliceTarget(Option.some(OWNER));
+
+            publishDsl(OWNER_UPGRADE_COORDS).onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+        }
+
+        private void seedSliceTarget(Option<BlueprintId> owner) {
+            store.processCommand(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(SLICE.base()),
+                                                     SliceTargetValue.sliceTargetValue(SLICE.version(), 3, owner)));
+        }
+
+        private void assertRefusedAndNothingStored(Result<PublishedBlueprint> published) {
+            published.onSuccess(_ -> Assertions.fail("the publish took over a slice whose target names no blueprint"))
+                     .onFailure(cause -> assertThat(cause).isEqualTo(sliceOwnerUnknown(OWNER, SLICE.base())));
+            assertThat(cluster.batches).as("nothing is stored").isEmpty();
         }
     }
 

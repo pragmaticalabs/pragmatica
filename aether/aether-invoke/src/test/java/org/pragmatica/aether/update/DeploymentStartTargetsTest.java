@@ -250,6 +250,15 @@ class DeploymentStartTargetsTest {
         assertThat(committedArtifacts(store, FIRST, SECOND)).as("nothing is written").isEqualTo(before);
     }
 
+    /// Red when: the refusal tells the operator to publish again, which is refused as well.
+    @Test
+    void sliceOwnerUnknown_namesTheSliceAndTheOnlyWayOut() {
+        var message = sliceOwnerUnknown(BlueprintId.blueprintId(BLUEPRINT).unwrap(), SECOND.base()).message();
+
+        assertThat(message).contains(BLUEPRINT, SECOND.base().asString(), "recreate the cluster")
+                           .doesNotContainIgnoringCase("publish");
+    }
+
     /// The new leader has no old version to restore for the second slice, so the rollback leaves it alone and still ends the rollout.
     @Test
     void rollback_withoutCommittedRouting_neverWritesAnotherVersion() {
