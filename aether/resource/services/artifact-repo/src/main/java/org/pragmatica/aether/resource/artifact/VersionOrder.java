@@ -25,9 +25,7 @@ enum VersionOrder implements Comparator<Version> {
     private static final int UNKNOWN_RANK = 8;
     private static final String SNAPSHOT = "snapshot";
     static boolean isSnapshot(Version version) {
-        return version.qualifier()
-                      .toLowerCase(Locale.ROOT)
-                      .contains(SNAPSHOT);
+        return version.isSnapshot();
     }
     @Override
     public int compare(Version a, Version b) {
