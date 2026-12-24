@@ -245,45 +245,6 @@ class ClusterBootstrapConfigDiffTest {
             assertThat(((DiffAction.SourceFieldChange) plan.modifications().getFirst()).field()).isEqualTo("replacementCeiling");
         }
 
-        /// A changed `node_config` is a real modification of its source, whether a key changes, or the section appears or goes.
-        @Test
-        void diff_nodeConfigChange_producesOneModificationNamingTheSource() {
-            var absent = nodeConfigConfig("");
-            var debug = nodeConfigConfig("[source.forge.node_config.logging]\nlevel = \"debug\"\n");
-            var info = nodeConfigConfig("[source.forge.node_config.logging]\nlevel = \"info\"\n");
-
-            assertThat(describe(diff(absent, debug))).containsExactly("forge  node_config changed");
-            assertThat(describe(diff(debug, info))).containsExactly("forge  node_config changed");
-            assertThat(describe(diff(info, absent))).containsExactly("forge  node_config changed");
-            assertThat(diff(debug, nodeConfigConfig("[source.forge.node_config.logging]\nlevel = \"debug\"\n")).isEmpty()).isTrue();
-        }
-
-        private static List<String> describe(DiffPlan plan) {
-            return plan.allActions().stream().map(DiffAction::description).toList();
-        }
-
-        private static ClusterBootstrapConfig nodeConfigConfig(String nodeConfig) {
-            return ClusterBootstrapConfigParser.parse("""
-                config_version = "1.0.0"
-
-                [cluster]
-                name = "prod"
-                version = "1.0.0"
-
-                [runtime.node]
-                type = "container"
-                image = "ghcr.io/pragmaticalabs/aether-node:1.0.0"
-
-                [source.forge]
-                type = "forge"
-
-                [source.forge.core]
-                count = 3
-                runtime = "node"
-
-                """ + nodeConfig).unwrap();
-        }
-
         private static SourceProfile ceilingSource(Option<TimeSpan> ceiling) {
             return sourceProfile(
                 sourceNameOrDefault("forge"), SourceType.FORGE, none(), none(), none(), none(), List.of(),

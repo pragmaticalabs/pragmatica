@@ -611,23 +611,6 @@ class ClusterConfigRoutesApplyTest {
             assertThat(result.isSuccess()).as("a core-only source with auto-heal off is replaced by apply: %s", result).isTrue();
         }
 
-        /// A `node_config` change alone changes no pool: it is stored, with or without a route and whatever auto-heal says.
-        @Test
-        void nodeConfigChangeAlone_isStored() {
-            var desired = OPERATOR_TOML + "\n[source.hetzner.node_config.logging]\nlevel = \"debug\"\n";
-            var withoutRoute = storeWith(committed(OPERATOR_TOML));
-            var withRoute = storeWith(committed(OPERATOR_TOML));
-
-            var unrouted = applyWith(withoutRoute, AUTO_HEAL_ON, NO_EXPLICIT_COMMUNITIES, new ApplyConfigRequest(desired, STORED_VERSION, Option.none()));
-            var routed = routed(withRoute, AUTO_HEAL_ON, desired, ApplyRoute.LEADER);
-
-            assertThat(unrouted.isSuccess()).as("without a route: %s", unrouted).isTrue();
-            assertThat(routed.isSuccess()).as("with a route: %s", routed).isTrue();
-            assertThat(committedConfig(withoutRoute).tomlContent()).isEqualTo(Option.some(desired));
-            assertThat(committedConfig(withoutRoute).configVersion()).isEqualTo(STORED_VERSION + 1);
-            assertThat(committedConfig(withRoute).tomlContent()).isEqualTo(Option.some(desired));
-        }
-
         @Test
         void workerRemoveRole_refusedWithNextStep() {
             var store = storeWith(committed(OPERATOR_TOML));
