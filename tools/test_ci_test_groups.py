@@ -183,6 +183,8 @@ class CiTestGroupsTest(unittest.TestCase):
         for mark in ("@Disabled", '@EnabledIfSystemProperty(named = "x", matches = ".+")'):
             write(loader, f"{mark}\nclass LoaderIT {{}}")
             self.assertEqual(groups.verify_its(reports, rows, self.root), ([], [], ["LoaderIT"], []), mark)
+        shutil.rmtree(reports / "nested-profile-free")  # a marked class still reports its skips, so no report means failsafe did not select it
+        self.assertIn("LoaderIT has no testcase", groups.verify_its(reports, rows, self.root)[0][0])
 
     def test_only_an_it_class_quarantined_as_a_whole_needs_no_report(self):
         loader = self.root / "nested-profile-free/src/test/java/LoaderIT.java"
