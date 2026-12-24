@@ -21,10 +21,12 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -82,10 +84,24 @@ public interface TerminationRetirement {
         Counter NONE = _ -> {};
     }
 
-    /// The retirement was refused: the directive, the record or the committed leader moved since they were read.
-    record Refused(NodeId node, String message) implements Cause {
-        static final Fn1<Refused, NodeId> FACTORY = Causes.forOneValue("Retirement of the directive and departure record of %s was refused: one of them, or the leader, moved",
-                                                                       Refused::new);
+    /// The retirement was refused: the directive, the record or the committed leader moved since they were read. `origin` is there when the
+    /// applier refused the submission as older than a newer write ([StaleSubmission]). That refusal is terminal for its own stamp only, so it does
+    /// not end the retirement: the next attempt reads the unit again and submits anew.
+    @SuppressWarnings("JBCT-CAUSE-04")
+    record Refused(NodeId node, Option<Cause> origin, String message) implements Cause {
+        private static final Fn2<Refused, NodeId, Option<Cause>> WITH_ORIGIN = Causes.forTwoValues("Retirement of the directive and departure record of %s was refused: one of them, or the leader, moved",
+                                                                                                   Refused::new);
+
+        static final Fn1<Refused, NodeId> FACTORY = node -> WITH_ORIGIN.apply(node, Option.none());
+
+        static Refused refused(NodeId node, Cause origin) {
+            return WITH_ORIGIN.apply(node, Option.some(origin));
+        }
+
+        @Override
+        public Option<Cause> source() {
+            return origin;
+        }
     }
 
     /// The unit is no longer the reference incarnation (a re-admitted process, a different known process at the same epoch, or a directive that moved): the retirement ends, and
@@ -384,10 +400,17 @@ public interface TerminationRetirement {
                                         NodeId node,
                                         KVCommand.LeaderTransaction<AetherKey, AetherValue> transaction) {
         return applier.apply(List.of(transaction))
+                      .mapError(cause -> attemptFailure(node, cause))
                       .flatMap(results -> accepted(results,
                                                    transaction.transactionId())
                                           ? Promise.unitPromise()
                                           : Refused.FACTORY.apply(node).promise());
+    }
+
+    private static Cause attemptFailure(NodeId node, Cause cause) {
+        return cause instanceof StaleSubmission
+               ? Refused.refused(node, cause)
+               : cause;
     }
 
     private static boolean accepted(List<Object> results, String transactionId) {

@@ -69,7 +69,7 @@ final class SubmissionStamps<K extends StructuredKey> {
                : absentFloor;
     }
 
-    /// An admitted write left a value under `key`. The stamp never goes down: a merge may be admitted below it.
+    /// An admitted write left a value under `key`. The stamp never goes down: a merge or a repeated write-once value may be admitted below it.
     Unit written(K key, ULID own) {
         keyStamps.put(key, highest(recorded(key), own));
         markers.remove(key);

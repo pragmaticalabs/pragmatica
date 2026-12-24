@@ -67,7 +67,7 @@ class RefusedObservedWriteConvergesTest {
     private enum Refusal {
         /// The row carries a stamp above the first submission's; the next id is above it.
         NEWER_STAMP,
-        /// The first submission arrives after a probe of the same write committed.
+        /// The first submission arrives after a probe of the same write committed: its version fence refuses the row, not its stamp.
         OVERTAKEN_BY_ITS_PROBE,
         /// Every submission of the write meets a newer stamp.
         ALWAYS
@@ -150,7 +150,11 @@ class RefusedObservedWriteConvergesTest {
         }
 
         synchronized void theFirstArrivesNow() {
+            var before = store.get(ROW);
+
             arrive(submissions.getFirst()).onResult(late::resolve);
+            assertThat(late.await().isSuccess()).as("control: the late write is refused by a fence, not as stale").isTrue();
+            assertThat(store.get(ROW)).as("control: the late write left the row as the probe wrote it").isEqualTo(before);
         }
 
         synchronized void theMirrorCatchesUp() {
@@ -211,7 +215,7 @@ class RefusedObservedWriteConvergesTest {
                 committed.theFirstArrivesNow();
             }
 
-            awaitMet("the refusal arrived", () -> !committed.refusals().isEmpty());
+            awaitMet("the refusal arrived", () -> refusal == Refusal.OVERTAKEN_BY_ITS_PROBE || !committed.refusals().isEmpty());
             quiesce(rig);
 
             if (goal != SliceGoal.ACTIVE) {
@@ -224,8 +228,14 @@ class RefusedObservedWriteConvergesTest {
             committed.theMirrorCatchesUp();
             advance(rig, QUIET_MS);
 
-            assertThat(committed.refusals()).as("control: refused as stale").isNotEmpty().allMatch(StaleSubmission.class::isInstance);
-            assertThat(committed.refusals().size() == 1).as("control: refused once, or always").isEqualTo(refusal != Refusal.ALWAYS);
+            assertThat(committed.refusals()).as("control: refused as stale").allMatch(StaleSubmission.class::isInstance);
+
+            switch (refusal) {
+                case NEWER_STAMP -> assertThat(committed.refusals()).as("control: refused once").hasSize(1);
+                case OVERTAKEN_BY_ITS_PROBE -> assertThat(committed.refusals()).as("control: never refused as stale").isEmpty();
+                case ALWAYS -> assertThat(committed.refusals()).as("control: refused every time").hasSizeGreaterThan(1);
+            }
+
             assertThat(committed.row()).as("the committed row").isEqualTo(Option.some(end));
             assertThat(rig.stateOf(ORDERS)).as("the mirror").isEqualTo(Option.some(end));
 

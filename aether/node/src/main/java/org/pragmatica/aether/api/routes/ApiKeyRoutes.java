@@ -21,17 +21,22 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyAuditKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyAuditValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite.Decision;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
 
 import org.slf4j.Logger;
@@ -210,7 +215,6 @@ public final class ApiKeyRoutes implements RouteSource {
     ///
     /// The operator's route is the file: remove the declaration and restart the node. The message
     /// says so, because an error an operator cannot act on is a dead end.
-    @SuppressWarnings("unchecked")
     Promise<Object> handleRevokeKey(String keyId, RevokeKeyRequest request) {
         var node = nodeSupplier.get();
         var key = ApiKeyKey.apiKeyKey(keyId);
@@ -225,22 +229,66 @@ public final class ApiKeyRoutes implements RouteSource {
         }
 
         var value = (ApiKeyValue) existing.unwrap();
-        var gracePeriod = request.immediate()
-                          ? 0
-                          : request.gracePeriodMs();
-        var revoked = value.withRevoked(gracePeriod);
-        var keyCommand = (KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(key, revoked);
-        var auditValue = ApiKeyAuditValue.apiKeyAuditValue(keyId,
-                                                           ApiKeyAuditValue.ACTION_REVOKED,
-                                                           request.operatorHint());
-        var auditId = keyId + "-" + System.currentTimeMillis();
-        var auditCommand = (KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(ApiKeyAuditKey.apiKeyAuditKey(auditId),
-                                                                                    auditValue);
 
-        log.info("Revoking API key: keyId={}, immediate={}, gracePeriodMs={}", keyId, request.immediate(), gracePeriod);
+        log.info("Revoking API key: keyId={}, immediate={}, gracePeriodMs={}",
+                 keyId,
+                 request.immediate(),
+                 request.appliedGraceMs());
 
-        return node.<Object> apply(List.of(keyCommand, auditCommand))
-                   .map(_ -> (Object) new RevokeKeyResponse(keyId, "REVOKED", gracePeriod));
+        return DecidedWrite.<AetherKey, ApiKeyValue, Object> decidedWrite(node::apply,
+                                                                          List.of(key),
+                                                                          ApiKeyValue.class,
+                                                                          held -> revocationOver(keyId,
+                                                                                                 request,
+                                                                                                 held.getFirst()))
+                           .submit(revocation(request, value))
+                           .mapError(cause -> revocationFailure(keyId, cause));
+    }
+
+    /// A refused revocation is decided again from the committed key (#4334), so it never answers for a row that does not show it: a revocation
+    /// that ends the key no later than this one is the result asked for, an active key or a longer grace is revoked again, and an expired or
+    /// removed key is reported, never written over (a grace period would make an expired key valid again).
+    private static Decision<AetherKey, Object> revocationOver(String keyId,
+                                                              RevokeKeyRequest request,
+                                                              Option<ApiKeyValue> held) {
+        return held.fold(() -> new Decision.GiveUp<>(new KeyNotFoundError(keyId)),
+                         value -> revocationOver(request, value));
+    }
+
+    private static Decision<AetherKey, Object> revocationOver(RevokeKeyRequest request, ApiKeyValue held) {
+        if (held.isActive()) {
+            return revocation(request, held);
+        }
+
+        if (!held.isRevoked()) {
+            return new Decision.GiveUp<>(new KeyExpiredError(held.keyId()));
+        }
+
+        return held.revokedAt() + held.gracePeriodMs() <= System.currentTimeMillis() + request.appliedGraceMs()
+               ? new Decision.Done<>(revokedResponse(held.keyId(), held.gracePeriodMs()))
+               : revocation(request, held);
+    }
+
+    private static Decision.Write<AetherKey, Object> revocation(RevokeKeyRequest request, ApiKeyValue value) {
+        var audit = ApiKeyAuditValue.apiKeyAuditValue(value.keyId(),
+                                                      ApiKeyAuditValue.ACTION_REVOKED,
+                                                      request.operatorHint());
+        var auditId = value.keyId() + "-" + System.currentTimeMillis();
+
+        return new Decision.Write<>(List.of(new KVCommand.Put<>(ApiKeyKey.apiKeyKey(value.keyId()),
+                                                                value.withRevoked(request.appliedGraceMs())),
+                                            new KVCommand.Put<>(ApiKeyAuditKey.apiKeyAuditKey(auditId), audit)),
+                                    _ -> revokedResponse(value.keyId(), request.appliedGraceMs()));
+    }
+
+    private static Object revokedResponse(String keyId, long gracePeriodMs) {
+        return new RevokeKeyResponse(keyId, "REVOKED", gracePeriodMs);
+    }
+
+    private static Cause revocationFailure(String keyId, Cause cause) {
+        return cause instanceof EnsureWrite.NotSettled
+               ? KeyNotRevokedError.FACTORY.apply(keyId, cause)
+               : cause;
     }
 
     private Promise<List<AuditEntry>> handleListAudit() {
@@ -331,7 +379,13 @@ public final class ApiKeyRoutes implements RouteSource {
 
     record CreateKeyResponse(String keyId, String status) {}
 
-    record RevokeKeyRequest(boolean immediate, long gracePeriodMs, String operatorHint) {}
+    record RevokeKeyRequest(boolean immediate, long gracePeriodMs, String operatorHint) {
+        long appliedGraceMs() {
+            return immediate
+                   ? 0
+                   : gracePeriodMs;
+        }
+    }
 
     record RevokeKeyResponse(String keyId, String status, long gracePeriodMs) {}
 
@@ -357,6 +411,32 @@ public final class ApiKeyRoutes implements RouteSource {
         @Override
         public HttpStatus httpStatus() {
             return HttpStatus.NOT_FOUND;
+        }
+    }
+
+    /// The key expired while it was being revoked. It is not accepted any more, and nothing was written over it.
+    record KeyExpiredError(String keyId) implements Cause, HttpStatusAware {
+        @Override
+        public String message() {
+            return "API key '" + keyId
+                 + "' expired before it was revoked. It is no longer accepted; nothing was changed.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// Every attempt lost to a newer write of the key, so this request wrote nothing.
+    @SuppressWarnings("JBCT-CAUSE-04")
+    record KeyNotRevokedError(String keyId, Cause origin, String message) implements Cause.Wrapped, HttpStatusAware {
+        static final Fn2<KeyNotRevokedError, String, Cause> FACTORY = Causes.forTwoValues("API key '%s' was NOT revoked: newer writes of the same key won every attempt. This request changed nothing. Read the key's status and repeat the request.",
+                                                                                          KeyNotRevokedError::new);
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
         }
     }
 

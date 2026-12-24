@@ -27,13 +27,18 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ConsumerAssignmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConsumerAssignmentValue.AssignmentToken;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamCursorCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamCursorCheckpointValue;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite.Decision;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn3;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -65,11 +70,15 @@ import org.slf4j.LoggerFactory;
 /// unreadable read fails the rewind with its own cause, never as "not committed". The consumer restart is level-triggered from the
 /// committed epoch (`StreamConsumerManager`), so the rewind is complete when the records are committed;
 /// the rewound consumer resumes at `fromOffset` under the token.
+///
+/// #4334: a rewind refused as older than a newer write of one of its cursors changed nothing. The cursors are read again and the
+/// same records are submitted again, at most [DecidedWrite#MAX_SUBMISSIONS] times, unless a cursor already holds another record at
+/// or past the rewind's epoch. A rewind that gives up leaves the read model cleared; `rebuild` may be run again and mints past it.
 public record NodeReplayCursor(String topicStream,
                                Supplier<Result<String>> groupId,
                                Supplier<Option<Integer>> partitionCount,
                                PartitionBounds bounds,
-                               Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> commandWriter,
+                               Fn1<Promise<List<Object>>, List<KVCommand<AetherKey>>> commandWriter,
                                CommittedCursorRead committedCursorRead,
                                CommittedAssignments committedAssignments,
                                LongSupplier clusterIncarnation,
@@ -113,7 +122,20 @@ public record NodeReplayCursor(String topicStream,
                                                                                           .or("<absent>")
                      + ". The applier refuses a rewind record unless its epoch is strictly newer than the committed"
                      + " one and its assignment token is the committed assignee's: another rebuild of this group"
-                     + " committed first (retry to mint past it), the assignment moved, or the put did not apply";
+                     + " committed first, the assignment moved, or the put did not apply. The read model is already"
+                     + " cleared: run the rebuild again, it mints past the committed epoch";
+            }
+        }
+
+        /// #4334: every submission of the rewind was refused as older than a newer write of one of its cursors.
+        @SuppressWarnings("JBCT-CAUSE-04")
+        record RewindNotSettled(String topicStream, String groupId, Cause origin, String message) implements RewindError, Cause.Wrapped {
+            static final Fn3<RewindNotSettled, String, String, Cause> FACTORY = Causes.forThreeValues("Rewind of group %2$s on %1$s was not committed: newer writes of its cluster cursor won every attempt."
+                                                                                                     + " The read model is already cleared: run the rebuild again",
+                                                                                                      RewindNotSettled::new);
+
+            static RewindNotSettled rewindNotSettled(String topicStream, String groupId, Cause origin) {
+                return FACTORY.apply(topicStream, groupId, origin);
             }
         }
     }
@@ -274,23 +296,84 @@ public record NodeReplayCursor(String topicStream,
                               ReplayRange range,
                               RewindToken token,
                               RewindEpoch epoch) {
-        var puts = records.entrySet()
-                          .stream()
-                          .map(entry -> (KVCommand<AetherKey>) new KVCommand.Put<AetherKey, AetherValue>(checkpointKey(group,
-                                                                                                                       entry.getKey()),
-                                                                                                         entry.getValue()))
-                          .toList();
         var watches = watch(group, records);
 
-        return commandWriter.apply(puts)
-                            .flatMap(_ -> verifyCommitted(group, records, watches, token))
-                            .onResultRun(() -> watches.values()
-                                                      .forEach(CommitWitness.Watch::close))
-                            .onSuccess(_ -> log.info("Rewound group {} on {} to {} under epoch {}",
-                                                     group,
-                                                     topicStream,
-                                                     range.partitions(),
-                                                     epoch));
+        return submit(group,
+                      List.copyOf(records.entrySet()),
+                      token).flatMap(_ -> verifyCommitted(group, records, watches, token))
+                     .onResultRun(() -> watches.values()
+                                               .forEach(CommitWitness.Watch::close))
+                     .onSuccess(_ -> log.info("Rewound group {} on {} to {} under epoch {}",
+                                              group,
+                                              topicStream,
+                                              range.partitions(),
+                                              epoch));
+    }
+
+    /// #4334: success says a submission of the records was applied, not that each record was accepted ([#verifyCommitted]). A repeat
+    /// carries the same record instances, so the watches registered before the first submission witness any of them.
+    private Promise<Unit> submit(String group,
+                                 List<Map.Entry<Integer, StreamCursorCheckpointValue>> records,
+                                 RewindToken token) {
+        var write = rewindWrite(group, records);
+
+        return DecidedWrite.<AetherKey, StreamCursorCheckpointValue, Unit> decidedWrite(commandWriter,
+                                                                                        write.commands()
+                                                                                             .stream()
+                                                                                             .map(KVCommand::key)
+                                                                                             .toList(),
+                                                                                        StreamCursorCheckpointValue.class,
+                                                                                        held -> afterRefusal(group,
+                                                                                                             records,
+                                                                                                             token,
+                                                                                                             held,
+                                                                                                             write))
+                           .submit(write)
+                           .mapError(cause -> notSettled(group, cause));
+    }
+
+    private Decision.Write<AetherKey, Unit> rewindWrite(String group,
+                                                        List<Map.Entry<Integer, StreamCursorCheckpointValue>> records) {
+        return new Decision.Write<>(records.stream()
+                                           .map(entry -> (KVCommand<AetherKey>) new KVCommand.Put<AetherKey, AetherValue>(checkpointKey(group,
+                                                                                                                                        entry.getKey()),
+                                                                                                                          entry.getValue()))
+                                           .toList(),
+                                    _ -> Unit.unit());
+    }
+
+    /// `held` are the committed cursors in the order of `records`. One that another writer moved to this rewind's epoch or past it would
+    /// refuse its record, so a repeat could rewind only the other partitions: nothing is submitted again.
+    private Decision<AetherKey, Unit> afterRefusal(String group,
+                                                   List<Map.Entry<Integer, StreamCursorCheckpointValue>> records,
+                                                   RewindToken token,
+                                                   List<Option<StreamCursorCheckpointValue>> held,
+                                                   Decision.Write<AetherKey, Unit> write) {
+        return Option.from(IntStream.range(0,
+                                           records.size())
+                                    .filter(index -> isOutrun(records.get(index).getValue(),
+                                                              held.get(index)))
+                                    .boxed()
+                                    .findFirst())
+                     .<Decision<AetherKey, Unit>> map(index -> new Decision.GiveUp<>(notCommitted(group,
+                                                                                                  records.get(index)
+                                                                                                         .getKey(),
+                                                                                                  token,
+                                                                                                  held.get(index))))
+                     .or(write);
+    }
+
+    private static boolean isOutrun(StreamCursorCheckpointValue record, Option<StreamCursorCheckpointValue> held) {
+        return held.filter(value -> !value.equals(record))
+                   .filter(value -> !record.rewindEpoch()
+                                           .isStrictlyAfter(value.rewindEpoch()))
+                   .isPresent();
+    }
+
+    private Cause notSettled(String group, Cause cause) {
+        return cause instanceof EnsureWrite.NotSettled
+               ? RewindError.RewindNotSettled.rewindNotSettled(topicStream, group, cause)
+               : cause;
     }
 
     /// Registered BEFORE the put, so the accepted-put notification dispatched inside the apply cannot be missed.
@@ -348,11 +431,18 @@ public record NodeReplayCursor(String topicStream,
         return committed.filter(record::equals)
                         .isPresent()
                ? Promise.unitPromise()
-               : new RewindError.RewindNotCommitted(topicStream,
-                                                    group,
-                                                    partition,
-                                                    token,
-                                                    committed.map(StreamCursorCheckpointValue::rewindEpoch)).promise();
+               : notCommitted(group, partition, token, committed).promise();
+    }
+
+    private Cause notCommitted(String group,
+                               int partition,
+                               RewindToken token,
+                               Option<StreamCursorCheckpointValue> committed) {
+        return new RewindError.RewindNotCommitted(topicStream,
+                                                  group,
+                                                  partition,
+                                                  token,
+                                                  committed.map(StreamCursorCheckpointValue::rewindEpoch));
     }
 
     private Promise<Option<StreamCursorCheckpointValue>> read(String group, int partition) {

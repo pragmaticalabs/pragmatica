@@ -22,6 +22,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StorageStatusValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StorageStatusValue.TierStatus;
 import org.pragmatica.aether.stream.StreamPartitionManager;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite.Decision;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.storage.PrefetchManager;
 import org.pragmatica.storage.PrefetchStats;
@@ -36,6 +38,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -215,37 +218,55 @@ public final class StorageRoutes implements RouteSource {
         return findSetup(name).map(StorageRoutes::triggerSnapshot);
     }
 
-    @SuppressWarnings("unchecked")
     private Promise<ClusterStorageListResponse> clusterListInstances() {
         var node = nodeSupplier.get();
-        var commands = buildPublishCommands(node);
 
-        return node.<Object> apply(commands)
-                   .map(_ -> collectClusterListResponse(node));
+        return publishStatuses(node).map(_ -> collectClusterListResponse(node));
     }
 
-    @SuppressWarnings("unchecked")
     private Promise<ClusterStorageDetailResponse> clusterInstanceDetail(String name) {
         var node = nodeSupplier.get();
-        var commands = buildPublishCommands(node);
 
-        return node.<Object> apply(commands)
-                   .flatMap(_ -> buildClusterDetailResponse(node, name));
+        return publishStatuses(node).flatMap(_ -> buildClusterDetailResponse(node, name));
     }
 
-    @SuppressWarnings("unchecked")
-    private static List<KVCommand<AetherKey>> buildPublishCommands(ManageableNode node) {
-        var nodeId = node.self();
+    /// Every cluster read publishes this node's rows first, so two reads on one node overlap and the later-applied one can be refused as older
+    /// than the other (#4334). A row the other read published is as good as this one's; a row that is not there is written again.
+    private static Promise<Unit> publishStatuses(ManageableNode node) {
+        var publication = publication(node);
 
-        return node.storageSetups()
-                   .entrySet()
-                   .stream()
-                   .map(e -> (KVCommand<AetherKey>)(KVCommand<?>) new KVCommand.Put<>(StorageStatusKey.storageStatusKey(nodeId,
-                                                                                                                        e.getKey()),
-                                                                                      buildStatusValue(e.getValue(),
-                                                                                                       publishedWalBytes(node,
-                                                                                                                         e.getValue()))))
-                   .toList();
+        return DecidedWrite.<AetherKey, StorageStatusValue, Unit> decidedWrite(node::apply,
+                                                                               publication.commands()
+                                                                                          .stream()
+                                                                                          .map(KVCommand::key)
+                                                                                          .toList(),
+                                                                               StorageStatusValue.class,
+                                                                               held -> publicationOver(node, held))
+                           .submit(publication);
+    }
+
+    private static Decision<AetherKey, Unit> publicationOver(ManageableNode node,
+                                                             List<Option<StorageStatusValue>> held) {
+        return held.stream()
+                   .allMatch(Option::isPresent)
+               ? new Decision.Done<>(Unit.unit())
+               : publication(node);
+    }
+
+    private static Decision.Write<AetherKey, Unit> publication(ManageableNode node) {
+        return new Decision.Write<>(node.storageSetups()
+                                        .entrySet()
+                                        .stream()
+                                        .map(entry -> publishCommand(node,
+                                                                     entry.getKey(),
+                                                                     entry.getValue()))
+                                        .toList(),
+                                    _ -> Unit.unit());
+    }
+
+    private static KVCommand<AetherKey> publishCommand(ManageableNode node, String instance, StorageSetup setup) {
+        return new KVCommand.Put<>(StorageStatusKey.storageStatusKey(node.self(), instance),
+                                   buildStatusValue(setup, publishedWalBytes(node, setup)));
     }
 
     private static StorageStatusValue buildStatusValue(StorageSetup setup, long walBytes) {
