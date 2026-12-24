@@ -121,20 +121,31 @@ public record ManagementConfig(Set<String> include,
                                                                                                                                                     info));
     }
 
-    /// Refuses a setting naming an endpoint the server cannot act on. An included id must be one of `served`. An
-    /// excluded or switched id may also be a built-in left unserved here, so it can still be turned off.
+    /// Refuses a setting naming an endpoint the server cannot act on. An included or switched-on id must be one of
+    /// `served`. An excluded or switched-off id may also be a built-in left unserved here: that asks for what the
+    /// server already does.
     Result<ManagementConfig> serving(List<String> served) {
         var switchable = Stream.concat(served.stream(), BUILT_INS.stream()).toList();
         var included = unknown(include, served).map(id -> INCLUDE + " names an endpoint that is not served: " + id);
         var excluded = unknown(exclude, switchable).map(id -> EXCLUDE + " names an unknown endpoint: " + id);
         var switched = unknown(enabled.keySet(), switchable).map(id -> "Unknown endpoint in setting: " + ENDPOINT + id
                                                                       + ".enabled");
+        var switchedOn = unknown(switchedOn(), served).map(id -> ENDPOINT + id
+                                                                + ".enabled = true names an endpoint that is not served: " + id);
 
-        return Stream.of(included, excluded, switched)
+        return Stream.of(included, excluded, switched, switchedOn)
                      .flatMap(Function.identity())
                      .findFirst()
                      .map(ManagementConfig::<ManagementConfig> invalid)
                      .orElseGet(() -> Result.success(this));
+    }
+
+    private Set<String> switchedOn() {
+        return enabled.entrySet()
+                      .stream()
+                      .filter(Map.Entry::getValue)
+                      .map(Map.Entry::getKey)
+                      .collect(Collectors.toSet());
     }
 
     private static Stream<String> unknown(Set<String> ids, List<String> known) {
