@@ -6,6 +6,7 @@ package org.pragmatica.aether.node.assembly;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
@@ -18,6 +19,7 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.ClusterEventAggregator;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.ClusterReplication;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
@@ -294,11 +296,23 @@ public sealed interface ClusterEventsAssembly {
         traceStore.bindTraceEventSink((operation, requestId, depth, durationMs, metadata) -> eventAggregator.emit(new ClusterEvent.TraceInjected(clusterEventsHlcClock.now(),
                                                                                                                                                  ClusterEvent.Severity.INFO,
                                                                                                                                                  "Injected trace: " + operation,
-                                                                                                                                                 metadata)));
+                                                                                                                                                 injectedTraceDetails(metadata))));
         traceStore.bindClusterEventsSource(() -> eventAggregator.events()
                                                                 .map(ClusterEventsAssembly::projectClusterTraceInjections));
 
         return Unit.unit();
+    }
+
+    /// The sink runs on the injecting request's thread. `requestId` in these details is the injected trace's own id,
+    /// so the management request's correlation id travels as `managementRequestId`.
+    private static Map<String, String> injectedTraceDetails(Map<String, String> metadata) {
+        var origin = RequestOrigin.current();
+        var details = new LinkedHashMap<>(metadata);
+
+        details.put("requestedBy", origin.actor());
+        details.put("managementRequestId", origin.requestId());
+
+        return Map.copyOf(details);
     }
 
     /// What `eventStreams` reads from the assembly built so far.

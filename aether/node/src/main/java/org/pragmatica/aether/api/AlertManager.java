@@ -278,8 +278,10 @@ public class AlertManager {
                                                String message,
                                                Option<String> metric,
                                                Option<Double> value) {
+        var origin = RequestOrigin.current();
+
         return validateInjectionInput(name, severity, message).async()
-                                     .map(_ -> stampAndStoreInjection(name, severity, message, metric, value));
+                                     .map(_ -> stampAndStoreInjection(name, severity, message, metric, value, origin));
     }
 
     /// #1564 (v1735 B1): a node-raised alert that must CLEAR with its condition. It is stored in THIS node's list
@@ -322,10 +324,11 @@ public class AlertManager {
                                                        String severity,
                                                        String message,
                                                        Option<String> metric,
-                                                       Option<Double> value) {
+                                                       Option<Double> value,
+                                                       RequestOrigin origin) {
         var alert = storeInjection(name, severity, message, metric, value);
 
-        publishInjectionToClusterLog(alert);
+        publishInjectionToClusterLog(alert, origin);
 
         return responseFor(alert);
     }
@@ -357,11 +360,11 @@ public class AlertManager {
     /// it on their `/api/alerts` reads. Failures are swallowed — the local map already holds
     /// the injection, so the originating node remains correct even if the stream publisher is
     /// briefly unavailable.
-    private void publishInjectionToClusterLog(InjectedAlert alert) {
+    private void publishInjectionToClusterLog(InjectedAlert alert, RequestOrigin origin) {
         eventSink.onPresent(sink -> hlcClock.onPresent(clock -> sink.emit(new AlertInjected(clock.now(),
                                                                                             severityFor(alert.severity),
                                                                                             alert.message,
-                                                                                            buildAlertInjectMetadata(alert)))));
+                                                                                            origin.addedTo(buildAlertInjectMetadata(alert))))));
     }
 
     private static Severity severityFor(String severity) {

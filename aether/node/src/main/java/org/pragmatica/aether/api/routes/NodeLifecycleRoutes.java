@@ -22,6 +22,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.api.ManagementApiResponses.PromoteNodeRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.PromoteNodeResponse;
 import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.DrainAttestRefusal;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.ActivationChanged;
@@ -1025,11 +1026,14 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// request asks the port's forced channel: the ledger's admission takes the floor as held and judges the budget all the same. The
     /// notice is built here, in the admission: it reads the request's security context, which the commit's continuation no longer has.
     private Promise<TransitionResult> enqueueOperatorDrain(NodeId node, boolean requireReady, boolean force) {
+        var origin = RequestOrigin.current();
+
         return requestOf(node, force).map(_ -> initiatedResult(node, requireReady))
                         .onSuccess(result -> auditAndEmitLifecycleTransition(result,
                                                                              requireReady
                                                                              ? NodeReportedState.DRAINING.name()
-                                                                             : STOPPED_STATE))
+                                                                             : STOPPED_STATE,
+                                                                             origin))
                         .onSuccessRun(floorNotice(node, requireReady, force))
                         .onFailure(cause -> auditNotQueued(node, requireReady, cause))
                         .onFailure(cause -> raiseFloorRefusal(node,
@@ -1294,11 +1298,11 @@ public final class NodeLifecycleRoutes implements RouteSource {
         return Option.option(nodeSupplier.get().metricsCollector().reportedStates().get(nodeId));
     }
 
-    private void auditAndEmitLifecycleTransition(TransitionResult result, String newState) {
+    private void auditAndEmitLifecycleTransition(TransitionResult result, String newState, RequestOrigin origin) {
         AuditLog.nodeLifecycleTransition(result.nodeId(), result.state(), result.success(), result.message());
         nodeSupplier.get()
                     .route(OperationalEvent.NodeLifecycleChanged.nodeLifecycleChanged(result.nodeId(),
                                                                                       newState,
-                                                                                      "api"));
+                                                                                      origin));
     }
 }

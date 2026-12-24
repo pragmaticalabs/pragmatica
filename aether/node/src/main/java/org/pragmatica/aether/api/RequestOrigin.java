@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.api;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import org.pragmatica.aether.http.handler.security.Principal;
+import org.pragmatica.aether.http.handler.security.SecurityContextHolder;
+import org.pragmatica.aether.invoke.InvocationContext;
+
+
+/// #2356: who asked and under which request id, as every management event records it. A request with no authenticated
+/// principal (security off) is recorded as anonymous.
+public record RequestOrigin(String actor, String requestId) {
+    public static RequestOrigin requestOrigin(String actor, String requestId) {
+        return new RequestOrigin(actor, requestId);
+    }
+
+    /// Call on the dispatching thread only: both bindings are scoped values and are gone in an asynchronous continuation.
+    public static RequestOrigin current() {
+        return requestOrigin(SecurityContextHolder.currentContext()
+                                                  .map(context -> context.principal()
+                                                                         .value())
+                                                  .or(Principal.ANONYMOUS.value()),
+                             InvocationContext.currentRequestId().or(""));
+    }
+
+    /// The details of an event, with this origin added.
+    public Map<String, String> addedTo(Map<String, String> details) {
+        var result = new HashMap<>(details);
+
+        result.put("requestedBy", actor);
+        result.put("requestId", requestId);
+
+        return Map.copyOf(result);
+    }
+}
