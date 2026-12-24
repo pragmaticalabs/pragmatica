@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.ConsumerConfig;
 import org.pragmatica.aether.slice.ConsumerConfig.ErrorStrategy;
@@ -492,18 +493,22 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     /// exactly like a final commit: nothing about the bound cares which call site issued a commit, only
     /// whether it is still open when the bound expires.
     ///
+    /// A detach that has left [#consumers] may not have registered its commit yet, so the join also takes every held detach
+    /// ([#pendingDetachFlushes]), which settles only after its commit, and the report re-reads the set when the bound expires.
+    ///
     /// FER: a commit that fails or is still open at the bound does not stop the shutdown. It is counted and logged, and the consumer
     /// redelivers from its last committed cursor (at-least-once).
     private Promise<Unit> finalCommitsSettled(TimeSpan bound) {
-        var snapshot = List.copyOf(inFlightCommits);
+        var detaching = pendingDetachFlushes.values().stream().map(detaches -> detaches.settled);
+        var committing = inFlightCommits.stream().map(TrackedCommit::commit);
 
-        return Promise.allOf(snapshot.stream().map(TrackedCommit::commit).toList())
+        return Promise.allOf(Stream.concat(detaching, committing).toList())
                       .timeout(bound)
-                      .fold(_ -> unsettledReported(snapshot, bound));
+                      .fold(joined -> joined.fold(_ -> unsettledReported(bound), _ -> Promise.unitPromise()));
     }
 
-    private Promise<Unit> unsettledReported(List<TrackedCommit> snapshot, TimeSpan bound) {
-        snapshot.forEach(tracked -> reportIfUnsettled(tracked, bound));
+    private Promise<Unit> unsettledReported(TimeSpan bound) {
+        inFlightCommits.forEach(tracked -> reportIfUnsettled(tracked, bound));
 
         return Promise.unitPromise();
     }
