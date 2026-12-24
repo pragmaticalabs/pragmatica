@@ -216,10 +216,18 @@ class RepositoryBlueprintsTest {
     }
 
     private static String asAetherRequires(String terra) {
-        var aetherId = PLACEHOLDER_ID + ID.matcher(terra).replaceAll("");
+        var aetherId = PLACEHOLDER_ID + withoutTopLevelId(terra);
         var aetherArtifacts = UNDOTTED_GROUP.matcher(aetherId).replaceAll("${key}org.example.");
 
         return BELOW_FLOOR.matcher(aetherArtifacts).replaceAll("${key}3");
+    }
+
+    /// An `id` under a table is left in place, so that it is refused.
+    private static String withoutTopLevelId(String toml) {
+        var table = TABLE.matcher(toml);
+        var end = table.find() ? table.start() : toml.length();
+
+        return ID.matcher(toml.substring(0, end)).replaceAll("") + toml.substring(end);
     }
 
     private static boolean within(String path, String directory) {
