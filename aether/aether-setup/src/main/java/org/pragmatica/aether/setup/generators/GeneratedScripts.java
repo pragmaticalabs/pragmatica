@@ -6,6 +6,7 @@ package org.pragmatica.aether.setup.generators;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -27,17 +28,22 @@ sealed interface GeneratedScripts {
                                   .stream()
                                   .map(Path::toString)
                                   .filter(name -> name.endsWith(".sh"))
-                                  .map(name -> output.outputDir().resolve(name))
+                                  .map(name -> output.outputDir()
+                                                     .resolve(name))
                                   .map(script -> executable(script, permissionChange))
                                   .toList()).map(_ -> output);
     }
 
     private static Result<Unit> executable(Path script, Fn1<Result<Unit>, Path> permissionChange) {
         return permissionChange.apply(script)
-                               .fold(cause -> Files.isExecutable(script)
-                                              ? Result.unitResult()
-                                              : cause.result(),
+                               .fold(cause -> acceptIfExecutable(script, cause),
                                      Result::success);
+    }
+
+    private static Result<Unit> acceptIfExecutable(Path script, Cause cause) {
+        return Files.isExecutable(script)
+               ? Result.unitResult()
+               : cause.result();
     }
 
     record unused() implements GeneratedScripts {}
