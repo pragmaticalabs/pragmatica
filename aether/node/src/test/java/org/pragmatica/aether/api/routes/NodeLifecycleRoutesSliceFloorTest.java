@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.deployment.membership.fsm.MembershipTransitionRecord;
 import org.pragmatica.aether.deployment.membership.view.MembershipView;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.NodeReportedState;
@@ -1014,6 +1015,86 @@ class NodeLifecycleRoutesSliceFloorTest {
 
         assertThat(routes().drainNodeForTest(node(1).id(), true).await().isSuccess()).isTrue();
         assertThat(settledWarnings()).isEmpty();
+    }
+
+    /// One episode, one recovery, in each order of a drain request and the departure of the refused target. The log here shows the
+    /// refusal once it was raised and never the recovery, so a second look at it raises a second recovery.
+    @Test
+    void drainBeforeTheQueuedDepartureTask_raisesOneRecovery_andForgetsTheTarget() {
+        var logged = new AtomicReference<>(Promise.success(false));
+        var routes = routesWithLog(target -> recordRead(target, logged.get()));
+        refuseNodeTwo(routes, logged);
+
+        synchronized (routes) {
+            fsm.onSwimDeparted(node(2), 2L);
+            routes.onMemberDeparted(node(2));
+            assertThat(routes.drainNodeForTest(node(4).id()).await().isSuccess()).isTrue();
+            assertThat(settledWarnings()).as("control: the drain closed it, the task has not run").hasSize(2);
+        }
+
+        assertOneEpisodeAndForgotten(routes);
+    }
+
+    /// The FSM shows `Dead` before it tells the routes: a drain that lands in between closes the refusal, and must leave the entry for the
+    /// departure task still to come.
+    @Test
+    void drainBetweenTheDeadStateAndItsNotice_raisesOneRecovery_andForgetsTheTarget() {
+        var logged = new AtomicReference<>(Promise.success(false));
+        var routes = routesWithLog(target -> recordRead(target, logged.get()));
+        refuseNodeTwo(routes, logged);
+        fsm.onTransition(record -> drainThenNotify(routes, record));
+
+        fsm.onSwimDeparted(node(2), 2L);
+
+        assertOneEpisodeAndForgotten(routes);
+    }
+
+    /// The target's own drain was admitted before it left and commits after the departure task closed and forgot it.
+    @Test
+    void drainCommittedAfterItsTargetsDeparture_raisesNoSecondRecovery() {
+        var requests = new ConcurrentHashMap<NodeId, org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>>();
+        var history = NodeLifecycleRoutes.RefusalHistory.refusalHistory(term::get,
+                                                                       leading::get,
+                                                                       answering(Promise.success(true)));
+        var routes = NodeLifecycleRoutes.withDrainPort(this::nodeProxy, slowPort(requests), floor(history));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        var drain = routes.drainNodeForTest(node(2).id());
+        depart(routes, node(2));
+        assertThat(warnings).as("control: the departure closed it from the log").hasSize(1);
+
+        requests.get(node(2)).succeed(Unit.unit());
+
+        assertThat(drain.await().isSuccess()).isTrue();
+        assertThat(settledWarnings()).extracting(OperatorWarning::code)
+                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+    }
+
+    private void refuseNodeTwo(NodeLifecycleRoutes routes, AtomicReference<Promise<Boolean>> logged) {
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        pendingDrains.add(node(1));
+        breach(routes.drainNodeForTest(node(2).id()).await());
+        pendingDrains.clear();
+        assertThat(settledWarnings()).as("control: refused").hasSize(1);
+        logged.set(Promise.success(true));
+    }
+
+    private void drainThenNotify(NodeLifecycleRoutes routes, MembershipTransitionRecord record) {
+        assertThat(routes.drainNodeForTest(node(4).id()).await().isSuccess()).isTrue();
+        routes.onMemberDeparted(record.nodeId());
+    }
+
+    /// Forgotten is seen in a later term: a kept entry would be read from the log again by the next drain request.
+    private void assertOneEpisodeAndForgotten(NodeLifecycleRoutes routes) {
+        assertThat(settledWarnings()).extracting(OperatorWarning::code)
+                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
+                                                      OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+        reads.clear();
+        term.set(3);
+
+        routes.shutdownNodeForTest(node(3).id()).await();
+        settledWarnings();
+
+        assertThat(reads).as("closed, so forgotten").doesNotContain(node(2).id());
     }
 
     /// The sink hands each warning to a virtual thread (it never runs the publisher on the raising thread), so a
