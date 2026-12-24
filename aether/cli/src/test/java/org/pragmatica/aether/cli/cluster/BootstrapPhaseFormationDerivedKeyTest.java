@@ -35,7 +35,7 @@ import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 /// #980 — the CLI half of the bootstrap admin key.
 ///
 /// The defect this pins against: `aether cluster init` never writes an API key, so
-/// `extractConfiguredApiKey` returned EMPTY, the phase-7 quorum poll went out unauthenticated, and a
+/// the configured-key lookup returned EMPTY, the phase-7 quorum poll went out unauthenticated, and a
 /// genuinely healthy cluster answered `401 X-API-Key header required` — after which the tooling tore
 /// it down. The key must now be DERIVED from the cluster secret this run minted in phase VALIDATE,
 /// which is the same value the node registers in KV at first leadership.
@@ -84,9 +84,64 @@ class BootstrapPhaseFormationDerivedKeyTest {
         assertThat(first.unwrap()).isNotEqualTo(second.unwrap());
     }
 
+    /// #4517 — a simple `api_keys` entry carries the default role VIEWER on the node
+    /// (`ApiKeyEntry.DEFAULT_ROLE`), which is refused when bootstrap stores the cluster configuration.
+    @Test
+    void resolveManagementKey_onlySimpleKeys_derivesFromTheClusterSecret() {
+        var key = BootstrapPhaseFormation.resolveManagementKey(context(Option.some(simpleKeyToml()), CLUSTER_SECRET));
+
+        assertThat(key.unwrap()).isEqualTo(ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap());
+    }
+
+    @Test
+    void resolveManagementKey_adminEntryBesideSimpleKeys_selectsTheAdminEntry() {
+        var key = BootstrapPhaseFormation.resolveManagementKey(context(Option.some(simpleAndAdminKeyToml()),
+                                                                       CLUSTER_SECRET));
+
+        assertThat(key.unwrap()).isEqualTo("operator-admin-key");
+    }
+
+    @Test
+    void resolveManagementKey_onlySimpleKeysAndNoSecret_staysEmpty() {
+        assertThat(BootstrapPhaseFormation.resolveManagementKey(context(Option.some(simpleKeyToml()), "")).isEmpty())
+            .as("a VIEWER key must not be presented").isTrue();
+    }
+
+    /// Only a rich entry with role ADMIN counts as configured.
+    @Test
+    void resolveManagementKey_viewerRichEntry_derivesFromTheClusterSecret() {
+        var toml = richKeyToml(Map.of("authorization_role", "VIEWER"));
+        var key = BootstrapPhaseFormation.resolveManagementKey(context(Option.some(toml), CLUSTER_SECRET));
+
+        assertThat(key.unwrap()).isEqualTo(ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap());
+    }
+
+    @Test
+    void resolveManagementKey_richEntryWithoutRole_derivesFromTheClusterSecret() {
+        var toml = richKeyToml(Map.of("name", "no-role-key"));
+        var key = BootstrapPhaseFormation.resolveManagementKey(context(Option.some(toml), CLUSTER_SECRET));
+
+        assertThat(key.unwrap()).isEqualTo(ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap());
+    }
+
+    private static TomlDocument simpleKeyToml() {
+        return new TomlDocument(Map.of("app-http", Map.of("api_keys", List.of("simple-viewer-key"))));
+    }
+
+    private static TomlDocument simpleAndAdminKeyToml() {
+        return new TomlDocument(Map.of("app-http",
+                                       Map.of("api_keys", List.of("simple-viewer-key")),
+                                       "app-http.api-keys.operator-admin-key",
+                                       Map.of("authorization_role", "ADMIN")));
+    }
+
     private static TomlDocument adminKeyToml() {
         return new TomlDocument(Map.of("app-http.api-keys.operator-admin-key",
                                        Map.of("authorization_role", "ADMIN")));
+    }
+
+    private static TomlDocument richKeyToml(Map<String, Object> entry) {
+        return new TomlDocument(Map.of("app-http.api-keys.operator-other-key", entry));
     }
 
     private static BootstrapContext context(Option<TomlDocument> nodeConfig, String clusterSecret) {

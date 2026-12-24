@@ -16,17 +16,39 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.testing.DockerRequirement;
+import org.testcontainers.containers.PostgreSQLContainer;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// Opt-in process proofs: only uniquely named databases created by this test are removed.
-@EnabledIfSystemProperty(named = "terra.test.jdbcUrl", matches = ".+")
+/// Process proofs against a live PostgreSQL: only uniquely named databases created by this test are removed.
 class DatabaseApplicationsIT {
+    private static PostgreSQLContainer<?> postgres;
+    private static String serverUrl;
+
+    /// `terra.test.jdbcUrl` names an existing server; without it the class starts its own PostgreSQL. Self-skips without
+    /// Docker unless `-Daether.requireDocker=true`.
+    @BeforeAll static void startPostgres() {
+        serverUrl = System.getProperty("terra.test.jdbcUrl", "");
+        if (!serverUrl.isBlank()) return;
+        assumeTrue(DockerRequirement.dockerAvailable(), "Docker or -Dterra.test.jdbcUrl is required");
+        postgres = new PostgreSQLContainer<>("postgres:16");
+        postgres.start();
+        serverUrl = "jdbc:postgresql://" + postgres.getHost() + ":" + postgres.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+            + "/" + postgres.getDatabaseName() + "?user=" + postgres.getUsername() + "&password=" + postgres.getPassword();
+    }
+
+    @AfterAll static void stopPostgres() {
+        if (postgres != null) postgres.stop();
+    }
+
     @TempDir Path directory;
     String database;
     String jdbcUrl;
@@ -34,7 +56,7 @@ class DatabaseApplicationsIT {
     URI address;
 
     @BeforeEach void createDatabase() throws Exception {
-        adminUrl = System.getProperty("terra.test.jdbcUrl");
+        adminUrl = serverUrl;
         address = URI.create(adminUrl.substring(5));
         database = "terra_app_" + UUID.randomUUID().toString().replace("-", "");
         try (var db = DriverManager.getConnection(adminUrl); var sql = db.createStatement()) {
@@ -204,8 +226,9 @@ class DatabaseApplicationsIT {
             assertThat(orders.productsWithTag("terra").await(timeSpan(10).seconds()).unwrap()).hasSize(1);
             assertThat(orders.snapshotCount().await(timeSpan(10).seconds()).unwrap()).isZero();
             assertThat(orders.customerOrders("pending").await(timeSpan(10).seconds()).unwrap()).isEmpty();
-            assertThat(orders.revenue(true).await(timeSpan(10).seconds()).<String>fold(cause -> cause.message(), _ -> "unexpected success"))
-                .contains("total_revenue");
+            // Customers without orders report zero revenue: the query coalesces its NULL aggregates (#2889).
+            assertThat(orders.revenue(true).await(timeSpan(10).seconds()).unwrap()).hasSize(3)
+                .allMatch(row -> row.orderCount() == 0 && row.totalRevenue().signum() == 0);
             execute("INSERT INTO orders(customer_id,total) SELECT id,12.50 FROM customers");
             assertThat(orders.revenue(true).await(timeSpan(10).seconds()).unwrap()).hasSize(3);
             assertThat(orders.customerOrders("pending").await(timeSpan(10).seconds()).unwrap()).hasSize(3);
@@ -224,11 +247,10 @@ class DatabaseApplicationsIT {
             + "'\n[database.pool_config]\nio_threads=2\n");
     }
 
-    /// The decline is PaymentService's own `PaymentError.Declined`, which PlaceOrder propagates unchanged. The unchanged
-    /// PlaceOrder routes (the same generated `PlaceOrderRoutes` Aether runs) map only `OrderError` types, so a foreign
-    /// cause takes the mapper's `default`: 500. Its `HTTP_402 = ["*PaymentFailed*"]` names no type and never applies.
+    /// PlaceOrder re-expresses the payment slice's decline as its own `OrderError.PaymentDeclined`, which `routes.toml`
+    /// maps to 402 (#2267).
     private void assertDeclinedAndCompensated(HttpResponse<String> response) throws Exception {
-        assertThat(response.statusCode()).as(response.body()).isEqualTo(500);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(402);
         assertThat(response.body()).contains("Payment declined");
         assertThat(query("SELECT stock FROM products WHERE product_id='LAPTOP-PRO'")).isEqualTo(50);
         assertThat(query("SELECT COUNT(*) FROM transactions")).isZero();
