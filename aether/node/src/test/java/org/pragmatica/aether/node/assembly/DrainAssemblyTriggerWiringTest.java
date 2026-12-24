@@ -37,7 +37,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.CommunityPlacementOperati
 import org.pragmatica.aether.slice.kvstore.AetherValue.PlacementOperationPhase;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.worker.governor.CommunityPlacementMessage;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -126,7 +126,7 @@ class DrainAssemblyTriggerWiringTest {
         final DHTRebalancer rebalancer = Mockito.mock(DHTRebalancer.class);
         final AetherNodeConfig config = config();
         final KVStore<AetherKey, AetherValue> kvStore = kvStore();
-        final RabiaNode<KVCommand<AetherKey>> clusterNode = clusterNode();
+        final WorkerNode<KVCommand<AetherKey>> clusterNode = clusterNode();
         final ClusterSyncPongSignalFan pongFan = Mockito.mock(ClusterSyncPongSignalFan.class);
         final DrainAssembly.Infrastructure infrastructure;
 
@@ -210,8 +210,8 @@ class DrainAssemblyTriggerWiringTest {
         }
 
         @SuppressWarnings("unchecked")
-        private static RabiaNode<KVCommand<AetherKey>> clusterNode() {
-            var node = (RabiaNode<KVCommand<AetherKey>>) Mockito.mock(RabiaNode.class);
+        private static WorkerNode<KVCommand<AetherKey>> clusterNode() {
+            var node = (WorkerNode<KVCommand<AetherKey>>) Mockito.mock(WorkerNode.class);
 
             when(node.network()).thenReturn(Mockito.mock(ClusterNetwork.class));
             return node;

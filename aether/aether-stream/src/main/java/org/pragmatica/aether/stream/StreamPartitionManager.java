@@ -99,6 +99,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.TerminalOperation;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileOps;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageReceiver;
@@ -2193,8 +2194,9 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// #2627: per-name commit lane. Every `StreamConfigKey` submission for one name (create `Put`, publish-path
     /// auto-create `Put`, destroy `Remove`) starts only after the previous submission for that name has SETTLED
     /// (committed, or failed/timed out), so the order the callers issued is the order the engine receives. Rabia
-    /// commits pending batches in content-hash order, so two batches in flight at once commit in an order unrelated
-    /// to submission; the lane never has two of one name in flight. A settle is a promise resolution: a submission
+    /// prefers submission-time order for pending batches but does not guarantee it, so two batches in flight at once
+    /// can commit against submission order; the lane never has two of one name in flight. A settle is a promise
+    /// resolution: a submission
     /// the engine still holds after its apply timeout is not covered (that is the engine-side withdrawal, #2629).
     private <T> Promise<T> inLane(String streamName, Supplier<Promise<T>> submit) {
         var settled = Promise.<Unit> promise();
@@ -4192,7 +4194,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                            OffHeapRingBuffer ring,
                                            TailCut prospective,
                                            java.util.concurrent.atomic.AtomicReference<RecoverySegment.Preserved> preserved) {
-        return wal.map(appendLog -> RecoverySegment.write(appendLog.path(),
+        return wal.map(appendLog -> RecoverySegment.write(appendLog,
                                                           streamName,
                                                           partition,
                                                           appendLog.epochHistory(),
@@ -4253,7 +4255,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                                                                                                     partition,
                                                                                                                                     appendLog,
                                                                                                                                     earlier))
-                                         .onEmpty(() -> deletePendingCut(pendingCutFile(appendLog))));
+                                         .onEmpty(() -> dropPendingCut(appendLog)));
     }
 
     /// Sentinel of the retraction slot: this cut did not go below the visible offset.
@@ -4446,7 +4448,13 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// The witness of a cut: one small file beside the WAL, written atomically (temp file, fsync, rename, directory fsync) and
     /// removed when the report is made. A copy that restarts between the durable cut and the report finds it and reports at
     /// reopen; without it the loss would have no witness at all.
-    private Result<Unit> writeWitness(String streamName, int partition, AppendLog wal, TailCut cut) {
+    /// The file is not written through the log, so it takes a permit of its own ([AppendLog#whilePermitted]).
+    static Result<Unit> writeWitness(String streamName, int partition, AppendLog wal, TailCut cut) {
+        return wal.whilePermitted("truncation witness beside " + wal.path(),
+                                  () -> writeWitnessFile(streamName, partition, wal, cut));
+    }
+
+    private static Result<Unit> writeWitnessFile(String streamName, int partition, AppendLog wal, TailCut cut) {
         var epoch = cut.epoch().map(e -> e.incarnation() + " " + e.rabiaTerm() + " " + e.localCounter()).or("-");
         var file = pendingCutFile(wal);
         var temporary = file.resolveSibling(file.getFileName() + ".tmp");
@@ -4477,7 +4485,7 @@ public final class StreamPartitionManager implements AutoCloseable {
         }
     }
 
-    private Result<Unit> witnessFailed(String streamName, int partition, AppendLog wal, String reason) {
+    private static Result<Unit> witnessFailed(String streamName, int partition, AppendLog wal, String reason) {
         log.warn("Could not record the truncation witness beside {}: {}", wal.path(), reason);
 
         return new StreamError.RepairWitnessFailed(streamName, partition, reason).result();
@@ -4505,7 +4513,7 @@ public final class StreamPartitionManager implements AutoCloseable {
         wal.onPresent(appendLog -> readPendingCut(pendingCutFile(appendLog)).onPresent(cut -> {
             Runnable report = () -> {
                 reportCut(streamName, partition, cut, confirmationFactorFor(streamName), false);
-                deletePendingCut(pendingCutFile(appendLog));
+                dropPendingCut(appendLog);
             };
 
             raiseOrDefer(report);
@@ -4535,13 +4543,19 @@ public final class StreamPartitionManager implements AutoCloseable {
         }
     }
 
+    /// FER (degrade forward): a record that cannot be removed is a WARN and stays, so the next reopen reports the same cut once
+    /// more. A repeated report is the safe side of a lost one.
     @Contract
-    private static void deletePendingCut(Path file) {
-        try {
-            Files.deleteIfExists(file);
-        } catch (IOException e) {
-            log.warn("Could not remove the pending truncation record {}: {}", file, e.getMessage());
-        }
+    private static void dropPendingCut(AppendLog wal) {
+        deletePendingCut(wal).onFailure(cause -> log.warn("Could not remove the pending truncation record of {}: {}",
+                                                          wal.path(),
+                                                          cause.message()));
+    }
+
+    /// Under a permit of its own, as [#writeWitness].
+    static Result<Unit> deletePendingCut(AppendLog wal) {
+        return wal.whilePermitted("pending truncation record of " + wal.path(),
+                                  () -> FileOps.deleteIfExists(pendingCutFile(wal)).mapToUnit());
     }
 
     /// The repair of `(streamName, partition)` is over: ONE report for everything it discarded, however many window steps it
@@ -4565,7 +4579,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                 reportCut(streamName, partition, cut, confirmationFactorFor(streamName), true);
             }
 
-            walFor(streamName, partition).onPresent(wal -> deletePendingCut(pendingCutFile(wal)));
+            walFor(streamName, partition).onPresent(StreamPartitionManager::dropPendingCut);
         });
     }
 

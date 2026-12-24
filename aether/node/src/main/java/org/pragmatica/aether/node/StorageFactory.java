@@ -20,20 +20,27 @@ import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.node.backup.GitBackupRepository;
+import org.pragmatica.aether.node.backup.KvBackupService;
 import org.pragmatica.aether.stream.segment.SegmentProvenance;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
+import org.pragmatica.aether.config.BackupConfig;
+import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.storage.DhtStorageTier;
+import org.pragmatica.cluster.node.ForwardingError;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify.Is;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.parse.TimeSpan;
@@ -70,12 +77,14 @@ import org.pragmatica.storage.StorageReadinessGate;
 import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 import org.pragmatica.storage.WritePolicy;
+import org.pragmatica.storage.WriterGate;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.node.storage.ReleaseUnlessTaken.releaseUnlessTaken;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Unit.unit;
@@ -130,6 +139,14 @@ public final class StorageFactory {
     /// #1052: the stop signal for callers that own no node lifecycle (tests, [#verifyKvMarker]'s
     /// two-argument entry point). `AetherNode` passes its `PeriodicTasks` cancellation instead.
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
+
+    /// C-ENC-B-CENSUS Q3: how long a check whose namespace is not yet in a remote backup
+    /// ([EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp]) logs at INFO before it warns and degrades. It
+    /// spans one backup flush at its longest deferral (`KvBackupService.Timing.DEFAULT` maxDelay) plus one push at its bound
+    /// (`GitBackupRepository.DEFAULT_TIMEOUT`). The bound is a matter of taste, not a derived guarantee: a slower remote only
+    /// turns the INFO line into a WARN plus the `STORAGE_DHT_MARKER_UNVERIFIED` degrade; the gate is the same either way.
+    private static final org.pragmatica.lang.io.TimeSpan MARKER_NOT_BACKED_UP_INFO_WINDOW = timeSpan(KvBackupService.Timing.DEFAULT.maxDelayMillis() + GitBackupRepository.DEFAULT_TIMEOUT.millis()).millis();
+
     /// D6: the Core KV marker records that a namespace is encrypted, not under which key id (the DHT marker did).
     static final String KEY_ID_NOT_RECORDED = EncryptionError.EncryptedTierRequiresKeyring.KEY_ID_NOT_RECORDED;
     /// #1473: the node state directory holds the volume sentinels. It must be on the BOOT filesystem and
@@ -366,11 +383,23 @@ public final class StorageFactory {
     /// (`config.encrypted() ? keyring : empty`), the DHT namespace prefix, and the `readGate` that
     /// blocks `DhtStorageTier.get()` for this namespace until [#verifyKvMarker] resolves it. Present
     /// only for instances that actually carry a DHT tier -- see [#maybeEncryptDht].
+    ///
+    /// C-ENC-B-CENSUS Q3: `lastPendingCause` is the cause of the latest failed attempt, so the `dht-admission` detail
+    /// ([#pendingDhtAdmissions]) says WHY the instance waits (for example, not yet in a remote backup) from attempt 1.
     record EncryptionMarkerCheck(String instanceName,
                                  String dhtKeyPrefix,
                                  Option<EncryptionKeyring> effectiveKeyring,
                                  Promise<Unit> readGate,
-                                 DegradeReporter degrade) {}
+                                 DegradeReporter degrade,
+                                 AtomicReference<Option<Cause>> lastPendingCause) {
+        EncryptionMarkerCheck(String instanceName,
+                              String dhtKeyPrefix,
+                              Option<EncryptionKeyring> effectiveKeyring,
+                              Promise<Unit> readGate,
+                              DegradeReporter degrade) {
+            this(instanceName, dhtKeyPrefix, effectiveKeyring, readGate, degrade, new AtomicReference<>(Option.none()));
+        }
+    }
 
     /// #858: the tier list plus the (possibly absent) DHT marker check that goes with it -- threaded
     /// from [#maybeEncryptDht] up through [#buildTierList]/[#handleDiskTierUnavailable]/[#buildTiers]
@@ -643,14 +672,19 @@ public final class StorageFactory {
                                                        Option<DHTClient> dhtClient,
                                                        Option<EncryptionKeyring> keyring,
                                                        StorageConfig defaults) {
-        return admit(pendingSetups(configs,
-                                   nodeId,
-                                   dhtClient,
-                                   keyring,
-                                   defaults,
-                                   List.of(),
-                                   0,
-                                   Runtime.getRuntime().maxMemory()));
+        var results = new ArrayList<Result<PendingSetup>>();
+
+        return releaseUnlessTaken(() -> admit(pendingSetups(results,
+                                                            configs,
+                                                            nodeId,
+                                                            dhtClient,
+                                                            keyring,
+                                                            defaults,
+                                                            List.of(),
+                                                            0,
+                                                            Runtime.getRuntime().maxMemory(),
+                                                            true)),
+                                  () -> releaseBuilt(results));
     }
 
     /// #852 round 2: the boot decision `AetherNode` actually makes -- the config-map instances AND
@@ -665,18 +699,45 @@ public final class StorageFactory {
     /// a dedicated top-level flag), which is why it arrives as a [StreamSetupRequest] rather than as
     /// another entry in `configs`; the returned map still keys it under `streams` like any other
     /// instance.
+    ///
+    /// O-1219-ENC-B.am1/am2: `backupWithRemote` is [#backupWithRemote] of the node's `[backup]`. An encrypted instance with
+    /// a DHT tier, and `streams` when encrypted over a DHT client, is refused with
+    /// [EncryptionError.EncryptedDhtRequiresBackup] when it is false: that namespace's marker lives only in Core KV, and
+    /// only a remote backup keeps it outside the cluster's own failure domain.
     public static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
                                                               String nodeId,
                                                               Option<DHTClient> dhtClient,
                                                               Option<EncryptionKeyring> keyring,
-                                                              StreamSetupRequest streams) {
+                                                              StreamSetupRequest streams,
+                                                              boolean backupWithRemote) {
         return createAll(configs,
                          nodeId,
                          dhtClient,
                          keyring,
                          streams,
                          StorageConfig.storageConfig(),
-                         () -> Runtime.getRuntime().maxMemory());
+                         () -> Runtime.getRuntime().maxMemory(),
+                         backupWithRemote);
+    }
+
+    /// C-ENC-B-CENSUS Q6: the boot decision above for tests that do not exercise the backup requirement --
+    /// `backupWithRemote` defaults to true, so only the refusal tests state it. Production never calls it: the boot-level
+    /// enforcer `AetherNodeEncryptedDhtBackupRefusalBootTest` fails if `StorageAssembly` drops the decision.
+    static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
+                                                       String nodeId,
+                                                       Option<DHTClient> dhtClient,
+                                                       Option<EncryptionKeyring> keyring,
+                                                       StreamSetupRequest streams) {
+        return createAll(configs, nodeId, dhtClient, keyring, streams, true);
+    }
+
+    /// O-1219-ENC-B.am1/am2: `[backup]` enabled with a path ([BackupAgreement#enabled]) AND a non-blank `remote`. A
+    /// local-only backup shares the node's failure domain and only the leader holds it, so it is not a kept backup.
+    public static boolean backupWithRemote(Option<BackupConfig> backup) {
+        return BackupAgreement.enabled(backup)
+                              .map(BackupConfig::remote)
+                              .filter(Is::notBlank)
+                              .isPresent();
     }
 
     /// A0b: the body of the boot decision above, with the `defaults` the synthesized instances derive from and the maximum heap
@@ -690,18 +751,34 @@ public final class StorageFactory {
                                                        StreamSetupRequest streams,
                                                        StorageConfig defaults,
                                                        LongSupplier maxHeapBytes) {
-        var results = pendingSetups(withoutStreamsSection(configs),
-                                    nodeId,
-                                    dhtClient,
-                                    keyring,
-                                    defaults,
-                                    StoragePathsOverlap.streamsClaims(streams),
-                                    STREAM_MEMORY_BYTES,
-                                    maxHeapBytes.getAsLong());
+        return createAll(configs, nodeId, dhtClient, keyring, streams, defaults, maxHeapBytes, true);
+    }
 
-        results.add(armStreamStorage(streams));
+    /// O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): the body of the boot decision, with `backupWithRemote` stated. The
+    /// production overload passes [#backupWithRemote] of the node's `[backup]`; the refusal tests pass it explicitly.
+    static Result<Map<String, StorageSetup>> createAll(Map<String, StorageConfig> configs,
+                                                       String nodeId,
+                                                       Option<DHTClient> dhtClient,
+                                                       Option<EncryptionKeyring> keyring,
+                                                       StreamSetupRequest streams,
+                                                       StorageConfig defaults,
+                                                       LongSupplier maxHeapBytes,
+                                                       boolean backupWithRemote) {
+        var results = new ArrayList<Result<PendingSetup>>();
 
-        return admit(results);
+        return releaseUnlessTaken(() -> admit(withStreams(pendingSetups(results,
+                                                                        withoutStreamsSection(configs),
+                                                                        nodeId,
+                                                                        dhtClient,
+                                                                        keyring,
+                                                                        defaults,
+                                                                        StoragePathsOverlap.streamsClaims(streams),
+                                                                        STREAM_MEMORY_BYTES,
+                                                                        maxHeapBytes.getAsLong(),
+                                                                        backupWithRemote),
+                                                          streams,
+                                                          backupWithRemote)),
+                                  () -> releaseBuilt(results));
     }
 
     /// `streams` is built by its own arm from the [StreamSetupRequest]. A `[storage.streams]` section only carries
@@ -715,15 +792,31 @@ public final class StorageFactory {
                       .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
-    private static List<Result<PendingSetup>> pendingSetups(Map<String, StorageConfig> configs,
+    /// The [UnderivedStoragePaths] refusal of [#createAll], over the same sections, for a caller that uses a storage path before
+    /// [#createAll] runs.
+    static Result<Unit> requireDerivedPaths(Map<String, StorageConfig> configs) {
+        return UnderivedStoragePaths.find(withoutStreamsSection(configs)).fold(Result::unitResult, Cause::result);
+    }
+
+    private static List<Result<PendingSetup>> withStreams(List<Result<PendingSetup>> results,
+                                                          StreamSetupRequest streams,
+                                                          boolean backupWithRemote) {
+        results.add(armStreamStorage(streams, backupWithRemote));
+
+        return results;
+    }
+
+    /// Adds every instance to `results` as it is built and returns it: a throw part-way leaves the caller the ones to release.
+    private static List<Result<PendingSetup>> pendingSetups(List<Result<PendingSetup>> results,
+                                                            Map<String, StorageConfig> configs,
                                                             String nodeId,
                                                             Option<DHTClient> dhtClient,
                                                             Option<EncryptionKeyring> keyring,
                                                             StorageConfig defaults,
                                                             List<StoragePathsOverlap.Claim> reserved,
                                                             long reservedMemoryBytes,
-                                                            long heapBytes) {
-        var results = new ArrayList<Result<PendingSetup>>();
+                                                            long heapBytes,
+                                                            boolean backupWithRemote) {
         var underived = UnderivedStoragePaths.find(configs);
         // #249: `configs` is the derived map ([#derivedStorage]); a shared-only instance still in it was never
         // derived, and building it would place it on its blank paths.
@@ -744,7 +837,13 @@ public final class StorageFactory {
 
         var clamps = memoryClamps(effective, reservedMemoryBytes, heapBytes);
 
-        configs.forEach((name, config) -> results.add(createOne(name, config, nodeId, dhtClient, keyring, clamps)));
+        configs.forEach((name, config) -> results.add(createOne(name,
+                                                                config,
+                                                                nodeId,
+                                                                dhtClient,
+                                                                keyring,
+                                                                clamps,
+                                                                backupWithRemote)));
         // Every node carries an `artifacts` storage instance — operators expect it without
         // having to opt-in via `[storage.artifacts]` in aether.toml. If explicit config wasn't
         // provided, synthesize one using `StorageConfig.storageConfig()` defaults; explicit
@@ -762,7 +861,8 @@ public final class StorageFactory {
                                   nodeId,
                                   dhtClient,
                                   keyring,
-                                  clamps));
+                                  clamps,
+                                  backupWithRemote));
         }
         // #783 ruling (2026-09-04): `content` -- the shared per-node StorageInstance ContentStore
         // resources provision through (registered as an SPI extension in AetherNode) -- used to be
@@ -779,7 +879,8 @@ public final class StorageFactory {
                                   nodeId,
                                   dhtClient,
                                   keyring,
-                                  clamps));
+                                  clamps,
+                                  backupWithRemote));
         }
 
         return results;
@@ -920,16 +1021,20 @@ public final class StorageFactory {
                                      .findFirst());
         }
 
+        /// Streams held in memory only touch no path, so they claim none.
         static List<Claim> streamsClaims(StreamSetupRequest streams) {
+            return switch (streams.disk()) {
+                case StreamDisk.OnDisk disk -> diskClaims(disk);
+                case StreamDisk.MemoryOnly _ -> List.of();
+            };
+        }
+
+        private static List<Claim> diskClaims(StreamDisk.OnDisk disk) {
             var claims = new ArrayList<Claim>();
 
-            claims.add(new Claim(STREAMS_NAME,
-                                 "segments",
-                                 streams.streamDataDir().resolve("segments")));
-            claims.add(new Claim(STREAMS_NAME,
-                                 "snapshots",
-                                 streams.streamDataDir().resolve("snapshots")));
-            streams.logRoot().onPresent(root -> claims.add(new Claim(STREAMS_NAME, "wal", root)));
+            claims.add(new Claim(STREAMS_NAME, "segments", disk.segmentsDir()));
+            claims.add(new Claim(STREAMS_NAME, "snapshots", disk.snapshotsDir()));
+            disk.logRoot().onPresent(root -> claims.add(new Claim(STREAMS_NAME, "wal", root)));
 
             return List.copyOf(claims);
         }
@@ -1008,7 +1113,6 @@ public final class StorageFactory {
     private static Result<Map<String, StorageSetup>> admit(List<Result<PendingSetup>> results) {
         return Result.firstFailureOf(results)
                      .flatMap(StorageFactory::commitMarkers)
-                     .onFailure(_ -> releaseBuilt(results))
                      .map(setups -> setups.stream()
                                           .collect(Collectors.toMap(StorageSetup::name,
                                                                     Function.identity())));
@@ -1020,7 +1124,7 @@ public final class StorageFactory {
         tiers.forEach(StorageTier::release);
     }
 
-    /// A0b: a boot refused for one instance gives back the mount claims the instances built before it already took, so a
+    /// A0b: a boot refused for one instance, or thrown out of, gives back the mount claims the instances built before it already took, so a
     /// refused boot leaves no claim held by a process that is still alive (an in-process restart, a test).
     private static void releaseBuilt(List<Result<PendingSetup>> results) {
         results.forEach(built -> built.onSuccess(pending -> pending.setup()
@@ -1143,31 +1247,25 @@ public final class StorageFactory {
     /// `handleDiskTierUnavailable`), so node boot never fails on an unmountable data dir.
     static Result<StorageSetup> defaultStreamStorage(Option<DHTClient> dhtClient, Path streamDataDir, String nodeId) {
         return plainStreamStorage(dhtClient,
-                                  streamDataDir,
+                                  StreamDisk.OnDisk.onDisk(streamDataDir, Option.none()),
                                   nodeId,
                                   StreamingConfig.DERIVE_SEGMENT_DISK_MAX_BYTES,
-                                  Option.none(),
                                   DegradeReporter.degradeReporter(STREAMS_NAME));
     }
 
     private static Result<StorageSetup> plainStreamStorage(Option<DHTClient> dhtClient,
-                                                           Path streamDataDir,
+                                                           StreamDisk.OnDisk disk,
                                                            String nodeId,
                                                            long diskMaxBytes,
-                                                           Option<Path> logRoot,
                                                            DegradeReporter degrade) {
-        var segmentsDir = streamDataDir.resolve("segments");
+        var segmentsDir = disk.segmentsDir();
         var build = buildStreamTiers(dhtClient,
                                      segmentsDir,
                                      streamDiskMaxBytes(diskMaxBytes, segmentsDir, degrade),
+                                     disk.writerGate(),
                                      degrade);
 
-        return assembleStreamSetup(build.tiers(),
-                                   streamDataDir.resolve("snapshots"),
-                                   nodeId,
-                                   build.dhtMarkerCheck(),
-                                   logRoot,
-                                   degrade);
+        return assembleStreamSetup(build, disk, nodeId, degrade);
     }
 
     /// #253 — encrypted counterpart to the three-arg overload above. Streams has no per-instance
@@ -1197,8 +1295,8 @@ public final class StorageFactory {
                                                      Path streamDataDir,
                                                      String nodeId,
                                                      Option<EncryptionKeyring> keyring) {
-        return armStreamStorage(new StreamSetupRequest(dhtClient, streamDataDir, nodeId, keyring)).flatMap(pending -> pending.commitMarkers()
-                                                                                                                             .map(_ -> pending.setup()));
+        return armStreamStorage(new StreamSetupRequest(dhtClient, streamDataDir, nodeId, keyring), true).flatMap(pending -> pending.commitMarkers()
+                                                                                                                                   .map(_ -> pending.setup()));
     }
 
     /// #852: everything [#defaultStreamStorage] does except the marker write -- the `streams`
@@ -1206,18 +1304,35 @@ public final class StorageFactory {
     /// has been admitted. Both guard directions live here unchanged: `refuseIfEncryptedWithoutKeyring`
     /// when `streams_encrypted` is off over a marked segments dir, `armLocalDisk` when it is on over
     /// a segments dir that already holds plaintext.
-    private static Result<PendingSetup> armStreamStorage(StreamSetupRequest request) {
-        var segmentsDir = request.streamDataDir().resolve("segments");
-        var snapshotDir = request.streamDataDir().resolve("snapshots");
+    ///
+    /// O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): `streams_encrypted` over a DHT client keeps its `stream-segments` marker
+    /// in Core KV only, so without a backup remote it is refused before any tier is armed, like [#createOne].
+    private static Result<PendingSetup> armStreamStorage(StreamSetupRequest request, boolean backupWithRemote) {
+        if (requiresBackupRemote(request.keyring(),
+                                 request.dhtClient().isPresent(),
+                                 backupWithRemote)) {
+            return new EncryptionError.EncryptedDhtRequiresBackup(STREAMS_NAME).result();
+        }
+
         var degrade = DegradeReporter.degradeReporter(STREAMS_NAME);
+
+        return switch (request.disk()) {
+            case StreamDisk.OnDisk disk -> armStreamsOnDisk(request, disk, degrade);
+            case StreamDisk.MemoryOnly memoryOnly -> armStreamsInMemory(request, memoryOnly, degrade);
+        };
+    }
+
+    private static Result<PendingSetup> armStreamsOnDisk(StreamSetupRequest request,
+                                                         StreamDisk.OnDisk disk,
+                                                         DegradeReporter degrade) {
+        var segmentsDir = disk.segmentsDir();
 
         return request.keyring()
                       .fold(() -> EncryptingStorageTier.refuseIfEncryptedWithoutKeyring(segmentsDir, STREAMS_NAME)
                                                        .flatMap(_ -> plainStreamStorage(request.dhtClient(),
-                                                                                        request.streamDataDir(),
+                                                                                        disk,
                                                                                         request.nodeId(),
                                                                                         request.diskMaxBytes(),
-                                                                                        request.logRoot(),
                                                                                         degrade))
                                                        .map(setup -> new PendingSetup(setup,
                                                                                       Option.none())),
@@ -1227,30 +1342,129 @@ public final class StorageFactory {
                                                             streamDiskMaxBytes(request.diskMaxBytes(),
                                                                                segmentsDir,
                                                                                degrade),
-                                                            degrade).flatMap(build -> assembleStreamSetup(build.tiers(),
-                                                                                                          snapshotDir,
-                                                                                                          request.nodeId(),
-                                                                                                          build.dhtMarkerCheck(),
-                                                                                                          request.logRoot(),
-                                                                                                          degrade).map(setup -> new PendingSetup(setup,
-                                                                                                                                                 build.armedDisk()))));
+                                                            disk.writerGate(),
+                                                            degrade).flatMap(build -> pendingStreamSetup(build,
+                                                                                                         disk,
+                                                                                                         request,
+                                                                                                         degrade)));
+    }
+
+    /// #3923: a node without a storage id. Memory and the shared DHT tier only: no path is read or written, so there is no disk
+    /// cap to derive and no disk marker to check or arm. The DHT tier keeps its encryption and its marker check.
+    private static Result<PendingSetup> armStreamsInMemory(StreamSetupRequest request,
+                                                           StreamDisk.MemoryOnly memoryOnly,
+                                                           DegradeReporter degrade) {
+        var dhtBuild = maybeEncryptDht(STREAMS_NAME,
+                                       request.dhtClient(),
+                                       STREAM_SEGMENTS_DHT_PREFIX,
+                                       request.keyring(),
+                                       degrade);
+
+        return pendingStreamSetup(withSharedTier(dhtBuild,
+                                                 List.of(MemoryTier.memoryTier(STREAM_MEMORY_BYTES))),
+                                  memoryOnly,
+                                  request,
+                                  degrade);
+    }
+
+    private static Result<PendingSetup> pendingStreamSetup(TierBuild build,
+                                                           StreamDisk disk,
+                                                           StreamSetupRequest request,
+                                                           DegradeReporter degrade) {
+        return assembleStreamSetup(build, disk, request.nodeId(), degrade).map(setup -> new PendingSetup(setup,
+                                                                                                         build.armedDisk()));
+    }
+
+    /// Where the `streams` instance keeps its data on this node (#3923). The one place where the disk directory is optional: a WAL
+    /// root exists only together with a stream directory, so a WAL without one cannot be expressed.
+    public sealed interface StreamDisk {
+        /// The stream WAL base directory, none when streams run without a WAL.
+        Option<Path> logRoot();
+        /// The directory of the metadata snapshots, none when nothing is kept on disk.
+        Option<Path> snapshots();
+        /// The id of the volume, stamped into every metadata snapshot.
+        Option<StorageId> storageId();
+        /// The gate every change to the volume takes a permit from; without a disk there is nothing it guards.
+        WriterGate writerGate();
+
+        /// Segments and snapshots under `directory`, and the WAL under `logRoot` when it is present.
+        record OnDisk(Path directory, Option<Path> logRoot, Option<StorageId> storageId, WriterGate writerGate) implements StreamDisk {
+            public static OnDisk onDisk(Path directory,
+                                        Option<Path> logRoot,
+                                        Option<StorageId> storageId,
+                                        WriterGate writerGate) {
+                return new OnDisk(directory, logRoot, storageId, writerGate);
+            }
+
+            /// Without an id, for a storage built outside a node's boot: its snapshots carry no stamp, and nothing closes its gate.
+            static OnDisk onDisk(Path directory, Option<Path> logRoot) {
+                return onDisk(directory, logRoot, Option.none(), WriterGate.writerGate(Unit::unit));
+            }
+
+            Path segmentsDir() {
+                return directory.resolve("segments");
+            }
+
+            Path snapshotsDir() {
+                return directory.resolve("snapshots");
+            }
+
+            @Override
+            public Option<Path> snapshots() {
+                return Option.some(snapshotsDir());
+            }
+        }
+
+        /// Nothing on disk: no segments, no WAL, no snapshots, no marker. `cause` says why, for the operator.
+        record MemoryOnly(Cause cause) implements StreamDisk {
+            public static MemoryOnly memoryOnly(Cause cause) {
+                return new MemoryOnly(cause);
+            }
+
+            @Override
+            public Option<Path> logRoot() {
+                return Option.none();
+            }
+
+            @Override
+            public Option<Path> snapshots() {
+                return Option.none();
+            }
+
+            @Override
+            public Option<StorageId> storageId() {
+                return Option.none();
+            }
+
+            @Override
+            public WriterGate writerGate() {
+                return WriterGate.writerGate(Unit::unit);
+            }
+        }
     }
 
     /// #852: the `streams` parameters `AetherNode` resolves for itself -- `streams_encrypted` has no
     /// per-instance [StorageConfig] to carry it -- gathered so [#createAll] can take them as one
     /// argument. `keyring` is that already-resolved decision, empty when streams is not encrypted.
-    /// `logRoot` is the stream WAL base directory -- the `streams` instance's append-log root (#1567), so its
-    /// partition logs open through [StorageInstance#openLog] under the instance; [Option#none] when streams
-    /// run without a WAL.
+    /// `disk` says where the data lives. Its `logRoot` is the stream WAL base directory -- the `streams` instance's
+    /// append-log root (#1567), so its partition logs open through [StorageInstance#openLog] under the instance.
     ///
     /// `diskMaxBytes` is `[streaming] segment_disk_max_bytes`; [StreamingConfig#DERIVE_SEGMENT_DISK_MAX_BYTES]
     /// derives the cap from the filesystem ([#streamDiskMaxBytes], #1604).
     public record StreamSetupRequest(Option<DHTClient> dhtClient,
-                                     Path streamDataDir,
+                                     StreamDisk disk,
                                      String nodeId,
                                      Option<EncryptionKeyring> keyring,
-                                     long diskMaxBytes,
-                                     Option<Path> logRoot) {
+                                     long diskMaxBytes) {
+        StreamSetupRequest(Option<DHTClient> dhtClient,
+                           Path streamDataDir,
+                           String nodeId,
+                           Option<EncryptionKeyring> keyring,
+                           long diskMaxBytes,
+                           Option<Path> logRoot) {
+            this(dhtClient, StreamDisk.OnDisk.onDisk(streamDataDir, logRoot), nodeId, keyring, diskMaxBytes);
+        }
+
         StreamSetupRequest(Option<DHTClient> dhtClient,
                            Path streamDataDir,
                            String nodeId,
@@ -1376,6 +1590,7 @@ public final class StorageFactory {
                                                              Path segmentsDir,
                                                              EncryptionKeyring keyring,
                                                              long diskMaxBytes,
+                                                             WriterGate writerGate,
                                                              DegradeReporter degrade) {
         var memoryTier = MemoryTier.memoryTier(STREAM_MEMORY_BYTES);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME,
@@ -1384,7 +1599,7 @@ public final class StorageFactory {
                                        Option.some(keyring),
                                        degrade);
 
-        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes)
+        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes, writerGate)
                             .flatMap(LocalDiskTier::open)
                             .fold(cause -> {
                                       warnNoDurableStreamTier(segmentsDir, cause);
@@ -1403,11 +1618,12 @@ public final class StorageFactory {
     private static TierBuild buildStreamTiers(Option<DHTClient> dhtClient,
                                               Path segmentsDir,
                                               long diskMaxBytes,
+                                              WriterGate writerGate,
                                               DegradeReporter degrade) {
         var memoryTier = MemoryTier.memoryTier(STREAM_MEMORY_BYTES);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME, dhtClient, STREAM_SEGMENTS_DHT_PREFIX, Option.empty(), degrade);
 
-        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes)
+        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes, writerGate)
                             .flatMap(LocalDiskTier::open)
                             .fold(cause -> {
                                       warnNoDurableStreamTier(segmentsDir, cause);
@@ -1454,13 +1670,25 @@ public final class StorageFactory {
         }
     }
 
-    private static Result<StorageSetup> assembleStreamSetup(List<StorageTier> tiers,
-                                                            Path snapshotDir,
+    private static Result<StorageSetup> assembleStreamSetup(TierBuild build,
+                                                            StreamDisk disk,
                                                             String nodeId,
-                                                            Option<EncryptionMarkerCheck> dhtMarkerCheck,
-                                                            Option<Path> logRoot,
                                                             DegradeReporter degrade) {
         var metadataStore = MetadataStore.inMemoryMetadataStore(STREAMS_NAME);
+
+        return streamSnapshotManager(disk, build.tiers(), metadataStore, nodeId, degrade).flatMap(snapshotManager -> assembleStreamSetup(build,
+                                                                                                                                         disk,
+                                                                                                                                         metadataStore,
+                                                                                                                                         snapshotManager,
+                                                                                                                                         degrade));
+    }
+
+    private static Result<StorageSetup> assembleStreamSetup(TierBuild build,
+                                                            StreamDisk disk,
+                                                            MetadataStore metadataStore,
+                                                            SnapshotManager snapshotManager,
+                                                            DegradeReporter degrade) {
+        var tiers = build.tiers();
 
         tiers.forEach(tier -> tier.reportTo(degrade));
         // Sealed segments are cut by the stream sealer, not by a configured chunk size, so this instance keeps no
@@ -1469,21 +1697,17 @@ public final class StorageFactory {
                                                        tiers,
                                                        metadataStore,
                                                        WritePolicy.WRITE_THROUGH,
-                                                       logRoot,
+                                                       disk.logRoot(),
                                                        tornTailSinkOf(degrade),
                                                        _ -> {},
-                                                       Integer.MAX_VALUE);
+                                                       Integer.MAX_VALUE,
+                                                       AnchorRetention.DEFAULT,
+                                                       disk.writerGate());
 
         instance.reportTo(degrade);
         // #2258 (spec 3.2 items 5-6): an orphan released without knowing its mark leaves the shared tier only if its block
         // carries the sealed-segment identity header.
         instance.sharedDeleteIdentification(SegmentProvenance::isIdentified);
-        var snapshotConfig = SnapshotConfig.snapshotConfig(snapshotDir,
-                                                           STREAM_SNAPSHOT_MUTATION_THRESHOLD,
-                                                           STREAM_SNAPSHOT_INTERVAL_MILLIS,
-                                                           STREAM_SNAPSHOT_RETENTION_COUNT,
-                                                           nodeId).withVolumeSentinel(volumeSentinel(tiers, snapshotDir));
-        var snapshotManager = SnapshotManager.snapshotManager(metadataStore, snapshotConfig, degrade);
         var readinessGate = StorageReadinessGate.storageReadinessGate();
         var demotionManager = DemotionManager.demotionManager(tiers,
                                                               metadataStore,
@@ -1494,8 +1718,7 @@ public final class StorageFactory {
                                                                                GarbageCollectorConfig.garbageCollectorConfig());
 
         if (!hasLocalDisk(tiers)) {
-            degrade.degraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE,
-                             "Disk tier for 'streams' unavailable: memory + shared-tier only, so stream segments cannot be sealed and each partition's WAL keeps every record");
+            warnNoStreamDisk(disk, degrade);
         }
         // #1604: NOT leader-pinned, deliberately -- do not move it back into leader activation. This instance's
         // metadata store and disk tier are node-private, so this node's records are the authority on them, and
@@ -1503,30 +1726,79 @@ public final class StorageFactory {
         // leader, every other node would never reclaim its own disk once retention stopped deleting blocks.
         activateStreamsCollector(garbageCollector, degrade);
 
-        return guardVolume(tiers, snapshotDir, degrade).flatMap(_ -> restoreAndSignalReady(STREAMS_NAME,
-                                                                                           snapshotManager,
-                                                                                           metadataStore,
-                                                                                           readinessGate))
-                          .map(_ -> {
-                                   log.info("Storage 'streams' created: {} tier(s), data dir={}",
-                                            tiers.size(),
-                                            snapshotDir.getParent());
-                                   // No promotion manager (the 8-argument shape carries the inert one): streaming is
-                                   // append-only, its memory tier is a small hot-hop mirror, and TieredStreamReader
-                                   // prefetches its own next segment.
-                                   return new StorageSetup(STREAMS_NAME,
-                                                           instance,
-                                                           snapshotManager,
-                                                           readinessGate,
-                                                           metadataStore,
-                                                           demotionManager,
-                                                           garbageCollector,
-                                                           dhtMarkerCheck,
-                                                           Option.empty(),
-                                                           PromotionManager.NOOP,
-                                                           PrefetchManager.NOOP,
-                                                           degrade);
-                               });
+        return guardStreamVolume(tiers, disk, degrade).flatMap(_ -> restoreAndSignalReady(STREAMS_NAME,
+                                                                                          snapshotManager,
+                                                                                          metadataStore,
+                                                                                          readinessGate))
+                                .map(_ -> {
+                                         log.info("Storage 'streams' created: {} tier(s), {}",
+                                                  tiers.size(),
+                                                  disk);
+                                         // No promotion manager (the 8-argument shape carries the inert one): streaming is
+                                         // append-only, its memory tier is a small hot-hop mirror, and TieredStreamReader
+                                         // prefetches its own next segment.
+                                         return new StorageSetup(STREAMS_NAME,
+                                                                 instance,
+                                                                 snapshotManager,
+                                                                 readinessGate,
+                                                                 metadataStore,
+                                                                 demotionManager,
+                                                                 garbageCollector,
+                                                                 build.dhtMarkerCheck(),
+                                                                 Option.empty(),
+                                                                 PromotionManager.NOOP,
+                                                                 PrefetchManager.NOOP,
+                                                                 degrade);
+                                     });
+    }
+
+    private static Result<SnapshotManager> streamSnapshotManager(StreamDisk disk,
+                                                                 List<StorageTier> tiers,
+                                                                 MetadataStore metadataStore,
+                                                                 String nodeId,
+                                                                 DegradeReporter degrade) {
+        return disk.snapshots()
+                   .fold(() -> Result.success(SnapshotManager.NOOP),
+                         dir -> streamSnapshotConfig(dir,
+                                                     disk.storageId(),
+                                                     tiers,
+                                                     nodeId).map(config -> SnapshotManager.snapshotManager(metadataStore,
+                                                                                                           config,
+                                                                                                           degrade,
+                                                                                                           disk.writerGate())));
+    }
+
+    private static Result<SnapshotConfig> streamSnapshotConfig(Path snapshotDir,
+                                                               Option<StorageId> storageId,
+                                                               List<StorageTier> tiers,
+                                                               String nodeId) {
+        return SnapshotConfig.snapshotConfig(snapshotDir,
+                                             STREAM_SNAPSHOT_MUTATION_THRESHOLD,
+                                             STREAM_SNAPSHOT_INTERVAL_MILLIS,
+                                             STREAM_SNAPSHOT_RETENTION_COUNT,
+                                             nodeId)
+                             .withVolumeSentinel(volumeSentinel(tiers, snapshotDir))
+                             .withStorageId(storageId.map(StorageId::value));
+    }
+
+    /// The two texts differ on purpose: with a stream directory the WAL still keeps every record, without one there is no WAL.
+    @Contract
+    private static void warnNoStreamDisk(StreamDisk disk, DegradeReporter degrade) {
+        switch (disk) {
+            case StreamDisk.OnDisk _ -> degrade.degraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE,
+                                                         "Disk tier for 'streams' unavailable: memory + shared-tier only, so stream segments cannot be sealed and each partition's WAL keeps every record");
+            case StreamDisk.MemoryOnly(var cause) -> degrade.degraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE,
+                                                                      "streams run in memory only: no WAL, no segments on disk; a restart loses records that no other node holds: {}",
+                                                                      cause.message());
+        }
+    }
+
+    /// Without a stream directory there is no volume to guard: the boot already refused, when it took the storage id, a volume that
+    /// a sentinel says was written before.
+    private static Result<Unit> guardStreamVolume(List<StorageTier> tiers, StreamDisk disk, DegradeReporter degrade) {
+        return disk.snapshots()
+                   .map(dir -> guardVolume(tiers, dir, degrade))
+                   .or(Result.unitResult());
     }
 
     private static Result<PendingSetup> createOne(String name,
@@ -1534,7 +1806,8 @@ public final class StorageFactory {
                                                   String nodeId,
                                                   Option<DHTClient> dhtClient,
                                                   Option<EncryptionKeyring> keyring,
-                                                  Map<String, MemoryClamp> clamps) {
+                                                  Map<String, MemoryClamp> clamps,
+                                                  boolean backupWithRemote) {
         var clamp = option(clamps.get(name));
         var degrade = DegradeReporter.degradeReporter(name);
 
@@ -1545,7 +1818,8 @@ public final class StorageFactory {
                          nodeId,
                          dhtClient,
                          keyring,
-                         degrade);
+                         degrade,
+                         backupWithRemote);
     }
 
     private static Result<PendingSetup> createOne(String name,
@@ -1553,28 +1827,51 @@ public final class StorageFactory {
                                                   String nodeId,
                                                   Option<DHTClient> dhtClient,
                                                   Option<EncryptionKeyring> keyring,
-                                                  DegradeReporter degrade) {
+                                                  DegradeReporter degrade,
+                                                  boolean backupWithRemote) {
         // #253 — the per-instance `[storage.<name>] encrypted` flag (not the presence of `keyring`
         // itself) decides whether THIS instance gets wrapped; other instances may share the same
         // node-wide keyring while staying plaintext.
         var effectiveKeyring = config.encrypted()
                                ? keyring
                                : Option.<EncryptionKeyring> empty();
+        // O-1219-ENC-B.am1/am2 (C-ENC-B-CENSUS Q5): refused before any tier is built, so the refusal arms no disk and
+        // claims no mount; the cause names the instance itself.
+        if (requiresBackupRemote(effectiveKeyring, hasDhtTier(config, dhtClient), backupWithRemote)) {
+            return new EncryptionError.EncryptedDhtRequiresBackup(name).result();
+        }
         // #253 BLOCKING #1: name the failing instance in the cause itself (not just in a log line)
         // so `createAll`'s aggregate failure -- and whatever aborts boot on it -- can report which
         // instance failed and why without re-deriving it from call-site context.
         return buildTiers(name, config, nodeId, dhtClient, effectiveKeyring, degrade).mapError(cause -> Causes.cause("Failed to create storage '" + name
                                                                                                                     + "': " + cause.message(),
                                                                                                                      Option.some(cause)))
-                         .flatMap(build -> assembleSetup(name,
-                                                         build.tiers(),
-                                                         config,
-                                                         nodeId,
-                                                         build.dhtMarkerCheck(),
-                                                         degrade).onFailure(_ -> releaseTiers(build.tiers()))
-                                                        .map(setup -> new PendingSetup(setup,
-                                                                                       build.armedDisk(),
-                                                                                       build.sharedMarker())));
+                         .flatMap(build -> releaseUnlessTaken(() -> assembleSetup(name,
+                                                                                  build.tiers(),
+                                                                                  config,
+                                                                                  nodeId,
+                                                                                  build.dhtMarkerCheck(),
+                                                                                  degrade),
+                                                              () -> releaseTiers(build.tiers())).map(setup -> new PendingSetup(setup,
+                                                                                                                               build.armedDisk(),
+                                                                                                                               build.sharedMarker())));
+    }
+
+    /// O-1219-ENC-B.am1/am2: the refusal condition shared by [#createOne] and [#armStreamStorage]. Only an encrypted
+    /// namespace on a DHT tier is refused: a plaintext one has no keyring to lose (R6), and a LOCAL_DISK or S3 tier keeps its
+    /// marker beside its own blocks (R4).
+    private static boolean requiresBackupRemote(Option<EncryptionKeyring> effectiveKeyring,
+                                                boolean dhtTier,
+                                                boolean backupWithRemote) {
+        return effectiveKeyring.isPresent()
+               && dhtTier
+               && !backupWithRemote;
+    }
+
+    /// The instance gets a DHT tier exactly when [#sharedTier] takes its `Dht` arm AND [#maybeEncryptDht] has a client --
+    /// the same two conditions that give [TierBuild] its `dhtMarkerCheck`.
+    private static boolean hasDhtTier(StorageConfig config, Option<DHTClient> dhtClient) {
+        return config.shared() instanceof SharedTierConfig.Dht && dhtClient.isPresent();
     }
 
     /// #249: the shared tier is built first -- for S3 that includes its boot probe -- so a tier that refuses
@@ -1633,9 +1930,15 @@ public final class StorageFactory {
         // mount for itself (A0b), so a node refused by another node's claim has touched nothing on it.
         return LocalDiskTier.localDiskTier(diskPath,
                                            config.diskMaxBytes())
-                            .flatMap(tier -> tier.openClaiming(nodeId))
+                            .flatMap(tier -> tier.openClaiming(nodeId, AetherNode.STOP_BUDGET))
                             .fold(cause -> handleDiskTierUnavailable(name, config, cause, memoryTier, shared, degrade),
-                                  disk -> buildTierList(name, memoryTier, disk, diskPath, shared, keyring).onFailure(_ -> disk.release()));
+                                  disk -> releaseUnlessTaken(() -> buildTierList(name,
+                                                                                 memoryTier,
+                                                                                 disk,
+                                                                                 diskPath,
+                                                                                 shared,
+                                                                                 keyring),
+                                                             disk::release));
     }
 
     /// Builds the DHT tier (from `dhtClient`/`dhtKeyPrefix`) and wraps it under `keyring` when
@@ -1711,25 +2014,55 @@ public final class StorageFactory {
                                         org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                         BackoffStrategy backoff,
                                         BooleanSupplier stopped) {
-        return settleGateWith(retryKvMarker(kv, check, attemptTimeout, backoff, stopped, MarkerPass.OPEN),
+        return verifyKvMarker(kv, check, attemptTimeout, backoff, stopped, MARKER_NOT_BACKED_UP_INFO_WINDOW);
+    }
+
+    /// As the five-argument [#verifyKvMarker], with the INFO window of a not-yet-backed-up namespace explicit
+    /// ([#MARKER_NOT_BACKED_UP_INFO_WINDOW] in production), so a test can drive the warning past it.
+    static Promise<Unit> verifyKvMarker(EncryptionMarkerKv kv,
+                                        EncryptionMarkerCheck check,
+                                        org.pragmatica.lang.io.TimeSpan attemptTimeout,
+                                        BackoffStrategy backoff,
+                                        BooleanSupplier stopped,
+                                        org.pragmatica.lang.io.TimeSpan notBackedUpInfoWindow) {
+        return settleGateWith(retryKvMarker(kv,
+                                            check,
+                                            attemptTimeout,
+                                            backoff,
+                                            stopped,
+                                            MarkerPass.OPEN,
+                                            notBackedUpInfoWindow),
                               check.readGate());
     }
 
     /// C-ENC-A-PHASES: the two passes of [#verifyKvMarkers]. `READ_ONLY` (phase 1) reads and submits nothing; `OPEN`
-    /// (phase 2) is the ruled O-1219-ENC-A sequence. An observer's attempt is read-only in both.
+    /// (phase 2) is the ruled O-1219-ENC-A sequence. An observer's attempt is read-only in both. `OPEN_AFTER_UNKNOWN` is
+    /// `OPEN` once an earlier attempt of the same loop ended without learning whether its marker write committed: it reads the
+    /// committed marker before it writes again (C-RHA2-L2 am3).
     enum MarkerPass {
         READ_ONLY,
-        OPEN
+        OPEN,
+        OPEN_AFTER_UNKNOWN;
+        boolean opens() {
+            return this != READ_ONLY;
+        }
     }
 
     /// #1052: the retry loop of one check in one `pass`, without touching `readGate` ([#verifyKvMarker] settles it).
+    ///
+    /// C-RHA2-L2 am3: an `OPEN` loop turns to [MarkerPass#OPEN_AFTER_UNKNOWN] at the first unknown write outcome and never
+    /// turns back, so a later attempt that fails before its re-read (a replica not ready) cannot drop the re-read. The turn is
+    /// made in chain order (`withFailure`), before `Retry` sees the failure and schedules the next attempt.
     private static Promise<Unit> retryKvMarker(EncryptionMarkerKv kv,
                                                EncryptionMarkerCheck check,
                                                org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                                BackoffStrategy backoff,
                                                BooleanSupplier stopped,
-                                               MarkerPass pass) {
+                                               MarkerPass pass,
+                                               org.pragmatica.lang.io.TimeSpan notBackedUpInfoWindow) {
         var attempts = new AtomicInteger();
+        var currentPass = new AtomicReference<>(pass);
+        var withinInfoWindow = withinWindowFromNow(notBackedUpInfoWindow);
 
         return Retry.retry()
                     .attempts(Integer.MAX_VALUE)
@@ -1738,8 +2071,30 @@ public final class StorageFactory {
                                                         check,
                                                         attemptTimeout,
                                                         stopped,
-                                                        pass,
-                                                        attempts.incrementAndGet()));
+                                                        currentPass.get(),
+                                                        attempts.incrementAndGet(),
+                                                        withinInfoWindow).withFailure(cause -> rereadAfterUnknown(currentPass,
+                                                                                                                  cause)));
+    }
+
+    private static void rereadAfterUnknown(AtomicReference<MarkerPass> currentPass, Cause cause) {
+        if (leavesWriteUnknown(cause)) {
+            currentPass.compareAndSet(MarkerPass.OPEN, MarkerPass.OPEN_AFTER_UNKNOWN);
+        }
+    }
+
+    /// Whether the attempt that ended with `cause` may have committed a marker without learning it: the forwarder's unknown
+    /// outcome, or the attempt's own bound, which can also expire before the write was submitted (the re-read is then only
+    /// redundant).
+    private static boolean leavesWriteUnknown(Cause cause) {
+        return cause instanceof EncryptionMarkerKv.MarkerReadPending.WriteOutcomeUnknown || cause instanceof EncryptionError.DhtMarkerCheckTimedOut;
+    }
+
+    /// Whether `window` has not yet elapsed since this call, read when the supplier is asked.
+    private static BooleanSupplier withinWindowFromNow(org.pragmatica.lang.io.TimeSpan window) {
+        var start = System.nanoTime();
+
+        return () -> System.nanoTime() - start < window.nanos();
     }
 
     /// Settles `gate` with the outcome in chain order (`withResult`), before any dependent of `outcome` runs: a caller
@@ -1757,13 +2112,15 @@ public final class StorageFactory {
                                                       org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                                       BooleanSupplier stopped,
                                                       MarkerPass pass,
-                                                      int attempt) {
+                                                      int attempt,
+                                                      BooleanSupplier withinInfoWindow) {
         return stopped.getAsBoolean()
                ? new EncryptionError.DhtMarkerCheckAbandoned(check.instanceName()).promise()
-               : attemptAndReport(kv, check, attemptTimeout, pass, attempt);
+               : attemptAndReport(kv, check, attemptTimeout, pass, attempt, withinInfoWindow);
     }
 
-    /// #1052: one WARN per failed attempt, naming the instance and the attempt number (1-based, counted per
+    /// #1052: one WARN per failed attempt (INFO for a namespace not yet in a remote backup while
+    /// [#MARKER_NOT_BACKED_UP_INFO_WINDOW] lasts), naming the instance and the attempt number (1-based, counted per
     /// [#verifyKvMarker] call -- core `Retry` does not hand its attempt index to the operation). The rate is bounded by
     /// [#DHT_MARKER_RETRY_BACKOFF]: at most one line per 30 s per instance once the backoff has reached its cap. core
     /// `Retry` logs per-attempt progress only at DEBUG (#718), which would leave a node that is not ready silent at the
@@ -1773,14 +2130,15 @@ public final class StorageFactory {
                                                   EncryptionMarkerCheck check,
                                                   org.pragmatica.lang.io.TimeSpan attemptTimeout,
                                                   MarkerPass pass,
-                                                  int attempt) {
+                                                  int attempt,
+                                                  BooleanSupplier withinInfoWindow) {
         return attemptKvMarker(kv, check, attemptTimeout, pass).onSuccess(_ -> reportPassed(check, pass))
-                              .onFailure(cause -> reportMarkerAttemptFailed(check, attempt, cause));
+                              .onFailure(cause -> reportMarkerAttemptFailed(check, attempt, withinInfoWindow, cause));
     }
 
     /// A passed phase-1 read admits nothing, so only the `OPEN` pass closes the warning (C-ENC-A-PHASES).
     private static void reportPassed(EncryptionMarkerCheck check, MarkerPass pass) {
-        if (pass == MarkerPass.OPEN) {
+        if (pass.opens()) {
             reportMarkerVerified(check);
         }
     }
@@ -1788,7 +2146,31 @@ public final class StorageFactory {
     /// A0b: the first failed attempt of an instance raises ONE operator warning (a later attempt that fails the same way is the
     /// WARN above and nothing more), and the attempt that completes closes it. A terminal cause is not reported: it is a refusal
     /// or a stop, and ends the boot, which is its own signal.
-    private static void reportMarkerAttemptFailed(EncryptionMarkerCheck check, int attempt, Cause cause) {
+    ///
+    /// C-ENC-B-CENSUS Q3: a namespace not yet in a remote backup is the expected state of a first boot until the backup worker
+    /// pushes its marker, so inside [#MARKER_NOT_BACKED_UP_INFO_WINDOW] it is an INFO line naming the cause, from attempt 1,
+    /// and no degrade; past the window it is the WARN plus degrade below.
+    private static void reportMarkerAttemptFailed(EncryptionMarkerCheck check,
+                                                  int attempt,
+                                                  BooleanSupplier withinInfoWindow,
+                                                  Cause cause) {
+        check.lastPendingCause().set(Option.some(cause));
+        if (cause instanceof EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp && withinInfoWindow.getAsBoolean()) {
+            reportNotYetBackedUp(check, attempt, cause);
+        } else {
+            warnMarkerAttemptFailed(check, attempt, cause);
+        }
+    }
+
+    private static void reportNotYetBackedUp(EncryptionMarkerCheck check, int attempt, Cause cause) {
+        log.info("DHT encryption-marker check attempt {} for instance '{}' is waiting for a remote backup: {} "
+                + "(operations on its DHT tier stay gated and the node stays not-ready until a backup push holds the marker)",
+                 attempt,
+                 check.instanceName(),
+                 cause.message());
+    }
+
+    private static void warnMarkerAttemptFailed(EncryptionMarkerCheck check, int attempt, Cause cause) {
         log.warn("DHT encryption-marker check attempt {} for instance '{}' did not complete: {} "
                 + "(operations on its DHT tier stay gated and the node stays not-ready until the check completes)",
                  attempt,
@@ -1836,7 +2218,7 @@ public final class StorageFactory {
                                                  org.pragmatica.lang.io.TimeSpan timeout,
                                                  MarkerPass pass) {
         return kv.isObserving()
-               ? observeKvMarker(kv, check, key)
+               ? observeKvMarker(kv, check, key, pass)
                : voterAttempt(kv, check, key, timeout, pass);
     }
 
@@ -1847,7 +2229,8 @@ public final class StorageFactory {
                                               MarkerPass pass) {
         return switch (pass) {
             case READ_ONLY -> readOwnMode(kv, check, key, timeout);
-            case OPEN -> openInOwnMode(kv, check, key, timeout);
+            case OPEN -> openInOwnMode(kv, check, key, timeout, kv::committedModeAfterWriting);
+            case OPEN_AFTER_UNKNOWN -> openInOwnMode(kv, check, key, timeout, kv::committedModeOrWriting);
         };
     }
 
@@ -1879,19 +2262,24 @@ public final class StorageFactory {
     /// The write is write-once, so the first opener's mode is the one committed and a later opener of the other mode reads it
     /// back and refuses. An absent marker after its own write is retryable (C-D6MODE-1 Q6). On a backup-enabled cluster the
     /// write before the restore decision is refused `RestoreGate.RestorePending`, which is retried.
+    ///
+    /// `committedMode` is how the attempt obtains the committed mode: [EncryptionMarkerKv#committedModeAfterWriting], or
+    /// [EncryptionMarkerKv#committedModeOrWriting] once an earlier write's outcome is unknown. The open rule is the same.
     private static Promise<Unit> openInOwnMode(EncryptionMarkerKv kv,
                                                EncryptionMarkerCheck check,
                                                EncryptionMarkerKey key,
-                                               org.pragmatica.lang.io.TimeSpan timeout) {
-        return kv.committedModeAfterWriting(key,
-                                            ownMode(check))
-                 .timeout(timeout)
-                 .mapError(cause -> remapMarkerTimeout(cause,
-                                                       check.instanceName(),
-                                                       timeout))
-                 .flatMap(committed -> committed.toResult(new EncryptionMarkerKv.MarkerReadPending.OwnWritePending())
-                                                .flatMap(value -> requireOwnMode(value, check))
-                                                .async());
+                                               org.pragmatica.lang.io.TimeSpan timeout,
+                                               Fn2<Promise<Option<EncryptionMarkerValue>>, EncryptionMarkerKey, EncryptionMarkerValue> committedMode) {
+        return committedMode.apply(key,
+                                   ownMode(check))
+                            .timeout(timeout)
+                            .mapError(cause -> remapMarkerTimeout(cause,
+                                                                  check.instanceName(),
+                                                                  timeout))
+                            .flatMap(committed -> committed.toResult(new EncryptionMarkerKv.MarkerReadPending.OwnWritePending())
+                                                           .flatMap(value -> requireOwnMode(value, check))
+                                                           .flatMap(_ -> awaitCovered(kv, check, key))
+                                                           .async());
     }
 
     private static EncryptionMarkerValue ownMode(EncryptionMarkerCheck check) {
@@ -1906,11 +2294,38 @@ public final class StorageFactory {
     /// next attempt.
     private static Promise<Unit> observeKvMarker(EncryptionMarkerKv kv,
                                                  EncryptionMarkerCheck check,
-                                                 EncryptionMarkerKey key) {
+                                                 EncryptionMarkerKey key,
+                                                 MarkerPass pass) {
         return kv.observedMarker(key)
                  .flatMap(marker -> marker.toResult(new EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark()))
                  .flatMap(value -> requireOwnMode(value, check))
+                 .flatMap(_ -> awaitCoveredInPass(kv, check, key, pass))
                  .async();
+    }
+
+    /// An observer's attempt serves both passes; only the `OPEN` pass waits for coverage (C-ENC-A-PHASES phase 1 admits
+    /// nothing, G6).
+    private static Result<Unit> awaitCoveredInPass(EncryptionMarkerKv kv,
+                                                   EncryptionMarkerCheck check,
+                                                   EncryptionMarkerKey key,
+                                                   MarkerPass pass) {
+        return pass.opens()
+               ? awaitCovered(kv, check, key)
+               : Result.unitResult();
+    }
+
+    /// O-1219-ENC-B (am1/am2): once an encrypted own mode passed the open rule, the `OPEN` pass of every branch (voter,
+    /// worker, observer) also requires the marker's coverage attestation ([EncryptionMarkerKv#covered]); its absence is the
+    /// retryable [EncryptionMarkerKv.MarkerReadPending.EncryptionMarkerNotBackedUp], so the existing loop polls it while the
+    /// tier stays gated. "Covered" means a remote push holding the marker capture completed; it does NOT mean that backup is
+    /// restorable. A plaintext own mode never waits (G3). Runs after [#requireOwnMode], so an encrypted own mode here
+    /// means a committed `true` marker.
+    private static Result<Unit> awaitCovered(EncryptionMarkerKv kv,
+                                             EncryptionMarkerCheck check,
+                                             EncryptionMarkerKey key) {
+        return ownMode(check).encrypted()
+               ? kv.covered(key.namespace())
+               : Result.unitResult();
     }
 
     /// O-1219-ENC-A, the one open rule of every branch: the committed mode equals this node's own. No keyring over encrypted
@@ -1978,7 +2393,13 @@ public final class StorageFactory {
     private static Promise<Unit> readKvMarker(EncryptionMarkerKv kv,
                                               EncryptionMarkerCheck check,
                                               BooleanSupplier stopped) {
-        return retryKvMarker(kv, check, DHT_MARKER_TIMEOUT, DHT_MARKER_RETRY_BACKOFF, stopped, MarkerPass.READ_ONLY);
+        return retryKvMarker(kv,
+                             check,
+                             DHT_MARKER_TIMEOUT,
+                             DHT_MARKER_RETRY_BACKOFF,
+                             stopped,
+                             MarkerPass.READ_ONLY,
+                             MARKER_NOT_BACKED_UP_INFO_WINDOW);
     }
 
     private static Promise<Unit> openKvMarker(EncryptionMarkerKv kv,
@@ -2060,16 +2481,28 @@ public final class StorageFactory {
                      .async();
     }
 
-    /// #1052: names, sorted, of the instances in `setups` whose DHT marker check is still pending --
-    /// the `dht-admission` readiness component's detail (`StatusRoutes`).
+    /// #1052: the instances in `setups` whose DHT marker check is still pending, sorted -- the `dht-admission` readiness
+    /// component's detail (`StatusRoutes`). C-ENC-B-CENSUS Q3: each entry is the instance name, followed by the cause of
+    /// its latest failed attempt once there is one, so an instance waiting for a remote backup says so from attempt 1.
     public static List<String> pendingDhtAdmissions(Map<String, StorageSetup> setups) {
         return setups.entrySet()
                      .stream()
                      .filter(entry -> entry.getValue()
                                            .dhtAdmissionPending())
-                     .map(Map.Entry::getKey)
+                     .map(entry -> entry.getKey() + entry.getValue()
+                                                         .dhtMarkerCheck()
+                                                         .flatMap(StorageFactory::pendingReason)
+                                                         .or(""))
                      .sorted()
                      .toList();
+    }
+
+    /// C-ENC-B-CENSUS Q3: the suffix [#pendingDhtAdmissions] appends to a pending instance's name -- the cause of its
+    /// latest failed attempt, empty before the first attempt fails.
+    static Option<String> pendingReason(EncryptionMarkerCheck check) {
+        return check.lastPendingCause()
+                    .get()
+                    .map(cause -> " (waiting: " + cause.message() + ")");
     }
 
     /// #858 C2: `.timeout()` is safe on these chains because each attempt builds a fresh, single-use, non-shared promise;
@@ -2080,10 +2513,18 @@ public final class StorageFactory {
     /// ([EncryptionError.DhtMarkerCheckTimedOut]) -- never [EncryptionError.EncryptedTierRequiresKeyring], which means the
     /// opposite: the marker WAS read after the read precondition held, it says encrypted, and no keyring is configured for
     /// the instance ([#requireOwnMode] -- the only branch that raises it here).
+    ///
+    /// C-RHA2-L2 am3, #1052: a worker's forwarded marker write that got no answer arrives as the terminal
+    /// [ForwardingError.OutcomeUnknown], because the forwarder never re-sends. This check may repeat it: the marker key is
+    /// write-once at the applier (`WriteOnceKey`), so a repeat of the same mode changes nothing and a different committed mode
+    /// refuses it, and the next attempt re-reads before it writes ([MarkerPass#OPEN_AFTER_UNKNOWN]). It therefore becomes the
+    /// retryable [EncryptionMarkerKv.MarkerReadPending.WriteOutcomeUnknown], for this caller only.
     private static Cause remapMarkerTimeout(Cause cause, String instanceName, org.pragmatica.lang.io.TimeSpan timeout) {
-        return cause instanceof CoreError.Timeout
-               ? new EncryptionError.DhtMarkerCheckTimedOut(instanceName, timeout.millis())
-               : cause;
+        return switch (cause) {
+            case CoreError.Timeout _ -> new EncryptionError.DhtMarkerCheckTimedOut(instanceName, timeout.millis());
+            case ForwardingError.OutcomeUnknown unknown -> EncryptionMarkerKv.MarkerReadPending.WriteOutcomeUnknown.writeOutcomeUnknown(unknown);
+            default -> cause;
+        };
     }
 
     /// A0b: the tier the operator asked for by writing `disk_path` fails the boot when it cannot be opened, and so does a

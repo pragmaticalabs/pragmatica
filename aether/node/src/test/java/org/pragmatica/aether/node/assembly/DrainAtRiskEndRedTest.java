@@ -29,7 +29,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.SettleOutcome;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
@@ -175,7 +175,7 @@ class DrainAtRiskEndRedTest {
     @SuppressWarnings("unchecked")
     private static DrainAssembly.InfrastructureInputs inputs(NodeReportedStateHolder holder, DHTRebalancer rebalancer, AtomicInteger exits) {
         var config = Mockito.mock(AetherNodeConfig.class);
-        var clusterNode = (RabiaNode<KVCommand<AetherKey>>) Mockito.mock(RabiaNode.class);
+        var clusterNode = (WorkerNode<KVCommand<AetherKey>>) Mockito.mock(WorkerNode.class);
         var kvStore = (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class);
         when(config.self()).thenReturn(SELF);
         when(clusterNode.network()).thenReturn(Mockito.mock(ClusterNetwork.class));

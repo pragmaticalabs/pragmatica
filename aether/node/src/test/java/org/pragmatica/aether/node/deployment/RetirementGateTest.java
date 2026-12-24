@@ -34,7 +34,7 @@ class RetirementGateTest {
         assertThat(source.split("TerminationRetirement\\.production\\(", -1)).as("one production retirement").hasSize(2);
         assertThat(source).as("no hand-built retirement").doesNotContain("TerminationRetirement.directiveAndRecord(");
         assertThat(source.replaceAll("\\s+", "")).as("with the node's stop signal")
-                                               .contains("TerminationRetirement.production(kvStore,clusterCommandApplier,periodicTasks::isCancelled,operatorWarningSink)");
+                                               .contains("TerminationRetirement.production(kvStore,clusterCommandApplier,periodicTasks::isCancelled,operatorWarningSink,");
     }
 
     @Test

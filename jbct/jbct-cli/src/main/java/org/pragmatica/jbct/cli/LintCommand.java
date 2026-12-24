@@ -44,6 +44,9 @@ public class LintCommand implements Callable<Integer> {
     @picocli.CommandLine.Option(names = {"--mode"}, description = "JBCT mode for this run, overriding jbct.toml and --config: business, infrastructure, format-only or disabled")
     String mode;
 
+    @picocli.CommandLine.Option(names = {"--threads"}, description = "Number of files processed at the same time (default: 4, or the number of processors when lower)")
+    Integer threads;
+
     /// The exit status when the plan holds no file: a run that examined nothing is a coverage gap, never a pass (#1100).
     static final int NOTHING_COLLECTED_EXIT = 2;
 
@@ -64,7 +67,11 @@ public class LintCommand implements Callable<Integer> {
             return CliConfig.CONFIG_ERROR_EXIT;
         }
 
-        var performed = runSeam.apply(planned.unwrap(), Invocation.lint(Surface.CLI));
+        var plan = planned.unwrap();
+        var performed = Invocation.lint(Surface.CLI)
+                                  .withThreads(Option.option(threads),
+                                               CliRoots.THREADS_FLAG)
+                                  .flatMap(invocation -> runSeam.apply(plan, invocation));
 
         return outputFormat == OutputFormat.text
                ? CliRoots.finish(performed, verbose, NOTHING_COLLECTED_EXIT)

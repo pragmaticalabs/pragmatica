@@ -28,8 +28,8 @@ class RetentionControllerTest {
     private static final long MAX_AGE = 1_000L;
     private static final long EXPIRED = 5_000L;
     private static final long FRESH = 9_500L;
-    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("ns", "g", Option.none());
-    private static final ConsumerGroupId OTHER = ConsumerGroupId.consumerGroupId("ns", "h", Option.none());
+    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("ns", "g");
+    private static final ConsumerGroupId OTHER = ConsumerGroupId.consumerGroupId("ns", "h");
 
     /// Blocks `[0, 1199]` expired and `[1200, 1499]` fresh: the time floor is 1200.
     private static final List<BlockIndexEntry> TIME_BLOCKS = List.of(block(0, 1_199, EXPIRED, 100),

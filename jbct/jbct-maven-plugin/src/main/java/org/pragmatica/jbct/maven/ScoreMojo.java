@@ -14,7 +14,7 @@ import org.apache.maven.plugins.annotations.Parameter;
 
 
 /// Maven goal reporting JBCT violation density.
-@Mojo(name = "score", defaultPhase = LifecyclePhase.VERIFY)
+@Mojo(name = "score", defaultPhase = LifecyclePhase.VERIFY, threadSafe = true)
 public class ScoreMojo extends AbstractJbctMojo {
     /// Whether `src/test/java` is collected alongside `src/main/java`.
     ///

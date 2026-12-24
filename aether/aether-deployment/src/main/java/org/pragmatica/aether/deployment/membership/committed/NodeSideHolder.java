@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.committed;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
@@ -19,29 +20,61 @@ import static org.pragmatica.lang.Unit.unit;
 /// `AtomicReference<NodeSide>` (pinned by `NodeSideHolderTripwireTest`).
 ///
 /// The core's deployment wiring constructs one and feeds it this node's committed `NodeRecordKey` puts. Its one production
-/// reader is the NodeReady sender (lane L7c); the quorum monitor reads it from L7h.
+/// reader is the NodeReady sender (lane L7c); the quorum monitor reads it from L7h. It also reports, once, that this node's
+/// own applied record left the cluster ([#onRecord]).
 public final class NodeSideHolder {
     private final AtomicReference<NodeSide> side;
+    private final Runnable onDeparted;
+    private final AtomicBoolean departedReported = new AtomicBoolean();
 
-    private NodeSideHolder(NodeSide side) {
+    private NodeSideHolder(NodeSide side, Runnable onDeparted) {
         this.side = new AtomicReference<>(side);
+        this.onDeparted = onDeparted;
     }
 
-    /// The holder of `side`, the node's state before its first applied message.
+    /// The holder of `side`, the node's state before its first applied message, with nobody told of a departure.
     public static NodeSideHolder nodeSideHolder(NodeSide side) {
-        return new NodeSideHolder(side);
+        return nodeSideHolder(side,
+                              () -> {});
+    }
+
+    /// The holder of `side`, the node's state before its first applied message; `onDeparted` runs when this node's applied
+    /// record first says the node has departed ([#onRecord]).
+    public static NodeSideHolder nodeSideHolder(NodeSide side, Runnable onDeparted) {
+        return new NodeSideHolder(side, onDeparted);
     }
 
     /// This node's committed record was delivered: `NodeApplyRecord` ([NodeRecordApplier#applyRecord]). Latest-only, so
     /// a stale record delivered after a newer one leaves the side unchanged. A snapshot install replays the committed
     /// record as the same delivery, so the first delivery after an install applies like any other.
+    ///
+    /// The first apply that leaves the applied phase `DEPARTED`, `TERMINATED` or `FREED` runs `onDeparted` on its own thread, at
+    /// most once per holder: the delivering thread is the store's, and an `onDeparted` that stops the node closes that store.
     public Unit onRecord(Effect.RecordUpdate update) {
-        return step(node -> NodeRecordApplier.applyRecord(node, update));
+        step(node -> NodeRecordApplier.applyRecord(node, update));
+
+        return reportDeparted();
     }
 
     /// The node side now (tests and diagnostics).
     public NodeSide nodeSide() {
         return side.get();
+    }
+
+    private Unit reportDeparted() {
+        if (departed() && departedReported.compareAndSet(false, true)) {
+            Thread.ofVirtual().name("own-record-departed").start(onDeparted);
+        }
+
+        return unit();
+    }
+
+    private boolean departed() {
+        return side.get()
+                   .applied()
+                   .phase()
+                   .filter(NodeRecordApplier::isDeparted)
+                   .isPresent();
     }
 
     /// One node-side step, applied atomically to the one copy.

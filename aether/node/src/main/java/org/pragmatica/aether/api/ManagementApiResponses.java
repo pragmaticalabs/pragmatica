@@ -184,8 +184,8 @@ public sealed interface ManagementApiResponses {
     /// on `GET /api/events` remains the timeline of when and what failed
     /// [mechanism: `ClusterEventAggregator.java:881-885` — `details.artifact` names the failed
     /// artifact; `MAX_RETAINED_EVENTS = 10_000` (`:139`) bounds retention for the whole
-    /// cluster-event stream, not per-artifact; `StatusRoutes.java:114-115` — the route accepts
-    /// only `sinceEpoch`/`sinceSeq`, no server-side artifact filter, so a caller must fetch and
+    /// cluster-event stream, not per-artifact; the `EVENTS` route in `StatusRoutes` accepts
+    /// only `since`, `code` and `severity`, no server-side artifact filter, so a caller must fetch and
     /// filter client-side on `details.artifact`]; `statusUrl`'s outcome record is the durable summary,
     /// not a replacement for the timeline. See `aether/docs/reference/management-api.md`
     /// `POST /api/blueprints/deploy`.
@@ -545,24 +545,6 @@ public sealed interface ManagementApiResponses {
                          int greenInstances,
                          long createdAt,
                          long updatedAt) {}
-
-    record AbTestListResponse(List<AbTestInfo> tests) {}
-
-    record AbTestInfo(String testId,
-                      String artifactBase,
-                      String baselineVersion,
-                      String state,
-                      int variantCount,
-                      long createdAt,
-                      long updatedAt) {}
-
-    record AbTestMetricsResponse(String testId, Map<String, AbTestVariantMetrics> variants, long collectedAt) {}
-
-    record AbTestVariantMetrics(String variant,
-                                String version,
-                                long requestCount,
-                                double errorRate,
-                                long avgLatencyMs) {}
 
     record ConfigSetResponse(String status, String key, String value) {}
 

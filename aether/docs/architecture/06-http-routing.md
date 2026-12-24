@@ -146,6 +146,7 @@ sequenceDiagram
 | Node selection | Round-robin, excluding already-tried nodes |
 | Timeout per attempt | `[timeouts.forwarding] app_timeout` (default: 5s) |
 | Re-send of POST/PATCH/CONNECT | Only when provably not applied (refused before write, target not connected, or `HttpForwardNotApplied`) |
+| Re-send of a management PUT/DELETE | The same rule as POST (#4353): the management forwarder re-sends only GET, HEAD, OPTIONS and TRACE after a possible delivery. Application PUT/DELETE are re-sent as idempotent methods |
 | All retries exhausted | 503: "outcome unknown, may have been applied; retry only an idempotent operation", or "nothing was applied; safe to retry" (know 14a3606152) |
 
 ## Connectivity Filtering

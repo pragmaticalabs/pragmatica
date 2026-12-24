@@ -62,6 +62,7 @@ class KvSnapshotterTest {
                                                                                   "NodeRecordKey",
                                                                                   "RingStateKey",
                                                                                   "QuorumHeartbeatKey",
+                                                                                  "AdmissionEpochKey",
                                                                                   "SchemaVersionKey",
                                                                                   "SchemaMigrationLockKey",
                                                                                   "NodeRoutesKey",

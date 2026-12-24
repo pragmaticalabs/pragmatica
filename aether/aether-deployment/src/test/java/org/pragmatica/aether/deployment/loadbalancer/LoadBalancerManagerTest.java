@@ -395,7 +395,7 @@ class LoadBalancerManagerTest {
     // === Helpers ===
 
     /// No-op serializer: these tests apply commands to the KV store directly (not via the
-    /// consensus dedup path), so the content-based batch id is irrelevant — an empty encoding
+    /// consensus dedup path), so the batch id is irrelevant — an empty encoding
     /// is sufficient to satisfy `StateMachine.createBatch`.
     static org.pragmatica.serialization.Serializer noopSerializer() {
         return new org.pragmatica.serialization.Serializer() {

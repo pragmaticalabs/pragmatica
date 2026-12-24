@@ -11,7 +11,7 @@ import org.apache.maven.plugins.annotations.Parameter;
 
 
 /// Maven goal combining format check and lint (for CI).
-@Mojo(name = "check", defaultPhase = LifecyclePhase.VERIFY)
+@Mojo(name = "check", defaultPhase = LifecyclePhase.VERIFY, threadSafe = true)
 public class CheckMojo extends AbstractJbctMojo {
     /// Whether `src/test/java` is collected alongside `src/main/java`.
     ///

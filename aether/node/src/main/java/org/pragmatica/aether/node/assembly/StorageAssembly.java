@@ -16,7 +16,13 @@ import org.pragmatica.aether.config.StorageEncryptionConfig;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.PromotionStallWatch;
 import org.pragmatica.aether.node.StorageFactory;
+import org.pragmatica.aether.node.StorageFactory.StreamDisk;
+import org.pragmatica.aether.node.StorageFactory.StreamDisk.MemoryOnly;
+import org.pragmatica.aether.node.StorageFactory.StreamDisk.OnDisk;
 import org.pragmatica.aether.node.StorageMaintenanceDriver;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
+import org.pragmatica.aether.node.storage.StorageIdentityLock.Outcome.Identified;
+import org.pragmatica.aether.node.storage.StorageIdentityLock.Outcome.WithoutId;
 import org.pragmatica.aether.repository.RepositoryFactory;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.slice.*;
@@ -24,7 +30,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.storage.DelegatedStorageAdapter;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -51,10 +57,12 @@ import static org.pragmatica.aether.node.AetherNode.walDisabled;
 /// configured instances), the artifact store and repositories over them, the tier maintenance driver and the periodic
 /// metadata snapshot. Moved out of `AetherNode` without change; the root calls the phases in the order it always ran them.
 public sealed interface StorageAssembly {
-    /// What `createStorageSetups` reads from the assembly built so far.
+    /// What `createStorageSetups` reads from the assembly built so far. `storageIdentity` is what taking the stream volume gave the
+    /// node: without an id it keeps no stream data on disk (#3923).
     record CreateStorageSetupsInputs(AetherNodeConfig config,
                                      Option<EncryptionKeyring> storageKeyring,
-                                     Option<DHTClient> dhtClientOption) {}
+                                     Option<DHTClient> dhtClientOption,
+                                     StorageIdentityLock.Outcome storageIdentity) {}
 
     /// Resolves stream encryption and creates every configured storage setup; the root fails the node boot on a failed creation.
     static Result<Map<String, StorageFactory.StorageSetup>> createStorageSetups(CreateStorageSetupsInputs in) {
@@ -80,17 +88,21 @@ public sealed interface StorageAssembly {
         var streamsKeyring = streamsEncrypted
                              ? storageKeyring
                              : Option.<EncryptionKeyring> empty();
+        // O-1219-ENC-B.am1/am2: computed once here, from the node's `[backup]`; `createAll` refuses an encrypted DHT
+        // namespace (and encrypted streams over a DHT client) when it is false.
+        var backupWithRemote = StorageFactory.backupWithRemote(config.backupConfig());
         var storageSetupsResult = StorageFactory.createAll(config.storageConfig(),
                                                            config.self().id(),
                                                            dhtClientOption,
                                                            storageKeyring,
                                                            new StorageFactory.StreamSetupRequest(dhtClientOption,
-                                                                                                 streamDataDir(config),
+                                                                                                 streamDisk(config,
+                                                                                                            in.storageIdentity()),
                                                                                                  config.self().id(),
                                                                                                  streamsKeyring,
                                                                                                  config.streaming()
-                                                                                                       .segmentDiskMaxBytes(),
-                                                                                                 resolveStreamWalDir(config)));
+                                                                                                       .segmentDiskMaxBytes()),
+                                                           backupWithRemote);
 
         return storageSetupsResult;
     }
@@ -98,7 +110,7 @@ public sealed interface StorageAssembly {
     /// What `artifactStorage` reads from the assembly built so far.
     record ArtifactStorageInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 ClusterNode<KVCommand<AetherKey>> clusterNode,
                                  DistributedDHTClient dhtClient,
                                  Map<String, StorageFactory.StorageSetup> storageSetups) {}
 
@@ -179,7 +191,7 @@ public sealed interface StorageAssembly {
         // held, never resuming — the leader-change detection-blindness bug). DeploymentMetricsScheduler
         // is leader-pinned via toggleDeploymentMetricsOnLeaderChange instead of task-assignment.
         // #231 Step 2: the remaining control-plane components (CDM, LoadBalancer, ControlLoop,
-        // RollbackManager, AbTestManager, DeploymentManager, StorageAdapter, StreamingCoordinator)
+        // RollbackManager, DeploymentManager, StorageAdapter, StreamingCoordinator)
         // are leader-pinned via their toggle*OnLeaderChange routes in collectRouteEntries / allEntries below.
         // #250: real demotion + GC, fanned out across every storage setup this node holds via
         // StorageFactory.composite* -- `artifacts`, `content` and `streams` (`storageSetups`, built
@@ -259,6 +271,18 @@ public sealed interface StorageAssembly {
                                                                config.timeouts().storageMaintenance().interval()));
 
         return Unit.unit();
+    }
+
+    /// #3923: without a storage id nothing of the streams goes to disk, an explicit `wal_path` included. The WAL directory is not
+    /// even resolved then, because resolving it creates it.
+    private static StreamDisk streamDisk(AetherNodeConfig config, StorageIdentityLock.Outcome storageIdentity) {
+        return switch (storageIdentity) {
+            case Identified(var lock) -> OnDisk.onDisk(streamDataDir(config),
+                                                       resolveStreamWalDir(config),
+                                                       Option.some(lock.storageId()),
+                                                       lock.writerGate());
+            case WithoutId(var cause) -> MemoryOnly.memoryOnly(cause);
+        };
     }
 
     /// The per-node stream WAL directory when it is writable.

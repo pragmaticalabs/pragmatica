@@ -10,14 +10,17 @@ set -e
 REPO="pragmaticalabs/pragmatica"
 INSTALL_DIR="${AETHER_HOME:-$HOME/.aether}"
 
+TEMP_DIR=""
+trap 'rm -rf "$TEMP_DIR"' EXIT
+
 main() {
+    require_sha_tool
     check_installation
     detect_current_version
     detect_install_mode
     determine_target_version
     check_version_change
     download_new_version
-    verify_checksums
     swap_binaries
     check_running_processes
     print_summary
@@ -133,9 +136,54 @@ check_version_change() {
     fi
 }
 
+# --- Checksum verification (#3939): nothing is installed unless SHA256SUMS lists it and the hash matches ---
+
+require_sha_tool() {
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+        echo "Error: neither sha256sum nor shasum found; downloads cannot be verified."
+        exit 1
+    fi
+}
+
+# Downloads SHA256SUMS of release $1 into $TEMP_DIR.
+fetch_checksums() {
+    if ! curl -fsSL "$1/SHA256SUMS" -o "$TEMP_DIR/SHA256SUMS"; then
+        echo "Error: could not download SHA256SUMS for $TARGET_VERSION; refusing to install unverified files."
+        exit 1
+    fi
+}
+
+# Verifies $TEMP_DIR/$1 against its SHA256SUMS line. Older releases list build paths, so only the last path segment of
+# the listed name is compared.
+verify_checksum() {
+    expected=$(awk -v name="$1" '{ n = $2; sub(/^\*/, "", n); sub(/.*\//, "", n); if (n == name) print $1 }' "$TEMP_DIR/SHA256SUMS")
+    if [ -z "$expected" ]; then
+        echo "Error: SHA256SUMS has no entry for $1"
+        case "$1" in
+            *.tar.gz)
+                echo "  To install the JARs instead (requires JDK 25+), run:"
+                echo "    curl -fsSL https://raw.githubusercontent.com/$REPO/main/aether/install.sh | sh -s -- --jar-only"
+                ;;
+        esac
+        exit 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$TEMP_DIR/$1" | awk '{print $1}')
+    else
+        actual=$(shasum -a 256 "$TEMP_DIR/$1" | awk '{print $1}')
+    fi
+    if [ "$expected" != "$actual" ]; then
+        echo "Error: Checksum mismatch for $1"
+        echo "  Expected: $expected"
+        echo "  Actual:   $actual"
+        exit 1
+    fi
+}
+
 download_new_version() {
     BASE_URL="https://github.com/$REPO/releases/download/v$TARGET_VERSION"
     TEMP_DIR=$(mktemp -d)
+    fetch_checksums "$BASE_URL"
 
     if [ "$INSTALL_MODE" = "archive" ]; then
         download_archives
@@ -165,17 +213,16 @@ download_archives() {
 
     echo "Downloading Aether $TARGET_VERSION archives ($PLATFORM)..."
 
-    # Download checksums
-    curl -fsSL "$BASE_URL/SHA256SUMS" -o "$TEMP_DIR/SHA256SUMS" 2>/dev/null || true
-
     for component in aether-node aether-cli aether-forge; do
         archive="${component}-${TARGET_VERSION}-${PLATFORM}.tar.gz"
         echo "  Downloading $archive..."
         if ! curl -fsSL "$BASE_URL/$archive" -o "$TEMP_DIR/$archive"; then
-            echo "  Warning: $archive not available, skipping."
-            continue
+            echo "Error: Failed to download $archive"
+            exit 1
         fi
+        verify_checksum "$archive"
     done
+    echo "  Checksums verified."
 }
 
 download_jars() {
@@ -184,38 +231,9 @@ download_jars() {
     for jar in aether.jar aether-node.jar aether-forge.jar; do
         echo "  Downloading $jar..."
         curl -fsSL "$BASE_URL/$jar" -o "$TEMP_DIR/$jar"
-    done
-
-    # Download checksums
-    echo "  Downloading SHA256SUMS..."
-    curl -fsSL "$BASE_URL/SHA256SUMS" -o "$TEMP_DIR/SHA256SUMS" 2>/dev/null || true
-}
-
-verify_checksums() {
-    if [ ! -f "$TEMP_DIR/SHA256SUMS" ]; then
-        echo "  Warning: SHA256SUMS not available, skipping verification."
-        return
-    fi
-
-    echo "  Verifying checksums..."
-    cd "$TEMP_DIR"
-    for file in *.tar.gz *.jar; do
-        [ -f "$file" ] || continue
-        expected=$(grep "$file" SHA256SUMS | awk '{print $1}')
-        if [ -n "$expected" ]; then
-            actual=$(sha256sum "$file" 2>/dev/null || shasum -a 256 "$file" 2>/dev/null)
-            actual=$(echo "$actual" | awk '{print $1}')
-            if [ "$expected" != "$actual" ]; then
-                echo "Error: Checksum mismatch for $file"
-                echo "  Expected: $expected"
-                echo "  Actual:   $actual"
-                rm -rf "$TEMP_DIR"
-                exit 1
-            fi
-        fi
+        verify_checksum "$jar"
     done
     echo "  Checksums verified."
-    cd - > /dev/null
 }
 
 swap_binaries() {

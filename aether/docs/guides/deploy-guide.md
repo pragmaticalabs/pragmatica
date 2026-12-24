@@ -1,19 +1,39 @@
 # Deployment Guide
 
-Zero-downtime deployments with multiple strategies, health monitoring, and automatic rollback.
+Deploy a new blueprint version immediately, or as a rollout that runs the old and new versions side by side.
 
 ## Overview
 
 Aether provides a unified deployment system through a single `aether deploy` command and `/api/v1/deploy` REST endpoint. Four strategies are available:
 
-| Strategy | Flag | Use Case |
-|----------|------|----------|
-| Immediate | *(default)* | Fast deployment, no traffic control |
-| Canary | `--canary` | Progressive traffic shift with health monitoring |
-| Blue-Green | `--blue-green` | Atomic switchover with instant rollback |
-| Rolling | `--rolling` | Gradual traffic shifting with fine-grained control |
+| Strategy | Flag | What it does |
+|----------|------|--------------|
+| Immediate | *(default)* | Replaces the version; no rollout |
+| Canary | `--canary` | Old and new side by side; `promote` advances through stages |
+| Blue-Green | `--blue-green` | Old and new side by side; one `promote` |
+| Rolling | `--rolling` | Old and new side by side; one `promote` |
 
-All strategies share a common lifecycle: **start** -> **promote** -> **complete** (or **rollback** at any point).
+The three rollout strategies share a lifecycle: **start** -> **promote** -> **complete** (or **rollback**). Read the next section before relying on any of them to limit what the new version receives.
+
+## What a rollout does to traffic
+
+**Rollouts do not split traffic by percentage yet.** A rollout records a routing value (`new:old`) that `promote` advances, but no path uses it to give the new version a share of the work. The new version does real work from the start, including at `0:1`.
+
+| Path | Which version handles it while both run | Basis |
+|------|------------------------------------------|-------|
+| App HTTP, request reaching a node that hosts one of the versions | That node's own version, whatever the routing value | Test runs at 0, 50 and 100 % new |
+| App HTTP, request reaching a node that hosts neither | Forwarded to a node of either version | Both versions answering: test run. Routing value not applied: code reading |
+| Internal slice call | Exactly the version the caller names; the call fails if that version has no registered instance | Unit tests with a stub transport |
+| Scheduled task | Both versions run it | Test run, both versions on one node |
+| Ephemeral topic | Both versions handle each message | Test run, both versions on one node |
+| Stream consumer, durable topic | One version handles all records of a consumer group; neither the routing value nor node placement chooses it (declaration order does) | Test runs; the declaration-order cause is code reading |
+
+These are observations of current behaviour, not guarantees. In practice:
+
+- The share of app HTTP traffic the new version gets depends on where requests land and where instances are placed.
+- Side effects of the new version (writes, scheduled work, message handling) happen during the rollout, before any `promote`.
+- A final `promote` records `1:0`. It is not a traffic switch.
+- Nothing watches the new version's health during a rollout, and nothing promotes or rolls it back for you.
 
 ## Quick Start
 
@@ -33,13 +53,16 @@ aether deploy org.example:my-slice:2.0.0 --rolling -n 3
 
 ## Canary Deployments
 
-Routes a small percentage of traffic to a new version, automatically monitors health, and progressively increases traffic or rolls back based on configurable thresholds.
+Starts the new version alongside the old one and advances a recorded stage percentage on each `promote`. It does not send that percentage of traffic to the new version (see [What a rollout does to traffic](#what-a-rollout-does-to-traffic)).
 
 ### Stages
 
-Default progression: 1% -> 5% -> 25% -> 50% -> 100%
+- `aether deploy --canary` sends exactly one stage (`--traffic`, default 5). The first `promote` records 100 % new; the stage percentage itself is never applied.
+- The REST API takes the stages in `canary.stages` (required). A rollout starts at `0:1`; the first `promote` records the **second** stage's percentage, each later one the next, and after the last stage, 100 %.
+- The stages you send are not kept across a leader change: the defaults (1, 5, 25, 50, 100 %) replace them, and later promotes follow those.
+- `observationMinutes` is accepted, and no minimum observation period is enforced.
 
-Each stage has a minimum observation period before progression is allowed.
+The stage behaviour above comes from code reading.
 
 ### Workflow
 
@@ -47,25 +70,22 @@ Each stage has a minimum observation period before progression is allowed.
 # Start canary
 aether deploy org.example:my-service:2.0.0 --canary -n 3
 
-# Check health comparison
+# Check the rollout
 aether deploy status <id>
 
-# Promote through stages
-aether deploy promote <id>    # 1% -> 5%
-aether deploy promote <id>    # 5% -> 25%
-aether deploy promote <id>    # 25% -> 50%
-aether deploy promote <id>    # 50% -> 100%
+# Records 100 % new (a CLI canary has one stage)
+aether deploy promote <id>
 
 # Finalize
 aether deploy complete <id>
 
-# Or rollback at any point
+# Or, instead of completing, roll back
 aether deploy rollback <id>
 ```
 
-### Auto-Rollback
+### No automatic rollback of a canary
 
-If health thresholds are breached during any stage, the canary automatically rolls back to the baseline version.
+Nothing compares the canary's error rate or latency with the baseline, and a canary is not rolled back automatically. Run `aether deploy rollback <id>` yourself. The automatic rollback below covers versions outside a rollout only.
 
 ## Automatic Rollback of a Broken Version
 
@@ -135,7 +155,7 @@ in the event stream.
 
 ## Blue-Green Deployments
 
-Runs two complete deployment environments simultaneously. Traffic switches atomically between blue (current) and green (new) versions.
+Starts the new (green) version alongside the current (blue) one. `promote` records `1:0`. There is no atomic traffic switch: green already serves requests before the `promote`, as described in [What a rollout does to traffic](#what-a-rollout-does-to-traffic).
 
 ### Workflow
 
@@ -146,31 +166,21 @@ aether deploy org.example:my-service:2.0.0 --blue-green -n 3
 # Verify green is ready
 aether deploy status <id>
 
-# Switch traffic atomically (~100ms via single Rabia round)
+# Record green as 100 %
 aether deploy promote <id>
 
-# If issues, instant rollback
-aether deploy rollback <id>
-
-# When satisfied, finalize and clean up
+# Finalize, keeping green
 aether deploy complete <id>
+
+# Or, instead of completing, restore blue
+aether deploy rollback <id>
 ```
+
+`--drain-timeout` is accepted, and nothing acts on it.
 
 ## Rolling Deployments
 
-Deploys new version instances with 0% traffic, then gradually shifts traffic from old to new version using configurable ratios.
-
-### Traffic Routing
-
-Traffic distribution uses a ratio format: `new:old`
-
-| Ratio | New Version | Old Version |
-|-------|-------------|-------------|
-| `0:1` | 0% | 100% |
-| `1:3` | 25% | 75% |
-| `1:1` | 50% | 50% |
-| `3:1` | 75% | 25% |
-| `1:0` | 100% | 0% |
+Starts the new version with routing value `0:1`. The first `promote` records `1:0` in one step: there are no intermediate ratios and no gradual shift of traffic.
 
 ### Workflow
 
@@ -178,45 +188,23 @@ Traffic distribution uses a ratio format: `new:old`
 # Start rolling deployment
 aether deploy org.example:my-slice:2.0.0 --rolling -n 3
 
-# Promote through traffic stages
-aether deploy promote <id>    # shift to next ratio
+# Record the new version as 100 %
+aether deploy promote <id>
 
-# Complete and cleanup
+# Complete
 aether deploy complete <id>
 
-# Or rollback
+# Or, instead of completing, roll back
 aether deploy rollback <id>
 ```
 
 ## Health Thresholds
 
-All strategies support health-based guardrails:
-
-```bash
-aether deploy org.example:my-service:2.0.0 --canary \
-    --error-rate 0.01 \
-    --latency 500
-```
-
-| Preset | Error Rate | Latency | Use Case |
-|--------|------------|---------|----------|
-| Default | 1% | 500ms | General services |
-| Strict | 0.1% | 200ms | Critical services |
-| Relaxed | 5% | 1000ms | Batch processing |
-
-When health thresholds are exceeded, automatic progression pauses and manual approval or rollback is required.
+`--error-rate` (default 0.01) and `--latency` (default 500 ms), `thresholds` in the REST API, are stored with the rollout. Nothing evaluates them: no pause, promotion or rollback depends on them. The same holds for `--manual-approval`; every `promote` is manual with or without it.
 
 ## Cleanup Policies
 
-| Policy | Behavior |
-|--------|----------|
-| `IMMEDIATE` | Remove old version immediately after completion |
-| `GRACE_PERIOD` | Keep old version for 5 minutes after completion |
-| `MANUAL` | Keep old version until manually removed |
-
-```bash
-aether deploy org.example:my-slice:2.0.0 --rolling --cleanup GRACE_PERIOD
-```
+The REST API accepts `cleanupPolicy` (`IMMEDIATE`, `GRACE_PERIOD` (the default) or `MANUAL`) and stores it with the rollout. Nothing acts on it yet, and the CLI has no option for it.
 
 ## REST API
 
@@ -227,12 +215,15 @@ All deployment operations use the unified `/api/v1/deploy` endpoint:
 curl -X POST http://localhost:8080/api/v1/deploy \
   -H "Content-Type: application/json" \
   -d '{
-    "artifactBase": "org.example:my-slice",
-    "version": "2.0.0",
+    "blueprint": "org.example:my-service:2.0.0",
     "strategy": "CANARY",
     "instances": 3,
-    "maxErrorRate": 0.01,
-    "maxLatencyMs": 500
+    "canary": {
+      "stages": [
+        {"trafficPercent": 5, "observationMinutes": 10},
+        {"trafficPercent": 50, "observationMinutes": 10}
+      ]
+    }
   }'
 
 # List active deployments
@@ -253,40 +244,17 @@ curl -X POST http://localhost:8080/api/v1/deploy/complete/<id>
 
 ## Best Practices
 
-### Gradual Traffic Shifting
+### Make versions safe to run together
 
-Don't jump from 0% to 100%. Use gradual steps and monitor between each:
+Both versions handle real work for the whole rollout. Keep schema, message and side-effect changes compatible in both directions.
 
-```bash
-aether deploy org.example:my-service:2.0.0 --canary -n 3
-# Monitor for 5-10 minutes at each stage
-aether deploy promote <id>
-# Monitor
-aether deploy promote <id>
-# Complete when satisfied
-aether deploy complete <id>
-```
+### Watch the new version yourself
 
-### Critical Services
-
-For critical services, use strict thresholds and manual approval:
-
-```bash
-aether deploy org.example:payment-service:2.0.0 --canary \
-    --error-rate 0.001 \
-    --latency 200 \
-    --manual-approval
-```
+Check logs and metrics of the new version before `promote` and `complete`. No step of a rollout does this for you.
 
 ### Rollback Strategy
 
-Be prepared to rollback at any time:
-
-```bash
-aether deploy rollback <id>
-```
-
-Rollback is instant -- traffic immediately shifts back to the old version.
+`aether deploy rollback <id>` ends the rollout and restores the old version as the deployment target. It does not undo work the new version has already done.
 
 ## Troubleshooting
 
@@ -297,14 +265,6 @@ New version instances aren't becoming healthy:
 1. Check instance logs
 2. Verify artifact is available in repository
 3. Check for startup errors or configuration issues
-
-### Health Validation Failing
-
-Metrics exceed thresholds:
-
-1. Check `aether deploy status <id>` for specific issues
-2. Either fix the issue and wait, or rollback
-3. Consider adjusting thresholds if they're too strict
 
 ### Rollback Failed
 
@@ -320,6 +280,6 @@ Deployments are coordinated by the leader node via Rabia consensus. All state is
 - `deploy/{deploymentId}` -- Deployment state
 - `version-routing/{groupId}:{artifactId}` -- Traffic routing configuration
 
-Traffic routing is applied at the `SliceInvoker` level. When selecting an endpoint, the invoker checks for active deployments and uses the appropriate routing strategy (weighted round-robin for rolling/canary, slot-based for blue-green).
+The `version-routing` value is not used to give either version a share of traffic: internal calls use the version the caller names, and app HTTP serves the local version or forwards (see [What a rollout does to traffic](#what-a-rollout-does-to-traffic)).
 
 See [Management API Reference](../reference/management-api.md#deployments) for complete API documentation.

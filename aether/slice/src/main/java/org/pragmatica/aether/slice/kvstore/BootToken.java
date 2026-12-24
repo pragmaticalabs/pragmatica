@@ -8,7 +8,8 @@ import org.pragmatica.serialization.Codec;
 
 /// The process fence of one node record (membership F-3): a token bound when the record enters `ADMITTED` and carried by
 /// the node's `NodeReady`, so a directive or a report written for one process life is never taken for another's. A
-/// NodeId is fresh on every boot and never reused (#1715, #3923), so a token pairs one-to-one with a NodeId.
+/// NodeId may be configured and reused across boots (`--node-id`, peer-list ids; #4226 design 3.7): the admission epoch
+/// and the process token tell its incarnations apart.
 ///
 /// A plain `long` wrapper: minting and uniqueness are the admitter's, not this type's, so it carries no invariant.
 @Codec

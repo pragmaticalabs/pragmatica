@@ -14,6 +14,8 @@ B1.cdm.VersionRoutingKey.put -> dropped
 B1.cdm.VersionRoutingKey.remove -> dropped
 B1.cluster.ActivationDirectiveKey.put -> fsm2:Fsm2Routes
 B1.cluster.ActivationDirectiveKey.remove -> fsm2:Fsm2Routes
+B1.cluster.AdmissionEpochKey.put -> fsm2:Fsm2Routes
+B1.cluster.AdmissionEpochKey.remove -> fsm2:Fsm2Routes
 B1.cluster.AppBlueprintKey.put -> fsm2:Fsm2Routes
 B1.cluster.AppBlueprintKey.remove -> fsm2:Fsm2Routes
 B1.cluster.ArtifactJudgmentKey.put -> fsm2:Fsm2Routes
@@ -111,6 +113,8 @@ B9.NodeJoined -> fsm2:MembershipInputs
 B9.NodeReadyMessage -> fsm2:ClusterInput.NodeReady
 B9.NodeReadySender -> fsm2:NodeReadySender
 B9.NodeRemoved -> fsm2:MembershipInputs
+B9.SuspicionReportMessage -> fsm2:ClusterInput.SuspicionReported
+B9.SuspicionReportSender -> fsm2:SuspicionReportSender
 B9.cdm.NodeDecommissioned -> dropped
 B9.cdm.NodeDraining -> dropped
 B9.cdm.NodeFailedDrain -> dropped

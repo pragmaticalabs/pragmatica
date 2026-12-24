@@ -47,7 +47,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.worker.governor.CommunityDrainCoordinator;
 import org.pragmatica.aether.worker.isolation.CoreAbsenceDetector;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -80,7 +80,7 @@ public sealed interface DrainAssembly {
     /// Everything the drain infrastructure reads from the assembly built so far.
     record InfrastructureInputs(AetherNodeConfig config,
                                 KVStore<AetherKey, AetherValue> kvStore,
-                                RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                WorkerNode<KVCommand<AetherKey>> clusterNode,
                                 InvocationHandler invocationHandler,
                                 AtomicReference<BooleanSupplier> workerProjectionFreshRef,
                                 AtomicReference<Predicate<NodeId>> departingSendersRef,
@@ -103,7 +103,7 @@ public sealed interface DrainAssembly {
 
     /// Everything the quorum-loss and core-absence drain triggers read from the assembly built so far.
     record QuorumLossInputs(AetherNodeConfig config,
-                            RabiaNode<KVCommand<AetherKey>> clusterNode,
+                            WorkerNode<KVCommand<AetherKey>> clusterNode,
                             LeaderReconciler leaderReconciler,
                             QuorumLossDetector quorumLossDetector,
                             MembershipFsm membershipFsm,

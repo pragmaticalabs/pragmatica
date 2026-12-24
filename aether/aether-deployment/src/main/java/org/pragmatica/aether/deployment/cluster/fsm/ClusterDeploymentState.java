@@ -39,6 +39,7 @@ import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager.Bluepri
 import org.pragmatica.aether.deployment.CommittedSliceTarget;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.SchemaHold;
+import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentContext.TargetResubmission;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.Activate;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.ActivationDirectivePutReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.ActivationDirectiveRemoveReceived;
@@ -105,6 +106,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.Shutdown;
@@ -1831,9 +1833,9 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
             // Kept after #698, and still load-bearing: SliceTargetValue carries no schemaRequired
             // field, so resolving through the owner is the only route back to the deployed value.
             // What #698 changed is this line's INPUT, not its need — the autoscaler
-            // (ControlLoopContext.applyScaling) and the A/B writer (AbTestManager) used to hand it
-            // an owner-less value, so it fell through to `true` on every real autoscale. With the
-            // producers fixed, `.or(true)` now means "genuinely unowned slice".
+            // (ControlLoopContext.applyScaling) used to hand it an owner-less value, so it fell
+            // through to `true` on every real autoscale. With the producer fixed, `.or(true)` now
+            // means "genuinely unowned slice".
             boolean schemaRequired = owner.map(this::resolveSchemaRequired).or(true);
 
             log.info("Slice target changed for {}: {} instances (min: {})", newArtifact, desiredInstances, minInstances);
@@ -1904,7 +1906,7 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// #2628 (D4, D6): the slice-target puts of a blueprint, fenced on the exact `AppBlueprintValue` they derive from.
         ///
         /// The put used to be fire-and-forget beside the removal that a delete submits on the blueprint's removal
-        /// notification, and Rabia commits pending batches in content-hash order, not submission order. A put that
+        /// notification, and Rabia does not guarantee to commit pending batches in submission order. A put that
         /// committed after the removal re-added the target for a deleted blueprint (nothing swept it, and
         /// `restoreSliceTarget` re-adopted it on a leader change); two publishes of one id could commit their puts in
         /// either order, and the older one then won. Neither depends on an engine ordering any more: the puts are ONE
@@ -1914,8 +1916,8 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// superseded blueprint is refused whatever the commit order, and the put of the current attempt is the only
         /// one that can land.
         ///
-        /// The outcome is read from the transaction's own `TransactionResult`, matched on its id (correlation survives
-        /// batch merging): an accepted put landed, and nothing is re-read or rebuilt for it (#2679). Only a put the
+        /// The outcome is read from the transaction's own `TransactionResult`, matched on its id: an accepted put
+        /// landed, and nothing is re-read or rebuilt for it (#2679). Only a put the
         /// results do not report accepted re-reads: a committed blueprint that is no longer `source` means the refusal
         /// was the fence working, and nothing is written for it (a newer publish writes its own targets); a target that
         /// does not yet declare the blueprint while the blueprint is unchanged was refused for a moved target (an
@@ -2179,14 +2181,48 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// a blueprint is resubmitted only while the COMMITTED blueprint of its owner still declares it, and is written as
         /// a compare-and-set on the committed target under that blueprint's value, so a resubmission racing a delete (or a
         /// newer attempt) is refused rather than re-adding a target. The watch repeats once per bound, so a refused
-        /// resubmission needs no retry of its own. An unowned slice has no blueprint to fence on and stays a plain put.
+        /// resubmission needs no retry of its own. An unowned slice has no blueprint to fence on and stays a plain put,
+        /// see [#resubmitUnownedTarget].
         @Contract
         void resubmitTarget(Artifact artifact, Blueprint blueprint, SliceTargetValue pending) {
             blueprint.owner()
-                     .apply(() -> submitBatch(WriteSite.AWAITED_TARGET_RESUBMIT,
-                                              List.of(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(artifact.base()),
-                                                                          pending))),
+                     .apply(() -> resubmitUnownedTarget(artifact, blueprint, pending),
                             owner -> resubmitOwnedTarget(artifact, owner, pending));
+        }
+
+        /// #4333: the watch's repeats are attempts of one submission while the mirror's blueprint and the last submitted value stay
+        /// the same, so an attempt that timed out and commits late cannot overwrite a target written after another attempt
+        /// committed. The submission in progress lives in the context, not in the committed state: a new leader starts another one.
+        private void resubmitUnownedTarget(Artifact artifact, Blueprint blueprint, SliceTargetValue pending) {
+            var decision = TargetResubmission.targetResubmission(blueprint,
+                                                                 ctx.lastTargetPut(artifact),
+                                                                 List.of(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(artifact.base()),
+                                                                                             pending)));
+
+            ctx.resubmissionFor(artifact, decision)
+               .onPresent(resubmission -> writeUnownedResubmission(artifact, resubmission));
+        }
+
+        private void writeUnownedResubmission(Artifact artifact, TargetResubmission resubmission) {
+            termWriter.<Object> write(WriteSite.AWAITED_TARGET_RESUBMIT,
+                                      resubmission.submissionId(),
+                                      resubmission.commands())
+                      .onSuccess(_ -> ctx.resubmissionApplied(artifact,
+                                                              resubmission.submissionId()))
+                      .onFailure(cause -> handleUnownedResubmissionFailure(artifact, resubmission, cause));
+        }
+
+        /// FER (degrade forward): a failed attempt is reported and the submission is kept. Guarantee earned: the next attempt repeats it.
+        /// Mechanism: [AwaitedTargetWatch], once per bound while no committed target names the slice. Only a cause that confirms the
+        /// submission was applied ends it as a success; an unknown outcome does not.
+        private void handleUnownedResubmissionFailure(Artifact artifact, TargetResubmission resubmission, Cause cause) {
+            if (ConsensusError.confirmsApplied(cause)) {
+                ctx.resubmissionApplied(artifact, resubmission.submissionId());
+
+                return;
+            }
+
+            handleBatchFailure(cause, resubmission.commands());
         }
 
         private void resubmitOwnedTarget(Artifact artifact, BlueprintId owner, SliceTargetValue pending) {
@@ -2288,7 +2324,7 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
                       conflict.map(BlueprintId::asString).or(""));
         }
 
-        // #760 review round 2 item a: the KVStore/TOML resolution itself is hoisted to the
+        // #760 review round 2 item a: the KVStore resolution itself is hoisted to the
         // interface (SchemaHold#resolveDeclaredSchemaRequired) so SchemaRoutes.heldSlices
         // can share it with the gate instead of two paths that could diverge. The DEBUG/WARN
         // logging stays here, on Active's own logger, unchanged from before the hoist — it fires
@@ -2296,10 +2332,10 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         private boolean resolveSchemaRequired(BlueprintId blueprintId) {
             return SchemaHold.resolveDeclaredSchemaRequired(ctx.kvStore(),
                                                             blueprintId)
-                             .onPresent(value -> log.debug("schemaRequired resolved to {} for {} from declared deploymentConfig",
+                             .onPresent(value -> log.debug("schemaRequired resolved to {} for {} from the stored blueprint",
                                                            value,
                                                            blueprintId))
-                             .onEmpty(() -> log.warn("schemaRequired unresolved for {}, defaulting to true (missing blueprint entry, resourcesConfig, or unparsable/incomplete resources.toml) — every slice of this blueprint will hold in LOADED until a schema migration record for its datasource reaches COMPLETED",
+                             .onEmpty(() -> log.warn("schemaRequired unresolved for {}, defaulting to true (no blueprint entry) — every slice of this blueprint will hold in LOADED until a schema migration record for its datasource reaches COMPLETED",
                                                      blueprintId))
                              .or(true);
         }
@@ -2604,7 +2640,7 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         ///
         /// An unresolved owner here is not a degraded record, it is NO record: there is no
         /// `DeploymentOutcomeKey` to write against, so the failure goes unrecorded entirely. #698
-        /// closed one route to that — the autoscaler and A/B writer erasing
+        /// closed one route to that — the autoscaler erasing
         /// `SliceTargetValue.owningBlueprint`, fixed in #940. This closes the other: the mirror is
         /// rebuilt from KV notifications and can be stale, or simply absent for an artifact whose
         /// entry `removeNonTargetVersions` dropped, or during the window after a leader failover
@@ -2634,10 +2670,10 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// #805 item 2. This write is a read-modify-write: it merges `artifact` into whatever
         /// `failingSlices` the committed record already carries. The read happens when the command is
         /// BUILT; the Put applies later, after consensus. Two BEST_EFFORT failures both in flight
-        /// before either applies therefore read the same base, and — because `RabiaEngine` selects
-        /// proposals from a `ConcurrentSkipListMap` keyed by a SHA-256 content hash rather than by
-        /// submission order — which one survives is a coin flip on the happy path, not a rare
-        /// interleaving. The `VersionFenced` fence on [DeploymentOutcomeValue] makes the applier
+        /// before either applies therefore read the same base, and the one decided first is lost, on the
+        /// happy path and not only in a rare interleaving: `RabiaEngine` proposes the older submission
+        /// first (#4333), a preference and not a guarantee.
+        /// The `VersionFenced` fence on [DeploymentOutcomeValue] makes the applier
         /// REJECT the loser instead of letting it overwrite the winner; rejection alone still drops
         /// the id, so this method confirms after its own apply resolves and retries the merge against
         /// the now-current committed value.
@@ -2795,8 +2831,8 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// artifact ever been healthy?" and each was defeated by a different store failing to answer:
         /// present-tense liveness (erased by [#handleSliceFailure] before either branch runs), an
         /// in-memory `everActiveArtifacts` (empty on a new leader), and a durable SUCCEEDED record
-        /// reached through `Blueprint::owner` (a pointer the autoscaler and the A/B lifecycle
-        /// overwrite with `Option.none()` — #698). Every one of those failures is silent, and
+        /// reached through `Blueprint::owner` (a pointer the autoscaler
+        /// overwrites with `Option.none()` — #698). Every one of those failures is silent, and
         /// silence on that question meant CONDEMN, which is the irreversible direction.
         ///
         /// `ALL_OR_NOTHING` is a promise about a blueprint APPLY — an operation with a beginning and
@@ -2949,9 +2985,9 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// `AppBlueprintValue` rather than from `SliceTargetValue.owningBlueprint`.
         ///
         /// This is deliberate and it is the fix for #924 round 4's BLOCKING. The `owner` pointer is
-        /// written `Option.none()` unconditionally by `ControlLoopContext.applyScaling` and
-        /// `AbTestManager.targetPreservingOverrides` (#698), so from an artifact's first autoscale
-        /// or A/B event onward it is erased durably and across failover, and every consumer reaching
+        /// written `Option.none()` unconditionally by `ControlLoopContext.applyScaling` (#698), so
+        /// from an artifact's first autoscale onward it is erased durably and across failover, and
+        /// every consumer reaching
         /// the blueprint through it silently loses the artifact. `ExpandedBlueprint.loadOrder()` is
         /// the blueprint's own declaration of its slices, written once by `BlueprintService` and
         /// owned by no other subsystem.
@@ -4119,8 +4155,8 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         /// So the rollback is ONE [KVCommand.LeaderTransaction] whose every mutation carries the value
         /// it read, the rolled-back attempt's `AppBlueprintValue` included. The applier accepts it only
         /// if none of those values moved: a newer publish, a moved slice target or a leader change
-        /// refuses the whole rollback, atomically. A refusal is silent (the applier's result is not
-        /// attributable under batch merging), so after the apply resolves this re-reads: the rollback's
+        /// refuses the whole rollback, atomically. A refusal mutates nothing and emits no
+        /// notification, so after the apply resolves this re-reads: the rollback's
         /// own terminal for attempt A means it landed; a blueprint that is no longer the one it read
         /// means a newer publish superseded it, and that apply now owns the id; anything else re-builds
         /// against current state, bounded by [#MAX_OUTCOME_MERGE_ATTEMPTS].

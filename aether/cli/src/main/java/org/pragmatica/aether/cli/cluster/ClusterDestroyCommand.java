@@ -12,6 +12,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
+import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.management.route.LeaderRefusal;
 import org.pragmatica.aether.environment.NodeAddress;
@@ -21,8 +22,10 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.utils.Causes;
 
+import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import tools.jackson.databind.JsonNode;
@@ -81,6 +84,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// that are still billing) without writing to the real `~/.aether/clusters.toml`.
     static BiFunction<ClusterRegistry, ClusterName, Result<ClusterRegistry>> registryRemover = ClusterDestroyCommand::removeRegistryEntry;
 
+    @CommandLine.ParentCommand
+    private ClusterCommand parent;
+
     @Option(names = "--yes", description = "Skip interactive confirmation")
     private boolean skipConfirmation;
 
@@ -90,7 +96,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// Raw picocli-bound text, deliberately NOT a [ClusterName]: picocli assigns it before any Aether
     /// code runs, so the parse happens in [#isOverrideAcceptable] / [#destroyCluster] where a rejection
     /// can be reported as a usage error.
-    @Option(names = "--cluster", description = "Override active cluster — destroy named cluster instead (CLI > active-context)")
+    @Option(names = "--cluster", converter = NonBlankTarget.class, description = "Override active cluster — destroy named cluster instead (CLI > active-context)")
     private String clusterNameOverride;
 
     /// #998 — the opt-in for a destroy that CANNOT reach its own cluster. Enumeration failure used to be
@@ -137,7 +143,24 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     private Result<Integer> executeDestroy(ClusterRegistry registry) {
-        return resolveTarget(registry).flatMap(entry -> destroyCluster(registry, entry));
+        return requireOneTarget().flatMap(_ -> requireConfigAgrees())
+                               .flatMap(_ -> resolveTarget(registry))
+                               .flatMap(entry -> destroyCluster(registry, entry));
+    }
+
+    /// A command built without a parent is not part of a CLI session and has no session endpoint to conflict with.
+    private Result<Unit> requireOneTarget() {
+        return option(parent).map(cluster -> cluster.requireOneTarget(namedCluster()))
+                     .or(Result::unitResult);
+    }
+
+    private Result<Unit> requireConfigAgrees() {
+        return option(parent).map(cluster -> cluster.requireConfigAgrees(namedCluster()))
+                     .or(Result::unitResult);
+    }
+
+    private org.pragmatica.lang.Option<String> namedCluster() {
+        return option(clusterNameOverride).filter(Verify.Is::present);
     }
 
     private Result<ClusterRegistry.ClusterEntry> resolveTarget(ClusterRegistry registry) {
@@ -178,10 +201,18 @@ class ClusterDestroyCommand implements Callable<Integer> {
             return Result.success(ExitCode.ERROR);
         }
 
-        return unregisteredLedger(registry, clusterName).fold(() -> performDestruction(registry,
-                                                                                       clusterName,
-                                                                                       installTargetOverrides(entry)),
+        return unregisteredLedger(registry, clusterName).fold(() -> destroyRegistered(registry, entry, clusterName),
                                                               state -> Result.success(reapUnregisteredLedger(state)));
+    }
+
+    /// #2745 — a broken key file ends the destroy here, before the first request and before anything is deleted,
+    /// `--force-undrained` included.
+    private Result<Integer> destroyRegistered(ClusterRegistry registry,
+                                              ClusterRegistry.ClusterEntry entry,
+                                              ClusterName clusterName) {
+        return installTargetApiKey(entry).flatMap(_ -> performDestruction(registry,
+                                                                          clusterName,
+                                                                          installTargetEndpoint(entry)));
     }
 
     /// C-4074-2 — a cluster whose bootstrap never reached `BootstrapPhasePost.registerAndActivate` has no registry
@@ -244,8 +275,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
         return ExitCode.CLEANUP_FAILED;
     }
 
-    /// #998 — points EVERY management call this destroy makes at the cluster being destroyed, and returns
-    /// that target endpoint (or the refusal) so node enumeration can be skipped rather than misdirected.
+    /// #998 — with [#installTargetApiKey], points EVERY management call this destroy makes at the cluster being
+    /// destroyed; returns that target endpoint (or the refusal) so node enumeration can be skipped rather than
+    /// misdirected.
     ///
     /// Both halves were cross-cluster leaks through [ClusterHttpClient]'s registry fallbacks, and the
     /// endpoint half is why fixing the missing port alone would NOT have made the observed command work:
@@ -260,12 +292,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
     ///   own key is installed here, file first (the same `~/.aether/clusters/<name>/api-key` path
     ///   [ClusterTargetMixin] installs) then its recorded `api_key_env`.
     ///
-    /// Residual, stated rather than hidden: when the target has neither a key file nor an `api_key_env`,
-    /// no override is installed and `resolveApiKey()` still falls back to the active cluster's key. That
-    /// now surfaces as an enumeration failure and a refusal instead of a silently undrained destroy.
-    private Result<String> installTargetOverrides(ClusterRegistry.ClusterEntry entry) {
-        installTargetApiKey(entry);
-
+    /// A target with neither a key file nor an `api_key_env` gets no key but the one the operator typed: the endpoint
+    /// installed here is not the context's, so the active cluster's key is not looked up for it (#584).
+    private static Result<String> installTargetEndpoint(ClusterRegistry.ClusterEntry entry) {
         return targetEndpoint(entry).onSuccess(ClusterHttpClient::setEndpointOverride);
     }
 
@@ -274,9 +303,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
                      .toResult(DestroyError.General.NO_TARGET_ENDPOINT);
     }
 
-    @Contract
-    private static void installTargetApiKey(ClusterRegistry.ClusterEntry entry) {
-        ClusterTargetMixin.apiKeyOf(entry).onPresent(ClusterHttpClient::setApiKeyOverride);
+    /// With no recorded endpoint nothing is dialled, so the key file is not read.
+    private static Result<Unit> installTargetApiKey(ClusterRegistry.ClusterEntry entry) {
+        return targetEndpoint(entry).fold(_ -> Result.unitResult(), _ -> ClusterTargetMixin.installApiKey(entry));
     }
 
     /// #995 — against a healthy 3-node cloud cluster this emitted NOTHING for ~2.5 minutes and deleted
@@ -667,12 +696,14 @@ class ClusterDestroyCommand implements Callable<Integer> {
     ///
     /// The fix installs the SAME anchor bootstrap installs — the cluster's own CA and nothing else. This is
     /// not a relaxation: verification is strictly narrower than the JDK default, not wider, and
-    /// [ClusterHttpClient#enableTlsSkipVerify] (trust-all) is deliberately NOT used here. #209 removed that
+    /// [ClusterHttpClient#enableTlsSkipVerify] (trust-all) is deliberately NOT used here: only the operator's own `-k` installs it. #209 removed that
     /// shortcut from the bootstrap path for the same reason it must not reappear on this one — destroy
     /// presents the operator API key and issues shutdown commands over this channel.
     @Contract
     static void prepareClusterTrust(Result<String> endpoint, org.pragmatica.lang.Option<BootstrapState> state) {
-        httpsEndpoint(endpoint).onPresent(_ -> installTrustForHttps(state));
+        // Under `-k` no anchor is installed, so neither message below would be true.
+        httpsEndpoint(endpoint).filter(_ -> !ClusterHttpClient.tlsSkipVerify())
+                     .onPresent(_ -> installTrustForHttps(state));
     }
 
     /// `https` is the signal, and it is the one bootstrap itself writes:
@@ -1075,7 +1106,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     /// The serving node is the cluster endpoint itself, so its own address is the target's own address: the
-    /// process halting is observed as that address refusing connections, exactly as for a WaveExecutor poll.
+    /// process halting is observed as that address refusing connections.
     private static boolean waitForServingNodeToHalt(String nodeId) {
         return ClusterHttpClient.resolveEndpoint()
                                 .option()

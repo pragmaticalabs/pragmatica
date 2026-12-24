@@ -7,6 +7,7 @@ package org.pragmatica.aether.api;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.atomic.AtomicLong;
@@ -29,7 +30,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AlertThresholdValue;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
@@ -66,7 +67,7 @@ public class AlertManager {
     /// the most recent entries, preserving the effective shape of the 100-entry deque it replaces.
     private static final int DEFAULT_HISTORY_LIMIT = 100;
 
-    private final RabiaNode<KVCommand<AetherKey>> clusterNode;
+    private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final Map<String, Threshold> thresholds = new ConcurrentHashMap<>();
     /// The MAINTAINED VIEW of what is firing now — and it is deliberately NOT the durable record.
@@ -86,6 +87,9 @@ public class AlertManager {
     /// evaluated only while holding the gate would start empty and re-fire every active alert on each
     /// ownership change.
     private final Map<String, ActiveAlert> derivedActiveAlerts = new ConcurrentHashMap<>();
+    /// Nodes this node's membership FSM holds DEAD (#4061). The collector keeps their metrics until a quorum-gated
+    /// decision drops them, so without this an evaluation would raise an ended alert again.
+    private final Set<NodeId> departedNodes = ConcurrentHashMap.newKeySet();
     private final Map<String, InjectedAlert> injectedAlerts = new ConcurrentHashMap<>();
     private final AtomicLong injectionSequence = new AtomicLong();
 
@@ -112,10 +116,10 @@ public class AlertManager {
     /// Option-wrapped because every read is on the evaluation path and a damping margin has a sane
     /// default; an unconfigured node damps at [AlertConfig#DEFAULT_HYSTERESIS_MARGIN].
     private volatile double hysteresisMargin = AlertConfig.DEFAULT_HYSTERESIS_MARGIN;
-    /// Optional outbound hop for raised threshold alerts. See [#bindAlertForwarder].
+    /// Optional outbound hop for raised alerts. See [#bindAlertForwarder].
     private volatile Option<AlertForwarder> alertForwarder = Option.none();
 
-    private AlertManager(RabiaNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
+    private AlertManager(ClusterNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
         this.clusterNode = clusterNode;
         this.kvStore = kvStore;
     }
@@ -181,7 +185,7 @@ public class AlertManager {
         return this;
     }
 
-    public static AlertManager alertManager(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    public static AlertManager alertManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                             KVStore<AetherKey, AetherValue> kvStore) {
         var manager = new AlertManager(clusterNode, kvStore);
 
@@ -401,10 +405,13 @@ public class AlertManager {
     }
 
     public void checkThreshold(String metric, NodeId nodeId, double value) {
-        Option.option(thresholds.get(metric)).onPresent(threshold -> evaluateThreshold(threshold, metric, nodeId, value));
+        Option.option(thresholds.get(metric))
+              .filter(_ -> !departedNodes.contains(nodeId))
+              .onPresent(threshold -> evaluateThreshold(threshold, metric, nodeId, value));
     }
 
-    private void evaluateThreshold(Threshold threshold, String metric, NodeId nodeId, double value) {
+    /// Package-visible for the removal and departure races: a tick holds what it read while the other commits.
+    void evaluateThreshold(Threshold threshold, String metric, NodeId nodeId, double value) {
         var alertKey = metric + ":" + nodeId.id();
         var existing = Option.option(derivedActiveAlerts.get(alertKey));
 
@@ -472,8 +479,9 @@ public class AlertManager {
                               NodeId nodeId,
                               double value,
                               ActiveAlert alert) {
-        derivedActiveAlerts.remove(alertKey);
-        emitThresholdCleared(threshold, metric, nodeId, value, alert);
+        if (derivedActiveAlerts.remove(alertKey, alert)) {
+            emitThresholdCleared(threshold, metric, nodeId, value, alert);
+        }
     }
 
     /// Emit the raised threshold as an `AlertEvent.ThresholdAlert` on the outbound hop. Failure to
@@ -523,6 +531,8 @@ public class AlertManager {
             derivedActiveAlerts.put(alertKey, alert);
             emitThresholdBreached(alert);
             forwardThresholdAlert(alertKey, metric, nodeId, value, severity, threshold);
+            endIfThresholdRemoved(metric);
+            endIfNodeDeparted(nodeId);
         }
     }
 
@@ -546,7 +556,60 @@ public class AlertManager {
         var thresholdKey = valueRemove.cause().key();
 
         thresholds.remove(thresholdKey.metricName());
+        endThresholdAlerts(thresholdKey.metricName());
         log.debug("Threshold removed from cluster: {}", thresholdKey.metricName());
+    }
+
+    /// A removed threshold ends its metric's alerts (#4061): [#checkThreshold] skips a metric that has none, so no
+    /// later evaluation could clear them.
+    private void endThresholdAlerts(String metric) {
+        withdrawThresholdAlerts(alert -> alert.metric.equals(metric), Withdrawal.THRESHOLD_REMOVED);
+    }
+
+    /// A departed node ends its threshold alerts (#4061): its metrics go away, and with them every evaluation that
+    /// could clear an alert. Stale or missing metrics alone end nothing.
+    @Contract
+    public void onNodeDeparted(NodeId departed) {
+        departedNodes.add(departed);
+        endNodeThresholdAlerts(departed);
+    }
+
+    @Contract
+    public void onNodeReadmitted(NodeId readmitted) {
+        departedNodes.remove(readmitted);
+    }
+
+    private void endNodeThresholdAlerts(NodeId departed) {
+        withdrawThresholdAlerts(alert -> alert.nodeId.equals(departed), Withdrawal.NODE_DEPARTED);
+    }
+
+    private void withdrawThresholdAlerts(Predicate<ActiveAlert> gone, Withdrawal withdrawal) {
+        derivedActiveAlerts.entrySet()
+                           .stream()
+                           .filter(entry -> gone.test(entry.getValue()))
+                           .forEach(entry -> withdrawAlert(entry, withdrawal));
+    }
+
+    /// The conditional removal claims the alert, so one of two concurrent enders publishes the clear.
+    private void withdrawAlert(Map.Entry<String, ActiveAlert> entry, Withdrawal withdrawal) {
+        if (derivedActiveAlerts.remove(entry.getKey(), entry.getValue())) {
+            emitThresholdWithdrawn(entry.getValue(), withdrawal);
+        }
+    }
+
+    /// An evaluation holds the threshold it read; a removal committed since then has already swept and could not
+    /// see the alert recorded after it, so the recorder ends it.
+    private void endIfThresholdRemoved(String metric) {
+        if (!thresholds.containsKey(metric)) {
+            endThresholdAlerts(metric);
+        }
+    }
+
+    /// The same order for a departure: the tick passed the departed check, the departure swept, the tick recorded.
+    private void endIfNodeDeparted(NodeId nodeId) {
+        if (departedNodes.contains(nodeId)) {
+            endNodeThresholdAlerts(nodeId);
+        }
     }
 
     /// Publish a threshold breach to the cluster event log (#957).
@@ -609,6 +672,38 @@ public class AlertManager {
                                                                            alert.severity,
                                                                            "clearPoint",
                                                                            String.valueOf(clearPoint))));
+    }
+
+    /// The clear edge of an alert that lost its threshold or its node (#4061). No value fell below anything, so
+    /// `details` has `reason` and no `clearPoint`.
+    private void emitThresholdWithdrawn(ActiveAlert alert, Withdrawal withdrawal) {
+        emitClusterEvent(clock -> new ClusterEvent.ThresholdCleared(clock.now(),
+                                                                    Severity.INFO,
+                                                                    "Metric " + alert.metric
+                                                                   + " on node " + alert.nodeId.id()
+                                                                   + " cleared its " + alert.severity
+                                                                   + " threshold: " + withdrawal.explanation,
+                                                                    Map.of("metric",
+                                                                           alert.metric,
+                                                                           "nodeId",
+                                                                           alert.nodeId.id(),
+                                                                           "value",
+                                                                           String.valueOf(alert.value),
+                                                                           "clearedFrom",
+                                                                           alert.severity,
+                                                                           "reason",
+                                                                           withdrawal.reason)));
+    }
+
+    private enum Withdrawal {
+        THRESHOLD_REMOVED("threshold_removed", "the threshold was removed"),
+        NODE_DEPARTED("node_departed", "the node departed");
+        private final String reason;
+        private final String explanation;
+        Withdrawal(String reason, String explanation) {
+            this.reason = reason;
+            this.explanation = explanation;
+        }
     }
 
     /// Emit through the bound sink, if one is bound. Unbound (the `readOnly` factory, unit tests with
@@ -687,6 +782,8 @@ public class AlertManager {
                                    null,
                                    alert.timestamp));
         }
+        // #4061: every-instance-failed alerts, listed until the method serves again. Held on the leader only.
+        activeSliceFailureAlerts.forEach((alertKey, alert) -> list.add(sliceFailureView(alertKey, alert)));
         // #926: node-health alerts reach the SAME /api/alerts surface as every other kind. An alert
         // raised but not rendered is not operator-visible, which is the defect this ticket is about one
         // layer up. Discriminated by source="node_health"; nodeId names the FAILED node and message
@@ -942,15 +1039,18 @@ public class AlertManager {
 
     @MessageReceiver
     public void onAllInstancesFailed(SliceFailureEvent.AllInstancesFailed event) {
-        var alertKey = "slice.all_failed:" + event.artifact().asString() + "/" + event.method().name();
+        var alertKey = sliceFailureKey(event.artifact(), event.method());
         var alert = new SliceFailureAlert(event.artifact(),
                                           event.method(),
                                           event.lastError(),
                                           event.attemptedNodes(),
                                           event.requestId(),
                                           event.timestamp());
+        // A repeated report of an alert still active (the detector lost and regained its verdict) is not a new alert.
+        if (Option.option(activeSliceFailureAlerts.putIfAbsent(alertKey, alert)).isEmpty()) {
+            forwardSliceFailureAlert(alertKey, alert);
+        }
 
-        activeSliceFailureAlerts.put(alertKey, alert);
         addSliceFailureToHistory(event);
         log.error("[requestId={}] CRITICAL: All instances failed for {}.{} - {} nodes attempted: {}",
                   event.requestId(),
@@ -958,6 +1058,50 @@ public class AlertManager {
                   event.method(),
                   event.attemptedNodes().size(),
                   event.lastError().map(Cause::message).or("unknown error"));
+    }
+
+    @Contract
+    @MessageReceiver
+    public void onAllInstancesFailureEnded(SliceFailureEvent.AllInstancesFailureEnded event) {
+        log.info("All-instances failure of {}.{} ended: {}", event.artifact(), event.method(), event.ending());
+        clearSliceFailureAlert(event.artifact(), event.method());
+    }
+
+    private static String sliceFailureKey(Artifact artifact, MethodName method) {
+        return "slice.all_failed:" + artifact.asString() + "/" + method.name();
+    }
+
+    /// Same outbound hop and failure rule as [#forwardThresholdAlert]. FER: an undeliverable webhook leaves the
+    /// alert recorded and listed; the forwarder's own retries are the only retries.
+    @Contract
+    private void forwardSliceFailureAlert(String alertKey, SliceFailureAlert alert) {
+        var outbound = AlertEvent.SliceFailureAlert.sliceFailureAlert(alertKey,
+                                                                      alert.artifact(),
+                                                                      alert.method(),
+                                                                      alert.requestId(),
+                                                                      alert.attemptedNodes(),
+                                                                      alert.lastError()
+                                                                           .map(Cause::clientMessage)
+                                                                           .or("unknown error"));
+
+        alertForwarder.onPresent(forwarder -> forwarder.forward(outbound)
+                                                       .onFailure(cause -> log.error("Failed to forward slice failure alert {}: {}",
+                                                                                     alertKey,
+                                                                                     cause.message())));
+    }
+
+    private static AlertView sliceFailureView(String alertKey, SliceFailureAlert alert) {
+        return new AlertView(alertKey,
+                             "slice.all_failed",
+                             AlertEvent.Severity.CRITICAL.name(),
+                             "All instances failed for " + alert.artifact().asString() + "." + alert.method().name(),
+                             "slice_failure",
+                             null,
+                             null,
+                             null,
+                             null,
+                             alert.triggeredAt(),
+                             alert.triggeredAt());
     }
 
     private final Map<String, SliceFailureAlert> activeSliceFailureAlerts = new ConcurrentHashMap<>();
@@ -1137,6 +1281,9 @@ public class AlertManager {
     /// this alert re-admits it. Raising without clearing would leave a permanently red signal, which trains an
     /// operator to ignore the surface.
     ///
+    /// Forwarded to the configured webhooks once per raise on each observing node (#4061): every node that confirms
+    /// the death raises, and so sends, its own alert, told apart by `observedBy`.
+    ///
     /// Returns whether the departure was ANNOUNCED. The consume is the one decision point, so the departure notifier routes its
     /// event by this answer and not by a separate read of the mark (#3858 round 2).
     @Contract
@@ -1153,9 +1300,10 @@ public class AlertManager {
         }
 
         var alert = AlertEvent.NodeHealthAlert.nodeFailed(failed, observedBy);
-
+        // #4061: only a new raise is forwarded; a re-observation replaces the listed entry and sends nothing.
         if (activeNodeHealthAlerts.put(alert.alertId(), alert) == null) {
             nodeHealthAlertOrder.add(alert.alertId());
+            forwardNodeHealthAlert(alert);
         }
 
         evictOldestNodeHealthAlertIfOverCap();
@@ -1164,6 +1312,16 @@ public class AlertManager {
                   observedBy.id());
 
         return false;
+    }
+
+    /// Same outbound hop and failure rule as [#forwardThresholdAlert]. FER: an undeliverable webhook leaves the
+    /// alert recorded and listed; the forwarder's own retries are the only retries.
+    @Contract
+    private void forwardNodeHealthAlert(AlertEvent.NodeHealthAlert alert) {
+        alertForwarder.onPresent(forwarder -> forwarder.forward(alert)
+                                                       .onFailure(cause -> log.error("Failed to forward node-health alert {}: {}",
+                                                                                     alert.alertId(),
+                                                                                     cause.message())));
     }
 
     /// Drop the OLDEST-INSERTED alerts once the map exceeds [`#MAX_NODE_HEALTH_ALERTS`]. A replaced
@@ -1251,9 +1409,7 @@ public class AlertManager {
     }
 
     public void clearSliceFailureAlert(Artifact artifact, MethodName method) {
-        var alertKey = "slice.all_failed:" + artifact.asString() + "/" + method.name();
-
-        activeSliceFailureAlerts.remove(alertKey);
+        activeSliceFailureAlerts.remove(sliceFailureKey(artifact, method));
         log.info("Cleared slice failure alert for {}.{}", artifact, method);
     }
 
@@ -1361,7 +1517,7 @@ public class AlertManager {
                                             List<String> attemptedNodes,
                                             String lastError) {}
 
-    private record Threshold(double warning, double critical) {
+    record Threshold(double warning, double critical) {
         Option<String> severity(double value) {
             if (value >= critical) return Option.option(SEVERITY_CRITICAL);
 

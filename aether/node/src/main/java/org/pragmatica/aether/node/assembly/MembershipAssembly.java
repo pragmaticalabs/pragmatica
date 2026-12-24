@@ -67,7 +67,7 @@ import org.pragmatica.aether.worker.health.WorkerAdmission;
 import org.pragmatica.cluster.metrics.ConnectivityState;
 import org.pragmatica.cluster.metrics.PeerConnectivityObservation;
 import org.pragmatica.cluster.metrics.PeerObservationBuffer;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -122,7 +122,7 @@ import static org.pragmatica.aether.node.assembly.DrainAssembly.clearOperatorDra
 public sealed interface MembershipAssembly {
     /// What `membershipFsm` reads from the assembly built so far.
     record MembershipFsmInputs(AetherNodeConfig config,
-                               RabiaNode<KVCommand<AetherKey>> clusterNode,
+                               WorkerNode<KVCommand<AetherKey>> clusterNode,
                                AtomicReference<MembershipFsm> membershipFsmRef,
                                ClusterSyncCollector metricsCollector,
                                Supplier<Option<AetherValue.ClusterConfigValue>> clusterConfigReader,
@@ -238,7 +238,7 @@ public sealed interface MembershipAssembly {
     /// What `membershipJournal` reads from the assembly built so far.
     record MembershipJournalInputs(AetherNodeConfig config,
                                    MessageRouter.DelegateRouter delegateRouter,
-                                   RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                   WorkerNode<KVCommand<AetherKey>> clusterNode,
                                    HlcClock hlcClock,
                                    GenerationSnapshotSource snapshotSource,
                                    ClusterSyncCollector metricsCollector,
@@ -297,6 +297,7 @@ public sealed interface MembershipAssembly {
             // replace the transition journal.
             alertManager.noteMembershipTransition(record.nodeId(), record.cause());
             resolveNodeHealthAlertOnRejoin(alertManager, record);
+            followThresholdSubject(alertManager, record);
             onFsmTransition(transitionJournal, quorumLossDetectorRef, record);
             reconcileReplicaSetOnCountedBoundary(clusterEventsControllerRef, record);
             // #1720: a floor-refused operator drain target that has now reached DEAD closes its refusal on this edge.
@@ -415,7 +416,7 @@ public sealed interface MembershipAssembly {
     record MembershipEdgesInputs(AetherNodeConfig config,
                                  MessageRouter.DelegateRouter delegateRouter,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 WorkerNode<KVCommand<AetherKey>> clusterNode,
                                  Serializer serializer,
                                  Deserializer deserializer,
                                  Map<String, StorageFactory.StorageSetup> storageSetups,
@@ -788,7 +789,7 @@ public sealed interface MembershipAssembly {
     }
 
     /// What `quicReporters` reads from the assembly built so far.
-    record QuicReportersInputs(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    record QuicReportersInputs(WorkerNode<KVCommand<AetherKey>> clusterNode,
                                AetherNode.EpochSources epochSources,
                                PeerObservationStore peerObservationStore,
                                Supplier<Epoch> leaderEpochSupplier,
@@ -936,6 +937,16 @@ public sealed interface MembershipAssembly {
         }
     }
 
+    /// #4061: a node's threshold alerts end on this FSM's DEAD edge, and it is evaluated again once re-admitted.
+    @Contract
+    static void followThresholdSubject(AlertManager alertManager, MembershipTransitionRecord record) {
+        switch (record.toState()) {
+            case "Dead" -> alertManager.onNodeDeparted(record.nodeId());
+            case "Member" -> alertManager.onNodeReadmitted(record.nodeId());
+            default -> {}
+        }
+    }
+
     @Contract
     private static void closeSliceFloorRefusalOnDeath(AtomicReference<Option<ManagementServer>> managementServerRef,
                                                       MembershipTransitionRecord record) {
@@ -1059,7 +1070,7 @@ public sealed interface MembershipAssembly {
         return Unit.unit();
     }
 
-    static boolean bootstrapInitiator(RabiaNode<KVCommand<AetherKey>> node,
+    static boolean bootstrapInitiator(WorkerNode<KVCommand<AetherKey>> node,
                                       NodeId self,
                                       Set<NodeId> configuredPeers,
                                       AtomicLong dialingSinceNanos) {
@@ -1085,7 +1096,7 @@ public sealed interface MembershipAssembly {
         return dialingSinceNanos.get();
     }
 
-    static boolean isolatedPendingCore(RabiaNode<KVCommand<AetherKey>> node,
+    static boolean isolatedPendingCore(WorkerNode<KVCommand<AetherKey>> node,
                                        Set<NodeId> configuredPeers,
                                        long dialingSinceNanos) {
         return System.nanoTime() - dialingSinceNanos >= PENDING_CORE_ISOLATION_GRACE.nanos() && node.network()
@@ -1358,7 +1369,7 @@ public sealed interface MembershipAssembly {
                                                    Supplier<Set<NodeId>> routingCores,
                                                    org.pragmatica.aether.worker.health.CommunityMemberDirectory communities,
                                                    Function<String, Option<AetherValue.GovernorAnnouncementValue>> governors,
-                                                   RabiaNode<KVCommand<AetherKey>> cluster,
+                                                   WorkerNode<KVCommand<AetherKey>> cluster,
                                                    MembershipFsm membership,
                                                    CoreSwimHealthDetector swim) {
         var cores = new HashSet<>(routingCores.get());

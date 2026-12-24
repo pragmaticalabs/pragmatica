@@ -9,6 +9,7 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.stream.StreamError;
 import org.pragmatica.aether.deployment.cluster.HierarchyStateWriter;
+import org.pragmatica.aether.deployment.cluster.UpgradeRunService;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
@@ -154,7 +155,11 @@ class ManagementStatusCoverageTest {
     void centralTable_listsExactlyTheTypesThatDoNotStateTheirOwnStatus() throws Exception {
         var expected = new java.util.TreeSet<>(List.of("org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator$CoordinatorError#NOT_LEADER",
                                                                     "org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator$CoordinatorError#SUPERSEDED",
-                                                                    "org.pragmatica.aether.deployment.cluster.HierarchyStateWriter$Refusal#CONFLICT"));
+                                                                    "org.pragmatica.aether.deployment.cluster.HierarchyStateWriter$Refusal#CONFLICT",
+                                                                    "org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$AlreadyRunning",
+                                                                    "org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$Conflict",
+                                                                    "org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$MembershipUnknown",
+                                                                    "org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$NotLeader"));
 
         for (var type : causeTypes()) {
             if (!HttpStatusAware.class.isAssignableFrom(type)) {
@@ -209,17 +214,28 @@ class ManagementStatusCoverageTest {
         assertThat(HierarchyStateWriter.Refusal.CONFLICT.message()).contains("retry");
     }
 
-    /// #2944: a fenced slice-target write refused (ab-test, rolling update, scale) reaches the funnel raw: every refusal is a 409 (the request lost to a
+    /// #3454: a refused start of an upgrade run reaches the funnel raw from `POST /cluster/upgrade`. No membership state yet passes by
+    /// itself, so it is 503 with the retry in its text; the others are a state the request lost to.
+    @Test
+    void upgradeRunRefusals_answer503WhileMembershipIsUnknown_and409Otherwise() {
+        assertThat(ManagementStatus.statusOf(new UpgradeRunService.Refusal.MembershipUnknown())).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(new UpgradeRunService.Refusal.MembershipUnknown().message()).contains("retry");
+        assertThat(ManagementStatus.statusOf(new UpgradeRunService.Refusal.AlreadyRunning("2.0.0"))).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ManagementStatus.statusOf(new UpgradeRunService.Refusal.NotLeader())).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ManagementStatus.statusOf(new UpgradeRunService.Refusal.Conflict())).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    /// #2944: a fenced slice-target write refused (rolling update, scale) reaches the funnel raw: every refusal is a 409 (the request lost to a
     /// state of the cluster), except an election in progress (503). Contention carries the retry hint the CLI retries on.
     @Test
     void sliceTargetFenceRefusals_answer409_andAnElectionAnswers503() {
         var base = ArtifactBase.artifactBase("org.example:slice").unwrap();
 
-        assertThat(ManagementStatus.statusOf(new SliceTargetFenceError.Contended("ab-test-conclude t1", 6))).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ManagementStatus.statusOf(new SliceTargetFenceError.Contended("rolling-update d1", 6))).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ManagementStatus.statusOf(new SliceTargetFenceError.TargetMoved(base))).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ManagementStatus.statusOf(new SliceTargetFenceError.TargetAbsent(base))).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ManagementStatus.statusOf(SliceTargetFenceError.NoCommittedLeader.INSTANCE)).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-        assertThat(new SliceTargetFenceError.Contended("ab-test-conclude t1", 6).message()).contains("retry the request");
+        assertThat(new SliceTargetFenceError.Contended("rolling-update d1", 6).message()).contains("retry the request");
     }
 
     @Test

@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.StateMachine.Batch.Id;
@@ -20,18 +21,24 @@ import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 
 
-/// #2011: remembers which submissions (batch id, correlation ids) a voter has already committed, so a `NewBatch`
+/// #2011: remembers which submissions (batch id, correlation ids) a voter has already committed and with which
+/// [CommittedOutcome], so a `NewBatch`
 /// (or a proposal's batch) that arrives AFTER its slot's Decision cannot re-enter `pendingBatches`, be proposed
 /// again and be committed a second time.
 ///
-/// Batch ids are content hashes (#958), so the id alone cannot tell a late delivery of an old submission from a
-/// legitimate later submission of identical commands. Correlation ids can: each `createBatch` call mints a fresh
-/// one. An incoming batch is therefore stale exactly when ALL its correlation ids were committed under that batch
-/// id; a batch carrying some new correlation id is admitted with the committed ones stripped.
+/// A batch id names one submission and its commands (#4333), and the correlation id is that submission's id: a retry
+/// under the same submission id with the same commands has the same batch id and the same correlation id, so it is
+/// recognised here and answered with the recorded outcome. An incoming batch is stale exactly when ALL its correlation
+/// ids were committed under its batch id; a batch carrying some new correlation id is admitted with the committed ones
+/// stripped.
+///
+/// Bound of that recognition: this voter knows a committed submission for the window below, since its own start (the
+/// ledger is in memory), and only for slots it applied or was told of by `BatchCommitted`. A voter without the entry may
+/// queue and propose the retry; it takes a second slot only when a majority of the voters lacks the entry.
 ///
 /// Bounded by the applied log, not by the ids it holds (#3284): the ledger remembers the correlation ids of its last
 /// `capacity` records, and each correlation id is recognised for exactly the `capacity - 1` records that follow its own (a window of
-/// `capacity` records including its own), whether or not its batch id is recorded again. A batch id that repeats (identical commands, e.g. a periodic barrier)
+/// `capacity` records including its own), whether or not its batch id is recorded again. A batch id that repeats
 /// therefore holds at most the ids recorded under it in the window, never every id it was ever committed with, and
 /// the total held is at most the correlation ids carried by `capacity` records. The window counts records, never wall
 /// clock time, so two ledgers fed the same records hold the same entries.
@@ -56,26 +63,29 @@ final class CommittedBatchLedger {
     static final int DEFAULT_CAPACITY = 65_536;
 
     private final int capacity;
-    private final Map<Id, Map<CorrelationId, Long>> committed = new HashMap<>();
+    private final Map<Id, Map<CorrelationId, Committed>> committed = new HashMap<>();
     private final ArrayDeque<Recorded> window = new ArrayDeque<>();
     private long sequence;
 
-    /// One record of the window: the correlation ids recorded under `batchId` at position `sequence`.
-    private record Recorded(long sequence, Id batchId, List<CorrelationId> correlationIds) {}
+    /// What is held for one correlation id: the position of its latest record and the outcome recorded there.
+    private record Committed(long sequence, CommittedOutcome outcome) {}
+
+    /// One record of the window: the correlation ids recorded under `batchId` with `entry`.
+    private record Recorded(Committed entry, Id batchId, List<CorrelationId> correlationIds) {}
 
     CommittedBatchLedger(int capacity) {
         this.capacity = capacity;
     }
 
-    synchronized Unit record(Id batchId, Iterable<CorrelationId> correlationIds) {
+    synchronized Unit record(Id batchId, Iterable<CorrelationId> correlationIds, CommittedOutcome outcome) {
         var ids = new ArrayList<CorrelationId>();
-        var position = ++sequence;
+        var latest = new Committed(++sequence, outcome);
 
         correlationIds.forEach(ids::add);
         var entry = committed.computeIfAbsent(batchId, _ -> new HashMap<>());
 
-        ids.forEach(id -> entry.put(id, position));
-        window.addLast(new Recorded(position, batchId, List.copyOf(ids)));
+        ids.forEach(id -> entry.put(id, latest));
+        window.addLast(new Recorded(latest, batchId, List.copyOf(ids)));
         trimToCapacity();
 
         return Unit.unit();
@@ -96,6 +106,26 @@ final class CommittedBatchLedger {
                                            .filter(known::containsKey)
                                            .toList())
                      .filter(ids -> !ids.isEmpty());
+    }
+
+    /// The outcome of the correlation ids of `incoming` already committed under its batch id; empty when none are.
+    /// Ids recorded with different outcomes have no common one: [CommittedOutcome#UNKNOWN].
+    synchronized Option<CommittedOutcome> outcomeOf(Batch<?> incoming) {
+        return Option.option(committed.get(incoming.id())).flatMap(known -> commonOutcome(incoming, known));
+    }
+
+    private static Option<CommittedOutcome> commonOutcome(Batch<?> incoming, Map<CorrelationId, Committed> known) {
+        return Option.from(incoming.correlationIds()
+                                   .stream()
+                                   .flatMap(id -> Option.option(known.get(id)).stream())
+                                   .map(Committed::outcome)
+                                   .reduce(CommittedBatchLedger::sameOrUnknown));
+    }
+
+    private static CommittedOutcome sameOrUnknown(CommittedOutcome first, CommittedOutcome second) {
+        return first == second
+               ? first
+               : CommittedOutcome.UNKNOWN;
     }
 
     private static <C extends Command> Option<Batch<C>> withoutCommitted(Batch<C> incoming, Set<CorrelationId> known) {
@@ -122,9 +152,17 @@ final class CommittedBatchLedger {
     synchronized Map<Id, Map<CorrelationId, Long>> stateForTesting() {
         var copy = new HashMap<Id, Map<CorrelationId, Long>>();
 
-        committed.forEach((id, entry) -> copy.put(id, Map.copyOf(entry)));
+        committed.forEach((id, entry) -> copy.put(id, positions(entry)));
 
         return copy;
+    }
+
+    private static Map<CorrelationId, Long> positions(Map<CorrelationId, Committed> entry) {
+        return entry.entrySet()
+                    .stream()
+                    .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
+                                                          held -> held.getValue()
+                                                                      .sequence()));
     }
 
     private void trimToCapacity() {
@@ -138,8 +176,8 @@ final class CommittedBatchLedger {
         Option.option(committed.get(oldest.batchId())).onPresent(entry -> forget(oldest, entry));
     }
 
-    private void forget(Recorded oldest, Map<CorrelationId, Long> entry) {
-        oldest.correlationIds().forEach(id -> entry.remove(id, oldest.sequence()));
+    private void forget(Recorded oldest, Map<CorrelationId, Committed> entry) {
+        oldest.correlationIds().forEach(id -> entry.remove(id, oldest.entry()));
         if (entry.isEmpty()) {
             committed.remove(oldest.batchId());
         }

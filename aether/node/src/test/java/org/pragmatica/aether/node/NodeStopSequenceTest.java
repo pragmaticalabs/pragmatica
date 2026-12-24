@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -21,7 +22,10 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #3565 (generalising #1612): once a node's stop begins, every step runs exactly once, in order, whatever any
 /// earlier step returned, and the stop SUCCEEDS with a report carrying every failure, in step order. Before, a failed `leaveQuorum` (and, before
@@ -34,9 +38,11 @@ class NodeStopSequenceTest {
     private static final Cause LATER_FAILURE = Causes.cause("later step failed too");
     private static final RuntimeException BOOM = new IllegalStateException("suspendSlices failed");
     private static final String STEP_THREW = BOOM.toString();
-    private static final List<String> EVERY_STEP = List.of("leaveQuorum",
+    private static final List<String> EVERY_STEP = List.of("prologue",
+                                                           "leaveQuorum",
                                                            "deploymentWiring",
                                                            "nodeComponents",
+                                                           "streamStorage",
                                                            "deactivate",
                                                            "management",
                                                            "appHttp",
@@ -100,7 +106,8 @@ class NodeStopSequenceTest {
     void run_aMiddleStepFails_theStepsAfterItRun_andTheReportCarriesTheFailure() {
         var outcome = NodeStopSequence.run(steps(Map.of("nodeComponents", STOP_TIMED_OUT))).await();
 
-        assertThat(ran.subList(ran.indexOf("nodeComponents") + 1, ran.size())).containsExactly("deactivate",
+        assertThat(ran.subList(ran.indexOf("nodeComponents") + 1, ran.size())).containsExactly("streamStorage",
+                                                                                                "deactivate",
                                                                                                 "management",
                                                                                                 "appHttp",
                                                                                                 "sliceInvoker",
@@ -193,9 +200,11 @@ class NodeStopSequenceTest {
     @Test
     void run_aStepSettlesLater_theNextOneWaitsForIt_thenTheRestRun() {
         var quorum = Promise.<Unit> promise();
-        var steps = NodeStopSequence.Steps.steps(record("leaveQuorum", quorum),
+        var steps = NodeStopSequence.Steps.steps(record("prologue", Promise.unitPromise()),
+                                                 record("leaveQuorum", quorum),
                                                  record("deploymentWiring", Promise.unitPromise()),
                                                  record("nodeComponents", Promise.unitPromise()),
+                                                 record("streamStorage", Promise.unitPromise()),
                                                  record("deactivate", Promise.unitPromise()),
                                                  record("management", Promise.unitPromise()),
                                                  record("appHttp", Promise.unitPromise()),
@@ -205,7 +214,7 @@ class NodeStopSequenceTest {
                                                  record("clusterNode", Promise.unitPromise()));
         var stop = NodeStopSequence.run(steps);
 
-        assertThat(ran).containsExactly("leaveQuorum");
+        assertThat(ran).containsExactly("prologue", "leaveQuorum");
 
         quorum.fail(QUORUM_NOT_LEFT);
 
@@ -219,9 +228,11 @@ class NodeStopSequenceTest {
     void run_theTwoListeners_startTogether_theNextStepWaitsForBoth_andBothFailuresAreReportedInStepOrder() {
         var management = Promise.<Unit> promise();
         var appHttp = Promise.<Unit> promise();
-        var steps = NodeStopSequence.Steps.steps(record("leaveQuorum", Promise.unitPromise()),
+        var steps = NodeStopSequence.Steps.steps(record("prologue", Promise.unitPromise()),
+                                                 record("leaveQuorum", Promise.unitPromise()),
                                                  record("deploymentWiring", Promise.unitPromise()),
                                                  record("nodeComponents", Promise.unitPromise()),
+                                                 record("streamStorage", Promise.unitPromise()),
                                                  record("deactivate", Promise.unitPromise()),
                                                  record("management", management),
                                                  record("appHttp", appHttp),
@@ -232,7 +243,7 @@ class NodeStopSequenceTest {
         var stop = NodeStopSequence.run(steps);
 
         assertThat(ran).as("the app listener's stop started while the management one is still stopping")
-                       .containsExactly("leaveQuorum", "deploymentWiring", "nodeComponents", "deactivate", "management", "appHttp");
+                       .containsExactly("prologue", "leaveQuorum", "deploymentWiring", "nodeComponents", "streamStorage", "deactivate", "management", "appHttp");
 
         appHttp.fail(STOP_TIMED_OUT);
 
@@ -243,6 +254,103 @@ class NodeStopSequenceTest {
         assertThat(ran).containsExactlyElementsOf(EVERY_STEP);
         assertThat(failuresOf(stop.await())).containsExactly("Management server: " + QUORUM_NOT_LEFT.message(),
                                                              "App HTTP server: " + STOP_TIMED_OUT.message());
+    }
+
+    /// #3923: a throw in one call skips neither the calls after it nor the report of the first failure; the later failure is logged.
+    @Test
+    void inOrder_everyCallRuns_theFirstFailureIsReturned_andTheLaterOneIsLogged() {
+        var later = new IllegalStateException("second call failed");
+        var outcome = NodeStopSequence.inOrder("Some step", List.of(() -> thrown("first", BOOM), () -> ran.add("second"), () -> thrown("third", later)));
+
+        assertThat(ran).containsExactly("first", "second", "third");
+        assertThat(outcome.fold(Cause::message, _ -> "succeeded")).isEqualTo(BOOM.toString());
+        assertThat(capture.messages()).as("the later failure").anyMatch(line -> line.contains("Some step") && line.contains(later.toString()));
+    }
+
+    @Test
+    void closeThenRelease_aCloserThrows_theOthersCloseAndTheReleaseRunsLast() {
+        var outcome = NodeStopSequence.closeThenRelease("Some step",
+                                                        List.of(() -> thrown("first", BOOM), () -> ran.add("second")),
+                                                        () -> ran.add("release"));
+
+        assertThat(ran).containsExactly("first", "second", "release");
+        assertThat(outcome.isFailure()).isTrue();
+    }
+
+    /// `Result.lift` rethrows a `VirtualMachineError`, so only a `finally` reaches the release here.
+    @Test
+    void closeThenRelease_aCloserRunsOutOfStack_theReleaseStillRuns() {
+        assertThatThrownBy(() -> NodeStopSequence.closeThenRelease("Some step",
+                                                                   List.of(() -> thrown("first", new StackOverflowError())),
+                                                                   () -> ran.add("release"))).isInstanceOf(StackOverflowError.class);
+        assertThat(ran).containsExactly("first", "release");
+    }
+
+    private <E extends Throwable> void thrown(String call, E failure) throws E {
+        ran.add(call);
+
+        throw failure;
+    }
+
+    /// Several components of one step fail, one returning and one throwing: the report names each, and the throw's stack trace is in the log.
+    @Test
+    void run_severalComponentsOfAStepFail_theReportNamesEach_andTheThrowKeepsItsStackTraceInTheLog() {
+        var outcome = NodeStopSequence.run(stepsWithComponents(() -> NodeStopSequence.allSettled(List.of(componentStop("snapshot collector", STOP_TIMED_OUT),
+                                                                                                         componentStop("slice invoker",
+                                                                                                                       NodeStopSequence.Threw.threw(BOOM))))))
+                                      .await();
+
+        assertThat(failuresOf(outcome)).singleElement()
+                                       .satisfies(failure -> assertThat(failure).startsWith("Node components: ")
+                                                                                .contains("snapshot collector did not stop cleanly: " + STOP_TIMED_OUT.message())
+                                                                                .contains("slice invoker did not stop cleanly: " + STEP_THREW));
+        assertThat(capture.events()).filteredOn(event -> event.getThrown() == BOOM)
+                                    .as("the throw is logged once with its stack trace, under its component")
+                                    .singleElement()
+                                    .satisfies(event -> assertThat(event.getMessage().getFormattedMessage()).contains("slice invoker"));
+    }
+
+    /// One component of a step throws: named in the report, its stack trace in the log, as with several.
+    @Test
+    void run_oneComponentOfAStepThrows_theReportNamesIt_andTheThrowKeepsItsStackTraceInTheLog() {
+        var outcome = NodeStopSequence.run(stepsWithComponents(() -> componentStop("formation effects", NodeStopSequence.Threw.threw(BOOM))))
+                                      .await();
+
+        assertThat(failuresOf(outcome)).containsExactly("Node components: formation effects did not stop cleanly: " + STEP_THREW);
+        assertThat(capture.events()).singleElement()
+                                    .satisfies(event -> assertThat(event.getThrown()).isSameAs(BOOM));
+    }
+
+    /// A teardown that throws after its step's bound ended is no longer in the report, so the log is its only record: the stack trace is there.
+    @Test
+    void settledWithin_aLateTeardownThatThrew_keepsItsStackTraceInTheLog() {
+        var teardown = Promise.<Unit> promise();
+        var waited = NodeStopSequence.settledWithin("slice invoker", timeSpan(50).millis(), teardown).await();
+
+        assertThat(waited.isFailure()).as("control: the wait was cut").isTrue();
+        teardown.fail(NodeStopSequence.Threw.threw(BOOM));
+
+        await().atMost(Duration.ofSeconds(10))
+               .untilAsserted(() -> assertThat(capture.events()).anySatisfy(event -> assertThat(event.getThrown()).isSameAs(BOOM)));
+    }
+
+    private static Promise<Unit> componentStop(String component, Cause failure) {
+        return NodeStopSequence.settledWithin(component, timeSpan(5).seconds(), failure.promise());
+    }
+
+    private NodeStopSequence.Steps stepsWithComponents(Supplier<Promise<Unit>> nodeComponents) {
+        return NodeStopSequence.Steps.steps(record("prologue", Promise.unitPromise()),
+                                            record("leaveQuorum", Promise.unitPromise()),
+                                            record("deploymentWiring", Promise.unitPromise()),
+                                            nodeComponents,
+                                            record("streamStorage", Promise.unitPromise()),
+                                            record("deactivate", Promise.unitPromise()),
+                                            record("management", Promise.unitPromise()),
+                                            record("appHttp", Promise.unitPromise()),
+                                            record("sliceInvoker", Promise.unitPromise()),
+                                            record("sharedResources", Promise.unitPromise()),
+                                            storage("storage"),
+                                            record("clusterNode", Promise.unitPromise()));
     }
 
     /// The report of a stop that must have succeeded (a failed stop fails the calling assertion).
@@ -260,9 +368,11 @@ class NodeStopSequenceTest {
     }
 
     private NodeStopSequence.Steps steps(Map<String, Cause> failing) {
-        return NodeStopSequence.Steps.steps(record("leaveQuorum", outcome(failing, "leaveQuorum")),
+        return NodeStopSequence.Steps.steps(record("prologue", outcome(failing, "prologue")),
+                                            record("leaveQuorum", outcome(failing, "leaveQuorum")),
                                             record("deploymentWiring", outcome(failing, "deploymentWiring")),
                                             record("nodeComponents", outcome(failing, "nodeComponents")),
+                                            record("streamStorage", outcome(failing, "streamStorage")),
                                             record("deactivate", outcome(failing, "deactivate")),
                                             record("management", outcome(failing, "management")),
                                             record("appHttp", outcome(failing, "appHttp")),
@@ -274,9 +384,11 @@ class NodeStopSequenceTest {
 
     /// The steps of the list, each recording that it ran, with the one named `thrower` throwing instead of returning.
     private NodeStopSequence.Steps stepsWhereThrows(String thrower) {
-        return NodeStopSequence.Steps.steps(() -> promiseStep("leaveQuorum", thrower),
+        return NodeStopSequence.Steps.steps(() -> promiseStep("prologue", thrower),
+                                            () -> promiseStep("leaveQuorum", thrower),
                                             () -> promiseStep("deploymentWiring", thrower),
                                             () -> promiseStep("nodeComponents", thrower),
+                                            () -> promiseStep("streamStorage", thrower),
                                             () -> promiseStep("deactivate", thrower),
                                             () -> promiseStep("management", thrower),
                                             () -> promiseStep("appHttp", thrower),

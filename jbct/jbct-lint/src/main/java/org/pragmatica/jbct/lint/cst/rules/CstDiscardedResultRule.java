@@ -95,7 +95,7 @@ public class CstDiscardedResultRule implements CstLintRule {
         // child of BlockStmt. If the statement has a top-level `=` (outside parens / brackets /
         // braces and distinct from ==/!=/<=/>= comparators) the chain terminal's value is being
         // assigned, so the result is NOT discarded.
-        return ! hasTopLevelAssignment(stripStringLiterals(stmtText));
+        return ! hasTopLevelAssignment(MapperSafety.collapseLiterals(stmtText));
     }
 
     /// Scans `stmt` for an assignment operator at top level (depth zero of parens/brackets/braces).
@@ -145,7 +145,7 @@ public class CstDiscardedResultRule implements CstLintRule {
 
     private boolean isDiscardedResult(Cursor stmt) {
         var stmtText = text(stmt).trim();
-        var stripped = stripStringLiterals(stmtText);
+        var stripped = MapperSafety.collapseLiterals(stmtText);
 
         return isDiscardedChainTerminal(stripped) || isDiscardedFactory(stripped);
     }
@@ -207,28 +207,11 @@ public class CstDiscardedResultRule implements CstLintRule {
         return -1;
     }
 
-    /// Replaces the content of every string literal with an empty placeholder of the same delimiter
-    /// so regex-based pattern matching never matches inside a literal — otherwise
-    /// `sb.append(".map((")` would falsely trip the chain-terminal regex on the literal. Preserves
-    /// statement length roughly so downstream diagnostics stay aligned.
-    ///
-    /// Shares [MapperSafety#STRING_LITERAL] rather than compiling a private copy: the duplicate
-    /// carried its own copy of the #540 stack-overflow bug, and one definition cannot drift.
-    private static String stripStringLiterals(String stmtText) {
-        return MapperSafety.STRING_LITERAL.matcher(stmtText).replaceAll(match -> {
-            var s = match.group();
-
-            return s.startsWith("\"\"\"")
-                   ? "\"\"\"\"\"\""
-                   : "\"\"";
-        });
-    }
-
     private Diagnostic createDiagnostic(Cursor root, Cursor stmt, LintContext ctx) {
         var methodName = enclosingMethodMember(root, stmt).map(md -> extractMethodName(memberDeclText(md)))
                                               .or("(unknown)");
         var stmtText = text(stmt).trim();
-        var discardedType = isDiscardedFactory(stripStringLiterals(stmtText))
+        var discardedType = isDiscardedFactory(MapperSafety.collapseLiterals(stmtText))
                             ? "factory result"
                             : "chain result";
 

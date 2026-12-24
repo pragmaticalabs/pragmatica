@@ -36,6 +36,8 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.routing.JsonCodecAdapter;
+import org.pragmatica.json.JsonMapper;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -158,6 +160,65 @@ class ClusterConfigRoutesUpgradeRunTest {
         var refused = upgrade(store, runs, new UpgradeRequest("1.0.0", 1));
 
         refused.onFailure(cause -> assertThat(cause).as("a real refusal is not reported as 'already at version'").isInstanceOf(UpgradeRunService.Refusal.NotLeader.class));
+    }
+
+    /// The run service refuses a second start while a run is live. Towards the version already stored that run IS the answer: the request
+    /// attaches to it. `ClusterUpgradeRunOwedTest` feeds the CLI these exact bodies.
+    @Test
+    void theSameVersionReissued_overALiveRunTowardsIt_attachesToThatRun_notAlreadyAtVersion() {
+        assertThat(reissuedOverLiveRun(UpgradeRunState.RUNNING)).isEqualTo("{\"status\":\"ATTACHED\",\"from\":\"1.1.0\",\"to\":\"1.1.0\"}");
+    }
+
+    @Test
+    void theSameVersionReissued_overAPausedRunTowardsIt_attaches_andSaysItIsPaused() {
+        assertThat(reissuedOverLiveRun(UpgradeRunState.PAUSED)).isEqualTo("{\"status\":\"ATTACHED_PAUSED\",\"from\":\"1.1.0\",\"to\":\"1.1.0\"}");
+    }
+
+    /// The stored version and the live run disagree: neither "attached" nor "already at version" is true.
+    @Test
+    void theSameVersionReissued_overALiveRunTowardsAnotherVersion_isRefused() {
+        var store = storeWith(committedConfig(1));
+        var runs = new Runs();
+
+        runs.status = Option.some(run(UpgradeRunState.RUNNING));
+        runs.startAnswer = new UpgradeRunService.Refusal.AlreadyRunning("1.1.0").result();
+
+        var result = upgrade(store, runs, new UpgradeRequest("1.0.0", 1));
+
+        assertThat(result.isFailure()).isTrue();
+        result.onFailure(cause -> assertThat(cause).isEqualTo(new UpgradeRunService.Refusal.AlreadyRunning("1.1.0")));
+    }
+
+    /// Stores 1.1.0 through the route, then re-issues it over a live run in `state`; the answer as the client reads it.
+    private static String reissuedOverLiveRun(UpgradeRunState state) {
+        var store = storeWith(committedConfig(1));
+        var runs = new Runs();
+
+        assertThat(upgrade(store, runs, new UpgradeRequest("1.1.0", 1)).isSuccess()).isTrue();
+
+        runs.status = Option.some(run(state));
+        runs.startAnswer = new UpgradeRunService.Refusal.AlreadyRunning("1.1.0").result();
+
+        return upgrade(store, runs, new UpgradeRequest("1.1.0", 2)).fold(Cause::message, ClusterConfigRoutesUpgradeRunTest::asJson);
+    }
+
+    private static String asJson(UpgradeResponse response) {
+        return JsonMapper.defaultJsonMapper().writeAsString(response).unwrap();
+    }
+
+    /// The refusal reaches the client as itself, first issue and re-issue alike, so it answers 503 and not a server fault.
+    @Test
+    void aStartRefusedForUnknownMembership_answersServiceUnavailable_onTheFirstIssueAndTheReissue() {
+        for (var target : List.of("1.1.0", "1.0.0")) {
+            var runs = new Runs();
+
+            runs.startAnswer = new UpgradeRunService.Refusal.MembershipUnknown().result();
+
+            var result = upgrade(storeWith(committedConfig(1)), runs, new UpgradeRequest(target, 1));
+
+            assertThat(result.isFailure()).as(target).isTrue();
+            result.onFailure(cause -> assertThat(ManagementStatus.statusOf(cause)).as(target).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        }
     }
 
     private static Result<UpgradeResponse> upgrade(TestKVStore store, UpgradeRunService runs, UpgradeRequest request) {

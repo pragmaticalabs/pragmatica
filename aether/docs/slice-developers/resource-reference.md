@@ -571,7 +571,7 @@ connections on each node.
 PostgreSQL is the document store for slices: keep a document in a `jsonb` column and map it to a record.
 
 - **`@PgSql` interfaces:** where the schema knows the column is json/jsonb (CRUD tables, `@Query` params paired with
-  the column on the SQL syntax tree: `INSERT` values, `SET` items, comparisons; record expansions), a record or enum is
+  the column on the SQL syntax tree: `INSERT` values, `SET` items, comparisons; record expansions), a record, enum, `List` or `Map` is
   mapped as a document without an annotation. Elsewhere (`@Query` results, `@>` operands, function arguments,
   expressions) mark it `@Jsonb`. The generated factory encodes and decodes the document with a generated codec.
   Binding a `String` to a column the schema knows is json/jsonb is a compile error, and so is an unpaired `String` in

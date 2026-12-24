@@ -13,11 +13,13 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.config.cluster.CommunityPlacement;
 import org.pragmatica.aether.config.cluster.CommunityPolicy;
+import org.pragmatica.aether.deployment.membership.committed.SuspicionTally;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
@@ -92,6 +94,8 @@ public final class ClusterModel {
     long orphanTargetScanTick = -1L;
     PMap<Artifact, AwaitedTarget> awaitedTargets = PMap.empty(scans);
     PMap<BlueprintId, Long> redriveAt = PMap.empty(scans);
+    /// #3864: the attempt a refusal reindex brought into [#blueprints] that no put notification of the blueprint has delivered yet.
+    PMap<BlueprintId, String> unnotifiedAttempts = PMap.empty(scans);
     /// R-4.1.7: the apply deadline clock of each open apply, this leader's monotonic readings.
     PMap<BlueprintId, Deadlines.ApplyClock> applyClocks = PMap.empty(scans);
     /// R-4.1.7: blueprints reported `apply-deadline-exceeded` whose episode is open, with the attempt it ended.
@@ -166,6 +170,9 @@ public final class ClusterModel {
     /// #3828 (design 3.3): the committed directive receipts by node id, a cache of the KV that `Rebuild`, the notifications and a refusal fill. Nothing in
     /// the model decides from it yet.
     PMap<NodeId, DirectiveReceiptValue> receipts = PMap.empty(scans);
+    /// #4226 I-EPOCH (design 3.7): the committed admission epoch high-water, a cache of the one `AdmissionEpochKey` that `Rebuild`, the
+    /// notifications and a refusal fill. The admission draft expects it, so a draft never expects a stale value once a commit is indexed.
+    Option<AdmissionEpochValue> highWater = Option.none();
     /// R-2.11: ids this leader observed joining **after** its `Rebuild` (a join input, C11f, or core liveness). Empty at `Rebuild`: the
     /// seed never supersedes a committed DEPARTED (D-4 (ii)).
     PSet<NodeId> joined = PSet.empty(scans);
@@ -243,6 +250,12 @@ public final class ClusterModel {
     /// #3274: this incarnation's evidence: the polarity of the latest raise for each (key, member) since `Rebuild` (true = open). Rows never
     /// change it (`Warnings`, rule O); `Rebuild` starts from an empty model, so it starts empty.
     PMap<Warnings.Member, Boolean> fresh = PMap.empty(scans);
+    // -- failure departures ------------------------------------------------------------------------------------------
+    /// The suspicion reports held. `Rebuild` starts it empty and never seeds it from `Snapshot.dead`: a new leader departs nobody on its
+    /// own verdict, only on reports received in its own tenure.
+    SuspicionTally suspicions = SuspicionTally.emptyTally();
+    /// The node whose unplanned departure this leader has submitted and not yet seen end; while present no other is submitted (`Suspicions`).
+    Option<NodeId> unplannedInFlight = Option.none();
     // -- the write side (5.7) --------------------------------------------------------------------------------------
     PMap<String, Submitted> submitted = PMap.empty(scans);
     List<TxDraft> outbox = List.of();
@@ -272,6 +285,7 @@ public final class ClusterModel {
         c.membership = membership;
         c.timers = timers.rebound(meter);
         c.blueprints = blueprints.rebound(meter);
+        c.unnotifiedAttempts = unnotifiedAttempts.rebound(meter);
         c.blueprintsByArtifact = blueprintsByArtifact.rebound(meter);
         c.ownerByBase = ownerByBase.rebound(meter);
         c.targets = targets.rebound(meter);
@@ -338,6 +352,7 @@ public final class ClusterModel {
         c.admissions = admissions.rebound(meter);
         c.records = records.rebound(meter);
         c.receipts = receipts.rebound(meter);
+        c.highWater = highWater;
         c.joined = joined.rebound(meter);
         c.inherited = inherited.rebound(meter);
         c.livenessSince = livenessSince.rebound(meter);
@@ -371,6 +386,8 @@ public final class ClusterModel {
         c.openText = openText.rebound(meter);
         c.closeText = closeText.rebound(meter);
         c.fresh = fresh.rebound(meter);
+        c.suspicions = suspicions;
+        c.unplannedInFlight = unplannedInFlight;
         c.submitted = submitted.rebound(meter);
         c.outbox = outbox;
         c.parked = parked;
@@ -554,7 +571,8 @@ public final class ClusterModel {
     public record ReissueMark(Generation generation, int level) {}
 
     /// A C17 / C17s that was submitted and is not yet resolved (R-4.3.0): the record value it expects, the
-    /// admission it names, whether it was inferred, and when it started. `inFlightEpoch` is the epoch of an admission write that was in
+    /// leader's OWN admission of the node (its token may be unknown; the record's token is merged into each draft and never kept here, #4226
+    /// I-EPOCH), whether it was inferred, and when it started. `inFlightEpoch` is the epoch of an admission write that was in
     /// flight when the departure was decided (0 when none): the removal is ordered after that join, so an ADMITTED record of that epoch is
     /// the admission this departure ends, never one that makes it obsolete `[guess: the mailbox order of a join and a later removal,
     /// R-4.3.0 "within one leader incarnation", applied to a join whose write has not committed yet]`.
@@ -567,6 +585,11 @@ public final class ClusterModel {
         /// The epoch this departure ends (R-4.3.0): `epochOf(n)` at the decision, or that of the admission in flight then.
         public long epoch() {
             return Math.max(Departures.epochOf(expected), inFlightEpoch);
+        }
+
+        /// The same departure once a removal input with `cause` arrived for the node: it is no longer an inference.
+        PendingDeparture asRemoval(DepartureCause cause) {
+            return new PendingDeparture(admission, expected, Option.some(cause), false, sinceMono, inFlightEpoch);
         }
     }
 

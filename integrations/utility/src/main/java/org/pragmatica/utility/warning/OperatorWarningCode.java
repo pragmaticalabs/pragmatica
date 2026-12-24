@@ -108,6 +108,9 @@ public enum OperatorWarningCode {
     /// reachable (#1835): no QUIC handshake, SWIM ALIVE or health evidence. It never joined, so it did not
     /// fail; NODE_FAILED and the CRITICAL node-health alert are reserved for members that had.
     NODE_NEVER_JOINED("node-never-joined", "membership", WarningLevel.WARNING),
+    /// This node applied its own committed record saying it has departed: the majority removed it, and it exits (code 78). Its NodeId cannot
+    /// serve again; start the node under a fresh one. A past event with no recovery code. Subject is the node.
+    NODE_REMOVED_BY_MAJORITY("node-removed-by-majority", "membership", WarningLevel.WARNING),
     /// An operator drain or shutdown was FORCED past the slice `minAvailable` floor (#1720): the target hosts
     /// ACTIVE slice instances whose remaining count falls below the floor, so those slices run degraded, or go
     /// dark, until re-placed. The subject is the target node; the message names each slice and its counts.
@@ -202,6 +205,8 @@ public enum OperatorWarningCode {
     /// D.6 row 10: an artifact's placement does not parse, so its target is unplaced; once per episode. Subject is the artifact. Closed by
     /// [#PLACEMENT_VALID].
     INVALID_PLACEMENT("invalid-placement", "deployment", WarningLevel.WARNING),
+    /// A pending join of a node whose committed membership record departed was refused: that NodeId is not re-admitted. Subject is the node.
+    JOIN_REFUSED_DEPARTED("join-refused-departed", "deployment", WarningLevel.INFO),
     /// D.6 row 11: the refused process does not return under that id.
     JOIN_REFUSED_PROCESS("join-refused-process", "deployment", WarningLevel.INFO),
     /// D.6 row 12: supersession is permanent for that incarnation.
@@ -395,7 +400,8 @@ public enum OperatorWarningCode {
     /// version, so the cluster runs mixed versions until it ends. The subject is always `upgrade` (there is one run). Closed by
     /// [#UPGRADE_COMPLETED] or [#UPGRADE_ABORTED].
     UPGRADE_STARTED("upgrade-started", "upgrade", WarningLevel.INFO),
-    /// The recovery of [#UPGRADE_STARTED]: every node reports the target version.
+    /// The recovery of [#UPGRADE_STARTED]: every node in the leader's view reports the target version, or the message names the nodes the
+    /// run did not see upgraded. A node absent from that view for the whole run is not named.
     UPGRADE_COMPLETED("upgrade-completed", "upgrade", WarningLevel.INFO, UPGRADE_STARTED),
     /// The recovery of [#UPGRADE_STARTED] for a run an operator abandoned: the cluster is left running the versions named in the
     /// message, and no replacement is left half-done (an abort waits for the replacement in flight to end).
@@ -816,6 +822,11 @@ public enum OperatorWarningCode {
                                     "deployment",
                                     WarningLevel.INFO,
                                     TERMINATION_RETIREMENT_OVERDUE),
+    /// #4226 C-4226-R10(2) (R-ABA0's observer): a retirement of a node id was decided on an admission whose process token is unknown (0), so a
+    /// second process of that node id under the same admission epoch could not be told apart from the decided one. Raised once per (node,
+    /// admission epoch) by the deciding node; the message names the node, the epoch and the decision path. INFO, so no recovery is owed: it
+    /// records a decision already taken, not an open condition an operator can clear.
+    REAP_DECIDED_UNKNOWN_TOKEN("reap-decided-unknown-token", "deployment", WarningLevel.INFO),
     /// The recovery of [#COMMUNITY_ASSIGNMENT_UNPLACED], same subject (#241): the worker was assigned a community. INFO. Closes across
     /// nodes (#2834): the cluster FSM commits its open set, so a successor leader closes an unplaced event the deposed leader published; each
     /// raiser raises it only for a subject it holds open.

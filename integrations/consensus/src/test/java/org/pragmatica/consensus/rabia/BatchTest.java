@@ -21,12 +21,17 @@ import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.StateMachine.Batch;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class BatchTest {
 
     record TestCommand(String value) implements Command {}
+
+    /// Has no codec in [#SERIALIZER].
+    record UnknownCommand() implements Command {}
 
     private static final org.pragmatica.serialization.SliceCodec SERIALIZER =
         TestSerializers.stringCommandSerializer(TestCommand.class, TestCommand::value, TestCommand::new);
@@ -70,23 +75,62 @@ class BatchTest {
     }
 
     @Test
-    void create_producesSha256ContentId() {
-        var batch = Batch.create(SERIALIZER, List.of(new TestCommand("a")));
+    void create_idIsTheSubmissionIdAndAShortHashOfTheCommands() {
+        var submissionId = CorrelationId.randomCorrelationId();
+        var batch = Batch.create(SERIALIZER, submissionId, List.of(new TestCommand("a")));
 
-        // "batch-" + 64 lowercase hex chars (SHA-256)
-        assertThat(batch.id().id()).matches("batch-[0-9a-f]{64}");
+        assertThat(batch.id().id()).matches("batch-" + submissionId.id() + "-[0-9a-f]{16}");
+    }
+
+    /// Many submissions share a millisecond here, so a merely time-stamped id would not be enough.
+    @Test
+    void create_idsSortInSubmissionOrder_whateverTheCommands() {
+        var ids = IntStream.range(0, 1_000)
+                           .mapToObj(index -> Batch.create(SERIALIZER, List.of(new TestCommand("value-" + index))).id())
+                           .toList();
+
+        assertThat(ids).isSorted().doesNotHaveDuplicates();
+    }
+
+    /// Two requests with equal commands are two submissions: sharing an id would complete the later one with a slot
+    /// decided before it was submitted (#4333).
+    @Test
+    void create_sameCommandsSubmittedTwice_yieldDifferentIds() {
+        var commands = List.of(new TestCommand("a"), new TestCommand("b"));
+
+        assertThat(Batch.create(SERIALIZER, commands).id()).isNotEqualTo(Batch.create(SERIALIZER, commands).id());
     }
 
     @Test
-    void create_sameCommands_yieldsSameId_acrossIndependentSerializers() {
+    void create_sameSubmissionIdAndCommands_yieldsSameId_acrossIndependentSerializers() {
         var serializerA = TestSerializers.stringCommandSerializer(TestCommand.class, TestCommand::value, TestCommand::new);
         var serializerB = TestSerializers.stringCommandSerializer(TestCommand.class, TestCommand::value, TestCommand::new);
         var commands = List.of(new TestCommand("a"), new TestCommand("b"));
+        var submissionId = CorrelationId.randomCorrelationId();
 
-        var idA = Batch.create(serializerA, commands).id();
-        var idB = Batch.create(serializerB, commands).id();
+        var batchA = Batch.create(serializerA, submissionId, commands);
+        var batchB = Batch.create(serializerB, submissionId, commands);
 
-        assertThat(idA).isEqualTo(idB);
+        assertThat(batchA.id()).isEqualTo(batchB.id());
+        assertThat(batchA.correlationIds()).containsExactly(submissionId);
+    }
+
+    @Test
+    void create_sameSubmissionIdWithChangedCommands_yieldsDifferentIds() {
+        var submissionId = CorrelationId.randomCorrelationId();
+
+        var idA = Batch.create(SERIALIZER, submissionId, List.of(new TestCommand("a"))).id();
+        var idB = Batch.create(SERIALIZER, submissionId, List.of(new TestCommand("b"))).id();
+
+        assertThat(idA).isNotEqualTo(idB);
+    }
+
+    /// A queued batch that cannot be encoded would be proposed forever, so `create` refuses it.
+    @Test
+    void create_unencodableCommand_isRefused() {
+        var commands = List.of(new UnknownCommand());
+
+        assertThatThrownBy(() -> Batch.create(SERIALIZER, commands)).isInstanceOf(RuntimeException.class);
     }
 
     @Test

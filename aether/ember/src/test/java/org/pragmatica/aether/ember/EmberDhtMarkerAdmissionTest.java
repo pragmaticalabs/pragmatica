@@ -240,7 +240,7 @@ class EmberDhtMarkerAdmissionTest {
         assertThat(StorageFactory.pendingDhtAdmissions(node.storageSetups())).as("PRECONDITION (%s %s): the marker check has not passed",
                                                                                  role,
                                                                                  node.self())
-                                                                             .contains(ARTIFACTS);
+                                                                             .anySatisfy(entry -> assertThat(entry).startsWith(ARTIFACTS));
         var instance = artifacts(node);
         var content = randomContent();
 

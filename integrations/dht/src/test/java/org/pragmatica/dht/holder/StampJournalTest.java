@@ -8,6 +8,9 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -21,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.dht.api.RingId;
 import org.pragmatica.dht.api.RingView;
+import org.pragmatica.dht.holder.HolderError.CheckpointDamaged;
 import org.pragmatica.dht.holder.HolderError.JournalDamaged;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -42,11 +46,15 @@ import static org.pragmatica.dht.holder.HolderFixtures.view;
 
 /// [StampJournal] and its frames ([JournalCodec], C-D9B-MECH): every record kind survives a reopen in order; a torn tail
 /// (an invalid frame ending at the end of the file within the largest frame) is cut; any other invalid frame is damage,
-/// refused with the file left as it was, so no acknowledged record is dropped. A failed append ends the journal.
+/// refused with the file left as it was, so no acknowledged record is dropped. A failed append ends the journal. Every record
+/// after the snapshot that an open replays was written again and forced by that open (snapshot records are not
+/// rewritten).
 class StampJournalTest {
     /// A PUT or BUMP frame: length 4, kind 1, hash 32, stamp 16, CRC 4.
     private static final int FRAME = 57;
     private static final BlockId X = block("x");
+    /// A modification time no write in a test can leave behind.
+    private static final FileTime BACKDATED = FileTime.from(Instant.parse("2001-01-01T00:00:00Z"));
 
     @TempDir
     Path dir;
@@ -287,5 +295,158 @@ class StampJournalTest {
 
         assertThat(journal().replayed()).hasSize(2);
         assertThat(Files.size(journalFile())).isEqualTo(2L * frame);
+    }
+
+    // --- an open makes every record it replays durable: the tail is written again, then forced
+
+    /// The bytes written again equal the bytes in the file, so the content cannot show the write. The modification time can:
+    /// it is set back before the open, a write moves it, and a force alone does not.
+    private Unit backdated() {
+        return Result.lift(Causes::fromThrowable, () -> Files.setLastModifiedTime(journalFile(), BACKDATED))
+                     .mapToUnit()
+                     .unwrap();
+    }
+
+    private boolean writtenSinceBackdated() {
+        return Result.lift(Causes::fromThrowable, () -> Files.getLastModifiedTime(journalFile()))
+                     .map(time -> !time.equals(BACKDATED))
+                     .unwrap();
+    }
+
+    /// Notes, at each force, whether the file was written since [#backdated].
+    private Result<Unit> noted(List<Boolean> writtenAtForce, FileChannel channel) {
+        writtenAtForce.add(writtenSinceBackdated());
+
+        return StampJournal.forcing().apply(channel);
+    }
+
+    /// A PUT forced and a BUMP whole in the file but never forced, as a process that died before the force leaves it.
+    private byte[] unforcedLastRecord() throws Exception {
+        var first = journal();
+
+        succeeded(first.append(StateRecord.Put.put(X, gs(1)), true));
+        succeeded(first.append(StateRecord.Bump.bump(X, gs(2)), false));
+        first.closed();
+
+        return Files.readAllBytes(journalFile());
+    }
+
+    @Test
+    void wholeUnforcedLastRecord_isWrittenAgainAndForced_beforeOpenReturns() throws Exception {
+        var before = unforcedLastRecord();
+        var writtenAtForce = new ArrayList<Boolean>();
+
+        backdated();
+        var reopened = succeeded(StampJournal.open(journalFile(), channel -> noted(writtenAtForce, channel)));
+
+        assertThat(writtenAtForce).as("one force, and the tail was written before it").containsExactly(true);
+        assertThat(reopened.replayed()).isEqualTo(putThenBump());
+        assertThat(Files.readAllBytes(journalFile())).as("the same bytes at the same offsets").isEqualTo(before);
+    }
+
+    @Test
+    void openFails_whenTheForceOfTheTailFails() throws Exception {
+        var before = unforcedLastRecord();
+        var refused = StampJournal.open(journalFile(), _ -> Causes.cause("force failed").result());
+
+        assertThat(refusal(refused).message()).isEqualTo("force failed");
+        assertThat(Files.readAllBytes(journalFile())).isEqualTo(before);
+    }
+
+    @Test
+    void recordWhoseForceFailed_isWrittenAgain_notOnlyForced_onReopen() {
+        var fail = new AtomicBoolean(true);
+        var writtenAtForce = new ArrayList<Boolean>();
+        var journal = succeeded(StampJournal.open(journalFile(),
+                                                  channel -> fail.getAndSet(false)
+                                                             ? Causes.cause("force failed").result()
+                                                             : noted(writtenAtForce, channel)));
+
+        assertThat(journal.append(StateRecord.Put.put(X, gs(1)), true).isFailure()).isTrue();
+
+        backdated();
+        var reopened = succeeded(journal.reopened());
+
+        assertThat(writtenAtForce).as("a failed force may leave the page marked clean, so a force alone saves nothing")
+                                  .containsExactly(true);
+        assertThat(reopened.replayed()).containsExactly(StateRecord.Put.put(X, gs(1)));
+    }
+
+    /// A PUT and two BUMPs, then half a frame. Opening it forces the cut first, so the forcer can act on the file between
+    /// the scan and the rewrite of the tail.
+    private byte[] threeRecordsAndATear() throws Exception {
+        var first = journal();
+
+        succeeded(first.append(StateRecord.Put.put(X, gs(1)), true));
+        succeeded(first.append(StateRecord.Bump.bump(X, gs(2)), true));
+        succeeded(first.append(StateRecord.Bump.bump(X, gs(3)), true));
+        first.closed();
+        var whole = Files.readAllBytes(journalFile());
+
+        Files.write(journalFile(), Arrays.copyOf(whole, FRAME / 2), StandardOpenOption.APPEND);
+
+        return whole;
+    }
+
+    private static Result<Unit> zeroed(FileChannel channel) {
+        return Result.lift(Causes::fromThrowable, () -> channel.write(ByteBuffer.allocate((int) channel.size()), 0))
+                     .mapToUnit();
+    }
+
+    /// The device lost every page between the scan and the rewrite: what comes back is exactly what the open wrote.
+    @Test
+    void tail_isWrittenFromTheScannedBytes_wholeAndOnlyAfterTheSnapshot() throws Exception {
+        var whole = threeRecordsAndATear();
+        var cutForced = new AtomicBoolean(false);
+        var expected = whole.clone();
+
+        Arrays.fill(expected, 0, FRAME, (byte) 0);
+        succeeded(StampJournal.open(journalFile(),
+                                    channel -> cutForced.getAndSet(true)
+                                               ? StampJournal.forcing().apply(channel)
+                                               : zeroed(channel),
+                                    StampJournal.SnapshotBound.snapshotBound(1, FRAME)));
+
+        assertThat(Files.readAllBytes(journalFile())).as("every record after the snapshot, and nothing before it")
+                                                     .isEqualTo(expected);
+    }
+
+    @Test
+    void openFails_whenTheTailCannotBeWritten() throws Exception {
+        threeRecordsAndATear();
+
+        var refused = StampJournal.open(journalFile(), channel -> Result.lift(Causes::fromThrowable, channel::close));
+
+        assertThat(refused.isFailure()).as("the channel was closed before the tail was written").isTrue();
+    }
+
+    @Test
+    void damagedJournal_isNeitherWrittenNorForced() throws Exception {
+        var content = threeIncCloses();
+        var forces = new AtomicInteger();
+
+        content[content.length / 3 + 5] ^= 0x5a;
+        Files.write(journalFile(), content);
+        backdated();
+
+        assertThat(refusal(StampJournal.open(journalFile(), channel -> counted(forces, channel))))
+            .isInstanceOf(JournalDamaged.class);
+        assertThat(writtenSinceBackdated()).isFalse();
+        assertThat(forces.get()).isZero();
+    }
+
+    @Test
+    void journalShorterThanItsSnapshot_isNeitherWrittenNorForced() throws Exception {
+        twoRecords();
+        var forces = new AtomicInteger();
+
+        backdated();
+
+        assertThat(refusal(StampJournal.open(journalFile(),
+                                             channel -> counted(forces, channel),
+                                             StampJournal.SnapshotBound.snapshotBound(3, 3L * FRAME))))
+            .isInstanceOf(CheckpointDamaged.class);
+        assertThat(writtenSinceBackdated()).isFalse();
+        assertThat(forces.get()).isZero();
     }
 }
