@@ -447,6 +447,7 @@ factors may then miss and be recomputed.
 | `image` | string | — | no | Container runtimes: image reference. |
 | `jvm_args` | string | — | no | JVM runtime: extra `java` flags. |
 | `jar_url` | string | auto-derived from `cluster.version` if unset | no | JVM runtime: download URL for `aether-node.jar`. See Trap (b). |
+| `jar_sha256` | string | unset | no | JVM runtime: expected SHA-256 (hex) of the JAR at `jar_url`. The node refuses a JAR that differs. See "JAR verification" below. |
 
 A role sub-table references a runtime profile by name via `runtime = "<name>"`; if omitted, a
 source-type-appropriate default profile name is assumed.
@@ -571,6 +572,34 @@ The derived tag is the tag the release workflow publishes for that version: ever
 candidate, name it in the version (`version = "1.0.0-rc3-candidate"`; no second suffix is appended). Pin `jar_url`
 explicitly in `[runtime.default]` only to fetch a jar from somewhere else (a mirror, an internal build), as the
 example above does.
+
+#### JAR verification
+
+A node installs a downloaded JAR only after it passed every check that applies to it:
+
+| `jar_url` | `jar_sha256` | Check |
+|---|---|---|
+| under `https://github.com/pragmaticalabs/pragmatica/releases/` (the derived default included) | unset | the `SHA256SUMS` next to the JAR must list it with the hash of the downloaded bytes |
+| under the releases above | set | both checks |
+| anything else | set | the hash of the downloaded bytes must equal `jar_sha256` |
+| anything else | unset | none: the node installs the JAR and writes `aether-node.jar was NOT verified` to its cloud-init log |
+
+`[mechanism: the JAR is downloaded to aether-node.jar.unverified and renamed only after the checks]`
+A refused node does not start. Its cloud-init log (`/var/log/cloud-init-output.log`) says
+`aether-node.jar refused: <reason>`. How to recover depends on when it happened:
+
+- At bootstrap: a failed bootstrap normally cleans up its servers itself. If any are left, run
+  `aether cluster destroy --cluster <name>`. Then correct `cluster.version`, `jar_url` or `jar_sha256`, and bootstrap again.
+- On a running cluster: replacement nodes are rendered from the committed config. `aether cluster apply` refuses a
+  change to `jar_url` or `jar_sha256`, and `aether cluster upgrade --version` is refused while a JVM profile pins
+  `jar_url` without `{version}` or sets `jar_sha256`. Correct what the URL serves instead (the JAR the committed config
+  expects and, for a release, its `SHA256SUMS`), then replace the node.
+
+The sums come from the same release as the JAR, so the check does not prove who published it. A JAR already
+present at `/opt/aether/aether-node.jar` (for example baked into a VM snapshot) is not checked again.
+
+A release published without `SHA256SUMS` is refused. A `jar_sha256` names one build: `cluster upgrade` treats the
+profile as pinned.
 
 ### (c) `databases.X` vs. flat `[database]`
 

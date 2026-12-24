@@ -97,6 +97,7 @@ public final class ClusterBootstrapConfigDiff {
         addIfChanged(fields, "image", stored.image(), desired.image());
         addIfChanged(fields, "jvm_args", stored.jvmArgs(), desired.jvmArgs());
         addIfChanged(fields, "jar_url", stored.jarUrl(), desired.jarUrl());
+        addIfChanged(fields, "jar_sha256", stored.jarSha256(), desired.jarSha256());
 
         return fields.isEmpty()
                ? Option.none()
