@@ -113,9 +113,8 @@ test_wait_for_marker_count_convergence() {
 }
 
 # Read /api/v1/events from every node, extract just the marker-bearing entries, and
-# assert all nodes agree on the same ordered subsequence. We compare summaries +
-# originEpoch/originSeq stamps that the new aggregator's `projectToEvent` adds
-# to details.
+# assert all nodes agree on the same ordered subsequence. We compare the
+# details.name values of the marker events, in the order each node returns them.
 #
 # Tolerance: the test passes if every node sees the SAME set of marker events
 # in the SAME order (subsequence match, ignoring any cluster-formation noise).

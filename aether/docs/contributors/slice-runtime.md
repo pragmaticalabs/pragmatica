@@ -313,16 +313,13 @@ instances = 5  # Was 1
 
 ### Auto-Scaling
 
-Configure scaling rules:
+A blueprint has no scaling rules. `maxInstances` on a `[[slices]]` entry, at least `instances`, is the only auto-scaling setting it carries:
 
 ```toml
 [[slices]]
 artifact = "org.example:order-service:1.0.0"
 instances = 3
-autoscale.min = 1
-autoscale.max = 10
-autoscale.metric = "cpu"
-autoscale.threshold = 80
+maxInstances = 10
 ```
 
 ### Rolling Deployments

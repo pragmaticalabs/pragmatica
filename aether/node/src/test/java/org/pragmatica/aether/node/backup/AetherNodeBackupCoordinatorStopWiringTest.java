@@ -21,11 +21,11 @@ class AetherNodeBackupCoordinatorStopWiringTest {
     void stop_endsTheBackupCoordinatorsTerm_beforeTheBackupServiceStops() {
         var source = AssemblySource.spaced();
 
-        assertThat(source).containsOnlyOnce("backupCoordinatorStop.run();")
+        assertThat(source).containsOnlyOnce("backupCoordinatorStop, () -> startBackupFlush(backupFlushed)")
                           .containsOnlyOnce("service.stopFlushed(BACKUP_STOP_FLUSH_BOUND, backupReplica())");
 
         // Offsets are comparable because `stop()` is one method in one file; the joined text puts `AetherNode.java` first.
-        var stopsCoordinator = source.indexOf("backupCoordinatorStop.run();");
+        var stopsCoordinator = source.indexOf("backupCoordinatorStop, () -> startBackupFlush(backupFlushed)");
         var stopsService = source.indexOf("service.stopFlushed(BACKUP_STOP_FLUSH_BOUND, backupReplica())");
 
         assertThat(stopsCoordinator).as("stop() runs the coordinator's stop").isPositive();
@@ -39,7 +39,7 @@ class AetherNodeBackupCoordinatorStopWiringTest {
     void stop_runsTheStopSequence_onlyAfterTheBackupFlush() {
         var source = AssemblySource.spaced();
 
-        assertThat(source).containsOnlyOnce("return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> quorumLeft, this::stopDeploymentWiring, () -> stopNodeComponents(backupFlushed), this::releaseWatchesThenDeactivate,");
+        assertThat(source).containsOnlyOnce("return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> stopPrologue(backupFlushed), this::leaveQuorum, this::stopDeploymentWiring, () -> stopNodeComponents(backupFlushed.get()), this::stopStreamStorage, this::releaseWatchesThenDeactivate,");
     }
 
     /// Know 6ee3dc3f0d (P-C): a worker holds a partial replica and must not stop-flush; the role is the node's own worker role (configuration or label,

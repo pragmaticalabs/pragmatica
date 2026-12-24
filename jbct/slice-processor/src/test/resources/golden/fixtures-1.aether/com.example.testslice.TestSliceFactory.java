@@ -10,6 +10,7 @@ import org.pragmatica.aether.slice.ResourceProviderFacade;
 import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceCreationContext;
 import org.pragmatica.aether.slice.SliceMethod;
+import org.pragmatica.http.routing.FileUpload;
 import org.pragmatica.http.routing.MultipartRequest;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -342,6 +343,65 @@ public final class TestSliceFactory {
                             var fieldValues = (Map) codec.read(buf);
                             var files = (List) codec.read(buf);
                             return new org.pragmatica.http.routing.MultipartRequest(fieldValues, files);
+                        }),
+                    new SliceCodec.TypeCodec<com.example.testslice.SearchResult>(com.example.testslice.SearchResult.class,
+                        SliceCodec.deterministicTag("com.example.testslice.SearchResult"),
+                        (codec, buf, val) -> {
+                            codec.write(buf, val.id());
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.name());
+                            buf.writeByte(SliceCodec.TAG_DOUBLE);
+                            buf.writeDouble(val.score());
+                        },
+                        (codec, buf) -> {
+                            var id = (Long) codec.read(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "com.example.testslice.SearchResult.name");
+                            var name = SliceCodec.readString(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_DOUBLE, "com.example.testslice.SearchResult.score");
+                            var score = buf.readDouble();
+                            return new com.example.testslice.SearchResult(id, name, score);
+                        }),
+                    new SliceCodec.TypeCodec<com.example.testslice.OrderResponse>(com.example.testslice.OrderResponse.class,
+                        SliceCodec.deterministicTag("com.example.testslice.OrderResponse"),
+                        (codec, buf, val) -> {
+                            codec.write(buf, val.orderId());
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.status());
+                            buf.writeByte(SliceCodec.TAG_DOUBLE);
+                            buf.writeDouble(val.total());
+                        },
+                        (codec, buf) -> {
+                            var orderId = (Long) codec.read(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "com.example.testslice.OrderResponse.status");
+                            var status = SliceCodec.readString(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_DOUBLE, "com.example.testslice.OrderResponse.total");
+                            var total = buf.readDouble();
+                            return new com.example.testslice.OrderResponse(orderId, status, total);
+                        }),
+                    new SliceCodec.TypeCodec<org.pragmatica.http.routing.FileUpload>(org.pragmatica.http.routing.FileUpload.class,
+                        SliceCodec.deterministicTag("org.pragmatica.http.routing.FileUpload"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.fieldName());
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.filename());
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.contentType());
+                            codec.write(buf, val.content());
+                            buf.writeByte(SliceCodec.TAG_LONG);
+                            buf.writeLong(val.size());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "org.pragmatica.http.routing.FileUpload.fieldName");
+                            var fieldName = SliceCodec.readString(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "org.pragmatica.http.routing.FileUpload.filename");
+                            var filename = SliceCodec.readString(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "org.pragmatica.http.routing.FileUpload.contentType");
+                            var contentType = SliceCodec.readString(buf);
+                            var content = (byte[]) codec.read(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_LONG, "org.pragmatica.http.routing.FileUpload.size");
+                            var size = buf.readLong();
+                            return new org.pragmatica.http.routing.FileUpload(fieldName, filename, contentType, content, size);
                         })
                 ));
             }

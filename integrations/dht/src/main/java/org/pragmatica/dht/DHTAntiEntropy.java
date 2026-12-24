@@ -303,7 +303,7 @@ public final class DHTAntiEntropy {
     /// [#CATCH_UP_ROUND_TIMEOUT]. Cheap when nothing is pending. Run every [#CATCH_UP_INTERVAL].
     @Contract
     public void catchUpNow() {
-        if (config.get().isFullReplication() || !node.replicationResolved()) {
+        if (closedToWrites() || config.get().isFullReplication() || !node.replicationResolved()) {
             return;
         }
 
@@ -317,8 +317,14 @@ public final class DHTAntiEntropy {
         return refusedPulls.get();
     }
 
+    /// A leaving node that closed its storage stores no copy, so it runs no round of its own (#3256).
+    private boolean closedToWrites() {
+        return node.storage()
+                   .closedToWrites();
+    }
+
     private void runAntiEntropy() {
-        if (config.get().isFullReplication() || !node.replicationResolved()) {
+        if (closedToWrites() || config.get().isFullReplication() || !node.replicationResolved()) {
             return;
         }
 
@@ -1264,7 +1270,15 @@ public final class DHTAntiEntropy {
                  reason);
     }
 
+    /// The closed check comes first, for data pages and empty probes alike: a node that is leaving is no holder, whoever asks and
+    /// wherever the entries belong (#3256).
     private void onUnsolicited(DHTMessage.MigrationDataResponse response) {
+        if (closedToWrites()) {
+            acknowledge(response, false);
+
+            return;
+        }
+
         if (response.ackRequested()) {
             acceptDeparturePush(response);
         } else {
@@ -1282,21 +1296,28 @@ public final class DHTAntiEntropy {
     /// \* places it (stores, acks) or nacks it: the page stays pending and is resent. A nack of an accepted sender by a node that
     /// \* never drains is a stray refusal. A co-drainer (a final-primary candidate since #3225) that pruned itself on its own
     /// \* DEPARTING edge refuses too, but it halts, and the page goes once it leaves d's view: that refusal costs time only.
+    /// \* A closed receiver (its own push has started, #3256) refuses every page before any other check, with a "draining" nack: it
+    /// \* stores nothing, the page ends, and the target is lost to d for the rest of its run (recordAck, drained).
     /// \* d counts the applied ack (DeparturePushRun.recordAck: the page is current, its target in V); the ack ends the page.
     /// \* Without `exit` (the code before #3576) the ack also sets the report, from a deliverer, or from anyone without `deliverer`.
     /// Deliver(d, t) ==
     ///     /\ Pending(d, t)
     ///     /\ t \in view[d]
     ///     /\ phase[t] # "halted"
-    ///     /\ IF Accepted(t, d) /\ Placed(t, d)
+    ///     /\ IF Closed(t)
+    ///        THEN /\ pages' = pages \ {Page(d, t)}
+    ///             /\ IF Refuses(t) THEN lost' = [lost EXCEPT ![d] = @ \cup {t}] /\ UNCHANGED acked
+    ///                              ELSE acked' = [acked EXCEPT ![d] = @ \cup {t}] /\ UNCHANGED lost
+    ///             /\ UNCHANGED <<store, delivered, strayNack>>
+    ///        ELSE IF Accepted(t, d) /\ Placed(t, d)
     ///        THEN /\ store' = [store EXCEPT ![t] = TRUE]
     ///             /\ pages' = pages \ {Page(d, t)}
     ///             /\ acked' = [acked EXCEPT ![d] = @ \cup {t}]
     ///             /\ delivered' = IF Fix("exit") THEN delivered
     ///                             ELSE [delivered EXCEPT ![d] = @ \/ ~Fix("deliverer") \/ t \in deliverers[d]]
-    ///             /\ UNCHANGED strayNack
+    ///             /\ UNCHANGED <<strayNack, lost>>
     ///        ELSE /\ strayNack' = (strayNack \/ (Accepted(t, d) /\ t \notin drainers))
-    ///             /\ UNCHANGED <<store, pages, acked, delivered>>
+    ///             /\ UNCHANGED <<store, pages, acked, delivered, lost>>
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, phase, view, leaving, inv, rfAt, claimed,
     ///                    deliverers>>
     /// ```
@@ -1441,6 +1462,8 @@ public final class DHTAntiEntropy {
         return node.applyMigrationData(response.entries());
     }
 
+    /// A refusal by a closed storage is answered `draining`, also when the close came while the page was being applied: a plain nack
+    /// would make the pusher send the page to this node again (#3256).
     private void acknowledge(DHTMessage.MigrationDataResponse response, boolean applied) {
         if (!response.ackRequested()) {
             return;
@@ -1453,7 +1476,12 @@ public final class DHTAntiEntropy {
         }
 
         network.send(response.sender(),
-                     new DHTMessage.MigrationDataAck(response.requestId(), node.nodeId(), applied, 0L, 0L, false));
+                     new DHTMessage.MigrationDataAck(response.requestId(),
+                                                     node.nodeId(),
+                                                     applied,
+                                                     0L,
+                                                     0L,
+                                                     !applied && closedToWrites()));
     }
 
     /// Get the count of pending digest comparisons (for testing).

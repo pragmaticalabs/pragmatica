@@ -1,3 +1,5 @@
+id = "org.pragmatica.aether.example:notification-hub:1.0.0-rc5"
+
 [[slices]]
 artifact = "org.pragmatica.aether.example:notification-hub-notification-service:1.0.0-rc5"
 instances = 3

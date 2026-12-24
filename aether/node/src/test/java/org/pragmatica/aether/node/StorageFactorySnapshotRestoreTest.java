@@ -41,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 ///
 /// Every test goes through `createAll` (or the `streams` entry `defaultStreamStorage`), the only
 /// reachable callers of the private `restoreAndSignalReady`. A "restart" is a second boot over the
-/// same directory: a fresh `MetadataStore` that can only learn its state from disk.
+/// same directory, after the first run was shut down: a fresh `MetadataStore` that can only learn its state from disk.
 class StorageFactorySnapshotRestoreTest {
     private static final String INSTANCE = "restore-vault";
     private static final String NODE_ID = "node-1013";
@@ -56,7 +56,7 @@ class StorageFactorySnapshotRestoreTest {
     /// WARN, restored nothing and signalled read readiness anyway.
     @Test
     void createAll_onlySnapshotTorn_refusesBootAndNamesTheInstance() {
-        bootAndSnapshot(3);
+        bootAndSnapshot(3).instance().shutdown();
         truncateToHalf(latestTarget());
         assertRefused(boot(), "LATEST");
     }
@@ -64,7 +64,7 @@ class StorageFactorySnapshotRestoreTest {
     /// `LATEST` names a file that is not there (the shape #1012's prune left behind).
     @Test
     void createAll_latestPointerDangles_refusesBoot() {
-        bootAndSnapshot(3);
+        bootAndSnapshot(3).instance().shutdown();
         FileOps.delete(latestTarget()).unwrap();
         assertRefused(boot(), "LATEST");
     }
@@ -75,7 +75,7 @@ class StorageFactorySnapshotRestoreTest {
     /// that metadata existed; it must not read as a first boot.
     @Test
     void createAll_noLatestAndOnlyTornSnapshot_refusesBoot() {
-        bootAndSnapshot(3);
+        bootAndSnapshot(3).instance().shutdown();
         var target = latestTarget();
 
         FileOps.delete(snapshotDir().resolve("LATEST")).unwrap();
@@ -130,7 +130,7 @@ class StorageFactorySnapshotRestoreTest {
     // --- (c) restored ---
     @Test
     void createAll_completeSnapshot_restoresAndSignalsReadiness() {
-        bootAndSnapshot(3);
+        bootAndSnapshot(3).instance().shutdown();
         var setup = bootExpectingSuccess();
 
         assertReadReady(setup);
@@ -145,6 +145,7 @@ class StorageFactorySnapshotRestoreTest {
 
         first.metadataStore().createLifecycle(lifecycleOf("after-first-snapshot"));
         first.snapshotManager().forceSnapshot();
+        first.instance().shutdown();
         truncateToHalf(latestTarget());
         var setup = bootExpectingSuccess();
 

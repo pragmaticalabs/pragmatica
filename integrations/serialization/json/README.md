@@ -13,6 +13,8 @@ configuration section (see the Aether resource reference, "JSON Codec Settings")
 
 Two pieces: the runtime as a normal dependency, and the processor on the compiler's processor path.
 
+`serialization-codec-processor`: Last published with 1.0.0-rc3. Not tested together with a newer core.
+
 ```xml
 <dependencies>
     <dependency>

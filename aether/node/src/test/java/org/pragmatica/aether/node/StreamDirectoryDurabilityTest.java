@@ -21,6 +21,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
@@ -40,12 +41,14 @@ class StreamDirectoryDurabilityTest {
     @Test
     void bootGates_createTheWalAndSegmentsDirectories_withTheirEntriesForced() throws IOException {
         var config = minimalConfig(root);
+        var identity = StorageIdentityLock.acquire(root.resolve("identity"), "node-1").option();
         var forced = forcedPathsDuring(() -> {
-            assertThat(AetherNode.verifyWalBootable(config).isSuccess()).isTrue();
-            assertThat(AetherNode.verifyStreamSegmentsBootable(config).isSuccess()).isTrue();
+            assertThat(AetherNode.verifyWalBootable(config, identity).isSuccess()).isTrue();
+            assertThat(AetherNode.verifyStreamSegmentsBootable(config, identity).isSuccess()).isTrue();
         });
         var created = createdDirectoriesNamed("wal", "segments");
 
+        identity.onPresent(StorageIdentityLock::release);
         assertThat(created).hasSize(2);
         created.forEach(dir -> assertThat(forced).as("the entry naming %s is forced in its parent", dir)
                                                   .contains(dir.getParent().toAbsolutePath()));
