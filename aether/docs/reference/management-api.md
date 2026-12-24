@@ -1686,6 +1686,17 @@ Includes the streams gauges: `aether_streams_memory_used_bytes`, `aether_streams
 boot and at least 1 while a partition refuses every publish (`storage-wal-fail-stopped`, `wal.failStopped`). Each sample line ends in its
 value; the registry writes no timestamp.
 
+Includes the transport loss gauges (#3154), one series per lane (`CONSENSUS`, `KV`, `METRICS`, `INVOKE`, `FORWARD`, `DHT`,
+`CONTROL`, `SYNC`), every series present from boot and 0 until its first event. Both are cumulative since the node started:
+- `quic_refused_total` (tag `lane`): sends refused because the lane was not writable; the sender was told, nothing was written;
+- `quic_dropped_after_sent_total` (tags `lane`, `site`): frames dropped on this node after the send was reported successful.
+  `site` is one of `drain`, `pendingLaneWrite`, `retryGaveUp`, `writeFailed`, `offlineOldest`, `laneOpenOldest`,
+  `replacedConnection`, `backstopEviction`, `removedAtRetry`.
+
+Both are registered as gauges, and the Prometheus client drops the `_total` suffix from a gauge's name: the scrape shows
+`quic_refused{lane="KV"}` and `quic_dropped_after_sent{lane="KV",site="drain"}`. `GET /api/v1/metrics/transport` carries the
+same values under the full names.
+
 Includes the storage maintenance gauges (#800): `aether_storage_maintenance_consecutive_failed_ticks` (maintenance ticks
 in a row with a failed pass, 0 after a tick with none), `aether_storage_maintenance_seconds_since_last_pass` (seconds since
 the latest tick completed, since node assembly before the first; it keeps growing while a tick is blocked) and
@@ -1720,6 +1731,10 @@ than TLS health.
 boundary — the serialized frame handed to the channel on send, and the frame decoded from the
 buffer on receive — after the pipeline has already stripped QUIC framing, TLS encryption overhead,
 and retransmits. This is **not a wire-byte or bandwidth figure**; do not treat it as one.
+
+**Refusals and drops per lane (#3154).** `quic_refused_total.<lane>` and `quic_dropped_after_sent_total.<lane>.<site>`, for
+example `quic_refused_total.FORWARD` and `quic_dropped_after_sent_total.KV.writeFailed`: the counters described under
+`GET /api/v1/metrics/prometheus`, with the same lanes and sites. Every key is present, 0 until its first event.
 
 **Boot-token refusals (#1528, terminal removal).** Non-zero means a process tried to use a NodeId
 that belongs to a different (dead or retired) process:

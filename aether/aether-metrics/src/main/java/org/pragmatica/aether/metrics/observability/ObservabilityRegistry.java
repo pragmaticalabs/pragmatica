@@ -3,15 +3,22 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.metrics.observability;
 
+import java.util.Map;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
+import org.pragmatica.consensus.net.quic.QuicTransportMetrics;
+import org.pragmatica.consensus.net.quic.QuicTransportMetrics.DropSite;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.messaging.StreamType;
 import org.pragmatica.metrics.PromiseMetrics;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.binder.jvm.ClassLoaderMetrics;
 import io.micrometer.core.instrument.binder.jvm.JvmGcMetrics;
 import io.micrometer.core.instrument.binder.jvm.JvmMemoryMetrics;
@@ -33,8 +40,8 @@ public interface ObservabilityRegistry {
     Counter counter(String name, String... tags);
     Result<Unit> registerNodeCount(Supplier<Number> nodeCountSupplier);
     Result<Unit> registerSliceCount(Supplier<Number> sliceCountSupplier);
-    Result<Unit> registerTransportMetrics(Supplier<java.util.Map<String, Number>> metricsSupplier);
-    Result<Unit> registerConsensusMetrics(Supplier<java.util.Map<String, Number>> metricsSupplier);
+    Result<Unit> registerTransportMetrics(Supplier<Map<String, Number>> metricsSupplier);
+    Result<Unit> registerConsensusMetrics(Supplier<Map<String, Number>> metricsSupplier);
 
     static ObservabilityRegistry prometheus() {
         var prometheusRegistry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
@@ -120,7 +127,7 @@ public interface ObservabilityRegistry {
 
         @Override
         @SuppressWarnings("JBCT-PAT-01")
-        public Result<Unit> registerTransportMetrics(Supplier<java.util.Map<String, Number>> metricsSupplier) {
+        public Result<Unit> registerTransportMetrics(Supplier<Map<String, Number>> metricsSupplier) {
             registerTransportGauge("quic_active_connections", "Active QUIC peer connections", metricsSupplier);
             registerTransportGauge("quic_handshake_total", "Total QUIC handshakes completed", metricsSupplier);
             registerTransportGauge("quic_handshake_failures_total",
@@ -143,10 +150,34 @@ public interface ObservabilityRegistry {
             registerTransportGauge("quic_write_failures_total", "QUIC write failures", metricsSupplier);
             registerTransportGauge("quic_backpressure_drops_total", "QUIC backpressure drops", metricsSupplier);
             registerTransportGauge("identity_ledger_durable",
-                                   "#2429: 1 when this core's identity ledger (its record of retired NodeIds) was written successfully, 0 when it is lost, unwritable or absent",
+                                   "#2429: 1 when this core's identity ledger (its record of retired NodeIds) was written 0 when it is lost, unwritable or absent",
                                    metricsSupplier);
+            Stream.of(StreamType.values()).forEach(lane -> registerLaneLossGauges(lane, metricsSupplier));
 
             return unitResult();
+        }
+
+        /// #3154: refusals per lane and post-`Sent` drops per lane and site. The lane set and the site set are enums, so every
+        /// series exists from registration and reads 0 until its first event.
+        @Contract
+        private void registerLaneLossGauges(StreamType lane, Supplier<Map<String, Number>> metricsSupplier) {
+            registerSuppliedGauge(QuicTransportMetrics.REFUSED_METRIC,
+                                  QuicTransportMetrics.refusedExportKey(lane),
+                                  "#3154: QUIC sends refused because their lane was not writable (the caller was told), per lane",
+                                  Tags.of("lane", lane.name()),
+                                  metricsSupplier);
+            Stream.of(DropSite.values()).forEach(site -> registerDropSiteGauge(lane, site, metricsSupplier));
+        }
+
+        @Contract
+        private void registerDropSiteGauge(StreamType lane,
+                                           DropSite site,
+                                           Supplier<Map<String, Number>> metricsSupplier) {
+            registerSuppliedGauge(QuicTransportMetrics.DROPPED_AFTER_SENT_METRIC,
+                                  QuicTransportMetrics.droppedAfterSentExportKey(lane, site),
+                                  "#3154: QUIC frames dropped after the send was reported successful, per lane and drop site",
+                                  Tags.of("lane", lane.name(), "site", site.token()),
+                                  metricsSupplier);
         }
 
         /// #674: the consensus-load counters, served from the same supplier-map shape — and the same
@@ -156,7 +187,7 @@ public interface ObservabilityRegistry {
         /// `consensus_consecutive_empty_slots_with_pending`, which are levels.
         @Override
         @SuppressWarnings("JBCT-PAT-01")
-        public Result<Unit> registerConsensusMetrics(Supplier<java.util.Map<String, Number>> metricsSupplier) {
+        public Result<Unit> registerConsensusMetrics(Supplier<Map<String, Number>> metricsSupplier) {
             registerTransportGauge("consensus_decisions_total", "Rabia decisions applied", metricsSupplier);
             registerTransportGauge("consensus_proposals_total", "Rabia proposals submitted", metricsSupplier);
             registerTransportGauge("consensus_vote_round1_total", "Rabia round-1 votes processed", metricsSupplier);
@@ -183,11 +214,22 @@ public interface ObservabilityRegistry {
         /// registration reuses it verbatim (#674); only the historical name is transport-flavored.
         private void registerTransportGauge(String name,
                                             String description,
-                                            Supplier<java.util.Map<String, Number>> metricsSupplier) {
+                                            Supplier<Map<String, Number>> metricsSupplier) {
+            registerSuppliedGauge(name, name, description, Tags.empty(), metricsSupplier);
+        }
+
+        /// `key` is the entry of the supplied map; it differs from `name` when tags carry part of it.
+        @Contract
+        private void registerSuppliedGauge(String name,
+                                           String key,
+                                           String description,
+                                           Tags tags,
+                                           Supplier<Map<String, Number>> metricsSupplier) {
             Gauge.builder(name,
                           () -> metricsSupplier.get()
-                                               .getOrDefault(name, 0)
+                                               .getOrDefault(key, 0)
                                                .doubleValue())
+                 .tags(tags)
                  .description(description)
                  .register(prometheusRegistry);
         }

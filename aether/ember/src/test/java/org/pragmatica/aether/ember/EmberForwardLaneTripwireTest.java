@@ -4,6 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -79,7 +84,7 @@ class EmberForwardLaneTripwireTest {
         StreamTripwireSupport.deleteTree(dataDir);
     }
 
-    private record Round(long drops, long smallReceived, long bigReceived) {}
+    private record Round(long drops, long smallReceived, long bigReceived, double scrapedRefusals) {}
 
     @Test
     @Timeout(600)
@@ -94,6 +99,8 @@ class EmberForwardLaneTripwireTest {
                            .isNotEmpty();
         assertThat(dropped).as("in a round that dropped, the receiver got fewer than all %d replication messages", SMALL_MESSAGES)
                            .allSatisfy(round -> assertThat(round.smallReceived()).isLessThan((long) SMALL_MESSAGES));
+        assertThat(dropped).as("#3154: the node's Prometheus endpoint reports the refusals of a round that dropped, on the FORWARD lane")
+                           .allSatisfy(round -> assertThat(round.scrapedRefusals()).isPositive());
     }
 
     @Test
@@ -124,6 +131,7 @@ class EmberForwardLaneTripwireTest {
         smallReceived.set(0);
         bigReceived.set(0);
 
+        var refusalsBefore = scrapedForwardRefusals(sender);
         var dropsBefore = sender.transportMetrics().get(DROPS).longValue();
         var network = StreamTripwireSupport.component(sender, "clusterNode", RabiaNode.class).network();
         var target = receiver.self();
@@ -135,7 +143,23 @@ class EmberForwardLaneTripwireTest {
         }
         sleepQuietly(4_000L);
 
-        return new Round(sender.transportMetrics().get(DROPS).longValue() - dropsBefore, smallReceived.get(), bigReceived.get());
+        return new Round(sender.transportMetrics().get(DROPS).longValue() - dropsBefore, smallReceived.get(), bigReceived.get(),
+                         scrapedForwardRefusals(sender) - refusalsBefore);
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private static double scrapedForwardRefusals(AetherNode node) {
+        var request = HttpRequest.newBuilder().uri(URI.create("http://127.0.0.1:" + node.managementPort() + "/api/v1/metrics/prometheus")).GET().build();
+
+        try (var client = HttpClient.newHttpClient()) {
+            return client.send(request, HttpResponse.BodyHandlers.ofString()).body().lines()
+                         .filter(line -> line.startsWith("quic_refused{lane=\"FORWARD\"} "))
+                         .mapToDouble(line -> Double.parseDouble(line.substring(line.lastIndexOf(' ') + 1)))
+                         .findFirst()
+                         .orElseThrow(() -> new AssertionError("the scrape has no quic_refused series for the FORWARD lane"));
+        } catch (IOException | InterruptedException e) {
+            throw new AssertionError("metrics scrape failed: " + e, e);
+        }
     }
 
     private static boolean counted(Object message, AtomicLong smallReceived, AtomicLong bigReceived) {

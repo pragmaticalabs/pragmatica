@@ -1,0 +1,3 @@
+### Added (2026-12-24 — #3154: QUIC refusals and post-send drops are readable on a live node)
+- **An operator can now read the sends a node refused and the frames it dropped after reporting them sent.** Both were counted, but only tests could read them.
+- `GET /api/v1/metrics/transport` carries `quic_refused_total.<lane>` and `quic_dropped_after_sent_total.<lane>.<site>`; the Prometheus endpoint carries the same values with `lane` and `site` tags. Every lane and site is present, 0 until its first event. A gauge's `_total` suffix is dropped in the scrape: `quic_refused{lane="KV"}`. [verified: `TransportLossGaugesTest`, `QuicPostSentDropAccountingTest` `*_isReadableInTheTransportMetrics_*`, `EmberForwardLaneTripwireTest`]
