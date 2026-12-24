@@ -137,6 +137,7 @@ class BlueprintPublishOwnershipTest {
     @BeforeEach
     void setUp() throws IOException {
         store = new TestKVStore();
+        store.commitLeader();
         cluster = new TestClusterNode(store);
         sliceJar = writeSliceJar();
     }
@@ -471,7 +472,6 @@ class BlueprintPublishOwnershipTest {
         /// it again.
         @Test
         void delete_clearsStaleOutcome_fromPriorFailedAttempt() {
-            store.commitLeader();
             seedFailedOutcome(OWNER);
 
             BlueprintService.blueprintService(cluster, store, repository())
@@ -524,13 +524,12 @@ class BlueprintPublishOwnershipTest {
             // apply, repairing the end state while silently losing the same-batch property this
             // test exists to pin. The retry made the system robust in a way that hid the breakage
             // from the mutation that used to catch it.
-            assertThat(outcomeCommandInSameBatchAs(AppBlueprintKey.appBlueprintKey(OWNER),
-                                                   AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER))
-                               .map(command -> command instanceof KVCommand.Put))
-                    .as("buildAllCommands's outcome write in that batch must be a Put of the apply-start "
-                        + "record — a Remove satisfies the key-level assertion above while leaving the "
-                        + "record to be written outside the guaranteed batch")
-                    .isEqualTo(Option.some(true));
+            assertThat(outcomeWrittenWith(AppBlueprintKey.appBlueprintKey(OWNER),
+                                          AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER)))
+                    .as("buildAllCommands's outcome write in the blueprint's transaction must put the apply-start "
+                        + "record — a removal satisfies the key-level assertion above while leaving the "
+                        + "record to be written outside the guaranteed commit")
+                    .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
         }
 
         @Test
@@ -541,7 +540,7 @@ class BlueprintPublishOwnershipTest {
 
             assertThat(landedInSameBatch(AppBlueprintKey.appBlueprintKey(OWNER),
                                          AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER)))
-                    .as("storeBlueprintWithKey's Put and its DeploymentOutcomeKey Remove must land in "
+                    .as("the DSL publish's AppBlueprintKey and DeploymentOutcomeKey writes must land in "
                         + "the SAME batch")
                     .isTrue();
             // #963 F2 — assert the COMMAND, not merely the key. Key-level matching cannot tell the
@@ -550,18 +549,16 @@ class BlueprintPublishOwnershipTest {
             // apply, repairing the end state while silently losing the same-batch property this
             // test exists to pin. The retry made the system robust in a way that hid the breakage
             // from the mutation that used to catch it.
-            assertThat(outcomeCommandInSameBatchAs(AppBlueprintKey.appBlueprintKey(OWNER),
-                                                   AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER))
-                               .map(command -> command instanceof KVCommand.Put))
-                    .as("storeBlueprintWithKey's outcome write in that batch must be a Put of the apply-start "
-                        + "record — a Remove satisfies the key-level assertion above while leaving the "
-                        + "record to be written outside the guaranteed batch")
-                    .isEqualTo(Option.some(true));
+            assertThat(outcomeWrittenWith(AppBlueprintKey.appBlueprintKey(OWNER),
+                                          AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER)))
+                    .as("the DSL publish's outcome write in the blueprint's transaction must put the apply-start "
+                        + "record — a removal satisfies the key-level assertion above while leaving the "
+                        + "record to be written outside the guaranteed commit")
+                    .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
         }
 
         @Test
         void delete_removesBlueprintAndClearsOutcome_inOneBatch() {
-            store.commitLeader();
             seedFailedOutcome(OWNER);
 
             BlueprintService.blueprintService(cluster, store, repository())
@@ -825,15 +822,24 @@ class BlueprintPublishOwnershipTest {
         };
     }
 
-    /// The outcome-key command riding in the same batch as `blueprintKey`, so a test can assert its
-    /// TYPE rather than only its presence.
-    private Option<KVCommand<AetherKey>> outcomeCommandInSameBatchAs(AetherKey blueprintKey, AetherKey outcomeKey) {
-        return cluster.batches.stream()
-                              .filter(batch -> batch.stream().anyMatch(command -> blueprintKey.equals(command.key())))
-                              .flatMap(batch -> batch.stream().filter(command -> outcomeKey.equals(command.key())))
-                              .findFirst()
-                              .map(Option::some)
-                              .orElseGet(Option::none);
+    /// The status the outcome mutation of the transaction writing `blueprintKey` puts, so a test can
+    /// assert WHAT is written rather than only that the key is touched. Empty for a removal.
+    private Option<DeploymentOutcomeStatus> outcomeWrittenWith(AetherKey blueprintKey, AetherKey outcomeKey) {
+        return Option.from(cluster.batches.stream()
+                                          .flatMap(List::stream)
+                                          .filter(command -> writtenKeys(command).anyMatch(blueprintKey::equals))
+                                          .flatMap(BlueprintPublishOwnershipTest::mutations)
+                                          .filter(mutation -> outcomeKey.equals(mutation.key()))
+                                          .findFirst())
+                     .flatMap(mutation -> mutation.replacement()
+                                                  .filter(value -> value instanceof AetherValue.DeploymentOutcomeValue)
+                                                  .map(value -> ((AetherValue.DeploymentOutcomeValue) value).status()));
+    }
+
+    private static Stream<? extends KVCommand.Mutation<?, ?>> mutations(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               ? transaction.mutations().stream()
+               : Stream.empty();
     }
 
     static final class TestClusterNode implements ClusterNode<KVCommand<AetherKey>> {
@@ -901,7 +907,8 @@ class BlueprintPublishOwnershipTest {
 
         private void injectTerminalIfArmed(List<KVCommand<AetherKey>> commands) {
             var touchesOutcome = commands.stream()
-                                         .anyMatch(command -> command.key() instanceof AetherKey.DeploymentOutcomeKey);
+                                         .flatMap(BlueprintPublishOwnershipTest::writtenKeys)
+                                         .anyMatch(key -> key instanceof AetherKey.DeploymentOutcomeKey);
 
             pendingTerminalFor.filter(_ -> touchesOutcome)
                               .onPresent(id -> {
@@ -1126,6 +1133,7 @@ class BlueprintPublishOwnershipTest {
         @Test
         void publishFromArtifact_isRefused_whenTheBlueprintDeclaresAStrongStream() {
             var artifactPathStore = new TestKVStore();
+            artifactPathStore.commitLeader();
             var artifactPathCluster = new TestClusterNode(artifactPathStore);
 
             BlueprintService.blueprintService(artifactPathCluster,
@@ -1242,6 +1250,7 @@ class BlueprintPublishOwnershipTest {
         @Test
         void publish_andPublishFromArtifact_storeIdenticalBindings_forTheSameBlueprint() {
             var artifactPathStore = new TestKVStore();
+            artifactPathStore.commitLeader();
 
             BlueprintService.blueprintService(new TestClusterNode(artifactPathStore),
                                               artifactPathStore,
@@ -1322,6 +1331,7 @@ class BlueprintPublishOwnershipTest {
         @Test
         void publishFromArtifact_bindsTheValidStream_whenAnotherStreamIsInvalid() {
             var artifactPathStore = new TestKVStore();
+            artifactPathStore.commitLeader();
 
             var published = BlueprintService.blueprintService(new TestClusterNode(artifactPathStore),
                                                               artifactPathStore,
@@ -1357,6 +1367,7 @@ class BlueprintPublishOwnershipTest {
         @Test
         void publishFromArtifact_isRefused_whenTheResourcesTomlDoesNotParse_beforeAnyBatch() {
             var artifactPathStore = new TestKVStore();
+            artifactPathStore.commitLeader();
             var artifactPathCluster = new TestClusterNode(artifactPathStore);
 
             BlueprintService.blueprintService(artifactPathCluster,
