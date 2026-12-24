@@ -199,11 +199,6 @@ public final class PgSqlConnectorFactory implements ResourceFactory<PgSqlConnect
         }
 
         @Override
-        public Promise<Boolean> isHealthy() {
-            return delegate.isHealthy();
-        }
-
-        @Override
         public Promise<Unit> stop() {
             return delegate.stop();
         }

@@ -318,10 +318,6 @@ class SchemaRoutesUndoRealManagerTest {
             return STUB_CONFIG;
         }
 
-        @Override public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
-
         @Override public <T> Promise<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
             return FakeMigrationFence.answer(sql, mapper).or(() -> Causes.cause("Not supported in this stub").promise());
         }

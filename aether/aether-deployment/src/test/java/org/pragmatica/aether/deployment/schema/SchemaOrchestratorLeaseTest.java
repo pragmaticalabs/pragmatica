@@ -1423,11 +1423,6 @@ class SchemaOrchestratorLeaseTest {
             }
 
             @Override
-            public Promise<Boolean> isHealthy() {
-                return Promise.success(true);
-            }
-
-            @Override
             public <T> Promise<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
                 return sql.contains("version()")
                        ? FakeMigrationFence.rowOf(Map.of("v", serverVersion), mapper)

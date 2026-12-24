@@ -62,10 +62,5 @@ public sealed interface Transaction {
         public DatabaseConnectorConfig config() {
             return tx.config();
         }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return tx.isHealthy();
-        }
     }
 }

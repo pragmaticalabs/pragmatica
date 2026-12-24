@@ -564,7 +564,6 @@ connections on each node.
 | `update(sql, params...)` | `Promise<Integer>` | Affected row count |
 | `batch(sql, paramsList)` | `Promise<int[]>` | Batch update counts |
 | `transactional(callback)` | `Promise<T>` | Auto-commit/rollback |
-| `isHealthy()` | `Promise<Boolean>` | Health check |
 
 ### Documents on Postgres (`json` / `jsonb`)
 
