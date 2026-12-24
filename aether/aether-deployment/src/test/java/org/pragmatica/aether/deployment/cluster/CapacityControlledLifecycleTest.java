@@ -24,9 +24,11 @@ import org.pragmatica.serialization.Serializer;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// Every test here either returns at once or waits on a promise the test itself controls: a ceiling or guard that is missing must fail the test, not hang it.
 @org.junit.jupiter.api.Timeout(20)
@@ -1471,6 +1473,26 @@ class CapacityControlledLifecycleTest {
         assertThat(recordedInstance("first")).isEqualTo(Option.some("instance-first"));
     }
 
+    /// The proof is about the instance that was read, so it must not release a reservation that records another one by the time the read answers.
+    @Test
+    void aNotFoundAnswer_afterTheReservationNamesAnotherInstance_keepsTheSlot() {
+        observedThenUnlisted("first");
+        var read = Promise.<InstanceInfo>promise();
+        byId.put("instance-first", read);
+        var asked = lifecycle.instancesForNode(new NodeId("first"), EAST);
+        awaitFirstByIdRead();
+        assertThat(byIdReads).as("the read is in flight").containsExactly("instance-first");
+
+        recordAnotherInstance("first", "instance-second");
+        assertThat(recordedInstance("first")).as("the record changed").isEqualTo(Option.some("instance-second"));
+        read.fail(EnvironmentError.instanceNotFound(new InstanceId("instance-first")));
+        asked.await(timeSpan(5).seconds()).unwrap();
+
+        assertThat(byIdReads).containsExactly("instance-first");
+        assertThat(recordedInstance("first")).isEqualTo(Option.some("instance-second"));
+        assertThat(ledger().allocated()).as("the proof is about another instance").isEqualTo(1);
+    }
+
     /// The operator's clear returns capacity on the same evidence as an inventory pass.
     @Test
     void operatorClear_whileTheRecordedInstanceRuns_releasesNothing() {
@@ -1491,6 +1513,17 @@ class CapacityControlledLifecycleTest {
         inventory.set(List.of(observedCore("first")));
 
         lifecycle.releaseAfterOperatorClear(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(byIdReads).isEmpty();
+        assertThat(ledger().allocated()).isEqualTo(1);
+    }
+
+    @Test
+    void operatorClear_whoseListingFails_isRefusedAndKeepsTheSlot() {
+        observedThenUnlisted("first");
+        queryFailures.add("first");
+
+        assertThat(lifecycle.releaseAfterOperatorClear(new NodeId("first"), EAST).await().isFailure()).isTrue();
 
         assertThat(byIdReads).isEmpty();
         assertThat(ledger().allocated()).isEqualTo(1);
@@ -1592,6 +1625,21 @@ class CapacityControlledLifecycleTest {
                                                                                                  AetherValue.CapacityReservationPhase.RELEASED);
 
     private static final List<String> EXTERNAL_BINDINGS = List.of("", CapacityControlledLifecycle.UNCOUNTED_BINDING);
+
+    /// Gives up after five seconds, so that a read that is never asked for fails the caller's assertion instead of hanging it.
+    private void awaitFirstByIdRead() {
+        for (var end = System.nanoTime() + timeSpan(5).seconds().nanos(); byIdReads.isEmpty() && System.nanoTime() < end; ) {
+            Thread.onSpinWait();
+        }
+    }
+
+    private void recordAnotherInstance(String node, String id) {
+        var key = new AetherKey.CapacityReservationKey(new NodeId(node));
+        var before = store.getTyped(key, AetherValue.CapacityReservationValue.class).unwrap();
+
+        seed(new KVCommand.LeaderTransaction<>(key, UUID.randomUUID().toString(), LEADER, List.of(), List.of(
+            new KVCommand.Mutation<AetherKey, AetherValue>(key, Option.some(before), Option.some(before.withInstanceId(id))))));
+    }
 
     /// An OBSERVED reservation of a node the operator started.
     private void externalReservation(String node, String binding) {
