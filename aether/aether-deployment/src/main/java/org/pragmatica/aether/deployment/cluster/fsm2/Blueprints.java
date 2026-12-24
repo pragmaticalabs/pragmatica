@@ -92,7 +92,8 @@ public sealed interface Blueprints {
         }
 
         var put = Routes.classify(m, id, value);
-        var slices = restored(m, id, value, put)
+        var restored = restored(m, id, value, put);
+        var slices = restored
                      ? restoredSlices(m, value)
                      : declared(expanded);
 
@@ -106,7 +107,9 @@ public sealed interface Blueprints {
         // against; a restore (the rollback re-using the rolled-back attemptId) opens the rows that failure left `Failed`.
         Routes.reconcile(m, ctx, id, put);
 
-        return declare(m, ctx, id, slices, true);
+        return restored
+               ? declareRestored(m, ctx, id, slices)
+               : declare(m, ctx, id, slices, true);
     }
 
     /// The put is a rollback's restore, also of a blueprint deleted meanwhile: its attempt has ended, and a publish brings a new one. A delete
@@ -158,6 +161,47 @@ public sealed interface Blueprints {
                        .toList();
     }
 
+    /// #4049: the targets a rollback puts back in its own transaction, so a leader lost right after the commit leaves every restored slice its
+    /// target. A slice a later publish overtook keeps the target of that publish. Every put expects the committed value, so a target that
+    /// moved refuses the rollback, and it is decided anew.
+    static List<KVCommand.Mutation<AetherKey, AetherValue>> rollbackTargets(ClusterModel m,
+                                                                            Ctx ctx,
+                                                                            AppBlueprintValue rolledBack,
+                                                                            AppBlueprintValue restored) {
+        return restored.registerOnly()
+               ? List.of()
+               : declared(restored.blueprint()).stream()
+                         .filter(slice -> rollbackOvertaker(m, rolledBack, restored, slice).isEmpty())
+                         .map(slice -> targetPut(m,
+                                                 slice.artifact().base(),
+                                                 declaredTarget(m,
+                                                                ctx,
+                                                                restored.blueprint().id(),
+                                                                slice)))
+                         .toList();
+    }
+
+    /// The overtakers `rollbackTargets` left a slice to, at the values it saw: one deleted before the rollback commits refuses the rollback.
+    static List<KVCommand.ReadWitness<AetherKey>> rollbackWitnesses(ClusterModel m,
+                                                                    AppBlueprintValue rolledBack,
+                                                                    AppBlueprintValue restored) {
+        return declared(restored.blueprint()).stream()
+                       .flatMap(slice -> rollbackOvertaker(m, rolledBack, restored, slice).stream())
+                       .distinct()
+                       .map(overtaker -> ownerWitness(m, overtaker))
+                       .toList();
+    }
+
+    private static Option<BlueprintId> rollbackOvertaker(ClusterModel m,
+                                                         AppBlueprintValue rolledBack,
+                                                         AppBlueprintValue restored,
+                                                         ResolvedSlice slice) {
+        return overtaker(m,
+                         restored,
+                         slice.artifact().base(),
+                         id -> !id.equals(rolledBack.blueprint().id()));
+    }
+
     /// C2: another blueprint (of a different base) already owns a slice of this one.
     static Option<BlueprintId> conflictingOwner(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
         return expanded.loadOrder()
@@ -207,6 +251,39 @@ public sealed interface Blueprints {
         slices.forEach(slice -> mutations.addAll(declareSlice(m, ctx, id, slice, republish)));
 
         return submitTargets(m, id, mutations);
+    }
+
+    /// The slices of a restored blueprint. The rollback put their targets itself ([#rollbackTargets]), so only a slice that still lacks its
+    /// target is declared. The judgments go either way: a mark can commit after the rollback was drafted.
+    private static ClusterModel declareRestored(ClusterModel m, Ctx ctx, BlueprintId id, List<ResolvedSlice> slices) {
+        var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
+
+        slices.forEach(slice -> mutations.addAll(targetRestored(m, id, slice)
+                                                 ? judgmentOnly(m, slice)
+                                                 : declareSlice(m, ctx, id, slice, true)));
+
+        return submitTargets(m, id, mutations);
+    }
+
+    /// The committed target runs the slice for `id`.
+    private static boolean targetRestored(ClusterModel m, BlueprintId id, ResolvedSlice slice) {
+        var base = slice.artifact().base();
+
+        return m.targets.get(base)
+                        .filter(target -> target.owningBlueprint()
+                                                .equals(Option.some(id)))
+                        .filter(target -> target.currentVersion()
+                                                .equals(slice.artifact().version()))
+                        .isPresent();
+    }
+
+    /// The put in flight, if any, is the rolled-back version's.
+    private static List<KVCommand.Mutation<AetherKey, AetherValue>> judgmentOnly(ClusterModel m, ResolvedSlice slice) {
+        m.pendingTargetPuts = m.pendingTargetPuts.remove(slice.artifact().base());
+
+        return judgmentRemoval(m,
+                               slice.artifact()).stream()
+                              .toList();
     }
 
     /// CF-5 (#2759): a target batch commits only while its owner blueprint is still the value the mirror held when the batch was sent. The

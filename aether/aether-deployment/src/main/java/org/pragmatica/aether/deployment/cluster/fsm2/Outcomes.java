@@ -355,7 +355,9 @@ public sealed interface Outcomes {
         var outcomeKey = new DeploymentOutcomeKey(id);
         var previous = apply.flatMap(DeploymentApplyValue::previous);
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
-
+        // The targets go first: the notifications follow the order of the mutations, and the removal of the rolled-back version reads the owner a
+        // target names.
+        mutations.addAll(restoredTargets(m, ctx, blueprint, previous));
         mutations.addAll(restoration(m, id, blueprint, previous, attempt));
         mutations.add(new KVCommand.Mutation<>(outcomeKey,
                                                committed.map(v -> (AetherValue) v),
@@ -363,9 +365,29 @@ public sealed interface Outcomes {
         apply.onPresent(value -> mutations.add(new KVCommand.Mutation<>(new DeploymentApplyKey(id),
                                                                         Option.some((AetherValue) value),
                                                                         Option.none())));
-        Outbox.direct(m, TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations));
+        Outbox.direct(m,
+                      TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(overtakerWitnesses(m,
+                                                                                                                           blueprint,
+                                                                                                                           previous)));
 
         return m;
+    }
+
+    private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoredTargets(ClusterModel m,
+                                                                                    Ctx ctx,
+                                                                                    Option<AppBlueprintValue> rolledBack,
+                                                                                    Option<AppBlueprintValue> previous) {
+        return Option.all(rolledBack, previous)
+                     .map((rolled, restored) -> Blueprints.rollbackTargets(m, ctx, rolled, restored))
+                     .or(List.of());
+    }
+
+    private static List<KVCommand.ReadWitness<AetherKey>> overtakerWitnesses(ClusterModel m,
+                                                                             Option<AppBlueprintValue> rolledBack,
+                                                                             Option<AppBlueprintValue> previous) {
+        return Option.all(rolledBack, previous)
+                     .map((rolled, restored) -> Blueprints.rollbackWitnesses(m, rolled, restored))
+                     .or(List.of());
     }
 
     /// `value` is what an apply overwrote, so a put of exactly this value is the rollback of that apply: a publish is stamped anew.
