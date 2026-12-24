@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
@@ -58,6 +59,8 @@ class ClusterDestroyFailoverTest {
     private BiFunction<ClusterRegistry, ClusterName, Result<ClusterRegistry>> originalRemover;
     private Function<BootstrapState, Result<Unit>> originalResourceCleaner;
     private BiFunction<BootstrapState, ClusterName, Result<Unit>> originalSshKeySweeper;
+    private BiFunction<BootstrapState, ClusterName, Result<Unit>> originalVmSweeper;
+    private final AtomicInteger providerCalls = new AtomicInteger();
     private ByteArrayOutputStream out;
     private ByteArrayOutputStream err;
 
@@ -75,14 +78,16 @@ class ClusterDestroyFailoverTest {
         originalRemover = ClusterDestroyCommand.registryRemover;
         originalResourceCleaner = ClusterDestroyCommand.resourceCleaner;
         originalSshKeySweeper = ClusterDestroyCommand.sshKeySweeper;
+        originalVmSweeper = ClusterDestroyCommand.vmSweeper;
         var ledger = BootstrapState.initialState(CLUSTER, "h", "now").withCollectedAddresses(List.of("10.0.0.1",
                                                                                                      "10.0.0.2",
                                                                                                      "10.0.0.3"));
 
         ClusterDestroyCommand.stateLoader = name -> success(some(ledger));
         ClusterDestroyCommand.registryRemover = (registry, name) -> success(registry);
-        ClusterDestroyCommand.resourceCleaner = state -> Result.unitResult();
-        ClusterDestroyCommand.sshKeySweeper = (state, name) -> Result.unitResult();
+        ClusterDestroyCommand.resourceCleaner = state -> countProviderCall();
+        ClusterDestroyCommand.sshKeySweeper = (state, name) -> countProviderCall();
+        ClusterDestroyCommand.vmSweeper = (state, name) -> countProviderCall();
         ClusterHttpClient.setEndpointOverride(PRIMARY);
     }
 
@@ -96,6 +101,13 @@ class ClusterDestroyFailoverTest {
         ClusterDestroyCommand.registryRemover = originalRemover;
         ClusterDestroyCommand.resourceCleaner = originalResourceCleaner;
         ClusterDestroyCommand.sshKeySweeper = originalSshKeySweeper;
+        ClusterDestroyCommand.vmSweeper = originalVmSweeper;
+    }
+
+    private Result<Unit> countProviderCall() {
+        providerCalls.incrementAndGet();
+
+        return Result.unitResult();
     }
 
     private String stdout() {
@@ -113,6 +125,16 @@ class ClusterDestroyFailoverTest {
         return new ClusterDestroyCommand().destroyEnumerated(registry,
                                                              CLUSTER,
                                                              List.of(nodes))
+                                          .fold(cause -> - 1, code -> code);
+    }
+
+    private static int performDestroy(ScriptedDrainHttp http) {
+        ClusterHttpClient.HTTP_OPS_REF.set(http);
+        var registry = ClusterRegistry.clusterRegistry(Path.of("unused-in-test.toml"), none(), List.of());
+
+        return new ClusterDestroyCommand().performDestruction(registry,
+                                                              CLUSTER,
+                                                              success(PRIMARY))
                                           .fold(cause -> - 1, code -> code);
     }
 
@@ -311,5 +333,50 @@ class ClusterDestroyFailoverTest {
                                                                                           serverError());
 
         assertThat(destroy(http, A)).isEqualTo(ExitCode.ERROR);
+    }
+
+    @Test
+    void destroy_deadRecordedEndpointAndAnotherClusterAtTheFallbacks_isRefusedWithNothingDrained() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("other", A, B)
+                                                                       .withDeadHost("10.0.0.1");
+
+        assertThat(performDestroy(http)).isEqualTo(ExitCode.ERROR);
+        assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST "));
+        assertThat(providerCalls).hasValue(0);
+        assertThat(stderr()).contains("http://10.0.0.1:8080: ")
+                  .contains("http://10.0.0.2:8080: it names cluster 'other'")
+                  .contains("http://10.0.0.3:8080: it names cluster 'other'");
+    }
+
+    @Test
+    void destroy_deadRecordedEndpointAndThisClusterAtAFallback_drainsThroughTheFallback() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A)
+                                                                       .withDeadHost("10.0.0.1");
+
+        assertThat(performDestroy(http)).isEqualTo(ExitCode.SUCCESS);
+        assertThat(sentTo(http, "10.0.0.2", "GET /api/v1/cluster/status")).isNotEmpty();
+        assertThat(sentTo(http, "10.0.0.2", "POST /api/v1/nodes/drain/" + A)).hasSize(1);
+    }
+
+    /// The rule does not depend on where the address came from: the recorded endpoint is asked too.
+    @Test
+    void destroy_recordedEndpointServingAnotherCluster_isSkippedForASiblingOfThisOne() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A)
+                                                                       .withHostCluster("10.0.0.1", "other", A);
+
+        assertThat(performDestroy(http)).isEqualTo(ExitCode.SUCCESS);
+        assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST http://10.0.0.1:8080/"));
+        assertThat(sentTo(http, "10.0.0.2", "POST /api/v1/nodes/drain/" + A)).hasSize(1);
+    }
+
+    /// A node that names no cluster (an older version) is not taken for a member.
+    @Test
+    void destroy_noAddressNamingItsCluster_isRefusedWithNothingDrained() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("", A);
+
+        assertThat(performDestroy(http)).isEqualTo(ExitCode.ERROR);
+        assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST "));
+        assertThat(providerCalls).hasValue(0);
+        assertThat(stderr()).contains("http://10.0.0.1:8080: it names no cluster");
     }
 }

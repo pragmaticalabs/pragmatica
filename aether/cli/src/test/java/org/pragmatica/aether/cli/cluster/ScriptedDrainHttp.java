@@ -236,6 +236,13 @@ final class ScriptedDrainHttp implements HttpOperations {
     private final java.util.Set<String> deadHosts = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile String lastRequestOfDyingHost = "";
 
+    /// `host` refuses every connection from the start.
+    ScriptedDrainHttp withDeadHost(String host) {
+        deadHosts.add(host);
+
+        return this;
+    }
+
     /// The host that receives `request` (`METHOD /path`) answers it and refuses every connection from then on: the
     /// management endpoint whose own node has just been drained, or has just died.
     ScriptedDrainHttp withHostDyingAfter(String request) {
