@@ -469,7 +469,8 @@ public final class ScheduledTaskRoutes implements RouteSource {
     private void writeLateOutcome(ScheduledTaskStateKey stateKey,
                                   ScheduledTaskStateValue value,
                                   UnaryOperator<ScheduledTaskStateValue> resolution) {
-        recordOutcome(stateKey, value, held -> held.map(resolution::apply)).onFailure(cause -> logNotRecorded(stateKey, cause));
+        recordOutcome(stateKey, value, held -> held.map(resolution::apply)).onFailure(cause -> logNotRecorded(stateKey,
+                                                                                                              cause));
     }
 
     /// A fire that ended without a success. A timeout of a REMOTE fire says nothing about the callee, so its outcome is
