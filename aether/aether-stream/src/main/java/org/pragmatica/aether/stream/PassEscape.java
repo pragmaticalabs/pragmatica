@@ -9,6 +9,7 @@ import java.util.List;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.utility.warning.OperatorWarnings.SplitText;
 
 
 /// #1934: a throw out of a consumer's delivery pass — a reader that throws instead of failing its promise, or the
@@ -43,6 +44,17 @@ record PassEscape(String thrown, List<String> topFrames) implements Cause {
     @Override
     public String message() {
         return "Delivery pass threw " + thrown;
+    }
+
+    /// `thrown` is the throwable's own text (#4109): an event gets the fixed client text in its place.
+    @Override
+    public String clientMessage() {
+        return "Delivery pass threw " + Causes.ThrowableCause.CLIENT_TEXT;
+    }
+
+    /// The bare thrown part, for a warning whose sentence already says that a pass threw.
+    Cause thrownText() {
+        return SplitText.splitText(thrown, Causes.ThrowableCause.CLIENT_TEXT);
     }
 
     /// The kept frames on one line, innermost first; `(no frames)` for a throwable the JVM created without a trace.

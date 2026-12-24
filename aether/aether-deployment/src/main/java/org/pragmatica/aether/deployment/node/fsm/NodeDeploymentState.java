@@ -2161,7 +2161,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                    artifact,
                                    entry.method(),
                                    entry.config(),
-                                   cause.message());
+                                   cause);
         }
 
         private static String consumerSubject(Artifact artifact, ReactiveManifestEntry entry) {

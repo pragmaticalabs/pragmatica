@@ -1414,7 +1414,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                   org.pragmatica.utility.warning.OperatorWarningCode.PROVISION_ADMISSION_DEFERRED,
                                                                   ADMISSION_SUBJECT,
                                                                   "Core replacement is deferred by capacity admission ({}); it is not asked again for the refusal backoff; it never counts toward the provisioning circuit",
-                                                                  cause.message());
+                                                                  cause);
         }
     }
 
@@ -1754,7 +1754,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                    OperatorWarningCode.CORE_REPLACEMENT_SOURCE_UNRESOLVED,
                                    SOURCE_SUBJECT,
                                    "Core replacement refused, nothing was provisioned: {}",
-                                   cause.message());
+                                   cause);
         }
     }
 
@@ -4953,7 +4953,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                               ? "External node {} joined again but its capacity reservation had been released meanwhile and cannot be admitted again ({}): the node is refused and is being drained; admit it again once capacity allows"
                                                               : "External node {} joined again but its capacity reservation could not be reconciled with the ledger ({}): check the reservation and the ledger",
                                                               nodeId.id(),
-                                                              cause.message());
+                                                              cause);
     }
 
     /// A node is known to be EXTERNAL (started by an operator, not provisioned or admitted by the cluster) only through what the cluster committed about it: an
@@ -5162,7 +5162,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                 int retriesLeft,
                                 org.pragmatica.lang.Cause cause) {
         var before = retriesLeft <= 0
-                     ? raiseMark(nodeId, carried, "after " + FAILED_REAP_RETRIES + " attempts: " + cause.message())
+                     ? raiseMark(nodeId,
+                                 carried,
+                                 "after " + FAILED_REAP_RETRIES + " attempts: " + OperatorWarnings.recordedText(cause))
                      : marks.answered(nodeId,
                                       carried,
                                       held -> held.withRetryDue(true))

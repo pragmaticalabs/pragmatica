@@ -499,8 +499,9 @@ public final class KvBackupService {
                .onFailure(failure -> LOG.warn("Stop-time flush failure marker not written, its recovery event will not fire: {}",
                                               failure.message()));
         warnings.emit(BackupWarning.backupWarning(Code.BACKUP_STOP_FLUSH_FAILED,
-                                                  "the KV backup could not be flushed before this node stopped: " + cause.message()
-                                                 + "; cluster-state changes from the last " + (timing.maxDelayMillis() + timing.quietMillis())
+                                                  "the KV backup could not be flushed before this node stopped: ",
+                                                  cause,
+                                                  "; cluster-state changes from the last " + (timing.maxDelayMillis() + timing.quietMillis())
                                                  + " ms may be missing from the backup, so a whole-cluster restart restores from"
                                                  + " before them. Check the backup repository and remote"));
 
@@ -526,6 +527,12 @@ public final class KvBackupService {
     record StopFlushIncomplete(OutcomeKind outcome, String detail, String message) implements Cause {
         static final Fn2<StopFlushIncomplete, OutcomeKind, String> FACTORY = Causes.forTwoValues("the final flush ended as %s%s",
                                                                                                  StopFlushIncomplete::new);
+
+        /// `detail` can quote a git run that threw (#4109): an event names the outcome only, the node log carries the whole message.
+        @Override
+        public String clientMessage() {
+            return "the final flush ended as " + outcome;
+        }
     }
 
     public Status status() {
@@ -1206,8 +1213,10 @@ public final class KvBackupService {
         }
 
         enter(Status.COMMIT_FAILED,
-              "the local backup repository could not take a commit: " + cause.message()
-             + "; check the [backup] path's disk and permissions and that git is installed");
+              BackupWarning.backupWarning(Code.BACKUP_COMMIT_FAILED,
+                                          "the local backup repository could not take a commit: ",
+                                          cause,
+                                          "; check the [backup] path's disk and permissions and that git is installed"));
         scheduleRetry();
     }
 
@@ -1240,10 +1249,15 @@ public final class KvBackupService {
 
     @Contract
     private void enter(Status next, String detail) {
+        enter(next, BackupWarning.backupWarning(codeFor(next), detail));
+    }
+
+    @Contract
+    private void enter(Status next, BackupWarning warning) {
         var previous = status.getAndSet(next);
 
         if (previous != next) {
-            warnings.emit(BackupWarning.backupWarning(codeFor(next), detail));
+            warnings.emit(warning);
         }
     }
 

@@ -965,7 +965,8 @@ final class NotificationDispatcher {
                                      name,
                                      "KV store " + name
                                     + ": notification dispatcher failed at " + step
-                                    + ": " + cause
+                                    + ": " + Causes.fromThrowable(cause)
+                                                   .clientMessage()
                                     + "; the store is closed and the node is stopping"));
     }
 

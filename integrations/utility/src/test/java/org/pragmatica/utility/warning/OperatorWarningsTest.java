@@ -121,6 +121,21 @@ class OperatorWarningsTest {
 
     /// #752: an INFO code (a recovery notice) is logged at INFO, not WARN, and still reaches the sink.
     @Test
+    void recordedText_hiddenText_returnsClientText_logsFullMessage() {
+        var cause = Causes.fromThrowable(new IllegalStateException(SENTINEL));
+
+        try (var own = LogCapture.capture(OperatorWarnings.class.getName(), Level.TRACE, false)) {
+            var recorded = OperatorWarnings.recordedText(cause);
+
+            assertThat(recorded).isEqualTo(cause.clientMessage())
+                                .doesNotContain(SENTINEL);
+            assertThat(own.messages()).singleElement()
+                                      .asString()
+                                      .contains(SENTINEL);
+        }
+    }
+
+    @Test
     void raise_infoCode_logsAtInfo_notWarn() {
         OperatorWarnings.raise(SITE_LOG,
                                OperatorWarningSink.handingOffTo(emitted::add),

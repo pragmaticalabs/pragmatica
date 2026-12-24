@@ -4,11 +4,13 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.backup;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
+import org.pragmatica.utility.warning.OperatorWarnings.SplitText;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,8 +19,9 @@ import org.slf4j.LoggerFactory;
 /// An operator-facing backup condition (#1532), emitted on TRANSITIONS only — entering a failing or
 /// gated state, and recovering from one — never once per retry.
 ///
-/// `detail` always names what the operator can do about it.
-public record BackupWarning(Code code, String detail) {
+/// `detail` always names what the operator can do about it. It is the node log's text; `clientDetail` is what the cluster
+/// event carries, which differs only where a failure's text is part of the sentence (#4109).
+public record BackupWarning(Code code, String detail, String clientDetail) {
     public enum Code {
         /// A foreign or older lineage holds the backup head; this cluster will not overwrite it.
         BACKUP_GATED,
@@ -66,7 +69,14 @@ public record BackupWarning(Code code, String detail) {
     }
 
     public static BackupWarning backupWarning(Code code, String detail) {
-        return new BackupWarning(code, detail);
+        return new BackupWarning(code, detail, detail);
+    }
+
+    /// A condition whose sentence quotes a failure: its full message for the log, its client message for the cluster event.
+    public static BackupWarning backupWarning(Code code, String before, Cause cause, String after) {
+        var text = SplitText.splitText(before, cause, after);
+
+        return new BackupWarning(code, text.message(), text.clientMessage());
     }
 
     /// Where warnings go. Loud operator warnings are also cluster events (owner ruling, #1617).
@@ -89,7 +99,8 @@ public record BackupWarning(Code code, String detail) {
                                                                                                            code,
                                                                                                            SUBJECT,
                                                                                                            "{}",
-                                                                                                           warning.detail()))
+                                                                                                           SplitText.splitText(warning.detail(),
+                                                                                                                               warning.clientDetail())))
                                                  .onEmpty(() -> log(warning));
         }
     }

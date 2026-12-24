@@ -446,7 +446,7 @@ public sealed interface ClusterEventsAssembly {
                                OperatorWarningCode.CLUSTER_EVENTS_REGISTRATION_REFUSED,
                                "system:cluster-events",
                                "system:cluster-events was not registered: {} — correct [replication.cluster_events] and re-apply the cluster config",
-                               cause.message());
+                               cause);
         alertManager.injectLocal(OperatorWarningCode.CLUSTER_EVENTS_REGISTRATION_REFUSED.code(),
                                  "CRITICAL",
                                  "system:cluster-events was not registered: " + cause.message()

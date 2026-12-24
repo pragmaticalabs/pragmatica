@@ -96,8 +96,8 @@ public final class NodeReplacementWiring {
     public static Promise<DrainOutcome> drainOutcomeOf(Promise<Unit> admission) {
         return admission.<DrainOutcome> map(_ -> DrainOutcome.admitted())
                         .recover(cause -> NodeLifecycleRoutes.isSliceFloorRefusal(cause)
-                                          ? DrainOutcome.blocked(cause.message())
-                                          : DrainOutcome.pending(cause.message()));
+                                          ? DrainOutcome.blocked(OperatorWarnings.recordedText(cause))
+                                          : DrainOutcome.pending(OperatorWarnings.recordedText(cause)));
     }
 
     /// The listener that turns each committed transition into its operator events, on the node that owns the cluster-events
@@ -538,12 +538,14 @@ public final class NodeReplacementWiring {
         /// tried again on the next tick, bounded by the provisioning deadline, whose cause then names it. Any other cause fails the provision.
         private EffectResult provisionFailed(NodeReplacementValue record, Cause cause) {
             if (cause instanceof org.pragmatica.aether.deployment.cluster.FleetInventoryInitializing) {
-                provisionWait.put(record.replacement(), cause.message());
+                var why = OperatorWarnings.recordedText(cause);
 
-                return new EffectResult.Deferred("provisioning deferred: " + cause.message());
+                provisionWait.put(record.replacement(), why);
+
+                return new EffectResult.Deferred("provisioning deferred: " + why);
             }
 
-            return new EffectResult.Failed(cause.message());
+            return new EffectResult.Failed(OperatorWarnings.recordedText(cause));
         }
 
         private EffectResult provisionDispatched(NodeReplacementValue record) {
@@ -599,16 +601,18 @@ public final class NodeReplacementWiring {
         }
 
         private EffectResult notConfirmed(NodeId node, Cause cause, boolean boundedByRetiring) {
-            reapFailure.put(node, cause.message());
+            var why = OperatorWarnings.recordedText(cause);
+
+            reapFailure.put(node, why);
             if (boundedByRetiring && in.clock().getAsLong() - reapSince.getOrDefault(node,
                                                                                      in.clock().getAsLong()) > in.timings()
                                                                                                                  .retiringMs()) {
                 reapSince.remove(node);
 
-                return new EffectResult.Failed(cause.message());
+                return new EffectResult.Failed(why);
             }
 
-            return new EffectResult.Deferred("termination not confirmed: " + cause.message());
+            return new EffectResult.Deferred("termination not confirmed: " + why);
         }
 
         private Promise<EffectResult> drain(NodeId original, NodeReplacementValue record) {
@@ -616,7 +620,7 @@ public final class NodeReplacementWiring {
                                                                      .apply(original)
                                                                      .<EffectResult> map(outcome -> drained(original,
                                                                                                             outcome))
-                                                                     .recover(cause -> new EffectResult.Deferred("drain admission failed: " + cause.message())));
+                                                                     .recover(cause -> new EffectResult.Deferred("drain admission failed: " + OperatorWarnings.recordedText(cause))));
         }
 
         /// While both nodes are still up, ask the provider whether it lists them: an instance seen here is one a later empty listing can

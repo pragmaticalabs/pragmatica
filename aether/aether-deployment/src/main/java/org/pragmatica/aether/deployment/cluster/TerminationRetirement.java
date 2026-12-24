@@ -312,7 +312,7 @@ public interface TerminationRetirement {
                                            "The directive and departure record of terminated node {} are still not retired after {}: the last attempt was refused ({}). Nothing else removes them under FSM2; the retirement keeps retrying while the unit is the one first read",
                                            node.id(),
                                            overdue.after(),
-                                           cause.message());
+                                           cause);
                 }
             }
 
@@ -325,7 +325,7 @@ public interface TerminationRetirement {
                                            node.id(),
                                            "The retirement of the directive and departure record of node {} ended: {}",
                                            node.id(),
-                                           outcome.fold(Cause::message, _ -> "it committed, or neither key was left"));
+                                           outcome.<Object> fold(cause -> cause, _ -> "it committed, or neither key was left"));
                 }
             }
         }
