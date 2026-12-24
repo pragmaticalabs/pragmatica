@@ -1,0 +1,2 @@
+### Fixed (2026-12-24 — #2073: a DHT request could be delivered after its caller gave up)
+- **A buffered DHT request could reach a peer after the operation had ended** (#2073). Requests of the DHT client and pages of a departure push now ask the transport to drop the frame for a disconnected peer once the remaining wait has passed, instead of keeping it up to the 30 s buffer limit. Anti-entropy messages and responses keep that limit. [verified: `DistributedDHTClientOfflineExpiryTest`, `DepartureSendTimeoutTest`, `DhtAssemblyNetworkAdapterTest`]

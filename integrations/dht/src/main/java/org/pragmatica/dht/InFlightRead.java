@@ -93,6 +93,11 @@ final class InFlightRead {
         return unit();
     }
 
+    /// The read's original operation deadline, which also bounds how long any of its request frames may wait for a peer.
+    long deadlineNanos() {
+        return deadlineNanos;
+    }
+
     /// Take the outstanding correlation id of a departed target, if it still owes a reply.
     Option<String> claim(NodeId departed) {
         return option(outstanding.remove(departed));

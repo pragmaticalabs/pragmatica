@@ -36,6 +36,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Deadline;
 import org.pragmatica.utility.IdGenerator;
 
 import org.slf4j.Logger;
@@ -174,6 +175,16 @@ public final class DistributedDHTClient implements DHTClient {
 
     @Override
     public Promise<Option<byte[]>> get(byte[] key) {
+        return quorumRead(key,
+                          readDeadlineNanos(),
+                          () -> config.get()
+                                      .operationTimeout());
+    }
+
+    /// The quorum read behind [#get(byte[])] and behind a verified read's fallback. No request frame outlives its
+    /// caller's wait for a disconnected peer (#2073): the first reads expire by `deadlineNanos`, a probe by `probeWait`
+    /// as it stands when the probe is sent.
+    private Promise<Option<byte[]>> quorumRead(byte[] key, long deadlineNanos, Supplier<TimeSpan> probeWait) {
         if (!node.replicationResolved()) {
             return DHTError.REPLICATION_UNRESOLVED.promise();
         }
@@ -193,7 +204,6 @@ public final class DistributedDHTClient implements DHTClient {
         }
 
         Promise<Option<DHTMessage.KeyValue>> promise = Promise.promise();
-        var deadlineNanos = readDeadlineNanos();
         var collector = QuorumCollector.newestEntryCollector(quorum, targets.size(), promise);
         var read = InFlightRead.inFlightRead(key, collector, deadlineNanos, DEFAULT_READ_REISSUE_LIMIT);
         var unsubscribe = node.ring().onNodeRemoved(departed -> reissueAfterDeparture(read, departed));
@@ -207,7 +217,8 @@ public final class DistributedDHTClient implements DHTClient {
                       .flatMap(quorumResult -> resolveOrFallback(key,
                                                                  quorumResult,
                                                                  collector,
-                                                                 targets.size()));
+                                                                 targets.size(),
+                                                                 probeWait));
     }
 
     /// Verified single-replica read (A6, spec A3b), hedged (D2) and gated by freshness (D4).
@@ -315,7 +326,8 @@ public final class DistributedDHTClient implements DHTClient {
         dispatchTracked(target,
                         new DHTMessage.VerifiedReadRequest(correlationId, node.nodeId(), key, sha256, existsOnly),
                         correlationId,
-                        collector);
+                        collector,
+                        remaining(deadlineNanos));
 
         return answer.timeout(remaining(deadlineNanos))
                      .recover(_ -> none())
@@ -363,8 +375,10 @@ public final class DistributedDHTClient implements DHTClient {
     private Promise<Option<byte[]>> quorumVerified(byte[] key, byte[] sha256, long readDeadline) {
         node.repair().noteVerifiedReadQuorumFallback();
 
-        return get(key).timeout(remaining(readDeadline))
-                  .map(value -> value.filter(present -> hashMatches(present, sha256, "the quorum read")));
+        return quorumRead(key,
+                          readDeadline,
+                          () -> remaining(readDeadline)).timeout(remaining(readDeadline))
+                         .map(value -> value.filter(present -> hashMatches(present, sha256, "the quorum read")));
     }
 
     @Override
@@ -982,7 +996,7 @@ public final class DistributedDHTClient implements DHTClient {
         var correlationId = IdGenerator.generate();
 
         read.expect(target, correlationId);
-        sendRemoteGet(target, read.key(), read.collector(), correlationId);
+        sendRemoteGet(target, read.key(), read.collector(), correlationId, remaining(read.deadlineNanos()));
     }
 
     /// A target of an in-flight read left the ring: its reply may never come, and waiting for it
@@ -1026,7 +1040,7 @@ public final class DistributedDHTClient implements DHTClient {
             var correlationId = IdGenerator.generate();
 
             read.expect(replacement, correlationId);
-            sendRemoteGet(replacement, read.key(), single, correlationId);
+            sendRemoteGet(replacement, read.key(), single, correlationId, remaining(read.deadlineNanos()));
         }
     }
 
@@ -1091,8 +1105,9 @@ public final class DistributedDHTClient implements DHTClient {
     private Promise<Option<byte[]>> resolveOrFallback(byte[] key,
                                                       Option<DHTMessage.KeyValue> quorumResult,
                                                       QuorumCollector<Option<DHTMessage.KeyValue>> rSetCollector,
-                                                      int rSetLive) {
-        return quorumResult.fold(() -> fallbackResolve(key, rSetCollector, rSetLive),
+                                                      int rSetLive,
+                                                      Supplier<TimeSpan> probeWait) {
+        return quorumResult.fold(() -> fallbackResolve(key, rSetCollector, rSetLive, probeWait),
                                  newest -> Promise.success(liveValue(newest)));
     }
 
@@ -1108,12 +1123,13 @@ public final class DistributedDHTClient implements DHTClient {
     /// resolution in FULL mode is stage-2 durable-tier territory.
     private Promise<Option<byte[]>> fallbackResolve(byte[] key,
                                                     QuorumCollector<Option<DHTMessage.KeyValue>> rSetCollector,
-                                                    int rSetLive) {
+                                                    int rSetLive,
+                                                    Supplier<TimeSpan> probeWait) {
         var fallbackTargets = fallbackTargets(key);
 
         return fallbackTargets.isEmpty()
                ? reportAfterRSetSettles(key, rSetCollector, rSetLive)
-               : probeAndRepair(key, fallbackTargets, rSetCollector, rSetLive);
+               : probeAndRepair(key, fallbackTargets, rSetCollector, rSetLive, probeWait);
     }
 
     /// The ring is no bigger than the R-set (a 3-node cluster, or FULL replication): there is nothing to probe, so
@@ -1151,10 +1167,11 @@ public final class DistributedDHTClient implements DHTClient {
     private Promise<Option<byte[]>> probeAndRepair(byte[] key,
                                                    List<NodeId> fallbackTargets,
                                                    QuorumCollector<Option<DHTMessage.KeyValue>> rSetCollector,
-                                                   int rSetLive) {
+                                                   int rSetLive,
+                                                   Supplier<TimeSpan> probeWait) {
         var probesFailed = new AtomicInteger();
 
-        return Promise.allOf(probeAll(key, fallbackTargets, probesFailed))
+        return Promise.allOf(probeAll(key, fallbackTargets, probesFailed, probeWait))
                       .map(DistributedDHTClient::newestFound)
                       .flatMap(found -> resolveFallbackOutcome(key,
                                                                found,
@@ -1192,9 +1209,10 @@ public final class DistributedDHTClient implements DHTClient {
 
     private List<Promise<Option<DHTMessage.KeyValue>>> probeAll(byte[] key,
                                                                 List<NodeId> fallbackTargets,
-                                                                AtomicInteger probesFailed) {
+                                                                AtomicInteger probesFailed,
+                                                                Supplier<TimeSpan> probeWait) {
         return fallbackTargets.stream()
-                              .map(target -> probeTarget(target, key, probesFailed))
+                              .map(target -> probeTarget(target, key, probesFailed, probeWait))
                               .toList();
     }
 
@@ -1202,14 +1220,17 @@ public final class DistributedDHTClient implements DHTClient {
     /// primitives as the quorum path but against a lone target (quorum 1 of 1). A transport refusal
     /// or timeout degrades to an empty result rather than failing, so one dead fallback candidate
     /// never aborts the probe.
-    private Promise<Option<DHTMessage.KeyValue>> probeTarget(NodeId target, byte[] key, AtomicInteger probesFailed) {
+    private Promise<Option<DHTMessage.KeyValue>> probeTarget(NodeId target,
+                                                             byte[] key,
+                                                             AtomicInteger probesFailed,
+                                                             Supplier<TimeSpan> probeWait) {
         Promise<Option<DHTMessage.KeyValue>> probe = Promise.promise();
         var collector = QuorumCollector.newestEntryCollector(1, 1, probe);
 
         if (target.equals(node.nodeId())) {
             handleLocalGet(key, collector);
         } else {
-            sendRemoteGet(target, key, collector);
+            sendRemoteGet(target, key, collector, IdGenerator.generate(), probeWait.get());
         }
 
         return probe.timeout(config.get().operationTimeout())
@@ -1397,19 +1418,17 @@ public final class DistributedDHTClient implements DHTClient {
         handleLocalGet(key, collector);
     }
 
-    private void sendRemoteGet(NodeId target, byte[] key, QuorumCollector<Option<DHTMessage.KeyValue>> collector) {
-        sendRemoteGet(target, key, collector, IdGenerator.generate());
-    }
-
     private void sendRemoteGet(NodeId target,
                                byte[] key,
                                QuorumCollector<Option<DHTMessage.KeyValue>> collector,
-                               String correlationId) {
+                               String correlationId,
+                               TimeSpan callerWait) {
         track(correlationId, collector);
         dispatchTracked(target,
                         new DHTMessage.GetRequest(correlationId, node.nodeId(), key),
                         correlationId,
-                        collector);
+                        collector,
+                        callerWait);
     }
 
     private void sendRemotePut(NodeId target,
@@ -1432,7 +1451,8 @@ public final class DistributedDHTClient implements DHTClient {
                                                   stamp.replicationVersion(),
                                                   stamp.repair()),
                         correlationId,
-                        collector);
+                        collector,
+                        config.get().operationTimeout());
     }
 
     private void sendRemoteRemove(NodeId target, byte[] key, WriteStamp stamp, QuorumCollector<Boolean> collector) {
@@ -1449,7 +1469,8 @@ public final class DistributedDHTClient implements DHTClient {
                                                      stamp.epochCounter(),
                                                      stamp.replicationVersion()),
                         correlationId,
-                        collector);
+                        collector,
+                        config.get().operationTimeout());
     }
 
     private void sendRemoteExists(NodeId target, byte[] key, QuorumCollector<Option<DHTMessage.KeyValue>> collector) {
@@ -1459,7 +1480,8 @@ public final class DistributedDHTClient implements DHTClient {
         dispatchTracked(target,
                         new DHTMessage.ExistsRequest(correlationId, node.nodeId(), key),
                         correlationId,
-                        collector);
+                        collector,
+                        config.get().operationTimeout());
     }
 
     /// Fan a request to a remote target via `send`, and short-circuit the per-op
@@ -1473,11 +1495,16 @@ public final class DistributedDHTClient implements DHTClient {
     /// per-op `operationTimeout`. This is the architectural answer to the 1MB-push hang
     /// and 08-resources/Deploy_SQL_app slowdown — see
     /// `aether/docs/specs/dht-resilience-spec.md` Layer 3.
+    /// `callerWait` is how long the operation behind this request still waits. It, further bounded by the caller's own
+    /// [Deadline], caps how long the frame may sit in the transport's buffer for a disconnected peer (#2073).
     private <T> void dispatchTracked(NodeId target,
                                      ProtocolMessage message,
                                      String correlationId,
-                                     QuorumCollector<T> collector) {
-        var _ = network.send(target, message)
+                                     QuorumCollector<T> collector,
+                                     TimeSpan callerWait) {
+        var _ = network.send(target,
+                             message,
+                             Deadline.current().bounded(callerWait))
                        .onSuccess(outcome -> {
                                       if (!outcome.isSent()) {
                                           failOwnedSlot(correlationId,
