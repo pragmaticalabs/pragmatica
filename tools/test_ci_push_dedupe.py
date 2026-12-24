@@ -454,7 +454,7 @@ class DraftTest(unittest.TestCase):
 
 
 class ScopeTest(unittest.TestCase):
-    """O-1224-SPEED: the push-dedupe `scope` step, executed. `light` is true only for a pull request whose head and base are both
+    """The push-dedupe `scope` step, executed. `light` is true only for a pull request whose head and base are both
     this repository and which does not carry `full-ci`; every other event and every unreadable answer runs the tests. It reads
     the pull request from the API, not the event payload, so that re-running a run sees a label added after it started."""
 

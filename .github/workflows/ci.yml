@@ -56,13 +56,15 @@ jobs:
   # arm reads the event payload, never an output of this job (a cancelled or failed push-dedupe has none). A payload without
   # the field (push, merge_group, workflow_dispatch) is not a draft and runs. Pinned by tools/test_ci_push_dedupe.py.
   #
-  # light (O-1224-SPEED): a pull request whose head and base are both this repository was tested on the project's own build hosts
+  # light: a pull request whose head and base are both this repository was tested on the project's own build hosts
   # before it was marked ready, so its run tests nothing: test-group is skipped, and build-and-test, forge-tests, stub-suites and
   # the ember and consensus shards start, say why, and report success. static-gates runs in full, and so do the stub-suites
   # checks that exist only on a pull request (lint, flake allow-list, .temper). The label `full-ci` turns this off: it is read
   # from the API, so "Re-run all jobs" sees a label added after the run started. A fork, an unreadable answer and every
   # merge_group, push and workflow_dispatch run test everything. Until the queue runs them, such a PR has NOT run on GitHub:
-  # the module tests, forge-tests with its blueprint JBCT check, the shards and the stub suites.
+  # the module tests, forge-tests with its blueprint JBCT check, the shards and the stub suites. Tests that only depend on the
+  # change (ember, the blueprint deployments) may run for the first time in the queue. A change to consensus, membership, DHT,
+  # ownership or node start/stop should carry `full-ci`.
   push-dedupe:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1026,11 +1028,11 @@ jobs:
     timeout-minutes: 25
 
     steps:
-      # Full history: the flake allow-list growth check below needs the merge base of the PR head and its base branch.
       - name: Say why nothing is tested here
         if: needs.push-dedupe.outputs.light == 'true'
         run: echo "::notice::not tested in this run - a pull request from this repository was tested before it was marked ready; the merge queue tests everything, and the label full-ci tests everything here"
 
+      # Full history: the flake allow-list growth check below needs the merge base of the PR head and its base branch.
       - name: Checkout code
         uses: actions/checkout@v5
         with:
