@@ -432,11 +432,13 @@ public sealed interface ManagementApiResponses {
     /// monotonic advancement without relying on the warn-then-pass demotion the route
     /// was designed to replace. `previousExecutionMs == 0` when the task had no prior
     /// state entry; `currentExecutionMs` is always `> previousExecutionMs` on success.
+    /// `outcome` says whether the run was recorded: when it was not (#4334), `currentExecutionMs` is the start of the run and no state row has it.
     record ScheduledTaskInjectResponse(String section,
                                        String artifact,
                                        String method,
                                        long previousExecutionMs,
-                                       long currentExecutionMs) {}
+                                       long currentExecutionMs,
+                                       String outcome) {}
 
     /// Wire shape for `GET /api/scheduled-tasks/executions-by-node` (P-NEW-H, 2026-05-21).
     /// Surfaces per-node execution attribution for a scheduled task identified by the

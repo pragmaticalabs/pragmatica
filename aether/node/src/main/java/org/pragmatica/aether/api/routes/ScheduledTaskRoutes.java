@@ -36,6 +36,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskPauseValue;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite.Decision;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
@@ -44,16 +47,24 @@ import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.http.routing.PathParameter.aString;
 
 
 @SuppressWarnings("JBCT-RET-01")
 public final class ScheduledTaskRoutes implements RouteSource {
+    private static final Logger log = LoggerFactory.getLogger(ScheduledTaskRoutes.class);
+    static final String OUTCOME_RECORDED = "ran, outcome recorded";
+    static final String OUTCOME_NOT_RECORDED = "ran, outcome not recorded";
     private static final Cause TASK_NOT_FOUND = Causes.cause("Scheduled task not found");
     private static final String DEV_MODE_ENV = "AETHER_INSECURE_DEV_MODE";
 
@@ -377,35 +388,89 @@ public final class ScheduledTaskRoutes implements RouteSource {
                                                                         ScheduledTaskInjectRequest req,
                                                                         long previousExecutionMs,
                                                                         long firedAt) {
-        var value = ScheduledTaskStateValue.successState(priorState, 0, firedAt);
-        KVCommand<AetherKey> command = new KVCommand.Put<>(stateKey, value);
+        return recordOutcome(stateKey,
+                             ScheduledTaskStateValue.successState(priorState, 0, firedAt),
+                             held -> Option.some(ScheduledTaskStateValue.successState(held, 0, firedAt))).fold(result -> Promise.success(ranResponse(stateKey,
+                                                                                                                                                     req,
+                                                                                                                                                     previousExecutionMs,
+                                                                                                                                                     firedAt,
+                                                                                                                                                     result)));
+    }
 
-        return nodeSupplier.get()
-                           .apply(List.of(command))
-                           .map(_ -> new ScheduledTaskInjectResponse(req.section(),
-                                                                     req.artifact(),
-                                                                     req.method(),
-                                                                     previousExecutionMs,
-                                                                     value.lastExecutionAt()));
+    /// The task ran, so the answer is a success whatever became of its record (#4334): an error would invite a repeat of the run. FER: the
+    /// response says that the outcome is not recorded, and the WARN names why.
+    private static ScheduledTaskInjectResponse ranResponse(ScheduledTaskStateKey stateKey,
+                                                           ScheduledTaskInjectRequest req,
+                                                           long previousExecutionMs,
+                                                           long firedAt,
+                                                           Result<ScheduledTaskStateValue> recorded) {
+        return recorded.onFailure(cause -> logNotRecorded(stateKey, cause))
+                       .fold(_ -> injectResponse(req, previousExecutionMs, firedAt, OUTCOME_NOT_RECORDED),
+                             value -> injectResponse(req,
+                                                     previousExecutionMs,
+                                                     value.lastExecutionAt(),
+                                                     OUTCOME_RECORDED));
+    }
+
+    private static ScheduledTaskInjectResponse injectResponse(ScheduledTaskInjectRequest req,
+                                                              long previousExecutionMs,
+                                                              long currentExecutionMs,
+                                                              String outcome) {
+        return new ScheduledTaskInjectResponse(req.section(),
+                                               req.artifact(),
+                                               req.method(),
+                                               previousExecutionMs,
+                                               currentExecutionMs,
+                                               outcome);
+    }
+
+    private static void logNotRecorded(ScheduledTaskStateKey stateKey, Cause cause) {
+        log.warn("The outcome of an injected run is not recorded under {}: {}", stateKey.asString(), cause.message());
+    }
+
+    /// Writes `first`. When that is refused as older than a newer write of the row, the value is made again from the committed row, so
+    /// nothing the newer write recorded is lost (#4334); no value then means there is nothing left to record. Returns the value written.
+    private Promise<ScheduledTaskStateValue> recordOutcome(ScheduledTaskStateKey stateKey,
+                                                           ScheduledTaskStateValue first,
+                                                           Fn1<Option<ScheduledTaskStateValue>, Option<ScheduledTaskStateValue>> overHeld) {
+        return DecidedWrite.<AetherKey, ScheduledTaskStateValue, ScheduledTaskStateValue> decidedWrite(nodeSupplier.get()::apply,
+                                                                                                       List.of(stateKey),
+                                                                                                       ScheduledTaskStateValue.class,
+                                                                                                       held -> outcomeDecision(stateKey,
+                                                                                                                               first,
+                                                                                                                               overHeld.apply(held.getFirst())))
+                           .submit(outcomeWrite(stateKey, first));
+    }
+
+    private static Decision<AetherKey, ScheduledTaskStateValue> outcomeDecision(ScheduledTaskStateKey stateKey,
+                                                                                ScheduledTaskStateValue first,
+                                                                                Option<ScheduledTaskStateValue> next) {
+        return next.fold(() -> new Decision.Done<>(first), value -> outcomeWrite(stateKey, value));
+    }
+
+    private static Decision.Write<AetherKey, ScheduledTaskStateValue> outcomeWrite(ScheduledTaskStateKey stateKey,
+                                                                                   ScheduledTaskStateValue value) {
+        return new Decision.Write<>(List.of(new KVCommand.Put<>(stateKey, value)), _ -> value);
     }
 
     /// The callee's response arrived after the injected fire had been recorded as UNKNOWN, or the invoker gave the fire up.
     /// Applied to the row as it is now, except that a row older than the fire itself (its UNKNOWN commit not yet visible)
     /// is replaced by `written` as the base, so the sequence never goes backwards (#1723). A row that is gone has nothing
-    /// to resolve.
+    /// to resolve. After a refusal the committed row is the base as it is: it was read after the fire's own row was written.
     private void resolveLateOutcome(ScheduledTaskStateKey stateKey,
                                     ScheduledTaskStateValue written,
                                     UnaryOperator<ScheduledTaskStateValue> resolution) {
         stateRegistry.stateFor(stateKey)
                      .map(row -> ScheduledTaskStateValue.resolutionBase(row, written))
                      .map(resolution::apply)
-                     .onPresent(value -> writeLateOutcome(stateKey, value));
+                     .onPresent(value -> writeLateOutcome(stateKey, value, resolution));
     }
 
-    private void writeLateOutcome(ScheduledTaskStateKey stateKey, ScheduledTaskStateValue value) {
-        KVCommand<AetherKey> command = new KVCommand.Put<>(stateKey, value);
-
-        nodeSupplier.get().apply(List.of(command));
+    private void writeLateOutcome(ScheduledTaskStateKey stateKey,
+                                  ScheduledTaskStateValue value,
+                                  UnaryOperator<ScheduledTaskStateValue> resolution) {
+        recordOutcome(stateKey, value, held -> held.map(resolution::apply)).onFailure(cause -> logNotRecorded(stateKey,
+                                                                                                              cause));
     }
 
     /// A fire that ended without a success. A timeout of a REMOTE fire says nothing about the callee, so its outcome is
@@ -414,21 +479,47 @@ public final class ScheduledTaskRoutes implements RouteSource {
                                         Option<ScheduledTaskStateValue> priorState,
                                         Cause cause,
                                         long firedAt) {
-        var value = cause instanceof SliceInvokerError.CompletionUnknown
-                    ? ScheduledTaskStateValue.unknownOutcomeState(priorState, 0, firedAt)
-                    : ScheduledTaskStateValue.failureState(priorState, 0, firedAt, cause.clientMessage());
-        KVCommand<AetherKey> command = new KVCommand.Put<>(stateKey, value);
+        var first = failedOutcome(priorState, cause, firedAt);
 
-        nodeSupplier.get().apply(List.of(command));
+        recordOutcome(stateKey,
+                      first,
+                      held -> Option.some(failedOutcome(held, cause, firedAt))).onSuccess(written -> followLateOutcome(stateKey,
+                                                                                                                       written,
+                                                                                                                       cause))
+                     .onFailure(failure -> afterUnrecordedFailure(stateKey, first, cause, failure));
+    }
+
+    /// FER: the caller already gets the failure of the run itself, and the WARN names the missing record. A record that never won against newer
+    /// writes is certainly not there, and its sequence number may belong to another fire, so a late answer has nothing to resolve. After any
+    /// other failure the record may be there, and the late answer is still followed.
+    private void afterUnrecordedFailure(ScheduledTaskStateKey stateKey,
+                                        ScheduledTaskStateValue first,
+                                        Cause cause,
+                                        Cause failure) {
+        logNotRecorded(stateKey, failure);
+        if (! (failure instanceof EnsureWrite.NotSettled)) {
+            followLateOutcome(stateKey, first, cause);
+        }
+    }
+
+    private static ScheduledTaskStateValue failedOutcome(Option<ScheduledTaskStateValue> prior,
+                                                         Cause cause,
+                                                         long firedAt) {
+        return cause instanceof SliceInvokerError.CompletionUnknown
+               ? ScheduledTaskStateValue.unknownOutcomeState(prior, 0, firedAt)
+               : ScheduledTaskStateValue.failureState(prior, 0, firedAt, cause.clientMessage());
+    }
+
+    private void followLateOutcome(ScheduledTaskStateKey stateKey, ScheduledTaskStateValue written, Cause cause) {
         if (cause instanceof SliceInvokerError.CompletionUnknown unknown) {
-            var fireSeq = value.fireSeq();
+            var fireSeq = written.fireSeq();
 
             unknown.lateOutcome()
                    .onSuccess(_ -> resolveLateOutcome(stateKey,
-                                                      value,
+                                                      written,
                                                       base -> ScheduledTaskStateValue.lateSuccessState(base, fireSeq)))
                    .onFailure(late -> resolveLateOutcome(stateKey,
-                                                         value,
+                                                         written,
                                                          base -> ScheduledTaskStateValue.lateFailureState(base,
                                                                                                           fireSeq,
                                                                                                           late.clientMessage())));
