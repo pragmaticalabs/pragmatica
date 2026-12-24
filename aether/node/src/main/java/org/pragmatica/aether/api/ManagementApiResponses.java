@@ -979,38 +979,16 @@ public sealed interface ManagementApiResponses {
     /// `route` (#686) is the client's claim of who fills the pools the plan changes. Absent, the server keeps the pre-#686
     /// rule: structural actions are refused as unsupported. Present, the server recomputes the route of every pool-changing
     /// action and refuses the plan on a mismatch, so the claim selects the check and never decides the outcome.
-    /// `dryRun` (#4480): the server answers what the apply would do, refusals included, and writes nothing. A client that
-    /// does not send it asks for a real apply.
-    record ApplyConfigRequest(String tomlContent,
-                              long expectedVersion,
-                              Option<ApplyRoute> route,
-                              Option<Boolean> dryRun) {
-        public boolean dryRunRequested() {
-            return dryRun.or(false);
-        }
-    }
+    record ApplyConfigRequest(String tomlContent, long expectedVersion, Option<ApplyRoute> route) {}
 
-    /// What `POST /api/v1/cluster/config` did: `STORED` committed the config; `UNCHANGED` found nothing to change and wrote
-    /// nothing; `WOULD_STORE` answers a dry run, so nothing was written and a real apply would commit it.
-    enum ApplyOutcome {
-        STORED,
-        UNCHANGED,
-        WOULD_STORE
-    }
-
-    record ApplyConfigResponse(long configVersion,
-                               String clusterName,
-                               int coreCount,
-                               long updatedAt,
-                               ApplyOutcome outcome) {}
+    record ApplyConfigResponse(long configVersion, String clusterName, int coreCount, long updatedAt) {}
 
     record DryRunResponse(String clusterName,
                           long fromVersion,
                           long toVersion,
                           List<String> plannedChanges,
                           int changeCount,
-                          int rejectedCount,
-                          ApplyOutcome outcome) {}
+                          int rejectedCount) {}
 
     /// Scale one (source, role) to `count` (RFC-0017 C1).
     ///
