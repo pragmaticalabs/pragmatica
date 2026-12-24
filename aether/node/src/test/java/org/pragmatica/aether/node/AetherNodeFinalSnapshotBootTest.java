@@ -184,7 +184,7 @@ class AetherNodeFinalSnapshotBootTest {
     void restart_withADegradedDiskTier_doesNotCountTheRestoredNameAsAHeldCopy() {
         var content = "held-in-memory-only".getBytes(UTF_8);
 
-        node = started(boot(degradedDiskTier()));
+        node = started(boot(degradedDiskTiers()));
 
         var before = node.storageSetups().get("artifacts").instance();
 
@@ -197,7 +197,7 @@ class AetherNodeFinalSnapshotBootTest {
         var report = node.stop().await(AetherNode.STOP_BUDGET).unwrap();
 
         assertThat(report.isClean()).as(report.summary()).isTrue();
-        node = started(boot(degradedDiskTier()));
+        node = started(boot(degradedDiskTiers()));
 
         var after = node.storageSetups().get("artifacts").instance();
 
@@ -254,7 +254,7 @@ class AetherNodeFinalSnapshotBootTest {
     }
 
     private AetherNode boot() {
-        return boot(HermeticStorage.storageConfigAt(tempDir, false));
+        return boot(Map.of("artifacts", HermeticStorage.storageConfigAt(tempDir, false)));
     }
 
     /// Starts a lone node and waits until it is active, playing the leader it never elects.
@@ -267,13 +267,18 @@ class AetherNodeFinalSnapshotBootTest {
         return booted;
     }
 
+    /// `artifacts` and `content` both degraded: left to the node, `content` derives its snapshot path beside the uncreatable disk path.
+    private Map<String, StorageConfig> degradedDiskTiers() {
+        return Map.of("artifacts", degradedDiskTier("artifacts"), "content", degradedDiskTier("content"));
+    }
+
     /// A disk path the node cannot create, not set by an operator, beside a snapshot path it can write: the node boots degraded.
-    private StorageConfig degradedDiskTier() {
-        var writable = HermeticStorage.storageConfigAt(tempDir, false);
+    private StorageConfig degradedDiskTier(String instance) {
+        var writable = HermeticStorage.storageConfigAt(tempDir.resolve(instance), false);
 
         return StorageConfig.storageConfig(writable.memoryMaxBytes(),
                                            writable.diskMaxBytes(),
-                                           HermeticStorage.uncreatableRootIn(tempDir).resolve("storage").toString(),
+                                           HermeticStorage.uncreatableRootIn(tempDir).resolve(instance).toString(),
                                            writable.snapshotPath(),
                                            writable.snapshotMutationThreshold(),
                                            writable.snapshotMaxInterval(),
@@ -282,12 +287,12 @@ class AetherNodeFinalSnapshotBootTest {
                                            false);
     }
 
-    private AetherNode boot(StorageConfig artifacts) {
+    private AetherNode boot(Map<String, StorageConfig> storage) {
         return AetherNode.aetherNode(AetherNodeContentStorageWarnBootTest.minimalConfig(NodeId.nodeId(NODE).unwrap(),
                                                                                         Option.none(),
                                                                                         Option.none(),
                                                                                         ConfigurationProvider.builder().build(),
-                                                                                        Map.of("artifacts", artifacts)),
+                                                                                        storage),
                                      () -> {})
                          .unwrap();
     }
