@@ -993,24 +993,27 @@ public sealed interface Blueprints {
         if (!throttled) {
             m.blueprints.get(id)
                         .filter(value -> !value.registerOnly())
-                        .filter(value -> hasUncommittedTarget(m, value))
+                        .filter(value -> hasUncommittedTarget(m, ctx, value))
                         .onPresent(value -> redeclare(m, ctx, id, value));
         }
 
         return m;
     }
 
-    /// A slice needs the batch again when its target is neither committed nor in flight. The first declaration's put is in flight until it
-    /// commits, is refused (then the awaited-target sweep re-sends it at its bound, 6.2) or is dropped unsent ([#releaseUnsent]); without
-    /// the in-flight conjunct the first reconcile after a publish re-submits the batch the declaration just sent (P3-G, G1). A slice the batch
-    /// leaves out never needs it.
-    private static boolean hasUncommittedTarget(ClusterModel m, AppBlueprintValue value) {
+    /// A slice needs the batch again when the target it declares has neither landed ([#landed]) nor is in flight. The first declaration's put is in
+    /// flight until it commits, is refused (then the awaited-target sweep re-sends it at its bound, 6.2) or is dropped unsent
+    /// ([#releaseUnsent]); without the in-flight conjunct the first reconcile after a publish re-submits the batch the declaration just sent
+    /// (P3-G, G1). A slice the batch leaves out never needs it.
+    private static boolean hasUncommittedTarget(ClusterModel m, Ctx ctx, AppBlueprintValue value) {
         return redeclarable(m, value).stream()
-                           .anyMatch(slice -> !m.targets.get(slice.artifact().base())
-                                                        .map(target -> target.currentVersion()
-                                                                             .equals(slice.artifact().version()))
-                                                        .or(false) && !inFlight(m,
-                                                                                slice.artifact()));
+                           .filter(slice -> !inFlight(m,
+                                                      slice.artifact()))
+                           .anyMatch(slice -> !landed(m,
+                                                      slice.artifact().base(),
+                                                      declaredTarget(m,
+                                                                     ctx,
+                                                                     value.blueprint().id(),
+                                                                     slice)));
     }
 
     /// A put for the artifact's base is in flight, of any version. The key is the base, not the version: a second put on the same

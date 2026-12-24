@@ -1069,6 +1069,41 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
     }
 
+    /// The next version of the shop declares the orders slice at the version the target names already, so its put changes the owner only. No node
+    /// runs the slice, so the apply stays open.
+    private ClusterEffect.Submit heldPutOfTheNextOwner() {
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        h.clearLog();
+        publish(SHOP_V2, ORDERS);
+        var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
+
+        h.holdKinds = Set.of();
+        assertThat(applyOf(SHOP_V2).isPresent()).as("control: apply open").isTrue();
+        assertThat(ownerOf(ORDERS)).as("control: owner before the put").isEqualTo(Option.some(blueprintId(SHOP)));
+
+        return put;
+    }
+
+    /// Red when: the failed put is released and the re-drive reads the version alone as the committed declaration.
+    @Test
+    void failedTargetPut_thatChangesTheOwnerOnly_isSentAgain() {
+        var put = heldPutOfTheNextOwner();
+
+        h.settleHeld(put, new Settlement.Failed("injected"));
+        h.advanceBySeconds(120);
+
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
+    /// Red when: a new leader, which holds no pending put, reads the version alone as the committed declaration.
+    @Test
+    void lostTargetPut_thatChangesTheOwnerOnly_isSentByTheNextLeader() {
+        heldPutOfTheNextOwner();
+        leaderWithout(Set.of(), Set.of(), () -> {}, 120);
+
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
     /// The payments blueprint deploys BILLING after the start of the shop's rollout checked its slices and before it writes. Red when: the start
     /// takes the slice anyway.
     @Test
