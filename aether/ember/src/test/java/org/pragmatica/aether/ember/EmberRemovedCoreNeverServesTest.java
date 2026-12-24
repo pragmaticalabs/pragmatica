@@ -49,6 +49,8 @@ class EmberRemovedCoreNeverServesTest {
     private static final Duration COLD_BOOT_CLEARANCE = Duration.ofSeconds(80);
     /// SWIM detection (about 16 s), the eviction backstop (15 s) and the suspicion hold, with margin for a loaded host.
     private static final Duration REMOVED_DEADLINE = Duration.ofSeconds(150);
+    /// The gate closes one quorum timeout (15 s) after the last applied heartbeat, which can be later than the removal.
+    private static final Duration CLOSED_DEADLINE = Duration.ofSeconds(60);
     private static final Duration EXIT_DEADLINE = Duration.ofSeconds(120);
 
     private final GateLog gateLog = new GateLog();
@@ -79,6 +81,7 @@ class EmberRemovedCoreNeverServesTest {
                   () -> survivors.stream()
                                  .filter(node -> holdsRemoved(node, id))
                                  .count() >= MAJORITY);
+        awaitTrue("the gate of " + id + " closed", CLOSED_DEADLINE, () -> refusedByGate(probe(target)));
         assertThat(refusedByGate(probe(target))).as("precondition: the gate of %s is closed", id).isTrue();
         assertThat(gateLog.closedAt(id)).as("precondition: the closing edge of %s was recorded", id).isNotEmpty();
         assertThat(running.getNode(id.id()).isPresent()).as("precondition: %s is alive", id).isTrue();
