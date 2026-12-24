@@ -6,9 +6,11 @@ package org.pragmatica.aether.node.deployment;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -32,8 +34,11 @@ import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.N
 import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
+import org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage;
+import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerLeaveDecision;
+import org.pragmatica.aether.deployment.membership.ntt.QuorumLossDetector;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.deployment.schema.SchemaOrchestratorService;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
@@ -41,9 +46,12 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
+import org.pragmatica.utility.warning.OperatorWarnings;
 import org.pragmatica.aether.deployment.wiring.FsmTimers;
 import org.pragmatica.aether.deployment.wiring.NodeReadySender;
+import org.pragmatica.aether.deployment.wiring.SuspicionReportSender;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
 import org.pragmatica.aether.node.AetherNodeConfig;
@@ -98,6 +106,30 @@ public final class DeploymentWiring {
     /// of tokens and incarnations, delta 7).
     public record Node(NodeId self, LongSupplier revision, BooleanSupplier replaying, AdmissionSeam admissions) {}
 
+    /// The links a core's suspicion reports leave by: the cores of the local membership, the peers connected now, the targeted send
+    /// of the cluster network, and `local`, this node's own router.
+    public record SuspicionLinks(Supplier<Set<NodeId>> cores,
+                                 Supplier<Set<NodeId>> connectedPeers,
+                                 BiConsumer<NodeId, ProtocolMessage> send,
+                                 Consumer<Message> local) {
+        public static SuspicionLinks suspicionLinks(Supplier<Set<NodeId>> cores,
+                                                    Supplier<Set<NodeId>> connectedPeers,
+                                                    BiConsumer<NodeId, ProtocolMessage> send,
+                                                    Consumer<Message> local) {
+            return new SuspicionLinks(cores, connectedPeers, send, local);
+        }
+
+        /// Not a broadcast: that one also reaches the workers, which have no route for the report and would warn about every one.
+        @Contract
+        private void deliver(SuspicionReportMessage message) {
+            var connected = connectedPeers.get();
+
+            cores.get().stream().filter(connected::contains).forEach(peer -> send.accept(peer, message));
+            local.accept(message);
+        }
+    }
+
+    private final NodeId self;
     private final boolean worker;
     private final MeterRegistry registry;
     private final EngineMarkerGuard guard;
@@ -109,8 +141,14 @@ public final class DeploymentWiring {
     private final Map<String, String> bindings = new ConcurrentSkipListMap<>();
     private volatile Option<Fsm2System> system = Option.none();
     private volatile Option<NodeReadySender> nodeReady = Option.none();
+    private volatile Option<SuspicionReportSender> suspicionReports = Option.none();
 
-    private DeploymentWiring(boolean worker, MeterRegistry registry, EngineMarkerGuard guard, Node node) {
+    private DeploymentWiring(boolean worker,
+                             MeterRegistry registry,
+                             EngineMarkerGuard guard,
+                             Node node,
+                             Runnable ownDeparted) {
+        this.self = node.self();
         this.worker = worker;
         this.registry = registry;
         this.guard = guard;
@@ -121,17 +159,19 @@ public final class DeploymentWiring {
         bindings.put("B20.LineageMint", "marker=" + DeploymentEngine.FSM2);
         bindings.put("B21.SliceRows", "fsm2:SliceRowSource.observed");
         this.routes = Fsm2Routes.fsm2Routes(routeTargets(node, this::deliverToNode, this::deliverToCluster));
-        this.nodeSide = nodeSideOf(worker, node.self());
+        this.nodeSide = nodeSideOf(worker, node.self(), ownDeparted);
         this.quorumMonitor = nodeSide.map(holder -> QuorumServingMonitor.quorumServingMonitor(holder));
     }
 
     /// The core's one [NodeSideHolder] (lane L7a, OneNodeSidePerNode), at the Init of its record on the global ring (a core record
     /// is on the global ring, C-4137-1); a worker holds none (worker records wait for Q-D). The core's record route writes it; the
-    /// NodeReady sender reads it (lane L7c, [#bindNodeReady]), and lane L7h's quorum monitor steps and reads it.
-    private static Option<NodeSideHolder> nodeSideOf(boolean worker, NodeId self) {
+    /// NodeReady sender reads it (lane L7c, [#bindNodeReady]), and lane L7h's quorum monitor steps and reads it. `ownDeparted` runs once, on its own
+    /// thread, when the record the holder applied says this node has departed.
+    private static Option<NodeSideHolder> nodeSideOf(boolean worker, NodeId self, Runnable ownDeparted) {
         return worker
                ? Option.none()
-               : Option.some(NodeSideHolder.nodeSideHolder(NodeSide.nodeSide(self, MembershipSlice.GLOBAL_RING)));
+               : Option.some(NodeSideHolder.nodeSideHolder(NodeSide.nodeSide(self, MembershipSlice.GLOBAL_RING),
+                                                           ownDeparted));
     }
 
     /// The core's quorum timer (lane L7h, membership N-3/A-3): one `NodeQuorumTick` per leader heartbeat interval, and
@@ -176,13 +216,15 @@ public final class DeploymentWiring {
     }
 
     /// The node's wiring: builds the engine marker guard over the node's own committed mirror (a refused node exits through `exit`), and records
-    /// every binding. The guard's window is `engineMismatchWindowMs`.
+    /// every binding. The guard's window is `engineMismatchWindowMs`. A core whose own committed record says it has departed exits through
+    /// `exit` too ([#ownDeparted]), unless `draining` says the node's drain already runs.
     public static DeploymentWiring deploymentWiring(AetherNodeConfig config,
                                                     boolean worker,
                                                     KVStore<AetherKey, AetherValue> store,
                                                     AdmissionSeam admissions,
                                                     MeterRegistry registry,
                                                     OperatorWarningSink warnings,
+                                                    BooleanSupplier draining,
                                                     Runnable exit) {
         var guard = EngineMarkerGuard.engineMarkerGuard(config.self(),
                                                         engineMismatchWindowMs(config),
@@ -204,9 +246,35 @@ public final class DeploymentWiring {
                                                () -> store.notificationRevision()
                                                           .or(0L),
                                                store::isReplaying,
-                                               admissions));
+                                               admissions),
+                                      () -> ownDeparted(config.self(), draining, warnings, exit));
 
         return listeningForInstalls(wiring, store);
+    }
+
+    /// This node applied its own departed record: the majority removed it, and its NodeId cannot serve again, so one operator warning says so
+    /// and the node exits through `exit`. A node whose drain already runs keeps the drain's own exit: it is leaving as planned, and the drain's
+    /// grace deadline bounds it.
+    private static Unit ownDeparted(NodeId self,
+                                    BooleanSupplier draining,
+                                    OperatorWarningSink warnings,
+                                    Runnable exit) {
+        if (draining.getAsBoolean()) {
+            log.info("Node {} applied its own departed record while draining; the drain exits the node", self.id());
+
+            return Unit.unit();
+        }
+
+        OperatorWarnings.raise(log,
+                               warnings,
+                               OperatorWarningCode.NODE_REMOVED_BY_MAJORITY,
+                               self.id(),
+                               "Node {} was removed by the majority; start it under a fresh NodeId. The node exits now, and a restart under"
+                              + " the same NodeId exits again.",
+                               self.id());
+        exit.run();
+
+        return Unit.unit();
     }
 
     /// D8: on an FSM2 worker every replay item of the store, the replica feed's and the metadata channel's alike, tells the node FSM which snapshot it
@@ -227,12 +295,13 @@ public final class DeploymentWiring {
     }
 
     /// The routes resolve the interpreters when an input arrives, not when the routes are built: the system is assembled after the route table
-    /// is, and a notification can only arrive once the table is wired.
+    /// is, and a notification can only arrive once the table is wired. `ownDeparted` runs once when this core applied its own departed record.
     public static DeploymentWiring deploymentWiring(boolean worker,
                                                     MeterRegistry registry,
                                                     EngineMarkerGuard guard,
-                                                    Node node) {
-        return new DeploymentWiring(worker, registry, guard, node);
+                                                    Node node,
+                                                    Runnable ownDeparted) {
+        return new DeploymentWiring(worker, registry, guard, node, ownDeparted);
     }
 
     private boolean deliverToNode(NodeFsmInput input, long revision, boolean replay) {
@@ -315,6 +384,38 @@ public final class DeploymentWiring {
                                                                            FsmTimers.sharedScheduler(),
                                                                            Timing.DEFAULT.nodeReadyResend()));
         nodeReady.onPresent(_ -> bindings.put("B9.NodeReadySender", "fsm2:NodeReadySender"));
+    }
+
+    /// Binds the core's [SuspicionReportSender]: every `Timing.suspicionReport` it reports the cores this node holds failed to every other
+    /// connected core and to this node itself, because the leader evaluates its tally only on its own report. It runs from [#start()] to
+    /// [#stop()]. On a worker nothing is bound. The timings are the production ones: [Fsm2System#timing] leaves the
+    /// suspicion timings of [Timing#DEFAULT] as they are, so the leader expires a report by the same interval.
+    @Contract
+    public void bindSuspicionReports(SuspicionReportSender.Facts facts,
+                                     SuspicionLinks links,
+                                     FsmTimers.TimerService clock) {
+        if (!worker) {
+            suspicionReports = Option.some(SuspicionReportSender.suspicionReportSender(self,
+                                                                                       facts,
+                                                                                       links::deliver,
+                                                                                       clock,
+                                                                                       Timing.DEFAULT,
+                                                                                       System::currentTimeMillis));
+            bindings.put("B9.SuspicionReportSender", "fsm2:SuspicionReportSender");
+        }
+    }
+
+    /// What the suspicion reports read on this node: the quorum-loss detector, the core half of the local membership's DEAD set (a worker is
+    /// no voter and never departs by a tally), the peers connected now, and the monotonic clock.
+    public static SuspicionReportSender.Facts suspicionFacts(QuorumLossDetector detector,
+                                                             Supplier<Map<NodeId, MemberDescriptor>> deadMembers,
+                                                             Supplier<Set<NodeId>> connectedPeers,
+                                                             LongSupplier monoNs) {
+        return SuspicionReportSender.Facts.facts(detector::isArmed,
+                                                 detector::currentReport,
+                                                 () -> MembershipInputs.deadSet(deadMembers.get()).cores(),
+                                                 connectedPeers,
+                                                 monoNs);
     }
 
     private static Unit reported(Consumer<ProtocolMessage> peers, Consumer<Message> local, NodeReadyMessage message) {
@@ -456,11 +557,16 @@ public final class DeploymentWiring {
         entries.add(MessageRouter.Entry.route(NodeReadyMessage.class,
                                               message -> system.onPresent(fsm2 -> fsm2.clusterInterpreter()
                                                                                       .deliver(ClusterInput.NodeReady.nodeReady(message)))));
+        // A core's suspicion report, from a peer or from this node, reaches the cluster FSM; only an active leader's tally counts it.
+        entries.add(MessageRouter.Entry.route(SuspicionReportMessage.class,
+                                              message -> system.onPresent(fsm2 -> fsm2.clusterInterpreter()
+                                                                                      .deliver(ClusterInput.SuspicionReported.suspicionReported(message)))));
         bindings.put("B7.LeaderChange", "fsm2:Fsm2System.onLeaderChange");
         bindings.put("B8.LeaderKey", "fsm2:Fsm2Routes.leaderEntries");
         bindings.put("B9.NodeJoined", "fsm2:MembershipInputs");
         bindings.put("B9.NodeRemoved", "fsm2:MembershipInputs");
         bindings.put("B9.NodeReadyMessage", "fsm2:ClusterInput.NodeReady");
+        bindings.put("B9.SuspicionReportMessage", "fsm2:ClusterInput.SuspicionReported");
     }
 
     /// B3: the 5 s activation level-heal: the interpreter's entry request, resolved when it fires (the system is attached right after the wiring is built).
@@ -638,6 +744,7 @@ public final class DeploymentWiring {
         guard.evaluate();
         system.onPresent(Fsm2System::start);
         nodeReady.onPresent(NodeReadySender::start);
+        suspicionReports.onPresent(SuspicionReportSender::start);
         quorumTicks = quorumMonitor.map(DeploymentWiring::quorumTicking);
         log.info("Deployment wiring started");
     }
@@ -646,6 +753,7 @@ public final class DeploymentWiring {
     @Contract
     public void stop() {
         nodeReady.onPresent(NodeReadySender::stop);
+        suspicionReports.onPresent(SuspicionReportSender::stop);
         quorumTicks.onPresent(ticks -> ticks.cancel(false));
         system.onPresent(Fsm2System::stop);
         log.info("Deployment wiring stopped");

@@ -27,6 +27,7 @@ SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.stat
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.epoch TerminationRetirement goes on when the record is gone and the directive is unchanged -> ends, an absent record counting as epoch 0
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue TerminationRetirement removes a directive moved beside a DEPARTED record at the epoch first read -> ends and removes nothing
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.process TerminationRetirement compares the epoch only (#4226 pin) -> compares the epoch and ends on positive evidence of another process (both tokens known, unequal), against one reference pair at every read (I-ID)
+SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue the applier commits a Put that changes a fixed setting of the committed config -> refuses it
 ENUM org.pragmatica.aether.api.ClusterEvent$Severity INFO=0,WARNING=1,CRITICAL=2,UNKNOWN=3
 ENUM org.pragmatica.aether.http.forward.HttpForwardMessage$NotAppliedReason ROUTE_NOT_FOUND=0,BUDGET_EXHAUSTED=1,UNDECODABLE_REQUEST=2,UNKNOWN=3
 ENUM org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline APP=0,MANAGEMENT=1,UNKNOWN=2
@@ -162,6 +163,7 @@ SHAPE org.pragmatica.aether.artifact.GroupId (id:java.lang.String)
 SHAPE org.pragmatica.aether.artifact.Version (major:int,minor:int,patch:int,qualifier:java.lang.String)
 SHAPE org.pragmatica.aether.deployment.membership.committed.DrainCommandMessage (sender:org.pragmatica.consensus.NodeId,to:org.pragmatica.consensus.NodeId,boot:long,ep:long,drainSeq:long,ringEp:long)
 SHAPE org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage (sender:org.pragmatica.consensus.NodeId,boot:long,ep:long)
+SHAPE org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage (sender:org.pragmatica.consensus.NodeId,seq:long,suspected:java.util.Set<org.pragmatica.consensus.NodeId>)
 SHAPE org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardNotApplied (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,requestId:java.lang.String,reason:org.pragmatica.aether.http.forward.HttpForwardMessage$NotAppliedReason,pipeline:org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline)
 SHAPE org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardRequest (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,requestId:java.lang.String,requestData:byte[],pipeline:org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline,remainingMillis:long)
 SHAPE org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardResponse (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,requestId:java.lang.String,success:boolean,payload:byte[],pipeline:org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline)
@@ -708,6 +710,7 @@ TAG  org.pragmatica.aether.artifact.GroupId 195
 TAG  org.pragmatica.aether.artifact.Version 196
 TAG  org.pragmatica.aether.deployment.membership.committed.DrainCommandMessage 3150
 TAG  org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage 3152
+TAG  org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage 3153
 TAG  org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardNotApplied 521
 TAG  org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardRequest 512
 TAG  org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardResponse 513

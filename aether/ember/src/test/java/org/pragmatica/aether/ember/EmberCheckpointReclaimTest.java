@@ -36,6 +36,7 @@ import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.StorageInstance;
 
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -245,6 +246,8 @@ class EmberCheckpointReclaimTest {
         assertThat(nodes).as("control: the block the pointer names is readable through every node").allSatisfy(node -> assertThat(readable(node, pointed(nodeB, 0))).isTrue());
     }
 
+    @Disabled("The majority removes a core it sees as failed (#4434), so a replica declared Dead never returns under its NodeId; the arm ran on the"
+             + " LEGACY engine, which is deleted (#4049)")
     @Test
     @Order(3)
     @Timeout(900)

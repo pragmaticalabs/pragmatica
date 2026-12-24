@@ -268,6 +268,7 @@ public sealed interface Outbox {
 
         m.goalIntents.keys().forEach(pair -> Indexer.clearPending(m, pair));
         m.outbox.forEach(draft -> Blueprints.releaseUnsent(m, draft));
+        m.outbox.forEach(draft -> Suspicions.release(m, draft));
         m.artifactIntents.values()
                          .forEach(intent -> intent.goals()
                                                   .forEach(write -> Indexer.clearPending(m,
@@ -607,6 +608,8 @@ public sealed interface Outbox {
         submission.drafts().forEach(draft -> Blueprints.releaseUnsent(m, draft));
         submission.drafts().forEach(draft -> awaitEvents(m, draft));
         submission.drafts().forEach(draft -> Warnings.unlanded(m, draft));
+        // The departure may still commit: its slot is free all the same, because its read witnesses keep a second one from committing too.
+        submission.drafts().forEach(draft -> Suspicions.release(m, draft));
         metric(ctx, submission, "lost");
 
         return m;
@@ -715,7 +718,7 @@ public sealed interface Outbox {
     /// 5.7.2: re-read, then re-derive. Deposed (the committed leader is another node): suspend, nothing is
     /// resubmitted. Own witness stale (the committed value moved but still names this node): take the new witness and
     /// resubmit unchanged, unbudgeted (requeued as [Provenance#WITNESS_STALE], counted `resubmitted_witness_stale` by
-    /// [#submitOne], C-4152-1). Otherwise re-derive per pair: pairs whose keys moved are split out, the rest are
+    /// [#submitOne], C-4152-1), except a failure departure ([#resubmitStale]). Otherwise re-derive per pair: pairs whose keys moved are split out, the rest are
     /// resubmitted at once, at most [#GOAL_RESUBMISSIONS] times per pair intent, then the tick.
     private static ClusterModel refused(ClusterModel m, Ctx ctx, Submitted submission, Settlement.Refused refused) {
         var mirrorBefore = mirrorFingerprint(m, refused);
@@ -774,13 +777,14 @@ public sealed interface Outbox {
         if (!namesSelf(ctx, refused.leader())) {
             metric(ctx, submission, "refused_deposed");
             submission.drafts().forEach(draft -> dropPending(m, draft));
+            submission.drafts().forEach(draft -> Suspicions.release(m, draft));
 
             return m;
         }
 
         if (!refused.leader().equals(Option.some(submission.leader()))) {
             metric(ctx, submission, "refused_witness_stale");
-            submission.drafts().forEach(draft -> Outbox.direct(m, draft.withProvenance(Provenance.WITNESS_STALE)));
+            submission.drafts().forEach(draft -> resubmitStale(m, draft));
 
             return m;
         }
@@ -793,6 +797,14 @@ public sealed interface Outbox {
         submission.drafts().forEach(draft -> rederive(m, ctx, draft));
 
         return m;
+    }
+
+    /// A failure departure is not submitted again: the reports it was counted from may be withdrawn or expired by now, so it only
+    /// gives its slot back and the leader's next own report derives it again. Every other draft is requeued unchanged.
+    private static ClusterModel resubmitStale(ClusterModel m, TxDraft draft) {
+        return Suspicions.isDeparture(draft)
+               ? Suspicions.release(m, draft)
+               : direct(m, draft.withProvenance(Provenance.WITNESS_STALE));
     }
 
     private static List<Option<AetherValue>> mirrorFingerprint(ClusterModel m, Settlement.Refused refused) {
@@ -890,7 +902,8 @@ public sealed interface Outbox {
             case DIRECTIVE -> rederiveAssignment(m, ctx, draft);
             // Lane L5a: a refused record CAS is not resubmitted. The record moved; its put re-projected the slice, and the step's next input
             // derives the write again from what the KV now holds (an expected value is never re-derived from the refused draft).
-            case MEMBERSHIP -> m;
+            // A refused unplanned departure gives its slot back.
+            case MEMBERSHIP -> Suspicions.release(m, draft);
             default -> rederiveByPair(m, ctx, draft);
         };
     }
@@ -1223,6 +1236,7 @@ public sealed interface Outbox {
             dropPending(m, draft);
             Blueprints.releaseUnsent(m, draft);
             DepartureFlow.failed(m, ctx, draft);
+            Suspicions.release(m, draft);
             awaitEvents(m, draft);
         }
 

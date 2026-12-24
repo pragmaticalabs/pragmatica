@@ -41,6 +41,8 @@ import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.blueprint.SliceSpecError;
 import org.pragmatica.aether.slice.delegation.TaskGroup;
 import org.pragmatica.aether.slice.generation.Epoch;
+import org.pragmatica.aether.slice.ReplicationFactors;
+import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -60,6 +62,7 @@ import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.dht.DHTClient;
@@ -313,6 +316,151 @@ class BlueprintServiceTest {
                           reactive.0.config=order-events
                           reactive.0.method=onOrder
                           reactive.0.messageType=org.example.OrderPlaced
+                          """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.closeEntry();
+                out.putNextEntry(new ZipEntry("META-INF/resources.toml"));
+                out.write(resourcesToml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+
+            return target;
+        }
+    }
+
+    /// #1728: a slice jar's durable topic, its dead-letter stream and an entity log whose declared factors differ from
+    /// the committed ones are refused at publish by stream name, a higher pair like a lower one. The stream names are
+    /// written out here, so a change of any of the three derivations shows.
+    @Nested
+    class CommittedFactorsPreflight {
+        private static final Artifact FACTOR_SLICE = Artifact.artifact("org.example:topic-slice:1.0.0").unwrap();
+        private static final String TOPIC_STREAM = "topic:org.example.topic-app:order-events:1.0.0";
+        private static final String DLQ_STREAM = TOPIC_STREAM + ".dlq";
+        private static final String ENTITY_STREAM = "entity:orders";
+        private static final String DSL = """
+                id = "org.example:topic-app:1.0.0"
+
+                [[slices]]
+                artifact = "org.example:topic-slice:1.0.0"
+                instances = 3
+                """;
+
+        @TempDir
+        Path tempDir;
+
+        private final TestKVStore liveStore = new TestKVStore();
+
+        @Test
+        void durableTopic_declaredHigherThanCommitted_isRefused() throws IOException {
+            commit(TOPIC_STREAM, 2, 2);
+            assertRefused(3, 2, TOPIC_STREAM, "replication_factor=2, confirmation_factor=2");
+        }
+
+        @Test
+        void durableTopic_declaredLowerThanCommitted_isRefused() throws IOException {
+            commit(TOPIC_STREAM, 3, 2);
+            assertRefused(2, 2, TOPIC_STREAM, "replication_factor=3, confirmation_factor=2");
+        }
+
+        @Test
+        void deadLetterStream_declaredHigherThanCommitted_isRefused() throws IOException {
+            commit(DLQ_STREAM, 2, 2);
+            assertRefused(3, 2, DLQ_STREAM, "replication_factor=2, confirmation_factor=2");
+        }
+
+        @Test
+        void deadLetterStream_declaredLowerThanCommitted_isRefused() throws IOException {
+            commit(DLQ_STREAM, 3, 2);
+            assertRefused(2, 2, DLQ_STREAM, "replication_factor=3, confirmation_factor=2");
+        }
+
+        @Test
+        void entityLog_declaredHigherThanCommitted_isRefused() throws IOException {
+            commit(ENTITY_STREAM, 2, 2);
+            assertRefused(3, 2, ENTITY_STREAM, "replication_factor=2, confirmation_factor=2");
+        }
+
+        @Test
+        void entityLog_declaredLowerThanCommitted_isRefused() throws IOException {
+            commit(ENTITY_STREAM, 3, 2);
+            assertRefused(2, 2, ENTITY_STREAM, "replication_factor=3, confirmation_factor=2");
+        }
+
+        @Test
+        void declaredFactorsEqualToCommitted_publish() throws IOException {
+            commit(TOPIC_STREAM, 3, 2);
+            commit(DLQ_STREAM, 3, 2);
+            commit(ENTITY_STREAM, 3, 2);
+
+            serviceOver(writeSliceJar(3, 2)).publish(DSL)
+                                            .await()
+                                            .onFailure(cause -> fail("committed factors redeclared must publish, got: " + cause.message()));
+        }
+
+        private void assertRefused(int replication, int confirmation, String stream, String committed) throws IOException {
+            var service = serviceOver(writeSliceJar(replication, confirmation));
+
+            service.publish(DSL)
+                   .await()
+                   .onSuccess(_ -> fail("factors differing from the committed ones of " + stream + " must refuse the publish"))
+                   .onFailure(cause -> assertThat(cause.message()).contains("'" + stream + "'")
+                                                                  .contains(committed)
+                                                                  .contains("replication_factor=" + replication + ", confirmation_factor=" + confirmation)
+                                                                  .contains("destroy"));
+            assertThat(service.list()).as("a refused publish stores nothing").isEmpty();
+        }
+
+        private void commit(String stream, int replication, int confirmation) {
+            var config = StreamConfig.DEFAULT.withName(stream)
+                                             .withReplication(new ReplicationFactors(replication, confirmation));
+
+            liveStore.processCommand(new KVCommand.Put<>(AetherKey.StreamConfigKey.streamConfigKey(stream),
+                                                         AetherValue.StreamConfigValue.streamConfigValue(config)));
+        }
+
+        private BlueprintService serviceOver(Path sliceJar) {
+            var liveCluster = new TestClusterNode();
+
+            liveCluster.setStore(liveStore);
+            Repository liveRepository = artifact -> FACTOR_SLICE.equals(artifact)
+                                                    ? Result.lift(Causes::fromThrowable, () -> sliceJar.toUri().toURL())
+                                                            .flatMap(url -> Location.location(artifact, url))
+                                                            .async()
+                                                    : ((org.pragmatica.aether.slice.repository.Repository.Absent) () -> "Artifact not present in local repository").promise();
+
+            return BlueprintService.blueprintService(liveCluster, liveStore, liveRepository);
+        }
+
+        private Path writeSliceJar(int replication, int confirmation) throws IOException {
+            var manifest = new Manifest();
+            var attributes = manifest.getMainAttributes();
+            var factors = "replication_factor = " + replication + "\nconfirmation_factor = " + confirmation + "\n";
+            var resourcesToml = "[order-events]\ntopic_name = \"order-events\"\ndurability = \"durable\"\n" + factors
+                                + "\n[entities.orders]\nkeyspace = \"orders\"\npartition_count = 8\n" + factors;
+
+            attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
+            attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, FACTOR_SLICE.asString());
+            attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, "org.example.topic.TopicSlice");
+            attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
+
+            var target = tempDir.resolve("topic-slice-1.0.0.jar");
+
+            try (var out = new JarOutputStream(Files.newOutputStream(target), manifest)) {
+                out.putNextEntry(new ZipEntry("org/example/topic/"));
+                out.closeEntry();
+                out.putNextEntry(new ZipEntry("META-INF/slice/TopicSlice.manifest"));
+                out.write("""
+                          slice.name=TopicSlice
+                          publish.topics.count=1
+                          publish.topic.0.config=order-events
+                          publish.topic.0.messageType=org.example.OrderPlaced
+                          reactive.count=1
+                          reactive.0.category=subscription
+                          reactive.0.config=order-events
+                          reactive.0.method=onOrder
+                          reactive.0.messageType=org.example.OrderPlaced
+                          resources.count=1
+                          resource.0.type=DurableEntity
+                          resource.0.config=entities.orders
                           """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 out.closeEntry();
                 out.putNextEntry(new ZipEntry("META-INF/resources.toml"));
@@ -1366,6 +1514,14 @@ class BlueprintServiceTest {
         @Override
         public Option<AetherValue> get(AetherKey key) {
             return Option.option(storage.get(key));
+        }
+
+        // The real store reads typed rows from its own map, which this double never fills.
+        @Override
+        public <VV> Option<VV> getTyped(StructuredKey key, Class<VV> valueClass) {
+            return Option.option((Object) storage.get(key))
+                         .filter(valueClass::isInstance)
+                         .map(valueClass::cast);
         }
 
         @Override

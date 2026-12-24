@@ -3399,6 +3399,7 @@ public interface AetherNode extends ManageableNode {
                                                                  admissionSeam,
                                                                  deploymentMeters,
                                                                  operatorWarningSink,
+                                                                 () -> drainProcedure.state() != DrainProcedure.DrainState.INACTIVE,
                                                                  identityRefusedExit);
 
         sliceRowsRef.set(deploymentWiring.sliceRows());
@@ -3741,6 +3742,14 @@ public interface AetherNode extends ManageableNode {
         allEntries.addAll(aetherEntries);
         allEntries.addAll(activationKvRouter.asRouteEntries());
         allEntries.addAll(deploymentWiring.guardEntries());
+        // #4061: an undeployed slice's all-instances-failed episodes end with its deployment target.
+        allEntries.addAll(KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class)
+                                              .onPut(AetherKey.SliceTargetKey.class,
+                                                     allInstancesFailedDetector::onSliceTargetPut)
+                                              .onRemove(AetherKey.SliceTargetKey.class,
+                                                        allInstancesFailedDetector::onSliceTargetRemove)
+                                              .build()
+                                              .asRouteEntries());
         var swimDetectorOut = SwimAssembly.swimDetector(new SwimAssembly.SwimDetectorInputs(config,
                                                                                             delegateRouter,
                                                                                             clusterNode,
@@ -4373,6 +4382,16 @@ public interface AetherNode extends ManageableNode {
                                                                                    FsmTimers.sharedScheduler(),
                                                                                    configuredWorker(config))));
         deploymentWiring.bindNodeReady(clusterNode.network()::broadcast, delegateRouter::route);
+        // A lost report needs no handling of its send outcome: the next interval sends the whole set again.
+        deploymentWiring.bindSuspicionReports(DeploymentWiring.suspicionFacts(quorumLossDetector,
+                                                                              membershipFsm::deadMembers,
+                                                                              clusterNode.network()::connectedPeers,
+                                                                              System::nanoTime),
+                                              DeploymentWiring.SuspicionLinks.suspicionLinks(membershipFsm::coreMembers,
+                                                                                             clusterNode.network()::connectedPeers,
+                                                                                             clusterNode.network()::send,
+                                                                                             delegateRouter::route),
+                                              FsmTimers.sharedScheduler());
         // Activation level-heal: a cold-start `restart_all_nodes` can drop the single CAS-latched
         // ClusterStateNotification.ACTIVE edge while the router delegate is being rebuilt, leaving NDM
         // stuck in Dormant (self-ready/subsystemsReady never fire) so the node reports SYNCING forever.
@@ -5701,6 +5720,8 @@ public interface AetherNode extends ManageableNode {
         entries.add(MessageRouter.Entry.route(RollbackEvent.AutoRollbackExecuted.class, eventAggregator::onAutoRollback));
         entries.add(MessageRouter.Entry.route(SliceFailureEvent.AllInstancesFailed.class,
                                               alertManager::onAllInstancesFailed));
+        entries.add(MessageRouter.Entry.route(SliceFailureEvent.AllInstancesFailureEnded.class,
+                                              alertManager::onAllInstancesFailureEnded));
         entries.add(MessageRouter.Entry.route(ScalingEvent.ScaledUp.class, eventAggregator::onScaledUp));
         entries.add(MessageRouter.Entry.route(ScalingEvent.ScaledDown.class, eventAggregator::onScaledDown));
         entries.add(MessageRouter.Entry.route(ScalingEvent.ScaleCapped.class, eventAggregator::onScaleCapped));

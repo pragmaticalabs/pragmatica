@@ -521,6 +521,9 @@ class OperatorWarningCodeTest {
         OperatorWarningCode.BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED,
         OperatorWarningCode.BACKUP_FORKED,
         OperatorWarningCode.NODE_NEVER_JOINED,
+        // Added on purpose: a node that applied its own departed record halts (EXIT_IDENTITY_REFUSED) and its NodeId cannot serve again; the
+        // halt ends the process, so nothing is left to publish a recovery, and the only end is a start under a fresh NodeId.
+        OperatorWarningCode.NODE_REMOVED_BY_MAJORITY,
         OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE,
         OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED,
         // #4284 (C-4305-P1B Q1), added on purpose: a past event about one terminate, with no runtime step that could publish a recovery. With
