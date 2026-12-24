@@ -6,8 +6,6 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
@@ -33,11 +31,13 @@ class OpenApplyTest {
     }
 
     // Red when: a terminal outcome leaves the apply open, or an outcome in progress closes it.
-    @ParameterizedTest
-    @EnumSource(DeploymentOutcomeStatus.class)
-    void isOpen_onlyWhileTheOutcomeOfItsAttemptIsInProgress(DeploymentOutcomeStatus status) {
-        assertThat(OpenApply.isOpen(deploying(ATTEMPT), APPLY, outcome(status, ATTEMPT)))
-                .isEqualTo(status == DeploymentOutcomeStatus.IN_PROGRESS);
+    @Test
+    void isOpen_onlyWhileTheOutcomeOfItsAttemptIsInProgress() {
+        for (var status : DeploymentOutcomeStatus.values()) {
+            assertThat(OpenApply.isOpen(deploying(ATTEMPT), APPLY, outcome(status, ATTEMPT)))
+                    .as("%s", status)
+                    .isEqualTo(status == DeploymentOutcomeStatus.IN_PROGRESS);
+        }
     }
 
     // Red when: the terminal outcome of an earlier attempt closes the apply of this one.
