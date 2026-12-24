@@ -447,15 +447,42 @@ class ClusterDestroyCommand implements Callable<Integer> {
     private Result<Integer> onEnumerationFailed(ClusterRegistry registry,
                                                 ClusterName clusterName,
                                                 Result<String> endpoint) {
+        if (forceUndrained && !keepResources && hasNoLedger(clusterName)) {
+            return Result.success(refuseWithoutLedger(registry, clusterName));
+        }
         if (forceUndrained) {
             System.out.printf("  --force-undrained: The cluster did not confirm its name '%s' and list its nodes, so NOTHING was"
-                             + " drained or shut down. Its VMs are deleted anyway, as requested.%n",
+                             + " drained or shut down. Cloud cleanup goes ahead anyway, as requested.%n",
                               clusterName);
 
             return destroyEnumerated(registry, clusterName, List.of());
         }
 
         return Result.success(refuseUndrainedDestroy(clusterName, endpoint));
+    }
+
+    private static boolean hasNoLedger(ClusterName clusterName) {
+        return stateLoader.apply(clusterName)
+                          .map(org.pragmatica.lang.Option::isEmpty)
+                          .or(false);
+    }
+
+    /// With nothing drained and no ledger, no server is known and none can be deleted. A renamed entry and a re-run after a failed
+    /// registry save look alike from here, so one refusal covers both and keeps the entry.
+    private static int refuseWithoutLedger(ClusterRegistry registry, ClusterName clusterName) {
+        System.err.printf("  REFUSING to report '%s' destroyed: no server was found under this name (this machine has no bootstrap ledger for it),"
+                         + " so NOTHING was deleted and the registry entry is kept.%n",
+                          clusterName);
+        System.err.printf("  If the cluster was renamed, restore the old name: rename [clusters.%s] in %s back to it (ledgers are"
+                         + " kept by name in %s), then re-run.%n",
+                          clusterName,
+                          registry.registryPath(),
+                          BootstrapStatePersistence.AETHER_DIR);
+        System.err.printf("  If its servers are already gone, remove the entry: aether cluster destroy --cluster %s --yes"
+                         + " --force-undrained --keep-resources%n",
+                          clusterName);
+
+        return ExitCode.ERROR;
     }
 
     private static int refuseUndrainedDestroy(ClusterName clusterName, Result<String> endpoint) {
