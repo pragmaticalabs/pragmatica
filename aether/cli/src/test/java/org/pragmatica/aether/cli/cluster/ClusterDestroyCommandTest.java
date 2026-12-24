@@ -109,15 +109,24 @@ class ClusterDestroyCommandTest {
                                              List.of());
     }
 
+    /// Nothing recorded yet, but a Hetzner source: the label sweep has somewhere to look.
     private static BootstrapState emptyState() {
+        return ledgerWithoutSource().withSource("core-source", sourceHandle("hetzner"));
+    }
+
+    private static BootstrapState ledgerWithoutSource() {
         return BootstrapState.initialState(CLUSTER_NAME, "hash-1", "2026-05-01T00:00:00Z");
+    }
+
+    private static SourceCleanupHandle sourceHandle(String provider) {
+        return SourceCleanupHandle.sourceCleanupHandle(provider, none(), Map.of());
     }
 
     /// #1023 — a ledger carrying the addresses [BootstrapPhaseCollect] records for EVERY provisioned node,
     /// which is the data the endpoint SPOF is repaired from. It is not a new field; `stateWithVms` simply
     /// never populated it, which is why no test could have caught the single-address endpoint.
     private static BootstrapState stateWithAddresses(String... addresses) {
-        return BootstrapState.initialState(CLUSTER_NAME, "hash-1", "2026-05-01T00:00:00Z").withCollectedAddresses(List.of(addresses));
+        return emptyState().withCollectedAddresses(List.of(addresses));
     }
 
     private static BootstrapState stateWithSecret(String secret) {
@@ -206,6 +215,21 @@ class ClusterDestroyCommandTest {
 
             assertFalse(command.cleanupCloudResources(CLUSTER_NAME),
                         "unreaped labelled VMs cannot be reported as a successful cleanup");
+        }
+
+        /// #4531 — both sweeps search Hetzner only: an empty ledger naming no Hetzner source leaves nothing to search, so
+        /// cleanup has not happened and the registry entry stays.
+        @Test
+        void destroy_reportsCleanupNotDone_whenAnEmptyLedgerGivesTheSweepNothingToSearch() {
+            var sweeps = new AtomicInteger(0);
+
+            ClusterDestroyCommand.vmSweeper = (state, name) -> sweepCounted(sweeps);
+            for (var ledger : List.of(ledgerWithoutSource(), ledgerWithoutSource().withSource("cloud", sourceHandle("aws")))) {
+                ClusterDestroyCommand.stateLoader = name -> Result.success(some(ledger));
+                assertFalse(new ClusterDestroyCommand().cleanupCloudResources(CLUSTER_NAME),
+                            () -> "nothing was looked for over " + ledger.sources());
+            }
+            assertEquals(0, sweeps.get());
         }
 
         private static Result<Unit> sweepCounted(AtomicInteger sweeps) {

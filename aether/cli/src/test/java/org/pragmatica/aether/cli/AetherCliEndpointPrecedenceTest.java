@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -702,14 +703,51 @@ class AetherCliEndpointPrecedenceTest {
         }
     }
 
-    /// A node that holds its answer until `released`, or for ten seconds if the client is still waiting by then.
-    private static HttpServer slowListener(List<String> requests, CountDownLatch released) throws IOException {
+    /// #4404 — a line's own `--request-timeout` beats the session's, for the commands of both request paths, and the
+    /// next line is back under the session's.
+    @Test
+    void repl_lineRequestTimeout_beatsTheSessions_forThatLineOnly() throws Exception {
+        for (var command : List.of("status", "cluster status")) {
+            var longer = sessionThenPlainLine(command, "1", "30");
+
+            assertThat(longer[1]).as("%s: the line's longer limit", command).contains(SLOW_ANSWER);
+            assertThat(longer[2]).as("%s: the next line, back under 1 s", command).doesNotContain(SLOW_ANSWER);
+            var shorter = sessionThenPlainLine(command, "30", "1");
+
+            assertThat(shorter[1]).as("%s: the line's shorter limit", command).doesNotContain(SLOW_ANSWER);
+            assertThat(shorter[2]).as("%s: the next line, back under 30 s", command).contains(SLOW_ANSWER);
+        }
+    }
+
+    /// The output of a session limited to `sessionSeconds` against a node that answers after three, split at each
+    /// prompt: a line that names `lineSeconds`, then the same line without it.
+    private String[] sessionThenPlainLine(String command, String sessionSeconds, String lineSeconds) throws Exception {
+        var server = delayedListener();
+
+        try {
+            var line = command + " --format json\n";
+            var output = runRepl("--request-timeout " + lineSeconds + " " + line + line + "exit\n",
+                                 "--connect",
+                                 endpointOf(server),
+                                 "--request-timeout",
+                                 sessionSeconds);
+            var segments = output.split("aether> ", - 1);
+
+            assertThat(segments).as(output).hasSize(4);
+
+            return segments;
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static HttpServer delayedListener() throws IOException {
         var server = HeldPort.httpServer();
 
+        server.setExecutor(Executors.newCachedThreadPool());
         server.createContext("/",
                              exchange -> {
-                                 requests.add(exchange.getRequestURI().getPath());
-                                 holdUntil(released);
+                                 holdUntil(new CountDownLatch(1), 3);
                                  var body = ("{\"clusterName\":\"" + SLOW_ANSWER + "\"}").getBytes(StandardCharsets.UTF_8);
 
                                  exchange.sendResponseHeaders(200, body.length);
@@ -722,9 +760,29 @@ class AetherCliEndpointPrecedenceTest {
         return server;
     }
 
-    private static void holdUntil(CountDownLatch released) {
+    /// A node that holds its answer until `released`, or for ten seconds if the client is still waiting by then.
+    private static HttpServer slowListener(List<String> requests, CountDownLatch released) throws IOException {
+        var server = HeldPort.httpServer();
+
+        server.createContext("/",
+                             exchange -> {
+                                 requests.add(exchange.getRequestURI().getPath());
+                                 holdUntil(released, 10);
+                                 var body = ("{\"clusterName\":\"" + SLOW_ANSWER + "\"}").getBytes(StandardCharsets.UTF_8);
+
+                                 exchange.sendResponseHeaders(200, body.length);
+                                 exchange.getResponseBody()
+                                         .write(body);
+                                 exchange.close();
+                             });
+        server.start();
+
+        return server;
+    }
+
+    private static void holdUntil(CountDownLatch released, int seconds) {
         try {
-            released.await(10, TimeUnit.SECONDS);
+            released.await(seconds, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

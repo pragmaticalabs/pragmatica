@@ -60,6 +60,33 @@ class AetherCliColorTest {
         assertThat(runCli(both)).contains(ESCAPE);
     }
 
+    /// #4069 — the value form picocli accepts means what it says, at the start and in a session.
+    @Test
+    void noColorWithAValue_isObeyed() throws Exception {
+        assertThat(runCli("/dev/null", "--no-color=true", "--help")).contains("Usage").doesNotContain(ESCAPE);
+        assertThat(runCli("/dev/null", "--no-color=false", "--help")).contains(ESCAPE);
+        assertThat(runCli("/dev/null", "--no-color=true", "--no-such-option")).contains("Unknown option")
+                  .doesNotContain(ESCAPE);
+        var lines = Files.writeString(home.resolve("lines"), "cluster --help\nexit\n").toString();
+
+        assertThat(runCli(lines, "--no-color=true")).contains("aether>", "Usage").doesNotContain(ESCAPE);
+    }
+
+    /// A line's own value beats the session's for that line, and the next line is the session's again.
+    @Test
+    void sessionLine_askingForColour_getsIt_andTheNextLineIsPlainAgain() throws Exception {
+        var lines = Files.writeString(home.resolve("lines"), "cluster --help --no-color=false\nexit\n").toString();
+
+        assertThat(runCli(lines, "--no-color")).contains("aether>", ESCAPE);
+        var both = Files.writeString(home.resolve("both"), "cluster --help --no-color=false\ncluster --help\nexit\n")
+                        .toString();
+        var segments = runCli(both, "--no-color").split("aether> ", - 1);
+
+        assertThat(segments).hasSize(4);
+        assertThat(segments[1]).contains(ESCAPE);
+        assertThat(segments[2]).contains("Usage").doesNotContain(ESCAPE);
+    }
+
     /// The real entry point in a child JVM: `main` ends with `System.exit`.
     private String runCli(String input, String... args) throws IOException, InterruptedException {
         var command = new ArrayList<String>();
