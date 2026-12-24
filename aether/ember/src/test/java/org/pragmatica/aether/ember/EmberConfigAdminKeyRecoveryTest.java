@@ -172,7 +172,7 @@ class EmberConfigAdminKeyRecoveryTest {
         assertThat(fewest.get()).as("nodes in place while %s was replaced", original).isGreaterThanOrEqualTo(CLUSTER_SIZE);
     }
 
-    /// The refusing node's line and the entry node's audit line name the same request, and the latter names the key id.
+    /// The refusing node's line, its audit line and the entry node's audit line name the same request; the last names the key id.
     private void assertRefusalNamesTheRequest(String entry) {
         try (var refusals = LogCapture.capture("org.pragmatica.aether.api.ForwardedKeyRefusals", Level.WARN, false);
              var audit = LogCapture.capture("org.pragmatica.aether.audit", Level.DEBUG, false)) {
@@ -187,7 +187,8 @@ class EmberConfigAdminKeyRecoveryTest {
                                   .toList();
 
             assertThat(requestIds).as("the entry node's audit line names the refused request: %s", refusals.messages())
-                                  .anyMatch(requestId -> refusals.messages().getFirst().contains(requestId));
+                                  .anyMatch(requestId -> refusals.messages().getFirst().contains(requestId)
+                                                         && audit.messages().stream().anyMatch(line -> line.startsWith("AUTH_FAILURE requestId=" + requestId + " ")));
         }
     }
 
