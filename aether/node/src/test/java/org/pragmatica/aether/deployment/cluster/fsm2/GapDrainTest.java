@@ -271,6 +271,39 @@ class GapDrainTest {
         assertGoal(h, CORE_1, SliceGoal.ACTIVE, "control: every core ready");
     }
 
+    /// Red when: a counted node that never becomes ready holds the drain for ever (C-4049-DRAIN am1): the replacement has no node to go to,
+    /// and a voter-excluded core, which is commanded to drain only once it holds nothing, is never retired.
+    @Test
+    void nodeNeverReady_theOriginalGoesOnceTheDrainIsPastItsDeadline() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3, CORE_4);
+
+        h.seams = h.seams.withReady(Set.of(CORE_1, CORE_2, CORE_3));
+        drain(h, CORE_1);
+        advanceUntilTheDeadline(h);
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "before the deadline: two ACTIVE elsewhere, three desired, the original stays");
+        steps(h);
+        assertGoal(h, CORE_1, SliceGoal.UNLOADED, "past the deadline: two ACTIVE elsewhere are enough");
+    }
+
+    /// Red when: the deadline releases the last ACTIVE instance.
+    @Test
+    void nodeNeverReady_theLastActiveStaysPastTheDeadline() {
+        var h = oneActiveOneFree();
+
+        h.seams = h.seams.withReady(Set.of(CORE_1));
+        drain(h, CORE_1);
+        advanceUntilTheDeadline(h);
+        steps(h);
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "nothing is ACTIVE elsewhere: the original stays");
+    }
+
+    /// From the end of [#drain] (8 s into it) to one step before the drain's deadline.
+    private static void advanceUntilTheDeadline(FsmHarness h) {
+        for (var elapsed = 8_000L; elapsed < Timing.DEFAULT.drainTimeout() - 2_000L; elapsed += 2_000L) {
+            h.advance(2_000L);
+        }
+    }
+
     /// Red when: the ready view narrows the worker count (#4049).
     @Test
     void workerNotReady_theWorkerOriginalStays() {
