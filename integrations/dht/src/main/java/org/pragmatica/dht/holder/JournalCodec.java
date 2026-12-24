@@ -34,16 +34,20 @@ import org.pragmatica.storage.BlockId;
 /// short, and is cut; anything else invalid is damage:
 ///
 /// - fewer than 8 bytes left: torn;
-/// - a header whose CRC fails: its length cannot be trusted, so it is torn only when every byte from it to the end of the
-///   file is zero (a tail the file system extended but never wrote) and that tail is within [#MAX_FRAME]; otherwise damage;
+/// - a header whose CRC fails: its length cannot be trusted, so it is torn only when every byte after the 8 header bytes
+///   to the end of the file is zero, whatever the header itself holds (an append whose header was only partly written
+///   into a tail the file system extended), and the file ends within [#MAX_FRAME] of the frame's start; otherwise damage;
 /// - a sound header with a length out of range: damage;
 /// - a sound header whose frame runs past the end of the file: torn (the body or its CRC was cut short);
 /// - a complete frame whose body CRC fails: torn only when it ends exactly at the end of the file; otherwise damage (F-1);
 /// - a frame whose CRC holds but whose body does not decode: damage (it was written whole, so no crash explains it).
 ///
 /// **Guarantee.** A record that was forced and acknowledged survives a crash, and corruption of its header, length
-/// included, is refused loudly ([HolderError.JournalDamaged], file untouched) wherever the frame sits, except a frame
-/// overwritten by zeros through to the end of the file, which reads as a tail never written.
+/// included, is refused loudly ([HolderError.JournalDamaged], file untouched) wherever the frame sits, with one
+/// exception: when everything after a frame's header is zero through to the end of the file, and the file ends within
+/// [#MAX_FRAME] of that frame's start, a header whose CRC fails is read as an append never completed, whatever it holds,
+/// and the frame is cut with every frame zeroed behind it. A body as written starts with a non-zero kind byte, so a
+/// forced frame whose header alone is corrupted is still refused.
 ///
 /// **Limit.** Media corruption of the FINAL frame's body or body CRC, with its header sound, is byte-for-byte what a torn
 /// final write can leave, so that record is cut without a signal. Before the last frame the same corruption is refused.
@@ -334,7 +338,7 @@ final class JournalCodec {
         }
 
         if (!headerHolds(content, offset)) {
-            return FrameRead.Invalid.invalid(remaining <= MAX_FRAME && zeroFrom(content, offset));
+            return FrameRead.Invalid.invalid(remaining <= MAX_FRAME && zeroFrom(content, offset + HEADER_BYTES));
         }
 
         var length = ByteBuffer.wrap(content).getInt(offset);

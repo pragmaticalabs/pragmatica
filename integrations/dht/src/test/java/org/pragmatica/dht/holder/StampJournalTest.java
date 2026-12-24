@@ -385,6 +385,20 @@ class StampJournalTest {
         return Unit.unit();
     }
 
+    /// An honest torn append: the file grew, part of the frame header reached the device, the rest reads as zeros. The header's
+    /// checksum fails on non-zero bytes, and the zeros after the header are what says the body was never written.
+    @Test
+    void tornAppend_headerPartlyWritten_restZero_isCut() throws Exception {
+        var content = threeIncCloses();
+        var frame = content.length / 3;
+
+        Arrays.fill(content, 2 * frame + 5, content.length, (byte) 0);
+        Files.write(journalFile(), content);
+
+        assertThat(journal().replayed()).hasSize(2);
+        assertThat(Files.size(journalFile())).isEqualTo(2L * frame);
+    }
+
     /// Control: a zero length followed by a valid frame is damage.
     @Test
     void zeroLength_followedByAValidFrame_isDamage() throws Exception {
