@@ -468,19 +468,19 @@ class ClusterDestroyCommand implements Callable<Integer> {
                           .or(false);
     }
 
-    /// With nothing drained and no ledger, no server is known and none can be deleted. A renamed entry and a re-run after a failed
-    /// registry save look alike from here, so one refusal covers both and keeps the entry.
+    /// With nothing drained and no ledger, nothing is deleted and the provider is not asked. A renamed entry and a re-run after a
+    /// failed registry save look alike from here, so one refusal covers both and keeps the entry.
     private static int refuseWithoutLedger(ClusterRegistry registry, ClusterName clusterName) {
-        System.err.printf("  REFUSING to report '%s' destroyed: no server was found under this name (this machine has no bootstrap ledger for it),"
-                         + " so NOTHING was deleted and the registry entry is kept.%n",
+        System.err.printf("  REFUSING to report '%s' destroyed: this machine has no record of the cluster's servers (no bootstrap ledger)"
+                         + " and the provider was not asked, so NOTHING was deleted and the registry entry is kept.%n",
                           clusterName);
         System.err.printf("  If the cluster was renamed, restore the old name: rename [clusters.%s] in %s back to it (ledgers are"
                          + " kept by name in %s), then re-run.%n",
                           clusterName,
                           registry.registryPath(),
                           BootstrapStatePersistence.AETHER_DIR);
-        System.err.printf("  If its servers are already gone, remove the entry: aether cluster destroy --cluster %s --yes"
-                         + " --force-undrained --keep-resources%n",
+        System.err.printf("  Check the provider console for its servers before --keep-resources; only if they are already gone: aether"
+                         + " cluster destroy --cluster %s --yes --force-undrained --keep-resources%n",
                           clusterName);
 
         return ExitCode.ERROR;
