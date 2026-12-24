@@ -100,7 +100,7 @@ class DeploymentVersionRoundTripTest {
                                                VersionRouting.ALL_OLD.toString(),
                                                List.of(),
                                                List.of(),
-                                               "",
+                                               "0.01:500:false",
                                                CleanupPolicy.GRACE_PERIOD.name(),
                                                BASE.asString(),
                                                3,
