@@ -114,12 +114,17 @@ public sealed interface StreamResourceValidator {
     String RULE_INERT_STREAM_CONFIG = "inert-stream-config-key";
     String RULE_INERT_CONSUMER_CONFIG = "inert-consumer-config-key";
     /// #3334 (section 2.5): a redeploy that changes an immutable key of a stream that is already committed, by these four
-    /// ids. The guarantee is per row visibility: the change is refused at deploy validation when the committed row is
-    /// visible in the validating node's KV; otherwise (the row is not yet written, or the local KV lags its commit) it is
-    /// announced not-applied by the node backstop (`StreamConfigChangeNotApplied`). Nothing serialises validation against
-    /// the row's write.
+    /// ids. The refusal here is per row visibility: the change is refused at deploy validation when the committed row is
+    /// visible in the validating node's KV; otherwise (the row is not yet written, or the local KV lags its commit) it
+    /// passes. Nothing serialises validation against the row's write.
+    ///
+    /// The guarantee for all four (the factors, #1728, among them) is the KV applier's, which refuses a config that changes
+    /// one over a committed stream, whoever writes it. A refused write is never published, so no
+    /// `StreamConfigChangeNotApplied` is raised for it: a declared create fails naming the setting, and the management and
+    /// publish paths log a WARN on the writing node only, when their own proposal is the refused one. A slice's publisher or
+    /// consumer binding is not failed over the partition count alone: it routes by the committed count and WARNs (#3263).
     String RULE_PARTITION_COUNT_IMMUTABLE = "partition-count-immutable";
-    String RULE_DURABILITY_ONLY_INCREASES = "durability-only-increases";
+    String RULE_FACTORS_IMMUTABLE = "replication-factors-immutable";
     String RULE_TRUNCATION_POLICY_IMMUTABLE = "truncation-policy-immutable";
     String RULE_STORAGE_KEY_IMMUTABLE = "storage-key-immutable";
     /// #1262: a STRONG declaration fails the deploy through [#ensureHonourableConsistency], which runs
@@ -138,7 +143,7 @@ public sealed interface StreamResourceValidator {
                                               RULE_INERT_STREAM_CONFIG,
                                               RULE_INERT_CONSUMER_CONFIG,
                                               RULE_PARTITION_COUNT_IMMUTABLE,
-                                              RULE_DURABILITY_ONLY_INCREASES,
+                                              RULE_FACTORS_IMMUTABLE,
                                               RULE_TRUNCATION_POLICY_IMMUTABLE,
                                               RULE_STORAGE_KEY_IMMUTABLE);
 
@@ -199,11 +204,11 @@ public sealed interface StreamResourceValidator {
     ///    [#RULE_INERT_STREAM_CONFIG] and [#RULE_INERT_CONSUMER_CONFIG] (#3269, owner ruling 2026-11-14,
     ///    amending #1336): a key the runtime would silently ignore refuses the deploy rather than drop the
     ///    alias, for the same reason. A key leaves [#GATING_SECTION_RULES] when it is wired.
-    ///    [#RULE_PARTITION_COUNT_IMMUTABLE], [#RULE_DURABILITY_ONLY_INCREASES], [#RULE_TRUNCATION_POLICY_IMMUTABLE] and
+    ///    [#RULE_PARTITION_COUNT_IMMUTABLE], [#RULE_FACTORS_IMMUTABLE], [#RULE_TRUNCATION_POLICY_IMMUTABLE] and
     ///    [#RULE_STORAGE_KEY_IMMUTABLE] (#3334, section 2.5): a redeploy that changes an immutable key of a stream whose
     ///    config is already committed (the overload taking the committed rows) refuses the publish when the committed row
     ///    is visible in the validating node's KV, so nothing applies and the committed row stays as it is; otherwise the
-    ///    change is announced not-applied by the node backstop. The inert gate wins while a key is inert (R-12): an alias
+    ///    publish passes and the KV applier refuses the write of the changed config. The inert gate wins while a key is inert (R-12): an alias
     ///    already refused as inert is not compared.
     ///
     /// Every other rule is per-section — the parser's, one id per cause type ([#ruleFor]):
@@ -229,7 +234,7 @@ public sealed interface StreamResourceValidator {
     /// with an exact version whose row exists is compared with it ([#committedRowFailures]); an alias with no row (a first
     /// deploy) or a `latest` version (no concrete address at deploy time) is not. So an immutable-key change is refused at
     /// deploy validation when the committed row is visible in the validating node's KV; otherwise (no row visible yet, a
-    /// `latest` alias, or a local KV that lags) it is announced not-applied by the node backstop.
+    /// `latest` alias, or a local KV that lags) it passes, and the declared create or the KV applier refuses the change.
     static Result<StreamValidationPartition> partition(Option<String> resourcesConfig,
                                                        Artifact blueprintArtifact,
                                                        Map<String, String> roleHints,
@@ -347,7 +352,7 @@ public sealed interface StreamResourceValidator {
 
     /// #3334 (section 2.5): the immutable keys of a committed stream, compared on model objects (`declared` is the
     /// resolved declaration, `committed` the row). The partition count and the truncation policy may not change; the
-    /// replication and confirmation factors may only rise; `max_event_size` and `encryption_key_id` may not change.
+    /// replication and confirmation factors may not change, up or down; `max_event_size` and `encryption_key_id` may not change.
     /// Compression is online and has no rule. Mirrors what the node enforces (`StreamPartitionManager#notAppliedReason`),
     /// which stays the backstop for a local KV that lags a commit.
     static List<StreamValidationFailure> committedRowFailures(String alias,
@@ -356,7 +361,7 @@ public sealed interface StreamResourceValidator {
         var field = "[streams." + alias + "]";
 
         return Stream.of(partitionCountFailure(field, declared, committed),
-                         durabilityFailure(field, declared, committed),
+                         factorsFailure(field, declared, committed),
                          truncationFailure(field, declared, committed),
                          maxEventSizeFailure(field, declared, committed),
                          encryptionKeyFailure(field, declared, committed))
@@ -376,18 +381,19 @@ public sealed interface StreamResourceValidator {
                                                                             + ": the partition count of an existing stream cannot change"));
     }
 
-    private static Option<StreamValidationFailure> durabilityFailure(String field,
-                                                                     StreamConfig declared,
-                                                                     StreamConfig committed) {
-        return declared.replicationFactor() >= committed.replicationFactor() && declared.confirmationFactor() >= committed.confirmationFactor()
+    /// Refused when the declared factors are not the committed ones, in either direction.
+    private static Option<StreamValidationFailure> factorsFailure(String field,
+                                                                  StreamConfig declared,
+                                                                  StreamConfig committed) {
+        return declared.replication()
+                       .equals(committed.replication())
                ? Option.none()
                : Option.some(StreamValidationFailure.streamValidationFailure(field,
-                                                                             RULE_DURABILITY_ONLY_INCREASES,
-                                                                             "replication_factor/confirmation_factor " + declared.replicationFactor()
-                                                                            + "/" + declared.confirmationFactor()
-                                                                            + " is below the committed " + committed.replicationFactor()
-                                                                            + "/" + committed.confirmationFactor()
-                                                                            + ": durability only increases online"));
+                                                                             RULE_FACTORS_IMMUTABLE,
+                                                                             "stream '" + committed.name()
+                                                                            + "' is committed with " + committed.replication()
+                                                                            + " and the declaration now resolves to " + declared.replication()
+                                                                            + "; the factors of an existing stream cannot change: destroy the stream and create it again"));
     }
 
     private static Option<StreamValidationFailure> truncationFailure(String field,

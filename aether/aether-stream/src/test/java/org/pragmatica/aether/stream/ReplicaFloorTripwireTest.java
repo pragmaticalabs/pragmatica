@@ -19,15 +19,11 @@ import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.generation.Epoch;
-import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
 import org.pragmatica.aether.stream.forward.StreamForwardMessage.PublishForwardResponse;
 import org.pragmatica.aether.stream.forward.StreamForwardTransport;
 import org.pragmatica.aether.stream.replication.ReplicaRegistry;
 import org.pragmatica.aether.stream.replication.ReplicationManager;
 import org.pragmatica.aether.stream.replication.ReplicationMessage;
-import org.pragmatica.cluster.state.kvstore.KVCommand;
-import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -276,11 +272,12 @@ class ReplicaFloorTripwireTest {
 
     /// The forward handler reads the confirmation factor twice per publish (floor at entry, barrier after the append).
     /// A raise between the two moves the barrier of the publish already in flight, which the router pins against
-    /// (`StreamWritePathContractTest`, #1361 M12). The assembly is repeated per caller, so it can drift per caller.
+    /// (`StreamWritePathContractTest`, #1361 M12). The factors of a committed stream are fixed (#3564), so the value
+    /// moves only with a new life: here the stream is destroyed and re-created with a larger one during the append. The assembly is repeated per caller, so it can drift per caller.
     @Nested
     class BarrierReadsTheFactorAgain {
         @Test
-        void forwardHandler_barrierFollowsAConfigRaisedDuringTheAppend_tripwire() {
+        void forwardHandler_barrierFollowsAStreamRecreatedDuringTheAppend_tripwire() {
             var awaited = publishForwardedWhileRaisingTheFactor();
 
             assertThat(awaited).as(ENABLE).containsExactly(RAISED_CF - 1);
@@ -299,11 +296,16 @@ class ReplicaFloorTripwireTest {
             var raising = new RaiseOnReplicate(awaited);
 
             manager = streamPartitionManager(Long.MAX_VALUE, EvictionListener.NOOP, raising);
-            raising.onSend = () -> manager.onStreamConfigPut(configPut(config(RAISED_CF)));
+            raising.onSend = this::recreateWithRaisedFactor;
             materialize(DECLARED_CF);
             streamForwardHandler(SELF, manager, capturing()).onPublishForward(publishForward(DEAD, "c1", STREAM, PARTITION, PAYLOAD, TIMESTAMP));
             assertThat(answer().success()).as("control: the stand-in barrier is met at once").isTrue();
             return awaited;
+        }
+
+        private void recreateWithRaisedFactor() {
+            manager.destroyStream(STREAM).onFailure(cause -> fail(cause.message()));
+            materialize(RAISED_CF);
         }
     }
 
@@ -357,12 +359,6 @@ class ReplicaFloorTripwireTest {
         public Result<Unit> ensureReplicaFloor(String streamName, int partition, int minAcks) {
             return Result.unitResult();
         }
-    }
-
-    private static ValuePut<StreamConfigKey, StreamConfigValue> configPut(StreamConfig config) {
-        return new ValuePut<>(new KVCommand.Put<>(StreamConfigKey.streamConfigKey(config.name()),
-                                                  StreamConfigValue.streamConfigValue(config)),
-                              Option.none());
     }
 
     private static StreamConfig config(int confirmationFactor) {

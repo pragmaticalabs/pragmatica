@@ -560,7 +560,7 @@ public sealed interface StreamAssembly {
         // (next) then installs.
         var streamIsrAnnouncer = StreamIsrAnnouncer.streamIsrAnnouncer(streamPartitionManager::confirmationFactorFor,
                                                                        streamPartitionManager::confirmationFactorAfter,
-                                                                       streamPartitionManager::enforcedConfig,
+                                                                       streamPartitionManager::enforcedCommittedConfig,
                                                                        (stream, partition) -> kvStore.getTyped(StreamPartitionOwnershipKey.streamPartitionOwnershipKey(stream,
                                                                                                                                                                        partition),
                                                                                                                StreamPartitionOwnershipValue.class),
