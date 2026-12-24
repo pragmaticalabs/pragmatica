@@ -179,6 +179,50 @@ class StreamDeleteCreateOrderTest {
         assertThat(manager.commitLaneCount()).as("every lane settled").isZero();
     }
 
+    /// A name created again after its delete is another life: the config row carries another incarnation.
+    @Test
+    void createStream_afterDestroy_carriesAnotherIncarnation_forAFreshConfig() {
+        var firstLife = createAndDestroy().incarnation();
+
+        assertThat(manager.createStream(config()).isSuccess()).as("the recreate commits").isTrue();
+
+        assertThat(committedIncarnation()).isNotEqualTo(firstLife).isNotEqualTo(-1L).isNotZero();
+    }
+
+    /// The same when the create is given the config the deleted life had committed, incarnation included.
+    @Test
+    void createStream_afterDestroy_carriesAnotherIncarnation_forTheConfigCommittedBefore() {
+        var committedBefore = createAndDestroy();
+
+        assertThat(manager.createStream(committedBefore).isSuccess()).as("the recreate commits").isTrue();
+
+        assertThat(committedIncarnation()).isNotEqualTo(committedBefore.incarnation()).isNotEqualTo(-1L).isNotZero();
+    }
+
+    /// The same through the publish path, whose callers read the committed config first and create from it afterwards, so a
+    /// delete can commit in between.
+    @Test
+    void ensureStreamMaterialized_afterDestroy_carriesAnotherIncarnation_forTheConfigCommittedBefore() {
+        var committedBefore = createAndDestroy();
+
+        assertThat(manager.ensureStreamMaterialized(committedBefore).isSuccess()).as("the publish-path create commits").isTrue();
+
+        assertThat(committedIncarnation()).isNotEqualTo(committedBefore.incarnation()).isNotEqualTo(-1L).isNotZero();
+    }
+
+    /// One life created and deleted, both committed; answers the config that life had committed.
+    private StreamConfig createAndDestroy() {
+        wireNotifications();
+        assertThat(manager.createStream(config()).isSuccess()).as("fixture: first life created").isTrue();
+        var committed = store.get(KEY).map(value -> ((StreamConfigValue) value).config()).unwrap();
+
+        assertThat(committed.incarnation()).as("fixture: the first life has an incarnation").isNotZero();
+        assertThat(manager.destroyStream(STREAM).isSuccess()).as("fixture: destroy accepted").isTrue();
+        assertThat(store.get(KEY).isEmpty()).as("fixture: the config row is gone").isTrue();
+
+        return committed;
+    }
+
     private static Object replaced(long incarnation) {
         return Option.some(StreamConfigValue.streamConfigValue(config().withIncarnation(incarnation)));
     }
