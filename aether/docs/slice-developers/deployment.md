@@ -58,14 +58,10 @@ instances = 3
 [[slices]]
 artifact = "org.example:commerce-payment-service:1.0.0"
 instances = 3
-timeout_ms = 30000
-load_balancing = "round_robin"
 
 [[slices]]
 artifact = "org.example:commerce-order-service:1.0.0"
 instances = 3
-memory_mb = 512
-affinity_key = "customerId"
 ```
 
 ### Slice Configuration
@@ -87,10 +83,8 @@ affinity_key = "customerId"
 |----------|------|---------|-------------|
 | `instances` | int | `3` | Number of slice instances. At least 3; fewer is refused when the blueprint is parsed (#1495), so one drain or node failure leaves a slice at two or more instances `[mechanism: placement puts at most one instance of a slice on a node]`. The floor also holds at runtime: `aether scale` refuses fewer than 3, and the autoscaler never scales a slice below 3 |
 | `minAvailable` | int | `ceil(instances/2)` | Fewest ACTIVE instances a scale-down or an automatic drain may leave. At least 2 and at most `instances`; fewer is refused when the blueprint is parsed (#1495) |
-| `timeout_ms` | int | - | Request timeout in milliseconds |
-| `memory_mb` | int | - | Memory allocation per instance |
-| `load_balancing` | string | - | Load balancing strategy (`round_robin`, `least_connections`) |
-| `affinity_key` | string | - | Request field for sticky routing |
+
+A `[[slices]]` entry carries `artifact`, `instances`, `minAvailable` and `maxInstances`; any other name is refused.
 
 If a slice config file is missing, default values are used (logged as info message).
 
@@ -126,6 +120,20 @@ mvn jbct:generate-blueprint -Djbct.blueprint.id="my-system:prod:2.0.0"
 ```bash
 mvn jbct:generate-blueprint -Djbct.blueprint.output=deploy/my-blueprint.toml
 ```
+
+### Deployment and Security Settings
+
+Write `[deployment]` and `[security.overrides]` in `src/main/blueprint/additions.toml`; the plugin copies the file into the generated `blueprint.toml`:
+
+```toml
+[deployment]
+schema_required = false
+
+[security.overrides]
+"GET /api/orders/*" = "role:admin"
+```
+
+The build checks form and section names, publishing checks the values. `id`, `version` and `slices` are generated and fail the build, as does a section a blueprint does not have or a quoted top-level key containing a dot (`"security.overrides" = ...`). `-Djbct.blueprint.additions=<file>` names another file.
 
 ## Blueprint Assembly from External Slices
 

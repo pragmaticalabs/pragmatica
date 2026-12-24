@@ -275,7 +275,8 @@ public interface StorageInstance {
     /// name outside the log-name grammar (segments of letters, digits, `_`, `-`, and `.`, `@`, `:` after the first
     /// character, joined by single `/`), with [StorageError.ReservedLogName] for a name whose first segment is one
     /// the storage keeps for its own files (compared case-insensitively), and with [StorageError.LogsUnsupported] on an
-    /// instance without a log root. See [AppendLog] for what a log is, and what it is never used for.
+    /// instance without a log root. Fails with [WriterGate.Closed], creating nothing, once the instance's [WriterGate] is closed.
+    /// See [AppendLog] for what a log is, and what it is never used for.
     default Result<AppendLog> openLog(String name) {
         return openLog(name, AppendLog.NO_HELD_BOUND);
     }
@@ -503,6 +504,30 @@ public interface StorageInstance {
                                            Consumer<BlockId> accessListener,
                                            int maxBlockBytes,
                                            AnchorRetention anchorRetention) {
+        return storageInstance(name,
+                               tiers,
+                               metadataStore,
+                               writePolicy,
+                               logRoot,
+                               tornTailSink,
+                               accessListener,
+                               maxBlockBytes,
+                               anchorRetention,
+                               WriterGate.unguarded());
+    }
+
+    /// As above, with the gate every log this instance opens holds a permit of ([#openLog]). The caller closes the gate; an
+    /// instance built without one has a gate of its own that nobody closes.
+    static StorageInstance storageInstance(String name,
+                                           List<StorageTier> tiers,
+                                           MetadataStore metadataStore,
+                                           WritePolicy writePolicy,
+                                           Option<Path> logRoot,
+                                           AppendLog.TornTailSink tornTailSink,
+                                           Consumer<BlockId> accessListener,
+                                           int maxBlockBytes,
+                                           AnchorRetention anchorRetention,
+                                           WriterGate writerGate) {
         return new DefaultStorageInstance(name,
                                           tiers,
                                           metadataStore,
@@ -513,7 +538,8 @@ public interface StorageInstance {
                                           DefaultStorageInstance.CacheMarkerLimits.DEFAULT,
                                           System::currentTimeMillis,
                                           maxBlockBytes,
-                                          anchorRetention);
+                                          anchorRetention,
+                                          writerGate);
     }
 }
 
@@ -561,6 +587,7 @@ final class DefaultStorageInstance implements StorageInstance {
     private final MetadataStore metadataStore;
     private final WritePolicy writePolicy;
     private final Option<Path> logRoot;
+    private final WriterGate writerGate;
     private final AppendLog.TornTailSink tornTailSink;
     private final Option<WriteBehindQueue> writeBehindQueue;
 
@@ -702,7 +729,8 @@ final class DefaultStorageInstance implements StorageInstance {
              markerLimits,
              clockMillis,
              maxBlockBytes,
-             AnchorRetention.DEFAULT);
+             AnchorRetention.DEFAULT,
+             WriterGate.unguarded());
     }
 
     DefaultStorageInstance(String name,
@@ -715,7 +743,8 @@ final class DefaultStorageInstance implements StorageInstance {
                            CacheMarkerLimits markerLimits,
                            LongSupplier clockMillis,
                            int maxBlockBytes,
-                           AnchorRetention anchorRetention) {
+                           AnchorRetention anchorRetention,
+                           WriterGate writerGate) {
         this.maxBlockBytes = maxBlockBytes;
         this.anchorRetention = anchorRetention;
         this.accessListener = accessListener;
@@ -735,6 +764,7 @@ final class DefaultStorageInstance implements StorageInstance {
                                  ? none()
                                  : some(privateRequiredTiers.getLast().level());
         this.logRoot = logRoot;
+        this.writerGate = writerGate;
         this.tornTailSink = tornTailSink;
         this.writeBehindQueue = writePolicy == WritePolicy.WRITE_BEHIND
                                 ? some(WriteBehindQueue.writeBehindQueue())
@@ -773,11 +803,14 @@ final class DefaultStorageInstance implements StorageInstance {
     /// pointed at may be gone, so a marker does not make the block exist -- the tiers are asked.
     ///
     /// A claim whose write has not reached its ack point is no record of a block either (SB-02): the tiers are
-    /// asked, so `exists` answers what `get` would find.
+    /// asked, so `exists` answers what `get` would find. The same holds for a record whose bytes are in doubt (#4427).
     private boolean holdsOwnedRecord(BlockId id) {
-        return ! metadataStore.isUnacknowledged(id) && metadataStore.getLifecycle(id)
-                                                                    .map(lc -> !lc.cacheOnly())
-                                                                    .or(false);
+        return ! metadataStore.isUnacknowledged(id)
+               && metadataStore.bytesInDoubt(id)
+                               .isEmpty()
+               && metadataStore.getLifecycle(id)
+                               .map(lc -> !lc.cacheOnly())
+                               .or(false);
     }
 
     /// Fetches the block through the read waterfall only when no node-private tier holds it, and copies it
@@ -895,10 +928,11 @@ final class DefaultStorageInstance implements StorageInstance {
     /// BER (compensate by inverse): a delete of this block landed while the warm was fetching it, so what the warm
     /// just stored is the deleted block coming back. The cache copies and the cache marker (the warm's own, or the
     /// one the read made) are taken out again. The delete's own pass may have run before they existed, so it cannot be
-    /// relied on to remove them. Guarantee: a cancelled warm leaves this node holding nothing of the block; the
-    /// mechanism is the ticket [#delete] cancels, checked after the store.
+    /// relied on to remove them. Only the cache tiers are cleared, all a warm writes: a copy on a required tier belongs to a
+    /// store that came after the delete, and that store was confirmed (#4427). Guarantee: a cancelled warm leaves on this
+    /// node nothing that it stored; the mechanism is the ticket [#delete] cancels, checked after the store.
     private Promise<Boolean> takeBackCancelledWarm(BlockId id) {
-        return deleteFromPrivateTiers(id, 0).map(_ -> forgetCancelledMarker(id));
+        return deleteFromPrivateTiers(cacheTiers, id, 0).map(_ -> forgetCancelledMarker(id));
     }
 
     /// Test observation: prefetches that have not finished yet.
@@ -1032,6 +1066,7 @@ final class DefaultStorageInstance implements StorageInstance {
         return Promise.success(id)
                       .map(this::announceDelete)
                       .flatMap(_ -> deleteFromAllTiers(id, 0))
+                      .withFailure(_ -> metadataStore.doubtBytes(id))
                       .withSuccess(_ -> removeLifecycleMetadata(id, "deleted from all tiers"))
                       .withResult(_ -> deletesInFlight.remove(id));
     }
@@ -1068,7 +1103,7 @@ final class DefaultStorageInstance implements StorageInstance {
             return Promise.success(false);
         }
 
-        return deleteFromPrivateTiers(id, 0).fold(result -> collected(orphan, done, result));
+        return deleteFromPrivateTiers(tiers, id, 0).fold(result -> collected(orphan, done, result));
     }
 
     /// #2258: [#deleteFromPrivateTiers]'s claim, then the SHARED tier first and the private tiers after, for an orphan whose
@@ -1099,8 +1134,8 @@ final class DefaultStorageInstance implements StorageInstance {
 
     private Promise<Unit> deleteAuthorised(BlockId id, boolean shared) {
         return shared
-               ? deleteFromSharedTiers(id, 0).flatMap(_ -> deleteFromPrivateTiers(id, 0))
-               : deleteFromPrivateTiers(id, 0);
+               ? deleteFromSharedTiers(id, 0).flatMap(_ -> deleteFromPrivateTiers(tiers, id, 0))
+               : deleteFromPrivateTiers(tiers, id, 0);
     }
 
     private Promise<Boolean> identifiedForSharedDelete(BlockLifecycle orphan) {
@@ -1130,11 +1165,19 @@ final class DefaultStorageInstance implements StorageInstance {
     private Promise<Boolean> collected(BlockLifecycle orphan, Promise<Unit> done, Result<Unit> result) {
         var id = orphan.blockId();
 
-        result.onFailure(_ -> metadataStore.claimBlock(id, orphan));
+        result.onFailure(_ -> putBackInDoubt(orphan));
         finishCollecting(id, done);
         result.onSuccess(_ -> log.debug("Block {} deleted from private tiers; shared copy retained", id));
 
         return resolved(result.map(_ -> true));
+    }
+
+    /// The failed delete may have removed the block from an earlier tier, so the record comes back in doubt (#4427). The doubt
+    /// is raised first: no put can find the record without it.
+    @Contract
+    private void putBackInDoubt(BlockLifecycle orphan) {
+        metadataStore.doubtBytes(orphan.blockId());
+        metadataStore.claimBlock(orphan.blockId(), orphan);
     }
 
     private void finishCollecting(BlockId id, Promise<Unit> done) {
@@ -1167,7 +1210,8 @@ final class DefaultStorageInstance implements StorageInstance {
     public Result<AppendLog> openLog(String logName, long processPromise) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
                       .flatMap(root -> logFileUnlessReserved(root, logName))
-                      .flatMap(file -> AppendLog.open(file, tornTailSink, processPromise));
+                      .flatMap(file -> writerGate.openLog(file,
+                                                          () -> AppendLog.open(file, tornTailSink, processPromise)));
     }
 
     @Override
@@ -1620,8 +1664,54 @@ final class DefaultStorageInstance implements StorageInstance {
     /// removed it (#801) -- so the id must not be handed out and the put goes round again, where its
     /// claim now succeeds and [#afterCollection] orders its write behind GC's tier deletes.
     private Promise<BlockId> deduplicateBlock(BlockId id, byte[] content) {
-        return creditOwnedBlock(id).fold(() -> handlePut(id, content),
-                                         lc -> Promise.success(deduplicated(lc.blockId())));
+        return creditOwnedBlock(id).fold(() -> handlePut(id, content), _ -> reuseCredited(id, content, requiredTiers));
+    }
+
+    /// #4427: the credited record is reused as it is, unless its bytes are in doubt: then this node's tiers are asked first,
+    /// and a block they do not hold is written to `required`. The credit is already taken, so the collector cannot remove what
+    /// the tiers were found to hold; a write that fails gives it back and leaves the doubt for the next put.
+    private Promise<BlockId> reuseCredited(BlockId id, byte[] content, List<StorageTier> required) {
+        return metadataStore.bytesInDoubt(id)
+                            .fold(() -> Promise.success(id),
+                                  doubt -> heldOrWritten(id, content, required).withSuccess(_ -> metadataStore.confirmBytes(id,
+                                                                                                                            doubt)))
+                            .map(DefaultStorageInstance::deduplicated);
+    }
+
+    private Promise<BlockId> heldOrWritten(BlockId id, byte[] content, List<StorageTier> required) {
+        return heldByEach(id, tiersProvingBytes(), 0).flatMap(held -> writeUnlessHeld(held, id, content, required));
+    }
+
+    private Promise<BlockId> writeUnlessHeld(boolean held, BlockId id, byte[] content, List<StorageTier> required) {
+        return held
+               ? Promise.success(id)
+               : rewriteRequiredTiers(id, content, required, AhseDiskGuard.NORMAL);
+    }
+
+    /// The bytes must be on this node, so the shared tier is asked (a network round trip) only when no other tier is required.
+    private List<StorageTier> tiersProvingBytes() {
+        return privateRequiredTiers.isEmpty()
+               ? requiredTiers
+               : privateRequiredTiers;
+    }
+
+    /// A tier that cannot answer counts as not holding the block. FER toward writing: the write settles it, and fails the put
+    /// if the tier is really down, as it does for a new block.
+    private static Promise<Boolean> heldByEach(BlockId id, List<StorageTier> asked, int index) {
+        if (index >= asked.size()) {
+            return Promise.success(true);
+        }
+
+        return asked.get(index)
+                    .exists(id)
+                    .recover(_ -> false)
+                    .flatMap(held -> heldByRest(held, id, asked, index + 1));
+    }
+
+    private static Promise<Boolean> heldByRest(boolean held, BlockId id, List<StorageTier> asked, int next) {
+        return held
+               ? heldByEach(id, asked, next)
+               : Promise.success(false);
     }
 
     /// Credits a reference to the block's record, but only to a record this node owns. A cache-only marker
@@ -1660,7 +1750,9 @@ final class DefaultStorageInstance implements StorageInstance {
                               BlockLifecycle.blockLifecycle(id, level),
                               (claimed, bytes) -> writeScoped(claimed, bytes, privateRequiredTiers, AhseDiskGuard.NORMAL),
                               (held, bytes) -> creditOwnedBlock(held).fold(() -> handlePrivatePut(held, bytes),
-                                                                           lc -> Promise.success(deduplicated(lc.blockId()))),
+                                                                           _ -> reuseCredited(held,
+                                                                                              bytes,
+                                                                                              privateRequiredTiers)),
                               this::handlePrivatePut);
     }
 
@@ -2044,18 +2136,21 @@ final class DefaultStorageInstance implements StorageInstance {
     /// does.
     private Promise<BlockId> rewriteDeduplicated(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
         return creditOwnedBlock(id).fold(() -> handleDurablePut(id, content, writeClass),
-                                         _ -> rewriteRequiredTiers(id, content, writeClass));
+                                         _ -> rewriteRequiredTiers(id, content, requiredTiers, writeClass));
     }
 
-    private Promise<BlockId> rewriteRequiredTiers(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
+    private Promise<BlockId> rewriteRequiredTiers(BlockId id,
+                                                  byte[] content,
+                                                  List<StorageTier> required,
+                                                  AhseDiskGuard.WriteClass writeClass) {
         return writeRequiredTiers(id,
                                   content,
-                                  requiredTiers,
+                                  required,
                                   0,
                                   List.of(),
                                   writeClass).mapError(DefaultStorageInstance::originOf)
                                  .withFailure(_ -> giveBackCredit(id))
-                                 .map(_ -> recordRequiredPresence(id, requiredTiers))
+                                 .map(_ -> recordRequiredPresence(id, required))
                                  .map(_ -> id);
     }
 
@@ -2310,16 +2405,17 @@ final class DefaultStorageInstance implements StorageInstance {
                     .flatMap(_ -> deleteFromAllTiers(id, tierIndex + 1));
     }
 
-    private Promise<Unit> deleteFromPrivateTiers(BlockId id, int tierIndex) {
-        if (tierIndex >= tiers.size()) {
+    /// The tiers of `from` that are not shared, in order, fail-fast.
+    private static Promise<Unit> deleteFromPrivateTiers(List<StorageTier> from, BlockId id, int tierIndex) {
+        if (tierIndex >= from.size()) {
             return Promise.success(unit());
         }
 
-        var tier = tiers.get(tierIndex);
+        var tier = from.get(tierIndex);
 
         return (tier.isShared()
                 ? Promise.<Unit> success(unit())
-                : tier.delete(id)).flatMap(_ -> deleteFromPrivateTiers(id, tierIndex + 1));
+                : tier.delete(id)).flatMap(_ -> deleteFromPrivateTiers(from, id, tierIndex + 1));
     }
 
     /// #2258: only the shared tiers, in tier order, fail-fast: the first half of [#deleteEverywhere].

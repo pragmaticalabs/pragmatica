@@ -140,8 +140,9 @@ class SliceTargetWriterOrderingTest {
                                                  submissions + 3);
 
             assertThat(committed).as("the retry is bounded").isEqualTo(submissions);
-            assertThat(failure(started.join())).isInstanceOfSatisfying(SliceTargetFenceError.Contended.class,
+            assertThat(failure(started.join())).isInstanceOfSatisfying(DeploymentError.TargetContended.class,
                                                                        cause -> assertThat(cause.submissions()).isEqualTo(submissions));
+            assertThat(failure(started.join()).message()).doesNotContain("retry the request");
             assertThat(committedTarget().map(SliceTargetValue::currentVersion)).as("the target is not moved")
                       .isEqualTo(Option.some(V1));
             assertThat(List.<Object> copyOf(store.snapshot().keySet())).as("no deployment record is written")
@@ -327,8 +328,9 @@ class SliceTargetWriterOrderingTest {
     }
 
     /// A republish of the owning blueprint: a new blueprint value, and its target with a placement the writer did not read.
+    /// The blueprint keeps the version being deployed: a republish naming another one refuses the start (DeploymentRecordFenceTest).
     private void republish() {
-        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V1), 2, false).unwrap();
+        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V2), 2, false).unwrap();
 
         commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                          AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,

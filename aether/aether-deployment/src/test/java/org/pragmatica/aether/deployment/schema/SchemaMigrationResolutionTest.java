@@ -170,6 +170,23 @@ class SchemaMigrationResolutionTest {
             assertThat(schemaManager.invocations).isEmpty();
         }
 
+        /// #4448: a blueprint stored before unread names were refused is parsed again here, and is refused.
+        @Test
+        void migrateIfNeeded_fails_whenStoredBlueprintHasAnUnreadName() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+            var jar = blueprintJar("version = \"1.0.0\"\n" + BLUEPRINT_TOML,
+                                   Option.some("schema/orders/V003__add_index.sql"));
+
+            orchestrator(artifactStoreServing(jar)).migrateIfNeeded(DATASOURCE)
+                                                   .await()
+                                                   .onSuccess(_ -> Assertions.fail("Migration reported success from a blueprint with an unread name"))
+                                                   .onFailure(cause -> assertThat(cause.message()).contains("'version'"));
+
+            assertThat(statusesWrittenToKv()).contains(SchemaStatus.FAILED)
+                                             .doesNotContain(SchemaStatus.COMPLETED);
+            assertThat(schemaManager.invocations).isEmpty();
+        }
+
         @Test
         void classifyFailure_permanent_forMigrationArtifactUnresolved() {
             var cause = SchemaError.MigrationArtifactUnresolved.migrationArtifactUnresolved(DATASOURCE,
@@ -256,10 +273,14 @@ class SchemaMigrationResolutionTest {
 
     /// A blueprint jar carrying `META-INF/blueprint.toml` and, when requested, one migration script.
     private static byte[] blueprintJar(Option<String> migrationEntryPath) {
+        return blueprintJar(BLUEPRINT_TOML, migrationEntryPath);
+    }
+
+    private static byte[] blueprintJar(String blueprintToml, Option<String> migrationEntryPath) {
         var bytes = new ByteArrayOutputStream();
 
         try (var zip = new ZipOutputStream(bytes)) {
-            writeEntry(zip, "META-INF/blueprint.toml", BLUEPRINT_TOML);
+            writeEntry(zip, "META-INF/blueprint.toml", blueprintToml);
             migrationEntryPath.onPresent(path -> writeMigration(zip, path));
         } catch (IOException e) {
             throw new IllegalStateException("Failed to build test blueprint jar", e);

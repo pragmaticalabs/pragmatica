@@ -433,7 +433,9 @@ public sealed interface ClusterEvent permits ClusterEvent.NodeJoined, ClusterEve
     /// Owner-gated like its breach counterpart, for the same derived-fact reason.
     ///
     /// `details` carries `metric`, `nodeId`, `value`, `clearedFrom` (the severity being left) and
-    /// `clearPoint` (the hysteresis-adjusted value the metric fell below).
+    /// `clearPoint` (the hysteresis-adjusted value the metric fell below). When the alert ended because its
+    /// threshold was removed, `value` is the value at the raise, `reason` is `threshold_removed` and there is no
+    /// `clearPoint` (#4061).
     record ThresholdCleared(HlcTimestamp at, Severity severity, String summary, Map<String, String> details) implements ClusterEvent {
         @Override
         public ClusterEvent withDetail(String key, String value) {
