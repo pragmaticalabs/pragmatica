@@ -12,6 +12,9 @@ import org.pragmatica.lang.NullReturn;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.aether.slice.generation.CursorScope;
+import org.pragmatica.aether.slice.generation.Epoch;
+import org.pragmatica.aether.slice.generation.RewindEpoch;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
@@ -32,16 +35,16 @@ import static org.mockito.Mockito.when;
 class AetherKeyWriteRuleTest {
     @Test
     void writeRule_givesAReason_exactlyWhenNothingFences() {
-        keyTypes().forEach(this::writeRule_givesAReason_exactlyWhenNothingFencesFor);
+        assertThat(keyTypes().filter(AetherKeyWriteRuleTest::contradictsItsFences)).extracting(Class::getSimpleName)
+                  .isEmpty();
     }
 
-    private void writeRule_givesAReason_exactlyWhenNothingFencesFor(Class<? extends AetherKey> keyType) {
+    private static boolean contradictsItsFences(Class<? extends AetherKey> keyType) {
         var rule = AetherKeyWriteRule.writeRuleOf(mock(keyType));
 
-        assertThat(rule.lastWriterWinsReason().isPresent()).as("reason of %s, fences %s",
-                                                               keyType.getSimpleName(),
-                                                               rule.fences())
-                  .isEqualTo(rule.fences().isEmpty());
+        return rule.lastWriterWinsReason()
+                   .isPresent() != rule.fences()
+                                       .isEmpty();
     }
 
     @Test
@@ -194,12 +197,20 @@ class AetherKeyWriteRuleTest {
         }
 
         if (value instanceof EpochBearing epoch) {
-            when(epoch.fenceEpoch()).thenReturn((int) number);
-            when(epoch.fenceKind()).thenReturn((Class) Integer.class);
+            var type = returnType(valueType, "fenceEpoch");
+
+            when(epoch.fenceEpoch()).thenReturn(ordered(type, number));
+            when(epoch.fenceKind()).thenReturn((Class) type);
+        }
+
+        if (value instanceof OwnerFenced owner) {
+            var node = mock(returnType(valueType, "fenceOwner"));
+
+            when(owner.fenceOwner()).thenReturn(node);
         }
 
         if (value instanceof ScopedMonotonic scoped) {
-            when(scoped.scope()).thenReturn(1);
+            when(scoped.scope()).thenReturn(ordered(returnType(valueType, "scope"), 1L));
             when(scoped.watermark()).thenReturn(number);
         }
 
@@ -208,6 +219,31 @@ class AetherKeyWriteRuleTest {
         }
 
         return value;
+    }
+
+    private static Class<?> returnType(Class<?> valueType, String method) {
+        return Stream.of(valueType.getMethods())
+                     .filter(candidate -> candidate.getName()
+                                                   .equals(method) && !candidate.isBridge())
+                     .findFirst()
+                     .orElseThrow()
+                     .getReturnType();
+    }
+
+    /// The `number`-th element of an ordered type a fence compares.
+    private static Comparable<?> ordered(Class<?> type, long number) {
+        if (type == Epoch.class) {
+            return Epoch.epoch(number, number, number);
+        }
+
+        if (type == RewindEpoch.class) {
+            return RewindEpoch.rewindEpoch(number, number, number);
+        }
+
+        return type == CursorScope.class
+               ? CursorScope.cursorScope(RewindEpoch.rewindEpoch(number, number, number),
+                                         Epoch.epoch(number, number, number))
+               : number;
     }
 
     private static KVStore<AetherKey, AetherValue> store() {

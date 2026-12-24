@@ -201,9 +201,7 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
             case BackupRestoreKey _ -> fenced(key, BackupRestoreValue.class);
             case ConsumerGroupKey _ -> fenced(key, ConsumerGroupValue.class, ConsumerGroupTombstone.class);
             case StreamRegistryKey _ -> lastWriterWins(key, "latest registry row of a stream", StreamRegistryValue.class);
-            case StreamRegistryHolderKey _ -> lastWriterWins(key,
-                                                             "latest holder row of a stream registration",
-                                                             StreamRegistryHolderValue.class);
+            case StreamRegistryHolderKey _ -> fenced(key, StreamRegistryHolderValue.class);
             case BlueprintStreamBindingsKey _ -> lastWriterWins(key,
                                                                 "bindings of a blueprint, rewritten on publish",
                                                                 BlueprintStreamBindingsValue.class);
