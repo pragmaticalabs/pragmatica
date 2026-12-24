@@ -300,7 +300,15 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     private Promise<Unit> changeTable(SqlConnector connector, int currentVersion) {
         return SchemaHistoryEvolution.evolves(connector.databaseType())
                ? evolveInPlace(connector, currentVersion)
-               : applySteps(connector, SchemaHistoryEvolution.stepsFrom(currentVersion));
+               : completeCurrentShape(connector, currentVersion);
+    }
+
+    /// For an engine that does not [SchemaHistoryEvolution#evolves]: creates the table if absent, and changes an
+    /// existing one only once it has the current shape, so a refusal leaves it and the meta version as they were.
+    private Promise<Unit> completeCurrentShape(SqlConnector connector, int currentVersion) {
+        return createIfNeverCreated(connector, currentVersion).flatMap(_ -> requireCurrentShape(connector))
+                                   .flatMap(_ -> applySteps(connector,
+                                                            SchemaHistoryEvolution.stepsFrom(Math.max(currentVersion, 1))));
     }
 
     /// Creates the table if absent, then brings it to the final shape, skipping what is already there. A recorded name
