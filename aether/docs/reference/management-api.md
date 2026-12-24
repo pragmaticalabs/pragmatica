@@ -527,7 +527,7 @@ CLI: `aether events [--since <instant>] [--code <code>] [--severity <level>]`.
 - `DEPARTURE_PUSH_INCOMPLETE` -- a gracefully-departing node could not confirm, within the drain grace window, that every locally-held DHT chunk reached a surviving replica (per-node fact, NOT leader-gated; see below). Severity WARNING.
 - `SCALE_CAPPED` -- the leader autoscaler's requested instance count for an artifact was reduced by a cap before being applied (leader-side; emitted only on a real reduction). Severity WARNING.
 - `THRESHOLD_BREACHED` -- a metric crossed an alert threshold (owner-gated; `details` carries `metric`, `nodeId`, `value`, `threshold`, `alertSeverity`). The durable alert HISTORY, not the source of truth for what is firing now. Severity follows the alert (WARNING or CRITICAL).
-- `THRESHOLD_CLEARED` -- a breached metric fell below its hysteresis-adjusted clear point (owner-gated; `details` carries `metric`, `nodeId`, `value`, `clearedFrom`, `clearPoint`). Severity INFO.
+- `THRESHOLD_CLEARED` -- a breached metric fell below its hysteresis-adjusted clear point (owner-gated; `details` carries `metric`, `nodeId`, `value`, `clearedFrom`, `clearPoint`). Also written when a breached metric's threshold is removed (`reason: threshold_removed`) or the breaching node is declared dead (`reason: node_departed`): `details` then has `reason` and no `clearPoint`, and `value` is the value at the raise. Severity INFO.
 - `COMMUNITY_MINTED` -- the leader minted a worker community: its committed `CommunityValue` appeared (`details`: `communityId`, `state`, `targetSize`, `role`). Severity INFO.
 - `COMMUNITY_STATE_CHANGED` -- a community's committed lifecycle state changed; one event per edge (`details`: `communityId`, `from`, `to`, `targetSize`). `FORMING -> ACTIVE` is "formed", `ACTIVE -> DEGRADED` (severity WARNING, the only non-INFO edge) is live membership falling below the viability floor, `DEGRADED -> ACTIVE` is recovery, `-> DISSOLVED` is retirement by placement policy. Severity INFO otherwise.
 - `COMMUNITY_MEMBER_JOINED` / `COMMUNITY_MEMBER_LEFT` -- a node was added to / removed from a community's committed roster (`details`: `communityId`, `nodeId`, `governorId`, `memberCount`). The roster is assignment, not liveness: a member that stops answering stays on it and shows up as the `ACTIVE -> DEGRADED` edge instead. Severity INFO. A force-killed worker is declared DEAD by the core once a death signal (SWIM-FAULTY or a transport disconnect) has held for `splitTimeout` (15 s by default) with no positive evidence NEWER than the signal. The governor keeps reporting a dead worker alive for up to `communityAbsence` after its last pong; such a stale report is ignored, a fresh pong, an admission or a SWIM-healthy edge vetoes, and a re-established link vetoes the transport signal. The DEAD edge raises the worker leave, which removes the activation directive; the governor's next authority write then commits the smaller roster and `COMMUNITY_MEMBER_LEFT` follows, and a replacement worker brings the community back to ACTIVE (`COMMUNITY_STATE_CHANGED` DEGRADED -> ACTIVE, `COMMUNITY_MEMBER_JOINED`). A worker evicted while merely partitioned is refused when it heals (DEAD is terminal for a NodeId) and must rejoin under a new id. [verified: `aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/CommunityObservabilityForgeTest.java`, 2/2 green on bigboy at 5f2c189ff] [verified: `aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/membership/fsm/MembershipWorkerDeathTest.java`]
@@ -707,7 +707,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `kv-dispatch-read-ahead` (INFO — a KV notification handler read a key a later batch had already written, so it saw state ahead of its notification; the first per key type per process, subject the key type; `aether.kv.dispatch.readahead.reads` counts every one)
 - `kv-dispatcher-failed` (CRITICAL — the node's KV notification dispatcher failed: the store is closed, waiting writes fail as outcome-unknown and the node stops; a production node halts with exit code 70. Subject is the store (the node id). No recovery code: restart the node; the node log carries the failure, the batch and a thread dump. Best-effort: the halt can overtake the publish)
 - `dht-departure-sole-copy-at-risk` (CRITICAL — a draining node holds DHT keys whose only copy it may be, and no target has acknowledged them yet. Subject `<nodeId>@<drainStartMillis>`, one drain episode; `details` count and the first 16 keys are in the message, the full list in the node's WARN log. Raised once per drain. If the node halts with keys still unacknowledged the drain reports "completed with data at risk" and the event stays open (no operator closer yet): restore or re-put the named keys from their source of truth. Count 0 means the inventory was not enumerated before the drain deadline: the at-risk set is unknown)
-- `dht-departure-sole-copy-delivered` (INFO — recovery of `dht-departure-sole-copy-at-risk`, same subject: every sole-copy key was acknowledged by a target in its post-departure responsible set before the draining node halted)
+- `dht-departure-sole-copy-delivered` (INFO — recovery of `dht-departure-sole-copy-at-risk`, same subject: every sole-copy key was acknowledged, before the draining node halted, by a node that is not leaving and that then answered a probe)
 - `dht-departure-hold-ended` (INFO — the other recovery of `dht-departure-sole-copy-at-risk`, same subject: a held drain ended without every sole-copy key acknowledged, because an operator accepted the loss or because the node was declared dead while held. The message names the keys owed as of the last report and their digest; they may be lost: restore them from their source of truth. Raised by the leader, which opens the at-risk warning on its own event layer first when it has not seen it, so the log may show that warning twice for one episode. Not raised yet: the drain hold that raises it is later work of #3345)
 - `dht-departure-loss-accepted` (INFO — standalone, closes nothing: an operator accepted the loss of a held drain's unacknowledged DHT keys. Subject is the drain episode; the event carries the key count, the digest the operator confirmed, a sample of the keys and the time of the report they were read from. The at-risk warning stays open until `dht-departure-hold-ended`. Not raised yet: the drain hold that raises it is later work of #3345)
 - `backup-restore-orphan-cursor-dropped` (INFO — standalone, closes nothing: a whole-cluster restore withheld a stream cursor whose consumer group the backup does not hold, because no group can admit it; the restore completes and that consumer position is lost. One event per cursor; subject `kv-backup`, the message names the cursor key)
@@ -3046,6 +3046,8 @@ Unified deployment API supporting immediate, canary, blue-green, and rolling str
 
 List all active deployments across all strategies.
 
+A deployment whose record cannot be read is listed with the `state` `UNREADABLE` as long as a rollback can end it; until then a new rollout of its slices is refused. `GET /api/v1/deploy/{id}` names the corrupt field. If that field is the routing, the weights are shown as all-old. A record that a rollback cannot end is not listed and does not refuse a new rollout.
+
 **Response:**
 ```json
 {
@@ -3071,6 +3073,8 @@ List all active deployments across all strategies.
 Get a single deployment by ID. Use `current` as the ID to resolve to the first active deployment.
 
 **Response:** one element of the list above. `routingNewWeight` and `routingOldWeight` are the rollout's recorded routing value; no traffic is split according to them.
+
+**Errors:** `404` for an unknown ID. `500` when the committed record of the deployment cannot be read; the message names the field, and the rollback if one can end the deployment (see [Deployment Record Cannot Be Read](../guides/deploy-guide.md#deployment-record-cannot-be-read)).
 
 ### POST /api/v1/deploy
 
@@ -3100,24 +3104,28 @@ Start a new deployment.
 | `instances` | integer | No | Number of new version instances (default: 3). Values below 3 are refused with `400` — the rollout writes this count onto every slice of the blueprint, so it carries the same floor as the blueprint's own `instances` (#1495) |
 | `thresholds` | object | No | `maxErrorRate` (default: 0.01), `maxLatencyMs` (default: 500). Stored, not evaluated |
 | `cleanupPolicy` | string | No | `IMMEDIATE`, `GRACE_PERIOD` (default), `MANUAL`. Stored, not acted on |
-| `canary` | object | For `CANARY` | `stages`, a non-empty list of `trafficPercent` and `observationMinutes`. No percentage of traffic is split off, and no observation period is enforced |
+| `canary` | object | For `CANARY` | `stages`, a non-empty list of `trafficPercent` (1 to 100, each higher than the one before it) and `observationMinutes` (0 or more); other values are refused with `400`. No percentage of traffic is split off, and no observation period is enforced |
 | `blueGreen` | object | No | `drainTimeoutMs` (default: 30000). Nothing acts on it |
 | `rolling` | object | No | `requireManualApproval` (default: false). No effect: every promote is manual |
 
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
+**Errors:** `500` when a slice of the blueprint belongs to an active rollout whose record cannot be read; the message names that rollout and ends with `end it with: rollback <id>`. Roll it back first.
+
 ### POST /api/v1/deploy/promote/{id}
 
 Advance a deployment to its next stage. It changes the rollout's recorded routing value (`routingNewWeight`/`routingOldWeight`), and no request body field is read. **It does not split or switch traffic by percentage** (see [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)). The value depends on the strategy:
 - **ROLLING**: records 100 % new
-- **CANARY**: records the next stage's percentage; the first call records the second stage's, and after the last stage, 100 % new
+- **CANARY**: records the next stage's percentage; the first call records the first stage's, and after the last stage, 100 % new
 - **BLUE_GREEN**: records 100 % new
 
-**Response:** Same as `GET /api/v1/deploy/{id}`.
+Requires leader node.
+
+**Response:** Same as `GET /api/v1/deploy/{id}`, errors included.
 
 ### POST /api/v1/deploy/rollback/{id}
 
-Rollback to old version.
+Rollback to old version. Requires leader node. It also works on a deployment whose record cannot be read, as long as the versions, state, strategy and slices in it are readable; otherwise it answers `500` and changes nothing.
 
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
@@ -3125,7 +3133,7 @@ Rollback to old version.
 
 Complete the deployment (finalize new version, decommission old).
 
-**Response:** Same as `GET /api/v1/deploy/{id}`.
+**Response:** Same as `GET /api/v1/deploy/{id}`, errors included.
 
 ### Refused deployment commands
 
@@ -4749,7 +4757,7 @@ Which guard applied — and why — is always visible in `message`, both on succ
 
 **Recovery when a core drain is rejected:** wait for an in-flight core drain to finish departing (it stops counting once membership no longer reports it), or grow core capacity, then retry. There is no override flag for this guard — `force` (below) overrides only the slice floor.
 
-**Slice `minAvailable` floor (#1720).** Independently of the budget above, and for workers as well as cores (slices run on workers), a drain is refused with `409 Conflict` when it would leave a slice the target hosts below its `minAvailable` ACTIVE instances on the remaining nodes. The remaining nodes are the cluster's counted members minus the leader's pending drains minus the target, the same rule the automatic drain (leader reconciler) applies. The refusal names every such slice and its counts. Admission is serialised against concurrent operator drains by the drain ledger's one admission (`DrainLedgerTransitions.admit`, applied in ledger order on every replica), so two requests cannot both pass against one pending-drains snapshot, whichever leader issued them: the later in ledger order is refused with the slice-floor `409`. Add the query parameter `force=true` (`aether nodes drain <id> --override-floor`) to override: the drain is admitted and an `OPERATOR_WARNING` event with code `slice-floor-breached-by-force` (subject: the node, message: each breached slice and its counts) is raised, so a forced breach is never silent. A REFUSED drain raises `slice-floor-drain-refused` once per target (on entering refusal), and the next admission of that target raises its recovery event `slice-floor-drain-admitted` (severity `INFO`). `aether cluster destroy` passes `force` on every drain and shutdown, because destroying a cluster takes every slice below its floor by definition.
+**Slice `minAvailable` floor (#1720).** Independently of the budget above, and for workers as well as cores (slices run on workers), a drain is refused with `409 Conflict` when it would leave a slice the target hosts below its `minAvailable` ACTIVE instances on the remaining nodes. The remaining nodes are the cluster's counted members minus the leader's pending drains minus the target, the same rule the automatic drain (leader reconciler) applies. The refusal names every such slice and its counts. Admission is serialised against concurrent operator drains by the drain ledger's one admission (`DrainLedgerTransitions.admit`, applied in ledger order on every replica), so two requests cannot both pass against one pending-drains snapshot, whichever leader issued them: the later in ledger order is refused with the slice-floor `409`. Add the query parameter `force=true` (`aether nodes drain <id> --override-floor`) to override: the drain is admitted and an `OPERATOR_WARNING` event with code `slice-floor-breached-by-force` (subject: the node, message: each breached slice and its counts) is raised, so a forced breach is never silent. A REFUSED drain raises `slice-floor-drain-refused` once per target (on entering refusal), and the next admission of that target, or its leaving the membership, raises its recovery event `slice-floor-drain-admitted` (severity `INFO`). Across a leader change the new leader reads the open refusal from the retained cluster event log before it raises either event: there is one refusal event and one recovery event while the refusal is still in the retained log and was delivered before the new leader reads `[verified: aether/ember/src/test/java/org/pragmatica/aether/ember/EmberSliceFloorEventsTest.java]`. If it was lost, evicted or not yet delivered, the recovery is missing or the refusal is reported twice; if the log cannot be read, the drain proceeds, no recovery event is raised and the leader logs `Cannot read from the cluster event log`; a target that leaves before the new leader has taken over keeps its refusal open `[design intent — unverified]`. A refusal left open in the feed needs no operator action on the node: whether a drain is admitted is judged from committed state on every request, so check the target with `aether nodes` and repeat the drain if it is still wanted. `aether cluster destroy` passes `force` on every drain and shutdown, because destroying a cluster takes every slice below its floor by definition.
 
 **The current leader is not drained (#3348).** A drain whose target is the current leader, or the node that is handling the request, is refused with `409 Conflict`. Every request for this route is forwarded to the node the receiver believes is the leader, so the handling node is the leader or a node just elected that has not yet applied its own election; both are refused. The decision uses only state the node holds, runs before any readiness lookup, budget read or dispatch, and nothing is commanded. The product has no leadership step-down command: stop the leader's process from outside the cluster (the service manager or the container runtime), the cluster elects another leader, then drain the node once it is no longer the leader. `shutdown` of the leader is refused the same way (see `POST /api/v1/nodes/shutdown/{id}`). When no leader is known and the target is another node, the leader rule does not apply and the target is answered as any target is (`404 Node lifecycle not found` if it has no reported state).
 
@@ -4919,6 +4927,9 @@ showing an instance that is not terminated refuses the clear (`409`, naming the 
 a not-found for the id is an answer, not a failure). `force: true` overrides both. An EXTERNAL node has no provider of ours to ask: its clear is refused (`409`,
 "no provider to check this external node; use --force after confirming it is gone") unless `force` is given (an external node's own re-check normally confirms
 its mark once it has left the membership).
+
+An unforced clear does not itself remove the retired node's directive or departure record, so both can stay in the store. A forced clear removes them before it deletes the mark, and
+is refused, keeping the mark, if it cannot.
 
 The provider checks are reads with no effect on capacity: a refused clear leaves the node's reservation and the ledger as they were, and a clear that commits returns the
 capacity only when every read showed the instance not live. A node that shows life, or rejoins, while the provider is read is refused at the commit.

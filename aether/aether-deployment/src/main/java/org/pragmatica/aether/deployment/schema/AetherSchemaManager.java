@@ -23,7 +23,8 @@ public interface AetherSchemaManager {
     /// migration ownership of the PHYSICAL database
     /// ([SchemaHistoryRepository#claimOwnership]) right after bootstrap and before reading applied
     /// history, so a database already claimed by a different blueprint is refused with
-    /// [SchemaError.PhysicalDatasourceOwnershipConflict] having written nothing.
+    /// [SchemaError.PhysicalDatasourceOwnershipConflict] having added, changed or removed no migration entry.
+    /// Bootstrap precedes the claim, so a refused blueprint can still create or change the history table's layout.
     Promise<SchemaResult> migrate(String datasource,
                                   List<MigrationEntry> scripts,
                                   SqlConnector connector,

@@ -516,6 +516,7 @@ jobs:
           path: reports
 
       # A group that passed having tested nothing would still be green above; this fails a listed module that wrote no report.
+      # It also fails a reactor module's *IT class that no group's failsafe reports name (#3517): an unbound or skipped failsafe.
       - name: Every grouped module reported
         run: python3 -B tools/ci-test-groups.py verify-reports reports
 
