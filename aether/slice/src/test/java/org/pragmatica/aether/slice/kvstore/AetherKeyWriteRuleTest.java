@@ -8,17 +8,18 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.kvstore.AetherKeyWriteRule.Fence;
 import org.pragmatica.cluster.state.kvstore.*;
-import org.pragmatica.lang.Option;
+import org.pragmatica.lang.annotation.NullReturn;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.MethodSource;
 
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -29,9 +30,12 @@ import static org.mockito.Mockito.when;
 /// value fence refuse the second value, so this shows THAT a fenced key is not overwritten, not which of several fences
 /// refused it.
 class AetherKeyWriteRuleTest {
-    @ParameterizedTest
-    @MethodSource("keyTypes")
-    void writeRule_givesAReason_exactlyWhenNothingFences(Class<? extends AetherKey> keyType) {
+    @Test
+    void writeRule_givesAReason_exactlyWhenNothingFences() {
+        keyTypes().forEach(this::writeRule_givesAReason_exactlyWhenNothingFencesFor);
+    }
+
+    private void writeRule_givesAReason_exactlyWhenNothingFencesFor(Class<? extends AetherKey> keyType) {
         var rule = AetherKeyWriteRule.writeRuleOf(mock(keyType));
 
         assertThat(rule.lastWriterWinsReason().isPresent()).as("reason of %s, fences %s",
@@ -40,9 +44,12 @@ class AetherKeyWriteRuleTest {
                   .isEqualTo(rule.fences().isEmpty());
     }
 
-    @ParameterizedTest
-    @MethodSource("keyTypes")
-    void writeRule_valueTypesGiveTheSameFences(Class<? extends AetherKey> keyType) {
+    @Test
+    void writeRule_valueTypesGiveTheSameFences() {
+        keyTypes().forEach(this::writeRule_valueTypesGiveTheSameFencesFor);
+    }
+
+    private void writeRule_valueTypesGiveTheSameFencesFor(Class<? extends AetherKey> keyType) {
         var key = mock(keyType);
         var rule = AetherKeyWriteRule.writeRuleOf(key);
 
@@ -52,9 +59,12 @@ class AetherKeyWriteRuleTest {
         }
     }
 
-    @ParameterizedTest
-    @MethodSource("keyTypes")
-    void writeRule_declaresTheValueNamedAfterTheKey(Class<? extends AetherKey> keyType) {
+    @Test
+    void writeRule_declaresTheValueNamedAfterTheKey() {
+        keyTypes().forEach(this::writeRule_declaresTheValueNamedAfterTheKeyFor);
+    }
+
+    private void writeRule_declaresTheValueNamedAfterTheKeyFor(Class<? extends AetherKey> keyType) {
         var name = keyType.getSimpleName();
         var expected = switch (keyType.getName().substring(keyType.getName().indexOf('$') + 1)) {
             case "DrainLedgerKey" -> List.of("DrainLedger");
@@ -76,9 +86,12 @@ class AetherKeyWriteRuleTest {
         }
     }
 
-    @ParameterizedTest
-    @MethodSource("keyTypes")
-    void secondPlainPut_followsTheDeclaredRule(Class<? extends AetherKey> keyType) {
+    @Test
+    void secondPlainPut_followsTheDeclaredRule() {
+        keyTypes().forEach(this::secondPlainPut_followsTheDeclaredRuleFor);
+    }
+
+    private void secondPlainPut_followsTheDeclaredRuleFor(Class<? extends AetherKey> keyType) {
         var key = guarded(mock(keyType));
         var rule = AetherKeyWriteRule.writeRuleOf(key);
 
@@ -89,8 +102,9 @@ class AetherKeyWriteRuleTest {
             var second = value(valueType, false, merged);
 
             put(store, key, first);
+            assertThat(store.get(key).or(second)).as("first put of %s", keyType.getSimpleName()).isSameAs(first);
             put(store, key, second);
-            var stored = store.get(key).or((AetherValue) null);
+            var stored = store.get(key).or(first);
 
             if (rule.fences().isEmpty()) {
                 assertThat(stored).isSameAs(second);
@@ -118,7 +132,7 @@ class AetherKeyWriteRuleTest {
         if (key instanceof HolderGuarded holder) {
             var guard = mock(StructuredKey.class);
 
-            when(holder.holderKey()).thenReturn(Option.some(guard));
+            when(holder.holderKey()).thenReturn(some(guard));
         }
 
         if (key instanceof PresenceGuarded presence) {
@@ -154,7 +168,7 @@ class AetherKeyWriteRuleTest {
         }
 
         if (value instanceof HolderBound bound) {
-            when(bound.boundHolder()).thenReturn(Option.some(name));
+            when(bound.boundHolder()).thenReturn(some(name));
         }
 
         if (value instanceof MonotonicFenced monotonic) {
@@ -170,7 +184,7 @@ class AetherKeyWriteRuleTest {
         }
 
         if (value instanceof TransitionFenced transition) {
-            when(transition.admitsFrom(Option.none())).thenReturn(first);
+            when(transition.admitsFrom(none())).thenReturn(first);
         }
 
         if (value instanceof EpochBearing epoch) {
@@ -184,7 +198,7 @@ class AetherKeyWriteRuleTest {
         }
 
         if (value instanceof GrowOnlyMergeable mergeable) {
-            when(mergeable.mergeInto((GrowOnlyMergeable) org.mockito.ArgumentMatchers.any())).thenReturn((GrowOnlyMergeable) merged);
+            when(mergeable.mergeInto((GrowOnlyMergeable) any())).thenReturn((GrowOnlyMergeable) merged);
         }
 
         return value;
@@ -197,6 +211,7 @@ class AetherKeyWriteRuleTest {
                                  public <T> void write(ByteBuf buffer, T value) {}
                              },
                              new Deserializer() {
+                                 @NullReturn
                                  @Override
                                  public <T> T read(ByteBuf buffer) {
                                      return null;
