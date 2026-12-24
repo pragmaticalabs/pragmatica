@@ -37,7 +37,10 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
 
 
 /// Blueprint, target and routing intake (spec C2 to C9), the committed-target predicate (R-3.3.5, `CommittedSliceTarget`),
@@ -148,9 +151,9 @@ public sealed interface Blueprints {
     /// The draft is still in flight: the store completes an apply after it delivered the notifications of its batch.
     private static List<ResolvedSlice> restoredSlices(ClusterModel m, AppBlueprintValue value) {
         return declared(value.blueprint()).stream()
-                       .filter(slice -> conflictingOwner(m,
-                                                         value.blueprint().id(),
-                                                         slice.artifact().base()).isEmpty())
+                       .filter(slice -> heldByAnother(m,
+                                                      value.blueprint().id(),
+                                                      slice.artifact().base()).isEmpty())
                        .filter(slice -> overtaker(m,
                                                   value,
                                                   slice.artifact().base(),
@@ -182,14 +185,13 @@ public sealed interface Blueprints {
                          .toList();
     }
 
-    /// The blueprints `rollbackTargets` left a slice to, at the values it saw: one deleted before the rollback commits refuses the rollback.
+    /// What `rollbackTargets` left a slice for, at the values it saw: a holder gone before the rollback commits refuses the rollback.
     static List<KVCommand.ReadWitness<AetherKey>> rollbackWitnesses(ClusterModel m,
                                                                     AppBlueprintValue rolledBack,
                                                                     AppBlueprintValue restored) {
         return declared(restored.blueprint()).stream()
-                       .flatMap(slice -> keeper(m, rolledBack, restored, slice).stream())
+                       .flatMap(slice -> keeperWitness(m, rolledBack, restored, slice).stream())
                        .distinct()
-                       .map(overtaker -> ownerWitness(m, overtaker))
                        .toList();
     }
 
@@ -197,25 +199,39 @@ public sealed interface Blueprints {
     private static boolean reportedTaken(ClusterModel m, Ctx ctx, AppBlueprintValue restored, ResolvedSlice slice) {
         var base = slice.artifact().base();
         var id = restored.blueprint().id();
-        var owner = conflictingOwner(m, id, base);
+        var held = heldByAnother(m, id, base);
 
-        owner.onPresent(taker -> ctx.warn(TAKEN_ROLLBACK,
-                                          base.asString(),
-                                          "The rollback to " + id.asString()
-                                         + " leaves " + base.asString()
-                                         + " as it is: blueprint " + taker.asString()
-                                         + " owns it now"));
+        held.onPresent(taken -> ctx.warn(TAKEN_ROLLBACK,
+                                         base.asString(),
+                                         "The rollback to " + id.asString()
+                                        + " leaves " + base.asString()
+                                        + " as it is: blueprint " + taken.owner()
+                                                                         .asString()
+                                        + " owns it now"));
 
-        return owner.isPresent();
+        return held.isPresent();
     }
 
-    private static Option<BlueprintId> keeper(ClusterModel m,
-                                              AppBlueprintValue rolledBack,
-                                              AppBlueprintValue restored,
-                                              ResolvedSlice slice) {
-        return conflictingOwner(m,
-                                restored.blueprint().id(),
-                                slice.artifact().base()).orElse(() -> rollbackOvertaker(m, rolledBack, restored, slice));
+    private static Option<KVCommand.ReadWitness<AetherKey>> keeperWitness(ClusterModel m,
+                                                                          AppBlueprintValue rolledBack,
+                                                                          AppBlueprintValue restored,
+                                                                          ResolvedSlice slice) {
+        return heldByAnother(m,
+                             restored.blueprint().id(),
+                             slice.artifact().base()).map(held -> holderWitness(m, held))
+                            .orElse(() -> rollbackOvertaker(m, rolledBack, restored, slice).map(overtaker -> ownerWitness(m,
+                                                                                                                          overtaker)));
+    }
+
+    /// What `heldByAnother` answered from: the target that names the holder, or without one the holder's blueprint.
+    private static KVCommand.ReadWitness<AetherKey> holderWitness(ClusterModel m, SliceHeld held) {
+        return m.targets.get(held.slice())
+                        .filter(target -> target.owningBlueprint()
+                                                .isPresent())
+                        .map(target -> new KVCommand.ReadWitness<AetherKey>(new SliceTargetKey(held.slice()),
+                                                                            Option.some((Object) target)))
+                        .or(() -> ownerWitness(m,
+                                               held.owner()));
     }
 
     private static Option<BlueprintId> rollbackOvertaker(ClusterModel m,
@@ -290,31 +306,44 @@ public sealed interface Blueprints {
                                               target.scaleDownThreshold()));
     }
 
+    /// Why C2 refuses a blueprint: a slice it declares, the blueprint that holds the slice, and the way out.
+    record SliceHeld(ArtifactBase slice, BlueprintId owner, String message) implements Cause {
+        private static final Fn2<SliceHeld, ArtifactBase, BlueprintId> FACTORY = Causes.forTwoValues("slice '%s' is owned by blueprint '%s' until its target is removed: delete that blueprint version, then publish this one again",
+                                                                                                     SliceHeld::new);
+
+        static SliceHeld sliceHeld(ArtifactBase slice, BlueprintId owner) {
+            return FACTORY.apply(slice, owner);
+        }
+    }
+
     /// C2: another blueprint (of a different base) already owns a slice of this one.
-    static Option<BlueprintId> conflictingOwner(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
+    static Option<SliceHeld> conflictingOwner(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
         return expanded.loadOrder()
                        .stream()
                        .map(slice -> slice.artifact()
                                           .base())
-                       .flatMap(base -> conflictingOwner(m, id, base).stream())
+                       .flatMap(base -> heldByAnother(m, id, base).stream())
                        .findFirst()
                        .map(Option::some)
                        .orElse(Option.none());
     }
 
-    private static Option<BlueprintId> conflictingOwner(ClusterModel m, BlueprintId id, ArtifactBase base) {
-        return claimant(m, base).orElse(() -> successor(m, base))
-                       .filter(owner -> !owner.base()
-                                              .equals(id.base()));
+    /// The committed target names the owner of its slice for as long as it exists, whether or not that blueprint still declares the slice
+    /// or is still published. Without a target only a declaration in progress holds the slice.
+    private static Option<SliceHeld> heldByAnother(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return m.targets.get(base)
+                        .flatMap(SliceTargetValue::owningBlueprint)
+                        .orElse(() -> claimant(m, base))
+                        .filter(owner -> !owner.base()
+                                               .equals(id.base()))
+                        .map(owner -> SliceHeld.sliceHeld(base, owner));
     }
 
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
         ctx.warn("blueprint-rejected",
                  id.asString(),
                  "Blueprint '" + id.asString()
-                + "' rejected: a slice is already owned by blueprint '" + conflictingOwner(m, id, expanded).map(BlueprintId::asString)
-                                                                                          .or("")
-                + "'");
+                + "' rejected: " + conflictingOwner(m, id, expanded).map(SliceHeld::message).or(""));
 
         return m;
     }
