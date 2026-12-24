@@ -883,7 +883,7 @@ public final class KvBackupService {
         var body = header.lineageId() + "\n" + header.incarnation() + "\n" + BackupEntryCodec.entrySection(document);
 
         if (lastWrittenBody.equals(Option.some(body)) && !pendingPush) {
-            return success(Outcome.UNCHANGED);
+            return success(unchanged(captured));
         }
 
         return repository.prepare()
@@ -1045,6 +1045,7 @@ public final class KvBackupService {
         // a newer landed push supersedes every pending retry: it attests from its own capture
         unattested.clear();
         attestMarkerCoverage(captured.entries());
+        landed(captured);
 
         return Outcome.WRITTEN;
     }
