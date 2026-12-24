@@ -69,11 +69,11 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.slice.topology.SliceTopology;
 import org.pragmatica.aether.slice.topology.TopologyParser;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
+import org.pragmatica.aether.update.BlueprintDelete;
 import org.pragmatica.aether.update.SliceOwnershipCheck;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
-import org.pragmatica.cluster.state.kvstore.KVCommand.Remove;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.lang.Cause;
@@ -191,6 +191,9 @@ public interface BlueprintService {
     /// deployment reported as the previous attempt's failure" #972 names.
     Option<AetherValue.DeploymentOutcomeValue> attributedOutcome(BlueprintId id);
     List<ExpandedBlueprint> list();
+
+    /// Deletes the blueprint and its outcome record in one write (#759: an outcome left behind would be read by a later publish of the same id).
+    /// Refused while a rollout needs the blueprint, and not possible without a committed leader: see [BlueprintDelete].
     Promise<Unit> delete(BlueprintId id);
     Result<Blueprint> validate(String dsl);
 
@@ -618,9 +621,10 @@ class BlueprintServiceInstance implements BlueprintService {
 
     @Override
     public Promise<Unit> delete(BlueprintId id) {
-        return removeFromStore(AetherKey.AppBlueprintKey.appBlueprintKey(id)).onFailure(cause -> log.warn("Failed to delete blueprint {}: {}",
-                                                                                                          id.asString(),
-                                                                                                          cause.message()));
+        return BlueprintDelete.delete(cluster, store, id)
+                              .onFailure(cause -> log.warn("Failed to delete blueprint {}: {}",
+                                                           id.asString(),
+                                                           cause.message()));
     }
 
     @Override
@@ -1488,19 +1492,6 @@ class BlueprintServiceInstance implements BlueprintService {
         return cluster.apply(batch)
                       .flatMap(_ -> confirmOutcomeStart(expanded, attemptId, 0))
                       .flatMap(stored -> confirmApplyRecord(stored, attemptId, record, 0));
-    }
-
-    private Promise<Unit> removeFromStore(AetherKey.AppBlueprintKey key) {
-        KVCommand<AetherKey> command = new Remove<>(key);
-        // #759 review round 2, BLOCKING 2: without this, a deleted blueprint's outcome record
-        // survived forever — nothing ever clears DeploymentOutcomeKey for an id once its
-        // AppBlueprintKey is removed, so a deleted id's last terminal outcome orphans permanently
-        // and a later re-publish of the same id would (until BLOCKING 1/buildAllCommands) have
-        // inherited it. Same batch as the AppBlueprintKey Remove for the same atomicity reason.
-        var outcomeClear = new Remove<AetherKey>(DeploymentOutcomeKey.deploymentOutcomeKey(key.blueprintId()));
-
-        return cluster.apply(List.of(command, outcomeClear))
-                      .mapToUnit();
     }
 
     private Option<ExpandedBlueprint> extractBlueprint(AetherValue value) {
