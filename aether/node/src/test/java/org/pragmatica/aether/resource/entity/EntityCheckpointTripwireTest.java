@@ -140,7 +140,7 @@ class EntityCheckpointTripwireTest {
         var candidate = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
         assertThat(candidate.throughOffset()).as("control: the claim is the committed position").isEqualTo(1L);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage(), candidate.generation()).await().isSuccess()).isTrue();
         assertThat(manager.appendRecovered(arc, PARTITION, 2L, record("y", 9), 5L, E2).isFailure()).as("control: a divergence at offset 2").isTrue();
         assertThat(manager.repairDivergence(arc, PARTITION, _ -> true).isSuccess()).as("control: the cut removes the uncommitted tail").isTrue();
         assertThat(manager.partitionBuffer(arc, PARTITION).unwrap().headOffset()).as("control: offset 2 is gone from the log").isEqualTo(1L);
@@ -179,7 +179,7 @@ class EntityCheckpointTripwireTest {
         assertThat(fold.ready(PARTITION).await().isSuccess()).isTrue();
         var first = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, first.throughOffset(), first.snapshot(), first.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, first.throughOffset(), first.snapshot(), first.lineage(), first.generation()).await().isSuccess()).isTrue();
         var superseded = pointedBlock();
 
         landAcknowledged(1L, record("j", 2), E1);
@@ -187,7 +187,7 @@ class EntityCheckpointTripwireTest {
         assertThat(fold.caughtUp(PARTITION).await().isSuccess()).as("control: the fold applied the new record").isTrue();
         var second = fold.checkpointCandidate(PARTITION, first.throughOffset()).unwrap();
 
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, second.throughOffset(), second.snapshot(), second.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, second.throughOffset(), second.snapshot(), second.lineage(), second.generation()).await().isSuccess()).isTrue();
         return new Blocks(superseded, pointedBlock());
     }
 

@@ -104,6 +104,21 @@ class StreamBlockCodecTest {
             assertThat(buffer.getInt(49 + 36 + 5 + 4 + 8)).isEqualTo(49);
         }
 
+        /// The size arithmetic against the encoder itself, over the mini-index step at 4 and 8 records.
+        @Test
+        void fittingRecords_isTheLongestPrefixTheEncoderPutsInTheLimit() {
+            var records = BlockFixtures.block(0, 10, 4, 4).records();
+
+            for (var count = 1; count <= 9; count++) {
+                var exact = StreamBlockCodec.encode(BlockFixtures.block(0, count, 4, 4)).unwrap().length;
+
+                assertThat(StreamBlockCodec.fittingRecords(records, 4, exact)).as("limit of %d records", count).isEqualTo(count);
+                assertThat(StreamBlockCodec.fittingRecords(records, 4, exact - 1)).as("one byte less").isEqualTo(count - 1);
+            }
+
+            assertThat(StreamBlockCodec.fittingRecords(records, 4, Integer.MAX_VALUE)).isEqualTo(10);
+        }
+
         @Test
         void miniIndex_hasOneEntryPerStrideRecords_startingAtTheFirst() {
             var entries = StreamBlockCodec.miniIndex(block(100, 5, 4, 2));

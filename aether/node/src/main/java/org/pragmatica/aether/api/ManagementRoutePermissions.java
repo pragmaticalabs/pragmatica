@@ -59,7 +59,7 @@ public sealed interface ManagementRoutePermissions {
     /// Operational mutations — day-2 operations an OPERATOR performs: deploy strategies, scaling,
     /// schema migrations, streams, scheduled-task actions, config set/delete,
     /// thresholds, alert injection, controller tuning, cluster topology remediation, artifact publish,
-    /// cluster-config apply, key listing/audit (read-shaped POSTs are absent — those are GET).
+    /// key listing/audit (read-shaped POSTs are absent — those are GET).
     private static void assignOperatorMutations(Map<ManagementRoute, RoutePermission> table) {
         for (var route : operatorRoutes()) {
             table.put(route, OPERATOR_AND_ABOVE);
@@ -68,7 +68,7 @@ public sealed interface ManagementRoutePermissions {
 
     /// Destructive / identity-affecting mutations — ADMIN only: raw blueprint publish + delete, node
     /// shutdown/promote, log-level and observability depth/config changes, config-node
-    /// delete, API-key create/revoke, dev-only inject endpoints.
+    /// delete, cluster-config apply, API-key create/revoke, dev-only inject endpoints.
     private static void assignAdminMutations(Map<ManagementRoute, RoutePermission> table) {
         for (var route : adminRoutes()) {
             table.put(route, ADMIN_ONLY);
@@ -77,7 +77,6 @@ public sealed interface ManagementRoutePermissions {
 
     private static List<ManagementRoute> operatorRoutes() {
         return List.of(ManagementRoute.CLUSTER_AWAIT_QUIESCED,
-                       ManagementRoute.CLUSTER_CONFIG_APPLY,
                        ManagementRoute.CLUSTER_SCALE,
                        ManagementRoute.CLUSTER_NODE_IDS_RESERVE,
                        ManagementRoute.CLUSTER_CIRCUIT_BREAKER_RESET,
@@ -143,6 +142,7 @@ public sealed interface ManagementRoutePermissions {
                        ManagementRoute.OBSERVABILITY_CONFIG_SET,
                        ManagementRoute.OBSERVABILITY_CONFIG_DELETE,
                        ManagementRoute.CONFIG_NODE_DELETE,
+                       ManagementRoute.CLUSTER_CONFIG_APPLY,
                        ManagementRoute.CLUSTER_KEYS_CREATE,
                        ManagementRoute.CLUSTER_KEYS_REVOKE,
                        ManagementRoute.CLUSTER_GOSSIP_KEY_ROTATE,
