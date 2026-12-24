@@ -453,7 +453,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
 
         if (forceUndrained) {
             System.out.printf("  --force-undrained: The cluster did not confirm its name '%s' and list its nodes, so NOTHING was"
-                             + " drained or shut down. Cloud cleanup goes ahead anyway, as requested.%n",
+                             + " drained or shut down. The destroy goes on anyway, as requested.%n",
                               clusterName);
 
             return destroyEnumerated(registry, clusterName, List.of());
