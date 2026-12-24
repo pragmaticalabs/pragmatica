@@ -12,6 +12,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.lang.Option;
 
@@ -34,8 +35,16 @@ class BlueprintOwnershipTest {
     private static final String FOREIGN = "org.example:other:1.0.0";
     private static final SliceTargetKey TARGET = new SliceTargetKey(ORDERS.base());
 
+    /// Every deploy is published a millisecond after the one before it, as in production: at equal times the higher id is the later one.
     private static void deploy(FsmHarness h, String id, String attempt, Artifact artifact) {
-        publish(h, blueprint(id, false, attempt, slice(artifact, 1, 1, Set.of())));
+        var value = blueprint(id, false, attempt, slice(artifact, 1, 1, Set.of()));
+
+        publish(h,
+                AppBlueprintValue.appBlueprintValue(value.blueprint(),
+                                                    value.registerOnly(),
+                                                    value.attemptId(),
+                                                    value.declaredRoutes(),
+                                                    ++h.wallMs));
     }
 
     private static void register(FsmHarness h, String id, Artifact artifact) {
