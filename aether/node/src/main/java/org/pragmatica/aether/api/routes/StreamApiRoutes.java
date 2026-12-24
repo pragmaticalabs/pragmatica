@@ -1303,8 +1303,16 @@ public final class StreamApiRoutes implements RouteSource {
                                                                                            engineKey,
                                                                                            partitions,
                                                                                            retention))
-                                .map(_ -> new CreateResponse(addr.asString(),
-                                                             "created"));
+                                .fold(cause -> afterRefusedRegistration(addr, request, cause),
+                                      _ -> Result.success(new CreateResponse(addr.asString(),
+                                                                             "created")));
+    }
+
+    /// #4334: another node registered the address while this create was submitted, so this is a repeat create of that entry.
+    private Result<CreateResponse> afterRefusedRegistration(ResourceAddress addr, CreateRequest request, Cause cause) {
+        return cause instanceof StreamRegistry.StreamRegistryError.RegisteredMeanwhile meanwhile
+               ? existsOrConflict(addr, meanwhile.entry(), request)
+               : cause.result();
     }
 
     private static int partitionsOf(CreateRequest request) {

@@ -6,6 +6,7 @@ package org.pragmatica.aether.api.routes;
 
 import io.netty.buffer.ByteBuf;
 import java.util.Locale;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -46,17 +47,23 @@ import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
 import java.lang.reflect.Proxy;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 
 /// Covers `POST /api/scheduled-tasks/inject` (dev-mode-only test endpoint).
@@ -244,6 +251,131 @@ class ScheduledTaskRoutesInjectTest {
                                 .filter(command -> command instanceof KVCommand.Put<?, ?> put && put.value() instanceof ScheduledTaskStateValue)
                                 .map(command -> (ScheduledTaskStateValue) ((KVCommand.Put<?, ?>) command).value())
                                 .toList();
+        }
+    }
+
+    /// #4334: the state write of an injected run can be refused as older than a newer write of the same row. The run has happened by then, so the
+    /// answer stays a success, the task is not run again, and what the newer write recorded is kept.
+    @Nested
+    class LateRecord {
+        private static final ScheduledTaskStateValue NEWER = new ScheduledTaskStateValue(500, 0, 0, 9, "", 500, 3, ScheduledTaskStateValue.OUTCOME_SUCCESS, 5, 400, 2, 1);
+
+        private final LateSubmissions late = new LateSubmissions();
+        private final Promise<Unit> lateOutcome = Promise.promise();
+        private ScheduledTaskStateKey key;
+
+        @BeforeEach
+        void addTask() {
+            registry.addTask(SECTION, ARTIFACT, METHOD);
+            key = ScheduledTaskStateKey.scheduledTaskStateKey(SECTION, artifact(ARTIFACT), new MethodName(METHOD), LateSubmissions.SELF);
+        }
+
+        @Test
+        void inject_successRefusedAsOlderThanANewerFire_isCountedOnTopOfIt_andRunsOnce() {
+            late.overtakenBy(new KVCommand.Put<>(key, NEWER));
+            var response = inject(late.node()).onFailure(cause -> fail("The run succeeded: " + cause.message()));
+
+            assertThat(response.isSuccess()).isTrue();
+            assertThat(response.toString()).contains("ran, outcome recorded");
+            assertThat(row().totalExecutions()).isEqualTo(10);
+            assertThat(row().skippedOverlaps()).isEqualTo(3);
+            assertThat(row().fireSeq()).isEqualTo(6);
+            assertThat(invoker.invocations).hasSize(1);
+        }
+
+        @Test
+        void inject_successThatNeverGetsRecorded_stillAnswersThatItRan_andRunsOnce() {
+            late.commit(List.of(new KVCommand.Put<>(key, NEWER)));
+            late.alwaysOvertaken();
+            var response = inject(late.node()).onFailure(cause -> fail("The answer invites a repeat: " + cause.message()));
+
+            assertThat(response.toString()).contains("ran, outcome not recorded");
+            assertThat(row()).isEqualTo(NEWER);
+            assertThat(late.writes).hasSize(3);
+            assertThat(invoker.invocations).hasSize(1);
+        }
+
+        @Test
+        void inject_successWhoseRecordFailsForAnotherCause_stillAnswersThatItRan_afterOneWrite() {
+            var writes = new AtomicInteger();
+            var broken = mock(ManageableNode.class);
+
+            when(broken.self()).thenReturn(LateSubmissions.SELF);
+            when(broken.<Object> apply(anyList())).thenAnswer(_ -> {
+                writes.incrementAndGet();
+                return org.pragmatica.lang.utils.Causes.cause("no quorum").promise();
+            });
+            var response = inject(broken).onFailure(cause -> fail("The answer invites a repeat: " + cause.message()));
+
+            assertThat(response.toString()).contains("ran, outcome not recorded");
+            assertThat(writes).hasValue(1);
+            assertThat(invoker.invocations).hasSize(1);
+        }
+
+        @Test
+        void inject_failureRefusedAsOlderThanANewerFire_isRecordedOnTopOfIt() {
+            invoker.failure = org.pragmatica.lang.utils.Causes.cause("callee failed");
+            late.overtakenBy(new KVCommand.Put<>(key, NEWER));
+
+            assertThat(inject(late.node()).isFailure()).isTrue();
+            awaitRow(state -> state.fireSeq() == 6);
+            assertThat(row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+            assertThat(row().totalExecutions()).isEqualTo(9);
+            assertThat(row().skippedOverlaps()).isEqualTo(3);
+        }
+
+        /// The unknown row is written with the sequence number after the newer fire's, and the late answer resolves THAT number.
+        @Test
+        void inject_unknownRefusedAsOlderThanANewerFire_isResolvedUnderTheNumberItWasWrittenWith() {
+            invoker.failure = unknown();
+            late.overtakenBy(new KVCommand.Put<>(key, NEWER));
+            assertThat(inject(late.node()).isFailure()).isTrue();
+            awaitRow(state -> state.fireSeq() == 6);
+            stateRegistry.put(key, row());
+
+            lateOutcome.succeed(Unit.unit());
+            awaitRow(state -> state.lateResolutions() == 2);
+            assertThat(row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
+            assertThat(row().fireSeq()).isEqualTo(6);
+            assertThat(row().totalExecutions()).isEqualTo(10);
+        }
+
+        /// The late answer's own write is refused by a newer fire: that fire's outcome stands, and the answer is still counted.
+        @Test
+        void inject_lateAnswerRefusedAsOlderThanANewerFire_isCounted_andLeavesTheNewerOutcome() {
+            invoker.failure = unknown();
+            assertThat(inject(late.node()).isFailure()).isTrue();
+            awaitRow(state -> state.fireSeq() == 1);
+            stateRegistry.put(key, row());
+
+            late.overtakenBy(new KVCommand.Put<>(key, NEWER));
+            lateOutcome.fail(org.pragmatica.lang.utils.Causes.cause("callee failed late"));
+            awaitRow(state -> state.lateResolutions() == 2);
+            assertThat(row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
+            assertThat(row().fireSeq()).isEqualTo(5);
+            assertThat(row().totalExecutions()).isEqualTo(9);
+            assertThat(row().skippedOverlaps()).isEqualTo(3);
+        }
+
+        private Cause unknown() {
+            return org.pragmatica.aether.invoke.SliceInvokerError.CompletionUnknown.completionUnknown(artifact(ARTIFACT), new MethodName(METHOD), org.pragmatica.lang.utils.Causes.cause("timed out"), lateOutcome);
+        }
+
+        private org.pragmatica.lang.Result<ScheduledTaskInjectResponse> inject(ManageableNode over) {
+            var routes = ScheduledTaskRoutes.scheduledTaskRoutes(registry, stubManager(), () -> over, invoker.asSliceInvoker(), stateRegistry, () -> true);
+
+            return invokeInject(routes, new ScheduledTaskInjectRequest(SECTION, ARTIFACT, METHOD)).await();
+        }
+
+        private ScheduledTaskStateValue row() {
+            return late.held(key, ScheduledTaskStateValue.class);
+        }
+
+        /// The record of a failed run is written beside the answer, not before it.
+        private void awaitRow(Predicate<ScheduledTaskStateValue> expected) {
+            Awaitility.await()
+                      .atMost(Duration.ofSeconds(5))
+                      .until(() -> late.store.get(key).map(ScheduledTaskStateValue.class::cast).filter(expected).isPresent());
         }
     }
 

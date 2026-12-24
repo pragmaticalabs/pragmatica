@@ -68,8 +68,9 @@ class EnsureWriteTest {
     void submit_failsAsNotSettled_whenEverySubmissionLosesToARemoval() {
         refusalsLeft = REFUSALS_BEFORE_GIVING_IN;
 
-        ensure("mine").onSuccess(outcome -> assertThat(outcome).as("the submissions must be bounded").isNull())
-                      .onFailure(cause -> assertThat(cause).isInstanceOf(NotSettled.class));
+        assertThat(ensure("mine").<Object> fold(cause -> cause,
+                                                outcome -> "succeeded with " + outcome)).as("the submissions must be bounded")
+                                                                                        .isInstanceOf(NotSettled.class);
         assertThat(submitted.stream().filter(put()::equals)).hasSize(DecidedWrite.MAX_SUBMISSIONS);
     }
 

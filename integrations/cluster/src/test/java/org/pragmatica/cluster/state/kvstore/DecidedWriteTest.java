@@ -63,8 +63,9 @@ class DecidedWriteTest {
     void submit_failsAsNotSettled_whenEverySubmissionIsRefused() {
         refusalsLeft = REFUSALS_BEFORE_GIVING_IN;
 
-        submit(_ -> write(first())).onSuccess(result -> assertThat(result).as("a write that was never applied").isNull())
-                                                  .onFailure(cause -> assertThat(cause).isInstanceOf(EnsureWrite.NotSettled.class));
+        assertThat(submit(_ -> write(first())).<Object> fold(cause -> cause,
+                                                             result -> "succeeded with " + result)).as("a write that was never applied")
+                                                                                                   .isInstanceOf(EnsureWrite.NotSettled.class);
         assertThat(writes).hasSize(DecidedWrite.MAX_SUBMISSIONS);
     }
 
