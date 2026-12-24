@@ -15,5 +15,9 @@
   (before, the name silently won); `AETHER_ENDPOINT` beside `--cluster` is ignored. To clear the refusal, remove the
   address and pass `--cluster <name>`.
   [verified: aether/cli/src/test/java/org/pragmatica/aether/cli/AetherCliEndpointPrecedenceTest.java]
+- A REPL line that carries `--config` is refused: the option is read only when a session is started, so the line ran
+  against the session's cluster with the file ignored, `cluster destroy` and `cluster rotate-key` included. Remove it, or
+  leave the session and give `--config` on the command line.
+  [verified: aether/cli/src/test/java/org/pragmatica/aether/cli/AetherCliEndpointPrecedenceTest.java]
 - `cluster rotate-key --cluster <name>` saved the new key under the active context instead of `<name>`.
   [verified: aether/cli/src/test/java/org/pragmatica/aether/cli/AetherCliEndpointPrecedenceTest.java]

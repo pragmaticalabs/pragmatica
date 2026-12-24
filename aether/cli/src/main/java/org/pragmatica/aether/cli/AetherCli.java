@@ -384,9 +384,28 @@ public class AetherCli implements Runnable {
         String[] replArgs = input.split("\\s+");
 
         if (replArgs.length > 0) {
-            followActiveContext();
-            runIsolatedLine(cmd, replArgs);
+            lineConfig(replArgs).onPresent(AetherCli::refuseLineConfig).onEmpty(() -> runSessionLine(cmd, replArgs));
         }
+    }
+
+    /// `--config` is read when a session is started and by no command after that, so a line's file would be ignored and
+    /// the line would act on the session's cluster (C-4420-TARGET). A line picocli refuses carries none and runs nothing.
+    private static Option<Path> lineConfig(String[] replArgs) {
+        return parseArguments(replArgs).option()
+                             .flatMap(line -> given(line, "--config"));
+    }
+
+    @Contract
+    private static void refuseLineConfig(Path path) {
+        System.err.println("Error: --config " + path
+                          + " is read only when a session is started, so this line would ignore it. Nothing was changed and "
+                          + "nothing was sent. Remove it, or leave the session and give --config on the command line.");
+    }
+
+    @Contract
+    private void runSessionLine(CommandLine cmd, String[] replArgs) {
+        followActiveContext();
+        runIsolatedLine(cmd, replArgs);
     }
 
     /// A session started without `--connect`/`--config`/`AETHER_ENDPOINT` is on the active cluster context, which `cluster use` and

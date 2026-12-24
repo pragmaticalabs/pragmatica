@@ -632,7 +632,8 @@ class AetherCliEndpointPrecedenceTest {
         var lineConfig = Files.move(writeConfig(variable), home.resolve("line.toml"));
         var sessionConfig = writeConfig(explicit);
         var state = stateWithSavedKeys();
-        var output = runRepl("--config " + lineConfig + " cluster destroy --yes --keep-resources --cluster other\nexit\n",
+        var output = runRepl("--config " + lineConfig
+                            + " cluster destroy --yes --keep-resources --cluster other\nexit\n",
                              "--config",
                              sessionConfig.toString());
 
