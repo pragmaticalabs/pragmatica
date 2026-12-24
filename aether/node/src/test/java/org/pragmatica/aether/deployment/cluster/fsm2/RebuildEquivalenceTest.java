@@ -568,7 +568,9 @@ class RebuildEquivalenceTest {
     }
 
     private static boolean comparesCommands(State state) {
-        return state != State.DELETE_PENDING && state != State.FAILURE_UNHANDLED && !WRITE_LOST.contains(state);
+        return state != State.DELETE_PENDING
+               && state != State.FAILURE_UNHANDLED
+               && !WRITE_LOST.contains(state);
     }
 
     private static void compare(Map<String, String> found, String name, Object lived, Object rebuilt) {
