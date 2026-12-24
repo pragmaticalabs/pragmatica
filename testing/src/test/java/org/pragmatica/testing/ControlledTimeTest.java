@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -227,6 +229,20 @@ class ControlledTimeTest {
                    });
 
             time.advance(timeSpan(1).seconds());
+
+            assertThat(TaskCount.running()).isZero();
+        }
+
+        @Test
+        void continueOn_executorRefusesTheTask_isNotLeftCounted() {
+            Executor refusing = _ -> {
+                throw new RejectedExecutionException("expected by the test");
+            };
+
+            Promise.<Unit>promise()
+                   .succeed(Unit.unit())
+                   .continueOn(refusing);
+            time.advance(timeSpan(1).millis());
 
             assertThat(TaskCount.running()).isZero();
         }
