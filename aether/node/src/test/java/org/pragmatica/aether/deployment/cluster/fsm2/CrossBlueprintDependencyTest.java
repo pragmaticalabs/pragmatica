@@ -1624,6 +1624,16 @@ class CrossBlueprintDependencyTest {
         }));
     }
 
+    /// Red when: a publish that deploys is refused over the open apply of the same version, as a register-only one is.
+    @Test
+    void deployingPublish_overAnOpenApplyOfTheSameVersion_opensTheNextApply() {
+        var first = applyOf(SHOP).map(DeploymentApplyValue::attemptId).unwrap();
+
+        publishArtifact(SHOP, false).onFailure(cause -> Assertions.fail(cause.message()));
+
+        assertThat(applyOf(SHOP).map(DeploymentApplyValue::attemptId).unwrap()).isNotEqualTo(first);
+    }
+
     /// Red when: an open apply also blocks the registration of another version of its blueprint, or that registration touches the apply.
     @Test
     void registerOnlyPublish_besideAnOpenApplyOfAnotherVersion_isAccepted() {
