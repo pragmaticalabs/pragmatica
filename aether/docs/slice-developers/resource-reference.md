@@ -972,7 +972,7 @@ Custom vendors can be added via `VendorMapping` SPI (ServiceLoader in `integrati
 |-------|------|---------|-------------|
 | `cache_name` | `String` | `"default"` | Logical cache name (shared name = shared cache instance). Sections sharing a name must agree on `mode`, `ttl_seconds` and `max_entries` (`strategy` itself may differ); a section that disagrees with an earlier one is refused at provisioning, naming the setting and both values. The key and cached value types are compared only between sections whose slice factory supplied type tokens (`[key, response]`), and the value type only between sections whose strategy stores the result (not `WRITE_AROUND`); the type each name is held to is the first such typed section's, whatever was provisioned before it. A section without type tokens (for example a single-`@Key`-parameter method such as the banking `getBalance`) is not checked on type (#697) |
 | `strategy` | `CacheStrategy` | `CACHE_ASIDE` | Caching strategy (see table below) |
-| `ttl_seconds` | `int` | `300` | Time-to-live for cached entries — honoured by the local store (`LOCAL`, and the L1 of `TIERED`) only. The DHT has no expiry primitive, so `DISTRIBUTED` entries (and `TIERED`'s L2) do not expire; tracked in #279 |
+| `ttl_seconds` | `int` | `300` | Time-to-live for cached entries, in the local store and in the DHT. A `DISTRIBUTED` entry (and `TIERED`'s L2) carries the writing node's wall-clock expiry and a read past it is a miss, so clock skew between nodes moves the expiry by that much |
 | `max_entries` | `int` | `10000` | Maximum number of entries in the local store — a hard cap with least-recently-used eviction (#279); `DISTRIBUTED` storage is bounded by the DHT, not by this field |
 | `mode` | `CacheMode` | `LOCAL` | Cache storage mode |
 | `backend` | `String` | follows `mode` | The store behind the mode: `memory` or `dht` (see Cache Backends). Absent, `LOCAL` uses `memory` and `DISTRIBUTED`/`TIERED` use `dht`, so a section without the key behaves as before. `[guess: key name and values, #3658]` |
@@ -994,6 +994,24 @@ Custom vendors can be added via `VendorMapping` SPI (ServiceLoader in `integrati
 | `LOCAL` | In-memory on local node | Fastest, no network overhead |
 | `DISTRIBUTED` | DHT across the cluster | Shared cache, survives node loss. A backend failure reads as a miss and the method runs — the cache is fail-open, so a DHT outage slows the slice rather than failing it (#279) |
 | `TIERED` | Local L1 + distributed L2 | Best of both: fast local reads, falls back to the distributed L2 on a local miss [gap: no cross-node invalidation yet, so a write on one node can leave a stale L1 entry on another — tracked in #279; don't rely on cross-node consistency] |
+
+### A backend that does not answer
+
+A cache call waits at most 5 seconds for each backend call. An unanswered `get` reads as a miss and the method runs; an
+unanswered `put` or `remove` is given up and the method's result is returned. The limit is fixed (there is no setting).
+It applies per backend call, so with a backend that answers nothing `CACHE_ASIDE` and `READ_THROUGH` can add up to
+15 seconds (`get`, `put`, then the `remove` that follows a failed put), `WRITE_THROUGH` up to 10, `WRITE_AROUND` up to 5,
+and `WRITE_BACK`, which does not wait, adds none. Each cache interceptor logs a `WARN` naming the cache and the
+operation at most once per 30 seconds; every case is logged at `DEBUG`.
+
+Giving up does not cancel the backend's work. A write that was given up can still be applied later, after a newer
+invalidation, and bring back a stale value. For a `put` the interceptor removes the key again once the backend reports
+that write finished. Stale reads remain possible between the late write and that removal; until the entry expires, if
+the backend never reports or reports before the write is applied; and in `TIERED` mode, where a late answer to a
+given-up `get` still copies the shared value into the local tier. Operator action: none clears a single key; wait out
+`ttl_seconds`.
+
+These limits cover the cache interceptor only. The idempotency interceptor waits for its store as long as the store takes.
 
 ### Cache Backends
 
