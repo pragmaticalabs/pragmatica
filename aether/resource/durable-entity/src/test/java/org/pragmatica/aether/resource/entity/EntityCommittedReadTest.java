@@ -5,9 +5,12 @@ package org.pragmatica.aether.resource.entity;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +24,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
@@ -34,6 +38,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class EntityCommittedReadTest {
     private static final String KEYSPACE = "orders";
     private static final NodeId SELF = new NodeId("self-node");
+    private static final int RACE_KEYS = 2_000;
+    private static final int RACE_ROUNDS = 30;
+    private static final int RACE_BATCH = 500;
 
     private CommitGatedSubstrate substrate;
     private EntityFold fold;
@@ -349,6 +356,154 @@ class EntityCommittedReadTest {
         assertThat(fold.checkpointCandidate(0, -1L).isPresent()).as("the contents hold j, cut while the lineage was read").isFalse();
     }
 
+    /// #3445, the owner path end to end: a create whose replication barrier was not met is applied by the owner, the checkpoint driver files the
+    /// fold under the committed claim below it, and a successor that never received the record reuses its offset for another key. Replaying the
+    /// successor's record cannot undo the replaced one, so the checkpoint itself must not hold it.
+    @Test
+    void aRecordAFailoverReplaced_isNotRestoredFromTheCheckpointItsOwnerWrote() {
+        var driver = EntityCheckpointDriver.entityCheckpointDriver();
+
+        driver.register(KEYSPACE, 1, ((PartitionFencedDurableEntity<String, Integer, IntOp>) entity).fold(), substrate, _ -> true);
+        assertThat(entity.create("kept", 1).await().isSuccess()).isTrue();
+        substrate.commitThrough(0L);
+        substrate.barrierUnmet = true;
+        assertThat(entity.create("replaced", 2).await().isFailure()).as("control: the caller learned the barrier was not met").isTrue();
+
+        driver.tick();
+        assertThat(substrate.saved.map(EntityLogSubstrate.EntityCheckpoint::throughOffset)).as("control: a checkpoint below the unmet record").isEqualTo(Option.some(0L));
+
+        assertSuccessorHoldsOnlyItsOwnRecords();
+    }
+
+    /// The replica path: a record that replication landed and catch-up applied is above the committed position until the owner reports it.
+    @Test
+    void aRecordAppliedByCatchUp_andReplacedByAFailover_isNotRestoredFromTheCheckpoint() {
+        append("kept", 1);
+        substrate.commitThrough(0L);
+        substrate.appendRaw(upsert("replaced", 2).encode());
+        assertThat(fold.caughtUp(0).await().isSuccess()).isTrue();
+        assertThat(fold.get(0, "replaced").isPresent()).as("control: catch-up applied it").isTrue();
+
+        saveCandidate();
+
+        assertSuccessorHoldsOnlyItsOwnRecords();
+    }
+
+    /// The rebuild path: a node that builds its fold over an inherited uncommitted tail replays that tail too.
+    @Test
+    void aRecordAppliedByTheRebuild_andReplacedByAFailover_isNotRestoredFromTheCheckpoint() {
+        substrate.appendRaw(upsert("kept", 1).encode());
+        substrate.appendRaw(upsert("replaced", 2).encode());
+        substrate.commitThrough(0L);
+        assertThat(fold.ready(0).await().isSuccess()).isTrue();
+        assertThat(fold.get(0, "replaced").isPresent()).as("control: the rebuild applied it").isTrue();
+
+        saveCandidate();
+
+        assertSuccessorHoldsOnlyItsOwnRecords();
+    }
+
+    /// Several uncommitted records of one key, committed one at a time: each checkpoint holds the key exactly as of its own claim.
+    @Test
+    void aCheckpointHoldsEachKeyAsOfItsClaim_whenSeveralOfItsRecordsAreUncommitted() {
+        append("k", 1);
+        substrate.commitThrough(0L);
+        append("k", 2);
+        append("k", 3);
+        applyRecord(EntityLogRecord.delete("k"));
+
+        assertThat(checkpointedState("k")).as("claim 0").isEqualTo(Option.some("1"));
+        substrate.commitThrough(1L);
+        assertThat(checkpointedState("k")).as("claim 1").isEqualTo(Option.some("2"));
+        substrate.commitThrough(2L);
+        assertThat(checkpointedState("k")).as("claim 2").isEqualTo(Option.some("3"));
+        substrate.commitThrough(3L);
+        assertThat(checkpointedState("k")).as("claim 3: the delete is committed").isEqualTo(Option.none());
+        assertThat(fold.get(0, "k").isPresent()).as("the live fold was never rolled back").isFalse();
+    }
+
+    /// Timers are part of the contents: an uncommitted schedule must not be restored, and an uncommitted fire must not consume a committed timer.
+    @Test
+    void aCheckpointHoldsTheTimersAsOfItsClaim_whenAScheduleAndAFireAreUncommitted() {
+        append("k", 1);
+        applyRecord(EntityLogRecord.timerSchedule("k", "committed", 10L, bytes("c")));
+        substrate.commitThrough(1L);
+        applyRecord(EntityLogRecord.timerFire("k", "committed", bytes("fired")));
+        applyRecord(EntityLogRecord.timerSchedule("k", "uncommitted", 20L, bytes("u")));
+        applyRecord(EntityLogRecord.timerSchedule("other", "uncommitted", 30L, bytes("o")));
+
+        var contents = checkpointedContents();
+
+        assertThat(contents.timers().keySet()).containsExactly("k");
+        assertThat(contents.timers().get("k").keySet()).containsExactly("committed");
+        assertThat(contents.state().get("k")).isEqualTo(bytes("1"));
+    }
+
+    /// A commit landing while a candidate is assembled raises the claim over a record whose before-image is still kept. The contents must hold that
+    /// record: recovery resumes above the claim, so rolling it back would lose a committed write.
+    @Test
+    void aCommitLandingWhileTheCandidateIsAssembled_doesNotRollBackARecordTheClaimCovers() {
+        append("k", 1);
+        substrate.commitThrough(0L);
+        append("k", 2);
+        substrate.afterNextCommittedRead = () -> substrate.commitThrough(1L);
+
+        var candidate = fold.checkpointCandidate(0, -1L).unwrap();
+
+        assertThat(candidate.throughOffset()).as("control: the claim saw the later commit").isEqualTo(1L);
+        assertThat(EntityFoldSnapshot.decode(candidate.snapshot()).unwrap().state().get("k")).isEqualTo(bytes("2"));
+    }
+
+    /// The rollback data is bounded by the unacknowledged window: it leaves when its offset commits, at the next apply or the next checkpoint tick.
+    @Test
+    void beforeImages_leaveOnceTheirOffsetCommits_soTheyTrackTheUnacknowledgedWindow() {
+        append("k", 0);
+        assertThat(fold.keptBeforeImages(0)).as("a record committed when applied needs none").isEqualTo(0);
+        substrate.commitThrough(0L);
+        append("k", 1);
+        append("k", 2);
+        append("k", 3);
+        assertThat(fold.keptBeforeImages(0)).as("control: three uncommitted records").isEqualTo(3);
+
+        substrate.commitThrough(2L);
+        append("k", 4);
+        assertThat(fold.keptBeforeImages(0)).as("an apply drops 1 and 2, keeps 3, adds 4").isEqualTo(2);
+
+        substrate.commitThrough(4L);
+        fold.checkpointCandidate(0, 4L);
+        assertThat(fold.keptBeforeImages(0)).as("a checkpoint tick drops the rest, even when it offers no candidate").isEqualTo(0);
+    }
+
+    /// Records applied while a candidate is encoded must not reach its contents: the state is copied BEFORE the before-images are read, and an image
+    /// is kept before its record is applied, so whatever the copy saw is rolled back. Everything applied after the preload is uncommitted, so every
+    /// candidate must hold exactly the preload. Many keys widen the copy; each round encodes while the writer is inside a batch.
+    @Test
+    void appliesRunningWhileTheCandidateIsEncoded_leaveNoUncommittedRecordInItsContents() {
+        fold.ready(0).await();
+        IntStream.range(0, RACE_KEYS).forEach(key -> applyRecord(upsert("k" + key, 0)));
+        substrate.commitThrough(RACE_KEYS - 1L);
+        var released = new AtomicInteger();
+        var writer = new Thread(() -> applyUncommitted(released));
+
+        writer.start();
+        try {
+            for (int round = 0; round < RACE_ROUNDS; round++) {
+                releaseBatch(released, writer);
+                assertHoldsExactlyThePreload(fold.checkpointCandidate(0, -1L).unwrap(),
+                                             round);
+            }
+
+            while (writer.isAlive()) {
+                Thread.onSpinWait();
+            }
+        } finally {
+            writer.interrupt();
+        }
+
+        assertThat(substrate.headOffset(KEYSPACE, 0)).as("control: every batch was applied")
+                  .isEqualTo(RACE_KEYS + RACE_ROUNDS * RACE_BATCH - 1L);
+    }
+
     /// A copy that cannot vouch for the owner epoch of the claim record (it holds the record, keeps no epoch history) cannot validate a checkpoint
     /// recorded elsewhere: it is discarded, whatever the digest says. The snapshot lacks `j`, so a seeded fold is observably wrong.
     @Test
@@ -393,12 +548,91 @@ class EntityCommittedReadTest {
         fold.apply(0, offset, EntityLogRecord.decode(record).unwrap());
     }
 
+    private void applyRecord(EntityLogRecord record) {
+        fold.apply(0, substrate.appendRaw(record.encode()), record);
+    }
+
+    /// The writer of the race test: overwrites preloaded keys, only as far as `released` allows, until done or interrupted.
+    private void applyUncommitted(AtomicInteger released) {
+        for (int n = 0; n < RACE_ROUNDS * RACE_BATCH; n++) {
+            while (n >= released.get() && !Thread.currentThread().isInterrupted()) {
+                Thread.onSpinWait();
+            }
+
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
+
+            applyRecord(upsert("k" + n * 7919L % RACE_KEYS, 1));
+        }
+    }
+
+    /// Lets the writer apply one more batch and returns once its first record is in the log, so the rest of the batch runs beside the caller.
+    private void releaseBatch(AtomicInteger released, Thread writer) {
+        var head = substrate.headOffset(KEYSPACE, 0);
+
+        released.addAndGet(RACE_BATCH);
+        while (substrate.headOffset(KEYSPACE, 0) == head && writer.isAlive()) {
+            Thread.onSpinWait();
+        }
+    }
+
+    private static void assertHoldsExactlyThePreload(EntityFold.CheckpointCandidate candidate, int round) {
+        var state = EntityFoldSnapshot.decode(candidate.snapshot()).unwrap().state();
+
+        assertThat(candidate.throughOffset()).as("round %d: the claim", round).isEqualTo(RACE_KEYS - 1L);
+        assertThat(state).as("round %d: the keys", round).hasSize(RACE_KEYS);
+        assertThat(state.values().stream().filter(value -> !Arrays.equals(value,
+                                                                          bytes("0"))).count()).as("round %d: uncommitted values",
+                                                                                                   round)
+                  .isZero();
+    }
+
+    private static EntityLogRecord upsert(String key, int value) {
+        return EntityLogRecord.upsert(key, bytes(String.valueOf(value)));
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void saveCandidate() {
+        var candidate = fold.checkpointCandidate(0, -1L).unwrap();
+
+        assertThat(candidate.throughOffset()).as("control: the claim is below the uncommitted record").isEqualTo(0L);
+        substrate.saveCheckpoint(KEYSPACE, 0, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await();
+    }
+
+    /// The failover: the uncommitted record at offset 1 is gone, the successor's own record takes the offset and commits, and a fresh fold (another
+    /// node's) restores from the saved checkpoint.
+    private void assertSuccessorHoldsOnlyItsOwnRecords() {
+        substrate.cutTo(0L);
+        substrate.appendRaw(upsert("successor", 3).encode());
+        substrate.commitThrough(1L);
+        var successor = EntityFold.entityFold(KEYSPACE, substrate);
+
+        assertThat(successor.ready(0).await().isSuccess()).isTrue();
+        assertThat(successor.get(0, "kept").isPresent()).as("control: the committed record").isTrue();
+        assertThat(successor.get(0, "successor").isPresent()).as("control: the record that took offset 1").isTrue();
+        assertThat(successor.get(0, "replaced").isPresent()).as("the replaced record's effect must not survive in the restored state").isFalse();
+    }
+
+    private EntityFoldSnapshot.FoldedState checkpointedContents() {
+        return EntityFoldSnapshot.decode(fold.checkpointCandidate(0, -1L).unwrap().snapshot()).unwrap();
+    }
+
+    private Option<String> checkpointedState(String key) {
+        return Option.option(checkpointedContents().state().get(key)).map(value -> new String(value, StandardCharsets.UTF_8));
+    }
+
     private static final class CommitGatedSubstrate implements EntityLogSubstrate {
         private final List<byte[]> log = new CopyOnWriteArrayList<>();
         private final List<Waiter> waiters = new CopyOnWriteArrayList<>();
         private volatile long committed = Long.MAX_VALUE;
         /// Runs inside `awaitCommitted` after the first position check: lets a test land a commit in that window.
         private volatile Runnable betweenCheckAndRegistration = () -> {};
+        /// Runs once, after the next `committedOffset` has read its answer: lets a test land a commit between two reads of the position.
+        private volatile Runnable afterNextCommittedRead = () -> {};
 
         private record Waiter(long offset, Promise<Unit> promise) {}
 
@@ -417,11 +651,18 @@ class EntityCommittedReadTest {
             return cutGeneration;
         }
 
+        /// The record lands in the log and no peer acknowledges it, as the real substrate reports an owner whose peers are gone.
+        volatile boolean barrierUnmet;
         volatile boolean cutDuringNextRead;
         volatile boolean blockNextRead;
         volatile long earliestRetained;
         volatile long sealedBelow;
         volatile Option<EntityCheckpoint> saved = Option.none();
+
+        /// Read element by element: a `subList` view of the copy-on-write list fails when a writer appends while it is read.
+        private List<byte[]> records(int from, int to) {
+            return IntStream.range(from, to).mapToObj(log::get).toList();
+        }
 
         long appendRaw(byte[] record) {
             log.add(record);
@@ -441,7 +682,13 @@ class EntityCommittedReadTest {
 
         @Override
         public long committedOffset(String keyspace, int partition) {
-            return Math.min(committed, log.size() - 1L);
+            var position = Math.min(committed, log.size() - 1L);
+            var hook = afterNextCommittedRead;
+
+            afterNextCommittedRead = () -> {};
+            hook.run();
+
+            return position;
         }
 
         @Override
@@ -477,7 +724,11 @@ class EntityCommittedReadTest {
 
         @Override
         public Promise<Long> append(String keyspace, int partition, byte[] record) {
-            return Promise.success(appendRaw(record));
+            var offset = appendRaw(record);
+
+            return barrierUnmet
+                   ? new EntityLogError.ReplicationBarrierUnmet(keyspace, partition, offset, 2, Causes.cause("no peer acknowledged")).promise()
+                   : Promise.success(offset);
         }
 
         @Override
@@ -495,7 +746,7 @@ class EntityCommittedReadTest {
                 return Promise.success(List.of());
             }
 
-            return Promise.success(List.copyOf(log.subList((int) fromOffset, (int) Math.min(log.size(), fromOffset + maxRecords))));
+            return Promise.success(records((int) fromOffset, (int) Math.min(log.size(), fromOffset + maxRecords)));
         }
 
         @Override
@@ -558,7 +809,7 @@ class EntityCommittedReadTest {
                 return Option.none();
             }
 
-            var window = log.subList((int) Math.max(0, offset - 3), (int) offset + 1);
+            var window = records((int) Math.max(0, offset - 3), (int) offset + 1);
 
             return Option.some(java.nio.ByteBuffer.allocate(Integer.BYTES)
                                                   .putInt(window.stream().mapToInt(java.util.Arrays::hashCode).reduce(17, (h, e) -> 31 * h + e))
