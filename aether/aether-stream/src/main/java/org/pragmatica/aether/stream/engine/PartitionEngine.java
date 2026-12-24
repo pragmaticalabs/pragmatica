@@ -46,6 +46,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import static org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue.partitionMetaValue;
 import static org.pragmatica.aether.stream.engine.AckResolution.NotOwner.notOwner;
+import static org.pragmatica.aether.stream.engine.FollowerStep.followerStep;
 import static org.pragmatica.aether.stream.engine.OwnerView.ownerView;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.AppendLocal.appendLocal;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.ClosePartition.closePartition;
@@ -75,12 +76,14 @@ import static org.pragmatica.lang.Option.some;
 /// **Not built yet.** These pairs change nothing and emit nothing:
 /// - `Owner` with [FenceProbed] and [LogDamaged]: `fencedAt` is respected, but no step sets it;
 /// - `Owner` with [ReplicateAppend], [RangeFetched] and [ProbeReplied];
-/// - every event in `Unproven`, `Follower` and `Promoting`.
+/// - every event in `Unproven` and `Promoting`, so no event leads to a `Follower` yet.
 ///
-/// The steps of `Closed` are in [ClosedStep].
+/// The steps of `Follower` are in [FollowerStep], those of `Closed` in [ClosedStep].
 public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTimeoutMs) {
     private static final Cause NEGATIVE_LEASE_MARGIN = Causes.cause("The lease margin must not be negative");
     private static final Cause NON_POSITIVE_LAG_TIMEOUT = Causes.cause("The ISR lag timeout must be positive");
+    /// How often a copy without progress asks again before the owner may propose its removal. A judgement, not derived from a measurement.
+    private static final long RETRIES_PER_LAG_TIMEOUT = 4;
 
     /// The member furthest behind first; among equals the lowest id, so that the same state always gives the same proposal.
     private static final Comparator<Map.Entry<StorageId, ReplicaProgress>> FURTHEST_BEHIND = Comparator.comparing(PartitionEngine::heldOffset).thenComparing(PartitionEngine::memberId);
@@ -94,8 +97,9 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
     public StepResult step(PartitionState state, PartitionEvent event) {
         return switch (state) {
             case Owner owner -> ownerStep(owner, event);
+            case Follower follower -> followerStep(self, isrLagTimeoutMs / RETRIES_PER_LAG_TIMEOUT).step(follower, event);
             case Closed closed -> ClosedStep.step(closed, event);
-            case Unproven _, Follower _, Promoting _ -> unchanged(state);
+            case Unproven _, Promoting _ -> unchanged(state);
         };
     }
 

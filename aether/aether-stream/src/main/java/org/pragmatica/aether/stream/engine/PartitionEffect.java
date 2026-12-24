@@ -152,6 +152,7 @@ public sealed interface PartitionEffect {
     }
 
     /// Discard the local log of a lost copy, once its removal from the in-sync set was applied here.
+    /// The promise of the copy stays: an expand may still commit on the strength of an ack sent before.
     record DiscardLocal() implements PartitionEffect {
         public static DiscardLocal discardLocal() {
             return new DiscardLocal();

@@ -80,8 +80,8 @@ public sealed interface PartitionState {
             return follower(uid, partition, meta, log, next, leaderHighWatermark, openFetch, quietSinceMs);
         }
 
-        /// The owner named `highWatermark` at `nowMs`. A late message never moves it back.
-        Follower heard(long highWatermark, long nowMs) {
+        /// The owner named `highWatermark`. A late message never moves it back.
+        Follower heard(long highWatermark) {
             return follower(uid,
                             partition,
                             meta,
@@ -89,7 +89,11 @@ public sealed interface PartitionState {
                             sync,
                             Math.max(leaderHighWatermark, highWatermark),
                             openFetch,
-                            nowMs);
+                            quietSinceMs);
+        }
+
+        Follower quietSince(long nowMs) {
+            return follower(uid, partition, meta, log, sync, leaderHighWatermark, openFetch, nowMs);
         }
 
         Follower fetching(long fromOffset, long nowMs) {
