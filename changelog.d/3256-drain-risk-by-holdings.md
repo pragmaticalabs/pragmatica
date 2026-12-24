@@ -1,0 +1,2 @@
+### Fixed (#3256: a draining node judged data at risk from ring placement, not from who holds the data)
+- **A departing node counts a key as safe only where another node is known to hold it** (#3256, first part). A push it delivered or an answer from the holder is the evidence; ring placement alone is not. Keys written while the node drains are classified the same way. `dataAtRisk()=false` still does not mean that nothing is lost: a key that lands after the last re-read is not covered.
