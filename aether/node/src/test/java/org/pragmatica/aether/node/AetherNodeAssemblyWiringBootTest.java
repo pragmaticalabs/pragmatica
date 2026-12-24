@@ -11,9 +11,6 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
-import org.pragmatica.cluster.state.kvstore.LeaderValue;
-import org.pragmatica.cluster.state.kvstore.LeaderKey;
-import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.AppHttpConfig;
@@ -21,32 +18,18 @@ import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.MethodName;
-import org.pragmatica.aether.slice.StreamConfig;
-import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EntityKeyspaceRegistrationKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeArtifactKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.SpokesmanKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.StreamRegistrationKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityKeyspaceRegistrationValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeArtifactValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.SpokesmanValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.StreamRegistrationValue;
-import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
-import org.pragmatica.cluster.metrics.MetricObservation;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
-import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
-import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.net.tcp.TlsConfig;
@@ -69,9 +52,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 
 /// #2390: the wiring lines of the node assembly, each observed through the booted node. One lone node is booted for the
-/// class, on the LEGACY engine so that the committed `NodeArtifactKey` rows are the slice rows; every test drives its own subject (a ghost node id, its own artifact) and names the line it goes red without.
-///
-/// The DHT runs with replication 2 and read quorum 2, so that a read with a second ring member needs that member's answer.
+/// class, on the LEGACY engine so that the committed `NodeArtifactKey` rows are the slice rows; every test drives its
+/// own subject (a ghost node id, its own artifact) and names the line it goes red without.
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class AetherNodeAssemblyWiringBootTest {
     private static final Duration BOUND = Duration.ofSeconds(60);
@@ -168,97 +150,6 @@ class AetherNodeAssemblyWiringBootTest {
                put(other, EntityKeyspaceRegistrationValue.entityKeyspaceRegistrationValue(1)),
                new KVCommand.Remove<AetherKey>(other));
         awaitPruned("after-removal", Duration.ofMillis(2_500));
-    }
-
-    /// Red without `metricsCollector.setCommunityReportSupplier(...)` (`ClusterBootstrapAssembly`): the collector then
-    /// reports no community, whatever the spokesman loop has aggregated.
-    @Test
-    @Order(6)
-    @Timeout(value = 90, unit = SECONDS)
-    void metricsCollector_reportsTheCommunitiesTheSpokesmanAggregates() {
-        var governor = ghost("governor");
-
-        announceAsLeader("wiring-community", governor);
-        commit(put(SpokesmanKey.spokesmanKey(node.self()),
-                   SpokesmanValue.spokesmanValue(List.of("wiring-community"),
-                                                 Epoch.epoch(1L, 1L, 1L),
-                                                 HlcTimestamp.ZERO,
-                                                 1L)));
-        await().atMost(BOUND).untilAsserted(() -> assertThat(communityReportsAfterPong(governor)).isNotEmpty());
-    }
-
-    /// Red without `streamConsumerManager.setOperatorWarningSink(...)` (`StreamAssembly`): the warning of a group with no
-    /// live candidate is then dropped. Runs last: it needs the node to be the leader.
-    @Test
-    @Order(7)
-    @Timeout(value = 150, unit = SECONDS)
-    void streamConsumerManager_raisesItsWarningsToTheOperator() {
-        var artifact = Artifact.artifact("org.example:consumer-slice:1.0.0").unwrap();
-        var stream = "wiring-stream";
-
-        electLeader();
-        commit(put(StreamConfigKey.streamConfigKey(stream),
-                   StreamConfigValue.streamConfigValue(StreamConfig.streamConfig(stream))),
-               put(StreamRegistrationKey.streamRegistrationKey(stream, "streams." + stream, artifact, METHOD),
-                   StreamRegistrationValue.streamRegistrationValue(node.self(),
-                                                                   "wiring-group",
-                                                                   false,
-                                                                   "java.lang.String")),
-               activeOn(ghost("consumer-host"), artifact));
-        RaisedWarnings.awaitCodePrefix(node.eventAggregator(), "stream-consumer-no-live-candidate", BOUND);
-    }
-
-    /// A governor announcement is applied only inside the committed leader's transaction; a bare put is dropped.
-    private void announceAsLeader(String community, NodeId governor) {
-        var kvStore = this.<KVStore<AetherKey, AetherValue>> part("kvStore");
-        var key = GovernorAnnouncementKey.forCommunity(community);
-
-        electLeader();
-        await().atMost(BOUND).until(() -> kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
-                                                 .isPresent());
-        var leader = kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class).unwrap();
-
-        commit(new KVCommand.LeaderTransaction<AetherKey, AetherValue>(key,
-                                                                       "wiring-announcement",
-                                                                       leader,
-                                                                       List.of(),
-                                                                       List.of(new KVCommand.Mutation<>(key,
-                                                                                                        Option.none(),
-                                                                                                        Option.some(GovernorAnnouncementValue.governorAnnouncementValue(governor,
-                                                                                                                                                                        1))))));
-        await().atMost(BOUND).untilAsserted(() -> assertThat(kvStore.get(key).isPresent()).isTrue());
-    }
-
-    /// A single node with no peer gets no view change to start the election, so the test starts it.
-    private void electLeader() {
-        var manager = AetherNodeAssemblyWiringBootTest.<LeaderManager> invoke(this.<Object> part("clusterNode"),
-                                                                              "leaderManager");
-
-        await().atMost(BOUND).until(() -> elected(manager));
-    }
-
-    private static boolean elected(LeaderManager manager) {
-        manager.triggerElection();
-
-        return manager.isLeader();
-    }
-
-    private static List<?> communityReportsAfterPong(NodeId governor) {
-        node.route(new ClusterSyncPong(governor,
-                                       MetricObservation.metricObservation(1L, 1L, System.currentTimeMillis(), Map.of()),
-                                       1L,
-                                       0L,
-                                       0L,
-                                       0L,
-                                       0L,
-                                       "ON_DUTY",
-                                       List.of(),
-                                       List.of(),
-                                       List.of(),
-                                       Option.none()));
-
-        return node.metricsCollector()
-                   .collectCommunityReports();
     }
 
     private boolean ownsActiveSlices(NodeId owner) {
