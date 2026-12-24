@@ -796,8 +796,7 @@ public final class DeploymentWiring {
     /// #4259: [#stop] bounded by what is left until `deadline` ([System#nanoTime]). The arithmetic lives here because the node may not
     /// reference the interpreters (`WiringArchitectureTest`).
     public Result<Unit> stopBy(long deadline) {
-        return stop(TimeSpan.timeSpan(NodeFsmInterpreter.millisLeft(deadline))
-                            .millis());
+        return stop(TimeSpan.timeSpan(NodeFsmInterpreter.millisLeft(deadline)).millis());
     }
 
     /// #3754: ends the schema orchestrator's lifetime, from the node's component stops (after the quiesce and the FSM2 close). The orchestrator
