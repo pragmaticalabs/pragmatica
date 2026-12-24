@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.engine;
 
-
 /// What the committed epoch starts say about a [StoredPosition]. Every `effectiveOffset` is a next offset: the records below it are the ones the
 /// position's history and the committed one share.
 public sealed interface PositionVerdict {

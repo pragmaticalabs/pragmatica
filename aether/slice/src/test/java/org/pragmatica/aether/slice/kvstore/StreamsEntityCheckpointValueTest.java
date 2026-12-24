@@ -16,16 +16,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// applier arm. Within one epoch it never regresses, because the retention floor reclaims the log below the committed claim. Each case pins WHICH
 /// value is committed afterwards.
 class StreamsEntityCheckpointValueTest {
+    private static final OwnerEpoch EARLIER = OwnerEpoch.ownerEpoch(1, 9).unwrap();
+    private static final OwnerEpoch EPOCH = OwnerEpoch.ownerEpoch(2, 3).unwrap();
+    private static final OwnerEpoch LATER = OwnerEpoch.ownerEpoch(2, 4).unwrap();
+
     private StreamsKvHarness kv;
 
     @BeforeEach
     void setUp() {
         kv = new StreamsKvHarness();
     }
-
-    private static final OwnerEpoch EARLIER = OwnerEpoch.ownerEpoch(1, 9).unwrap();
-    private static final OwnerEpoch EPOCH = OwnerEpoch.ownerEpoch(2, 3).unwrap();
-    private static final OwnerEpoch LATER = OwnerEpoch.ownerEpoch(2, 4).unwrap();
 
     private static EntityCheckpointValue checkpoint(long throughOffset, String digit) {
         return checkpoint(EPOCH, throughOffset, digit);

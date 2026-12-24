@@ -6175,7 +6175,10 @@ public sealed interface AetherValue {
         /// `blockId` is the SHA-256 of the checkpoint block as a parsed
         /// [CheckpointBlockId], where the legacy [EntityFoldCheckpointValue] carries the hex text: a decoded value is therefore always a
         /// well-formed id.
-        record EntityCheckpointValue(long throughOffset, OwnerEpoch ownerEpoch, CheckpointBlockId blockId, long timestampMs) implements AetherValue, ScopedMonotonic<OwnerEpoch> {
+        record EntityCheckpointValue(long throughOffset,
+                                     OwnerEpoch ownerEpoch,
+                                     CheckpointBlockId blockId,
+                                     long timestampMs) implements AetherValue, ScopedMonotonic<OwnerEpoch> {
             public static EntityCheckpointValue entityCheckpointValue(long throughOffset,
                                                                       OwnerEpoch ownerEpoch,
                                                                       CheckpointBlockId blockId,
