@@ -136,7 +136,7 @@ class BlueprintOwnershipTest {
     void deletingAVersionWhoseTargetIsStillInFlight_keepsTheCommittedTargetOfAnother() {
         var h = running();
 
-        h.holdKinds.add(SubmitKind.TARGETS);
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
         deploy(h, V2, "attempt-2", ORDERS_V2);
         assertOwner(h, V1);
         delete(h, V2);
@@ -148,7 +148,7 @@ class BlueprintOwnershipTest {
     void deletingTheOwner_whileAnotherVersionTakesTheSliceOver_keepsTheTarget() {
         var h = running();
 
-        h.holdKinds.add(SubmitKind.TARGETS);
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
         deploy(h, V2, "attempt-2", ORDERS_V2);
         delete(h, V1);
         assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
@@ -219,7 +219,7 @@ class BlueprintOwnershipTest {
     void failedPut_besideAnotherVersionIndexedLater_isReleasedForItsOwnersApply() {
         var h = active();
 
-        h.holdKinds.add(SubmitKind.TARGETS);
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
         deploy(h, V1, ATTEMPT, ORDERS);
         register(h, V2, ORDERS);
         assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("control: the put is in flight").isTrue();
