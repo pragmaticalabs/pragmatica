@@ -42,12 +42,23 @@ public sealed interface Outcomes {
     String MARKED_CAUSE = "A declared slice is marked permanently failed";
 
     // -- the apply ------------------------------------------------------------------------------------------------
-    /// An apply is outstanding for `artifact` when a non-registerOnly blueprint that declares it has an open apply of its
-    /// committed attempt (the discriminator of #922, R-2.7).
+    /// An apply is outstanding for `artifact` when every non-registerOnly blueprint that declares it has an open apply of its
+    /// committed attempt, and there is at least one (the discriminator of #922, R-2.7). One declaring blueprint whose apply is
+    /// closed or missing is enough to answer no: the open applies of the others do not speak for it.
     static boolean applyOutstanding(ClusterModel m, Artifact artifact) {
-        return openApplies(m, artifact).stream()
-                          .findAny()
-                          .isPresent();
+        var open = openApplies(m, artifact);
+
+        return ! open.isEmpty() && open.containsAll(declaring(m, artifact));
+    }
+
+    private static List<BlueprintId> declaring(ClusterModel m, Artifact artifact) {
+        return Idx.members(m.blueprintsByArtifact, artifact)
+                  .toList()
+                  .stream()
+                  .filter(id -> m.blueprints.get(id)
+                                            .map(value -> !value.registerOnly())
+                                            .or(false))
+                  .toList();
     }
 
     private static List<BlueprintId> openApplies(ClusterModel m, Artifact artifact) {
