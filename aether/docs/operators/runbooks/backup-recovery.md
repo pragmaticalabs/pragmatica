@@ -212,9 +212,16 @@ Restarting some of the nodes while the others keep the cluster running does not 
 
 ## When no stored ADMIN key is valid
 
-The bootstrap admin key is created once, on a first start that finds no record of it and no ADMIN key record. A stored
-record is final: a key that was revoked or has expired stays so across leader changes, restarts and restores, and
-no new bootstrap admin key is created beside it. Each new leader then logs one `WARN` that names the way back:
+The leader creates the bootstrap admin key only when it finds no record of it and no `ADMIN` key record. A stored
+record is final while the cluster has it: a key that was revoked or has expired stays so, and no new bootstrap admin
+key is created beside it. The cluster has the record only while it keeps running or restores a backup that holds it.
+After a whole-cluster restart that brings no record back, the leader creates the key again, and because the key is
+derived from the cluster secret it is **the same key, valid as `ADMIN` again**, unless the cluster secret was changed.
+A restore of a backup taken before the revocation brings the key back as valid too
+(see [Check the API keys after a restore](#restarting-a-whole-cluster--a-regular-start-then-the-restore)).
+
+When the stored records include no valid `ADMIN` key, a node logs one `WARN` that names the way back. It logs it the
+first time it becomes leader after its start, not at the moment of the revocation:
 
 1. Declare a key with role ADMIN in the configuration file of **every node**, workers included:
 
@@ -226,7 +233,7 @@ no new bootstrap admin key is created beside it. Each new leader then logs one `
    ```
 
 2. Bring every node up with that file. A node id never returns, so this is not a restart in place:
-   - with a valid stored key of role OPERATOR: replace the nodes one at a time under new ids, the leader last
+   - with a valid key of role OPERATOR, stored or from the configuration files: replace the nodes one at a time under new ids, the leader last
      (`POST /api/v1/nodes/replace/<node-id>`, see [deployment](deployment.md)). The cluster keeps its quorum;
    - without one: restart the whole cluster [as above](#restarting-a-whole-cluster--a-regular-start-then-the-restore).
      The replacement call itself takes role OPERATOR, so there is no key to start it with.
@@ -236,8 +243,9 @@ no new bootstrap admin key is created beside it. Each new leader then logs one `
 **While only some nodes have the entry, the key is refused at times (`401 Invalid API key`), depending on which node
 owns the request.** This is not a wrong key: each node checks the key against its own file. The refusing node logs a
 `WARN` with the sending node and the request id, at most one per sending node per minute, with a count of the rest.
-To find the key id, set the log level of `org.pragmatica.aether.audit` to DEBUG on the sending node (it is WARN by
-default) and look for that request id in its `MGMT_ACCESS` lines. A key that no node knows is refused by the node that
+To find the key id, first set the log level of `org.pragmatica.aether.audit` to DEBUG on the sending node (it is WARN
+by default), then take the request id of the next `WARN` and look for it in the sending node's `MGMT_ACCESS` lines.
+Raising the level does not bring back the line of a request that was already refused. A key that no node knows is refused by the node that
 receives the request, before any forward: this `WARN` appears only for a key that the receiving node accepts and the
 owning node does not.
 

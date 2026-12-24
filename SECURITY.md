@@ -294,6 +294,8 @@ is to replace the secret on every node at once. **The sequence as a whole is not
    `aether cluster rotate-key --role ADMIN --key-id <old admin key>`, then revoke every other key you
    did not create yourself, the old bootstrap key first:
    `aether cluster revoke-key <keyId> --immediate` (`aether cluster list-keys --audit` shows them).
+   `rotate-key` needs a valid `ADMIN` key. If every restored `ADMIN` record is revoked or expired there is none; follow
+   [When no stored ADMIN key is valid](aether/docs/operators/runbooks/backup-recovery.md#when-no-stored-admin-key-is-valid).
 6. If you cannot trust the restored state, do not restore it: start with an empty `[backup]` remote
    and redeploy from your own blueprints and configuration.
 
