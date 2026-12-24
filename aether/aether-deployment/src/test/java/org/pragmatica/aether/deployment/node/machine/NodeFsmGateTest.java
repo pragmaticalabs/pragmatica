@@ -111,7 +111,8 @@ class NodeFsmGateTest {
             assertThat(h.effectsOf(NodeFsmEffect.Warn.class)).hasSize(1);
         }
 
-        /// Red when: a warned park that ends without a start stays unannounced: the goal replaced by an unload, or removed.
+        /// Red when: a warned park that ends without a start stays unannounced, or the warning names the wrong end: the goal
+        /// replaced by an unload, or removed.
         @Test
         @DisplayName("NT-71 B-158: a warned park ended by an unload goal or a removed goal raises the deferral-ended recovery")
         void nt71_warnedParkEndedWithoutStart_raisesTheRecovery() {
@@ -119,16 +120,16 @@ class NodeFsmGateTest {
 
             unloaded.goal(ARTIFACT, SliceGoal.UNLOADED, G2);
 
-            assertDeferralEnded(unloaded);
+            assertDeferralEnded(unloaded, "a newer goal replaced it");
 
             var removed = warnedPark();
 
             removed.removeGoal(ARTIFACT);
 
-            assertDeferralEnded(removed);
+            assertDeferralEnded(removed, "the goal was removed");
         }
 
-        /// Red when: a park whose goal is gone at re-entry is kept, so its warning is never recovered.
+        /// Red when: the Rebuild does not drop a deferral whose goal is gone as its own step (the recovery then names a removal).
         @Test
         @DisplayName("NT-71 B-158: a warned park whose goal is gone at re-entry raises the deferral-ended recovery")
         void nt71_warnedParkStaleAtEntry_raisesTheRecovery() {
@@ -138,7 +139,7 @@ class NodeFsmGateTest {
             h.desired.remove(ARTIFACT);
             h.establish();
 
-            assertDeferralEnded(h);
+            assertDeferralEnded(h, "the entry no longer holds the parked goal");
         }
 
         private NodeHarness warnedPark() {
@@ -152,9 +153,10 @@ class NodeFsmGateTest {
             return h;
         }
 
-        private void assertDeferralEnded(NodeHarness h) {
+        private void assertDeferralEnded(NodeHarness h, String why) {
             assertThat(h.effectsOf(NodeFsmEffect.WarnResolved.class)).hasSize(1);
             assertThat(h.effectsOf(NodeFsmEffect.WarnResolved.class).getFirst().code()).isEqualTo(OperatorWarningCode.SLICE_START_DEFERRAL_ENDED.code());
+            assertThat(h.effectsOf(NodeFsmEffect.WarnResolved.class).getFirst().message()).contains(why);
             assertThat(h.record(ARTIFACT).parked().isEmpty()).isTrue();
         }
 
