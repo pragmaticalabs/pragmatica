@@ -74,6 +74,7 @@ class SliceOwnershipDeclaringOwnerTest {
 
         return Declarer.declarer(AppBlueprintKey.appBlueprintKey(id),
                                  AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved)),
-                                                                     registerOnly));
+                                                                     registerOnly,
+                                                                     1L));
     }
 }

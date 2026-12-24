@@ -13,6 +13,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.config.cluster.CommunityPlacement;
 import org.pragmatica.aether.config.cluster.CommunityPolicy;
+import org.pragmatica.aether.deployment.membership.committed.SuspicionTally;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
@@ -134,6 +135,9 @@ public final class ClusterModel {
     PMap<SlicePair, Long> retryAt = PMap.empty(scans);
     PMap<Artifact, Integer> imbalancedTicks = PMap.empty(scans);
     PSet<NodeId> drainLoops = PSet.empty(scans);
+    /// The replacement a drain placed for an original on a draining node (key: the original); an entry goes with the loop of its node. Leader
+    /// memory: a new leader does not know the replacements placed before it (`Drains.heldOld`).
+    PMap<SlicePair, SlicePair> drainReplacements = PMap.empty(scans);
     // -- membership-side state (CI-4..CI-9, CI-15) -----------------------------------------------------------------
     PMap<NodeId, ActivationDirectiveValue> directives = PMap.empty(scans);
     PMap<SlicePair, NodeRoutesValue> routes = PMap.empty(scans);
@@ -249,6 +253,12 @@ public final class ClusterModel {
     /// #3274: this incarnation's evidence: the polarity of the latest raise for each (key, member) since `Rebuild` (true = open). Rows never
     /// change it (`Warnings`, rule O); `Rebuild` starts from an empty model, so it starts empty.
     PMap<Warnings.Member, Boolean> fresh = PMap.empty(scans);
+    // -- failure departures ------------------------------------------------------------------------------------------
+    /// The suspicion reports held. `Rebuild` starts it empty and never seeds it from `Snapshot.dead`: a new leader departs nobody on its
+    /// own verdict, only on reports received in its own tenure.
+    SuspicionTally suspicions = SuspicionTally.emptyTally();
+    /// The node whose unplanned departure this leader has submitted and not yet seen end; while present no other is submitted (`Suspicions`).
+    Option<NodeId> unplannedInFlight = Option.none();
     // -- the write side (5.7) --------------------------------------------------------------------------------------
     PMap<String, Submitted> submitted = PMap.empty(scans);
     List<TxDraft> outbox = List.of();
@@ -322,6 +332,7 @@ public final class ClusterModel {
         c.retryAt = retryAt.rebound(meter);
         c.imbalancedTicks = imbalancedTicks.rebound(meter);
         c.drainLoops = drainLoops.rebound(meter);
+        c.drainReplacements = drainReplacements.rebound(meter);
         c.directives = directives.rebound(meter);
         c.routes = routes.rebound(meter);
         c.routesByNode = routesByNode.rebound(meter);
@@ -379,6 +390,8 @@ public final class ClusterModel {
         c.openText = openText.rebound(meter);
         c.closeText = closeText.rebound(meter);
         c.fresh = fresh.rebound(meter);
+        c.suspicions = suspicions;
+        c.unplannedInFlight = unplannedInFlight;
         c.submitted = submitted.rebound(meter);
         c.outbox = outbox;
         c.parked = parked;
@@ -576,6 +589,11 @@ public final class ClusterModel {
         /// The epoch this departure ends (R-4.3.0): `epochOf(n)` at the decision, or that of the admission in flight then.
         public long epoch() {
             return Math.max(Departures.epochOf(expected), inFlightEpoch);
+        }
+
+        /// The same departure once a removal input with `cause` arrived for the node: it is no longer an inference.
+        PendingDeparture asRemoval(DepartureCause cause) {
+            return new PendingDeparture(admission, expected, Option.some(cause), false, sinceMono, inFlightEpoch);
         }
     }
 

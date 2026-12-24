@@ -387,7 +387,7 @@ class RollbackManagerAutoRollbackSafetyTest {
         var slice = ResolvedSlice.resolvedSlice(Artifact.artifact(BASE, sliceVersion), 3, false).unwrap();
 
         seed(AppBlueprintKey.appBlueprintKey(id),
-             AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(slice))));
+             AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(slice)), 1L));
     }
 
     private void remove(AetherKey key) {

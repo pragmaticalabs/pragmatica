@@ -417,7 +417,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void refusedBlueprint_declaresNoRoutes() {
         var route = DeclaredRoute.declaredRoute("GET", "/billing");
-        var value = AppBlueprintValue.appBlueprintValue(payments("attempt-p").blueprint(), false, "attempt-p", Map.of(BILLING, List.of(route)));
+        var value = AppBlueprintValue.appBlueprintValue(payments("attempt-p").blueprint(), false, "attempt-p", Map.of(BILLING, List.of(route)), 1L);
         var key = DeclaredRouteKey.declaredRouteKey(BILLING, route.httpMethod(), route.pathTemplate()).unwrap();
 
         LcSupport.publish(h, value);

@@ -221,7 +221,12 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
 
     /// One `apply` per Submit, in the order the FSM emitted them, each under its own submission id (#4333): a retry repeats one Submit alone, and
     /// it is the same submission only if the first attempt left alone too. A Submit always carries its observed Put (R-3.4.9 (4)); an empty step never reaches the engine.
+    /// Nothing leaves once a close was requested: an input queued ahead of the `Close` marker is still stepped, and its writes are dropped.
     private void submit(List<NodeFsmEffect.Submit> submits) {
+        if (closeRequested()) {
+            return;
+        }
+
         submits.stream().filter(this::reachesConsensus).forEach(this::submitOne);
     }
 

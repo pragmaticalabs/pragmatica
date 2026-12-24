@@ -195,7 +195,7 @@ class SliceTargetOverridePreservationTest {
     static AppBlueprintValue ownerBlueprint(Version sliceVersion) {
         var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(sliceVersion), 3, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice)));
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice)), 1L);
     }
 
     static void seed(KVStore<AetherKey, AetherValue> kvStore, AetherKey key, AetherValue value) {

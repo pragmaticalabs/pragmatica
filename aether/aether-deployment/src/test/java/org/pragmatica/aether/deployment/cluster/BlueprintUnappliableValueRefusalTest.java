@@ -70,9 +70,9 @@ class BlueprintUnappliableValueRefusalTest {
         new Case("[[deployment.canary.stages]]\ntraffic_percent = \"10\"", "deployment.canary.stages[0].traffic_percent"),
         new Case("[[deployment.canary.stages]]\nobservation_minutes = 1.5", "deployment.canary.stages[0].observation_minutes"),
         new Case("[[deployment.canary.stages]]\ntraffic_percent = 4294967306", "deployment.canary.stages[0].traffic_percent"),
-        new Case("[deployment]\nmax_error_rate = \"low\"", "deployment.max_error_rate"),
-        new Case("[deployment]\nmax_latency_ms = \"slow\"", "deployment.max_latency_ms"),
-        new Case("[deployment]\ndrain_timeout_ms = \"soon\"", "deployment.drain_timeout_ms"),
+        new Case("[deployment]\nstrategy = \"rolling\"\nmax_error_rate = \"low\"", "deployment.max_error_rate"),
+        new Case("[deployment]\nstrategy = \"rolling\"\nmax_latency_ms = \"slow\"", "deployment.max_latency_ms"),
+        new Case("[deployment]\nstrategy = \"rolling\"\ndrain_timeout_ms = \"soon\"", "deployment.drain_timeout_ms"),
         new Case("[[deployment]]\nschema_required = false", "[[deployment]]"),
         new Case("[[security]]\noverride_policy = \"full\"", "[[security]]"),
         new Case("[[security.overrides]]\n\"GET /a\" = \"role:admin\"", "[[security.overrides]]"),
@@ -106,6 +106,42 @@ class BlueprintUnappliableValueRefusalTest {
             softly.assertThat(failureOf(service(refused.dsl()).publishFromArtifact(COORDS + ":blueprint")))
                   .as("publishFromArtifact %s", refused.dsl())
                   .contains(refused.key());
+        }
+
+        softly.assertAll();
+    }
+
+    /// A blueprint holding a name nothing reads, and what the refusal has to say about it.
+    private record Unread(String sections, String name, String nearest) {
+        String dsl() {
+            return HEADER + sections;
+        }
+    }
+
+    private static final List<Unread> UNREAD = List.of(
+        new Unread("[deployment]\nschema_requird = true", "[deployment] schema_requird", "[deployment] schema_required"),
+        new Unread("[security.overrides.extra]\n\"GET /x\" = \"public\"", "[security.overrides.extra]", ""),
+        new Unread("[security]\n\"GET /x\" = \"authenticated\"", "[security] \"GET /x\"", ""),
+        new Unread("[resources]\ncpu = \"2\"", "[resources]", ""),
+        new Unread("[config]", "[config]", ""),
+        new Unread("[securty]\noverride_policy = \"full\"", "[securty]", "[security]"));
+
+    @Test
+    void everyRoute_refusesAnUnreadName() {
+        var softly = new SoftAssertions();
+
+        for (var refused : UNREAD) {
+            var service = service(refused.dsl());
+            var answers = List.of(failureOf(service.publish(refused.dsl())),
+                                  service.validate(refused.dsl()).fold(Cause::message, _ -> "accepted"),
+                                  failureOf(service.publishFromArtifact(COORDS + ":blueprint")));
+
+            for (var answer : answers) {
+                softly.assertThat(answer)
+                      .as(refused.dsl())
+                      .contains(refused.name())
+                      .contains(refused.nearest());
+            }
         }
 
         softly.assertAll();

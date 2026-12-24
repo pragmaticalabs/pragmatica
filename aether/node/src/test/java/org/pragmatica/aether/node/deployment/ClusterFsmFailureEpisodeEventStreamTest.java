@@ -43,6 +43,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcClock;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -139,7 +140,7 @@ class ClusterFsmFailureEpisodeEventStreamTest {
                                                                                             _ -> {},
                                                                                             () -> handOff,
                                                                                             new SimpleMeterRegistry(),
-                                                                                            _ -> {}));
+                                                                                            _ -> Promise.unitPromise()));
             var store = store();
             var settings = Settings.settings(SELF, DeploymentAtomicity.ALL_OR_NOTHING, Set.of(), bounds());
             var fsm = ClusterFsm.clusterFsm(settings, () -> START_WALL + clock.nowMs, () -> START_MONO + clock.nowMs * 1_000_000L);

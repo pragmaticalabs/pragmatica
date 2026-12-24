@@ -259,7 +259,7 @@ class SliceRoutesScaleOrderingTest {
         var id = versionOfTheBlueprint(version);
 
         commit(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id),
-                                   AppBlueprintValue.appBlueprintValue(blueprintOf(id, slice).blueprint(), registerOnly)));
+                                   AppBlueprintValue.appBlueprintValue(blueprintOf(id, slice).blueprint(), registerOnly, 1L)));
     }
 
     private static BlueprintId versionOfTheBlueprint(String version) {
@@ -351,6 +351,6 @@ class SliceRoutesScaleOrderingTest {
     private static AppBlueprintValue blueprintOf(BlueprintId id, Artifact slice) {
         var resolved = ResolvedSlice.resolvedSlice(slice, 3, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved)));
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved)), 1L);
     }
 }

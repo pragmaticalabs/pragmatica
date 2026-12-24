@@ -43,12 +43,23 @@ public sealed interface Outcomes {
     String MARKED_CAUSE = "A declared slice is marked permanently failed";
 
     // -- the apply ------------------------------------------------------------------------------------------------
-    /// An apply is outstanding for `artifact` when a non-registerOnly blueprint that declares it has an open apply of its
-    /// committed attempt (the discriminator of #922, R-2.7).
+    /// An apply is outstanding for `artifact` when every non-registerOnly blueprint that declares it has an open apply of its
+    /// committed attempt, and there is at least one (the discriminator of #922, R-2.7). One declaring blueprint whose apply is
+    /// closed or missing is enough to answer no: the open applies of the others do not speak for it.
     static boolean applyOutstanding(ClusterModel m, Artifact artifact) {
-        return openApplies(m, artifact).stream()
-                          .findAny()
-                          .isPresent();
+        var open = openApplies(m, artifact);
+
+        return ! open.isEmpty() && open.containsAll(declaring(m, artifact));
+    }
+
+    private static List<BlueprintId> declaring(ClusterModel m, Artifact artifact) {
+        return Idx.members(m.blueprintsByArtifact, artifact)
+                  .toList()
+                  .stream()
+                  .filter(id -> m.blueprints.get(id)
+                                            .map(value -> !value.registerOnly())
+                                            .or(false))
+                  .toList();
     }
 
     private static List<BlueprintId> openApplies(ClusterModel m, Artifact artifact) {
@@ -211,15 +222,14 @@ public sealed interface Outcomes {
                   .collect(Collectors.toSet());
     }
 
-    /// R-2.1: deployed when every declared, non-registerOnly slice has at least one counted ACTIVE instance.
+    /// R-2.1: deployed when every declared (`Blueprints.declared`), non-registerOnly slice has at least one counted ACTIVE instance.
     static boolean isDeployed(ClusterModel m, BlueprintId id) {
         return m.blueprints.get(id)
                            .filter(value -> !value.registerOnly())
-                           .map(value -> value.blueprint()
-                                              .loadOrder()
-                                              .stream()
-                                              .allMatch(slice -> Rows.activeCount(m,
-                                                                                  slice.artifact()) > 0))
+                           .map(value -> Blueprints.declared(value.blueprint())
+                                                   .stream()
+                                                   .allMatch(slice -> Rows.activeCount(m,
+                                                                                       slice.artifact()) > 0))
                            .or(false);
     }
 
@@ -289,16 +299,15 @@ public sealed interface Outcomes {
     /// "n of m" (R-2.1): the verdict states the coverage and never implies every instance is ACTIVE.
     static String coverage(ClusterModel m, BlueprintId id) {
         return m.blueprints.get(id)
-                           .map(value -> value.blueprint()
-                                              .loadOrder()
-                                              .stream()
-                                              .map(slice -> slice.artifact()
-                                                                 .asString()
-                                                           + " " + Rows.activeCount(m,
-                                                                                    slice.artifact())
-                                                           + " of " + slice.instances())
-                                              .toList()
-                                              .toString())
+                           .map(value -> Blueprints.declared(value.blueprint())
+                                                   .stream()
+                                                   .map(slice -> slice.artifact()
+                                                                      .asString()
+                                                                + " " + Rows.activeCount(m,
+                                                                                         slice.artifact())
+                                                                + " of " + slice.instances())
+                                                   .toList()
+                                                   .toString())
                            .or("");
     }
 
@@ -393,7 +402,8 @@ public sealed interface Outcomes {
             var value = AppBlueprintValue.appBlueprintValue(restored.blueprint(),
                                                             restored.registerOnly(),
                                                             attempt,
-                                                            restored.declaredRoutes());
+                                                            restored.declaredRoutes(),
+                                                            restored.publishedAt());
 
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(id),
                                                    rolledBack.map(v -> (AetherValue) v),
@@ -413,7 +423,8 @@ public sealed interface Outcomes {
     }
 
     /// The slices the rolled-back attempt added (their base is not declared by the restored blueprint): their targets go, where they name the
-    /// rolled-back blueprint. A target that names another one was never this attempt's to remove.
+    /// rolled-back blueprint and no later publish overtook the base (#4049). A target that names another blueprint was never this attempt's to
+    /// remove.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> removedTargets(ClusterModel m,
                                                                                    AppBlueprintValue rolledBack,
                                                                                    AppBlueprintValue restored) {
@@ -425,7 +436,7 @@ public sealed interface Outcomes {
                          .stream()
                          .map(slice -> slice.artifact()
                                             .base())
-                         .filter(base -> !kept.contains(base))
+                         .filter(base -> !kept.contains(base) && Blueprints.overtaker(m, rolledBack, base).isEmpty())
                          .distinct()
                          .flatMap(base -> m.targets.get(base)
                                                    .filter(target -> SliceOwnership.mayRemove(target,
@@ -449,6 +460,19 @@ public sealed interface Outcomes {
                   .anyMatch(id -> rollbackInFlight(m, id));
     }
 
+    /// A rollback of `id`, queued or in flight, puts `restored` back.
+    static boolean rollsBackTo(ClusterModel m, BlueprintId id, AppBlueprintValue restored) {
+        return Stream.concat(m.submitted.values().stream().flatMap(submitted -> submitted.drafts()
+                                                                                         .stream()),
+                             m.outbox.stream())
+                     .filter(draft -> draft.kind() == SubmitKind.ROLLBACK && draft.key()
+                                                                                  .equals(new AppBlueprintKey(id)))
+                     .flatMap(draft -> draft.mutations()
+                                            .stream())
+                     .anyMatch(mutation -> mutation.replacement()
+                                                   .equals(Option.some((AetherValue) restored)));
+    }
+
     private static boolean rollbackInFlight(ClusterModel m, BlueprintId id) {
         var key = new AppBlueprintKey(id);
 
@@ -466,13 +490,13 @@ public sealed interface Outcomes {
     /// ALL_OR_NOTHING: the apply that never resolved is rolled back like a retry exhaustion (#922), with the cause `apply-deadline-exceeded`
     /// and the slices that are not ACTIVE as the failing ones.
     static ClusterModel rollbackOnDeadline(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing) {
-        return rollback(m, ctx, id, failing, Deadlines.EXCEEDED);
+        return rollback(m, ctx, id, failing, Deadlines.cause(m, id));
     }
 
     /// BEST_EFFORT: the apply that never resolved is closed FAILED with the slices that are not ACTIVE, in one transaction with the apply
     /// record's removal; nothing is rolled back. The outcome of an open apply is IN_PROGRESS or absent, so no earlier failure needs merging.
     static ClusterModel failOnDeadline(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing) {
-        return fail(m, ctx, id, failing, Deadlines.EXCEEDED);
+        return fail(m, ctx, id, failing, Deadlines.cause(m, id));
     }
 
     /// Closes the open apply of `id` FAILED with `cause`, in one transaction with the apply record's removal.

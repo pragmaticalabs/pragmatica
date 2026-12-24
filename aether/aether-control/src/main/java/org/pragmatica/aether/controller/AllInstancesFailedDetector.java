@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -21,18 +22,26 @@ import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.ArtifactBase;
+import org.pragmatica.aether.invoke.SliceFailureEvent;
 import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailed;
+import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailureEnded;
+import org.pragmatica.aether.invoke.SliceFailureEvent.Ending;
 import org.pragmatica.aether.metrics.ExecutionOutcomeKeys;
 import org.pragmatica.aether.metrics.ExecutionOutcomeKeys.ParsedKey;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.ObservedSlices;
 import org.pragmatica.cluster.metrics.MetricObservation;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -65,6 +74,14 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// **Output.** One [AllInstancesFailed] per failing episode (latched until the verdict clears), published
 /// on the leader only; every other node, and a node that loses leadership, holds no state.
+///
+/// **End of an episode (#4061).** Each published (version, method) stays open until the method records a success
+/// on a node hosting the version, or, once the version has no instance left, on a node hosting another version
+/// of the same slice: [AllInstancesFailureEnded] with [Ending#SERVING_AGAIN]. A verdict that merely stops being
+/// decidable (no traffic, a stale node) releases the latch but ends nothing, so the same open (version, method)
+/// can be published again. A leader that loses leadership ends what it has open with [Ending#LEADERSHIP_LOST];
+/// the next leader knows nothing until it observes the failure itself. Removing the slice's deployment target ends
+/// its episodes with [Ending#UNDEPLOYED], and no verdict is taken for that slice until a target is set again.
 public final class AllInstancesFailedDetector {
     private static final Logger log = LoggerFactory.getLogger(AllInstancesFailedDetector.class);
     /// Sliding window over which defects and successes are summed per hosting node.
@@ -78,20 +95,28 @@ public final class AllInstancesFailedDetector {
 
     private record Sample(long atMs, NodeId node, Artifact artifact, String method, long successes, long defects) {}
 
+    private record OpenEpisode(Artifact artifact, MethodName method) {
+        static OpenEpisode openEpisode(Artifact artifact, MethodName method) {
+            return new OpenEpisode(artifact, method);
+        }
+    }
+
     private final Supplier<Map<NodeId, MetricObservation>> observations;
     private final Supplier<Map<Artifact, Set<NodeId>>> activeInstances;
     private final BooleanSupplier isLeader;
-    private final Consumer<AllInstancesFailed> publisher;
+    private final Consumer<SliceFailureEvent> publisher;
     private final LongSupplier clockMs;
     private final Map<NodeId, Baseline> baselines = new HashMap<>();
     private final Map<NodeId, Long> lastAdvanceMs = new HashMap<>();
     private final Deque<Sample> samples = new ArrayDeque<>();
     private final Set<Artifact> latched = new HashSet<>();
+    private final Set<OpenEpisode> open = new LinkedHashSet<>();
+    private final Set<ArtifactBase> undeployed = new HashSet<>();
 
     private AllInstancesFailedDetector(Supplier<Map<NodeId, MetricObservation>> observations,
                                        Supplier<Map<Artifact, Set<NodeId>>> activeInstances,
                                        BooleanSupplier isLeader,
-                                       Consumer<AllInstancesFailed> publisher,
+                                       Consumer<SliceFailureEvent> publisher,
                                        LongSupplier clockMs) {
         this.observations = observations;
         this.activeInstances = activeInstances;
@@ -103,7 +128,7 @@ public final class AllInstancesFailedDetector {
     public static AllInstancesFailedDetector allInstancesFailedDetector(Supplier<Map<NodeId, MetricObservation>> observations,
                                                                         Supplier<Map<Artifact, Set<NodeId>>> activeInstances,
                                                                         BooleanSupplier isLeader,
-                                                                        Consumer<AllInstancesFailed> publisher,
+                                                                        Consumer<SliceFailureEvent> publisher,
                                                                         LongSupplier clockMs) {
         return new AllInstancesFailedDetector(observations, activeInstances, isLeader, publisher, clockMs);
     }
@@ -145,6 +170,25 @@ public final class AllInstancesFailedDetector {
         }
     }
 
+    /// The one proof of an undeploy: absent or stale instance rows read the same for a slice that is still wanted.
+    @Contract
+    public synchronized void onSliceTargetRemove(ValueRemove<SliceTargetKey, SliceTargetValue> valueRemove) {
+        var base = valueRemove.cause().key().artifactBase();
+
+        undeployed.add(base);
+        open.stream()
+            .filter(episode -> episode.artifact()
+                                      .base()
+                                      .equals(base))
+            .toList()
+            .forEach(episode -> end(episode, Ending.UNDEPLOYED));
+    }
+
+    @Contract
+    public synchronized void onSliceTargetPut(ValuePut<SliceTargetKey, SliceTargetValue> valuePut) {
+        undeployed.remove(valuePut.cause().key().artifactBase());
+    }
+
     /// One detection pass. Runs on a fixed cadence on every node; does nothing but forget on a non-leader.
     @Contract
     public synchronized void tick() {
@@ -158,11 +202,15 @@ public final class AllInstancesFailedDetector {
 
         observations.get().forEach((node, observation) -> accept(node, observation, now));
         prune(now);
-        activeInstances.get().forEach((artifact, hosts) -> evaluate(artifact, hosts, now));
+        var hosting = activeInstances.get();
+
+        endServedEpisodes(hosting, now);
+        hosting.forEach((artifact, hosts) -> evaluate(artifact, hosts, now));
     }
 
     @Contract
     private void forget() {
+        List.copyOf(open).forEach(episode -> end(episode, Ending.LEADERSHIP_LOST));
         baselines.clear();
         lastAdvanceMs.clear();
         samples.clear();
@@ -230,8 +278,48 @@ public final class AllInstancesFailedDetector {
     }
 
     @Contract
+    private void endServedEpisodes(Map<Artifact, Set<NodeId>> hosting, long now) {
+        open.stream()
+            .filter(episode -> servedAgain(episode, hosting, now))
+            .toList()
+            .forEach(episode -> end(episode, Ending.SERVING_AGAIN));
+    }
+
+    /// Only the successes accepted in this pass count: silence ages the window out without saying anything
+    /// about the method.
+    private boolean servedAgain(OpenEpisode episode, Map<Artifact, Set<NodeId>> hosting, long now) {
+        var versionGone = hosting.getOrDefault(episode.artifact(), Set.of()).isEmpty();
+
+        return samples.stream()
+                      .filter(sample -> sample.atMs() == now && sample.successes() > 0)
+                      .filter(sample -> sample.method()
+                                              .equals(episode.method().name()))
+                      .filter(sample -> servesFor(episode.artifact(),
+                                                  sample.artifact(),
+                                                  versionGone))
+                      .anyMatch(sample -> hosting.getOrDefault(sample.artifact(),
+                                                               Set.of())
+                                                 .contains(sample.node()));
+    }
+
+    /// The failed version itself; or, once it has no instance left (a rollback), another version of the same slice.
+    private static boolean servesFor(Artifact failed, Artifact served, boolean versionGone) {
+        return served.equals(failed) || (versionGone && served.base()
+                                                              .equals(failed.base()));
+    }
+
+    /// Releases the latch too: a version absent from the active instances is never evaluated again, and would
+    /// otherwise stay latched against its next failure.
+    @Contract
+    private void end(OpenEpisode episode, Ending ending) {
+        open.remove(episode);
+        latched.remove(episode.artifact());
+        publisher.accept(AllInstancesFailureEnded.allInstancesFailureEnded(episode.artifact(), episode.method(), ending));
+    }
+
+    @Contract
     private void evaluate(Artifact artifact, Set<NodeId> hosts, long now) {
-        if (isFailing(artifact, hosts, now)) {
+        if (!undeployed.contains(artifact.base()) && isFailing(artifact, hosts, now)) {
             publishOnce(artifact, hosts);
         } else {
             latched.remove(artifact);
@@ -285,14 +373,17 @@ public final class AllInstancesFailedDetector {
                   WINDOW,
                   method);
         MethodName.methodName(method)
-                  .onSuccess(methodName -> publisher.accept(event(artifact,
-                                                                  methodName,
-                                                                  nodes,
-                                                                  evidence(artifact, nodes))))
+                  .onSuccess(methodName -> raise(artifact, methodName, nodes))
                   .onFailure(cause -> log.error("ALL INSTANCES FAILED for {} not published: method {} unparsable: {}",
                                                 artifact,
                                                 method,
                                                 cause.message()));
+    }
+
+    @Contract
+    private void raise(Artifact artifact, MethodName method, List<NodeId> nodes) {
+        open.add(OpenEpisode.openEpisode(artifact, method));
+        publisher.accept(event(artifact, method, nodes, evidence(artifact, nodes)));
     }
 
     private static AllInstancesFailed event(Artifact artifact,

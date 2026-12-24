@@ -15,7 +15,6 @@ import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Refusal;
 import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;
@@ -52,7 +51,6 @@ class BackupRestoreCoordinatorRefusalStopTest {
                                                                                         LeaderValue.leaderValue(NODE_1, 1L)))),
                                  1L);
         var coordinator = BackupRestoreCoordinator.backupRestoreCoordinator(NODE_1,
-                                                                            DeploymentEngine.FSM2,
                                                                             kvStore,
                                                                             this::refuseWithArm,
                                                                             Option.none(),

@@ -46,6 +46,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.db.migration.MigrationError;
 import org.pragmatica.db.migration.MigrationFence;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn3;
 import org.pragmatica.lang.Option;
@@ -543,7 +544,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         return Artifact.artifact(artifactCoords)
                        .async()
                        .flatMap(this::resolveArtifactBytes)
-                       .flatMap(jarBytes -> BlueprintArtifactParser.parseStored(jarBytes).async())
+                       .flatMap(jarBytes -> BlueprintArtifactParser.parse(jarBytes).async())
                        .flatMap(artifact -> scriptsFor(datasourceName, value, artifact));
     }
 
@@ -780,9 +781,21 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     /// [#stop()] ends it.
     private Unit scheduleDispatch(String datasourceName, long delayMs) {
         scheduledRetries.put(datasourceName,
-                             lifetime.schedule(_ -> migrateIfNeeded(datasourceName), timeSpan(delayMs).millis()));
+                             lifetime.schedule(_ -> migrateIfNeeded(datasourceName).onFailure(cause -> notMigrated(datasourceName,
+                                                                                                                   cause)),
+                                               timeSpan(delayMs).millis()));
 
         return unit();
+    }
+
+    /// FER: a failed re-dispatch is logged and dropped here. The guarantee is the log line only.
+    @Contract
+    private static void notMigrated(String datasourceName, Cause cause) {
+        if (cause instanceof SchemaError.OrchestratorStopped) {
+            log.info("Schema migration for {} not started: {}", datasourceName, cause.message());
+        } else {
+            log.error("Schema migration failed for {}: {}", datasourceName, cause.message());
+        }
     }
 
     private void emitPermanentFailure(String datasourceName,
@@ -1210,7 +1223,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         return Artifact.artifact(artifactCoords)
                        .async()
                        .flatMap(this::resolveArtifactBytes)
-                       .flatMap(jarBytes -> BlueprintArtifactParser.parseStored(jarBytes).async())
+                       .flatMap(jarBytes -> BlueprintArtifactParser.parse(jarBytes).async())
                        .flatMap(artifact -> executeMigrationsFromArtifact(datasourceName, value, artifact));
     }
 

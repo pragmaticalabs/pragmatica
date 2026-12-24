@@ -20,7 +20,6 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -119,11 +118,7 @@ class EmberWarningsRouteFsm2Test {
     }
 
     private static EmberCluster fsm2Cluster(int basePort) {
-        var created = emberCluster(CORES, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "e3274");
-
-        created.withDeploymentEngine(DeploymentEngine.FSM2);
-
-        return created;
+        return emberCluster(CORES, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "e3274");
     }
 
     /// One leader-authorized transaction replacing the SLICE target `expected` with `replacement`; it must be accepted.

@@ -60,7 +60,23 @@ public final class SharedListSliceFactory {
 
             @Override
             public SliceCodec codec(SliceCodec parent) {
-                return parent;
+                return SliceCodec.sliceCodec(parent, List.of(
+                    new SliceCodec.TypeCodec<com.example.sharedlist.Item>(com.example.sharedlist.Item.class,
+                        SliceCodec.deterministicTag("com.example.sharedlist.Item"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.name());
+                            buf.writeByte(SliceCodec.TAG_INT);
+                            buf.writeInt(val.quantity());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "com.example.sharedlist.Item.name");
+                            var name = SliceCodec.readString(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_INT, "com.example.sharedlist.Item.quantity");
+                            var quantity = buf.readInt();
+                            return new com.example.sharedlist.Item(name, quantity);
+                        })
+                ));
             }
 
             @Override

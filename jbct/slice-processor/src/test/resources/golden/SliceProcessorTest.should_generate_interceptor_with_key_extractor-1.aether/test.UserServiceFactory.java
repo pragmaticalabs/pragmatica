@@ -102,6 +102,17 @@ public final class UserServiceFactory {
                             SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "test.dto.User.name");
                             var name = SliceCodec.readString(buf);
                             return new test.dto.User(id, name);
+                        }),
+                    new SliceCodec.TypeCodec<test.dto.UserId>(test.dto.UserId.class,
+                        SliceCodec.deterministicTag("test.dto.UserId"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.value());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "test.dto.UserId.value");
+                            var value = SliceCodec.readString(buf);
+                            return new test.dto.UserId(value);
                         })
                 ));
             }

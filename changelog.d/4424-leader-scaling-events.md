@@ -1,0 +1,2 @@
+### Fixed (2026-12-23 — #4424: scaling events were lost when the leader did not own the event stream)
+- **Scale-up, scale-down, capped-scaling and reconciliation events now reach the cluster event log when the leader is not the events owner.** Only the leader raises them, and the aggregator's ownership gate dropped them there. [mechanism: `ClusterEventAggregator` publishes leader-raised events from the leader and the write is forwarded to the partition owner]

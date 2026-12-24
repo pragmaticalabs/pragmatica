@@ -440,9 +440,16 @@ class StreamConfigReplicationTest {
         private static final RetentionPolicy RETENTION = RetentionPolicy.retentionPolicy(1000, 1024 * 1024, 60_000);
 
         private static StreamConfig durableConfig(int partitions, int replicas, int minSyncReplicas) {
+            return durableConfig(partitions, replicas, minSyncReplicas, RETENTION);
+        }
+
+        private static StreamConfig durableConfig(int partitions,
+                                                  int replicas,
+                                                  int minSyncReplicas,
+                                                  RetentionPolicy retention) {
             return StreamConfig.streamConfig("orders",
                                              partitions,
-                                             RETENTION,
+                                             retention,
                                              "latest",
                                              1_048_576L,
                                              ConsistencyMode.EVENTUAL,
@@ -459,10 +466,10 @@ class StreamConfigReplicationTest {
         }
 
         @Test
-        void onStreamConfigPut_committedAppConfig_adoptsOverPriorManagementDefault_preservingData() {
-            // Reproduces the reported clobber: the REST publish auto-create wins the race and materializes
-            // a replicas=1/min-sync=0 management DEFAULT first; the app/blueprint config (replicas=2,
-            // min-sync=2) commits afterwards and MUST become authoritative — without dropping the data the
+        void onStreamConfigPut_overACommittedManagementDefault_refusesARaise_andAdoptsRetention_preservingData() {
+            // The REST publish auto-create wins the race and commits a replicas=1/min-sync=0 management DEFAULT
+            // first. The factors of a committed stream cannot change (#3564), so an app config with replicas=2,
+            // min-sync=2 is not enforced; one that changes only the retention is adopted without dropping the data the
             // default entry already buffered.
             var manager = streamPartitionManager(Long.MAX_VALUE);
             try {
@@ -475,9 +482,16 @@ class StreamConfigReplicationTest {
 
                 putConfig(manager, durableConfig(4, 2, 2));
 
-                assertThat(manager.confirmationFactorFor("orders"))
-                    .as("committed app config must become authoritative over the prior REST default")
-                    .isEqualTo(2);
+                assertThat(manager.enforcedConfig("orders"))
+                    .as("a raise over the committed default is refused")
+                    .isEqualTo(Option.some(durableConfig(4, 1, 0)));
+
+                var largerRetention = durableConfig(4, 1, 0, RetentionPolicy.retentionPolicy(2000, 1024 * 1024, 60_000));
+                putConfig(manager, largerRetention);
+
+                assertThat(manager.enforcedConfig("orders"))
+                    .as("a committed retention change becomes authoritative over the prior REST default")
+                    .isEqualTo(Option.some(largerRetention));
                 assertThat(manager.totalAllocatedBytes())
                     .as("config adoption must reuse the live rings, not re-allocate")
                     .isEqualTo(allocBefore);
@@ -493,7 +507,7 @@ class StreamConfigReplicationTest {
 
         @Test
         void onStreamConfigPut_weakerConfig_keepsExistingAppDurability() {
-            // Monotonic-up: a stray/late management default must NOT re-weaken the adopted app config
+            // Fixed factors: a stray/late management default must NOT re-weaken the committed app config
             // (no ping-pong between competing name-keyed config Puts).
             var manager = streamPartitionManager(Long.MAX_VALUE);
             try {
