@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ScheduledFuture;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -36,6 +37,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DistributedDHTClient;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -241,11 +243,12 @@ public sealed interface StorageAssembly {
         return new StorageMaintenanceOutputs(delegatedStorageAdapter, storageMaintenanceDriver);
     }
 
-    /// What `storageTicks` reads from the assembly built so far.
+    /// What `storageTicks` reads from the assembly built so far. `stopping` is true once the node's periodic work is cancelled.
     record StorageTicksInputs(AetherNodeConfig config,
                               Map<String, StorageFactory.StorageSetup> storageSetups,
                               StorageMaintenanceDriver storageMaintenanceDriver,
-                              Consumer<Supplier<ScheduledFuture<?>>> defer) {}
+                              Consumer<Supplier<ScheduledFuture<?>>> defer,
+                              BooleanSupplier stopping) {}
 
     /// The metadata snapshot tick and the storage maintenance tick, deferred until the node starts.
     static Unit storageTicks(StorageTicksInputs in) {
@@ -257,7 +260,7 @@ public sealed interface StorageAssembly {
         // no metadata snapshot is ever taken and nothing survives a restart. Iterate ALL storage setups
         // (streams + artifacts/content), so every MetadataStore's refs are persisted; maybeSnapshot
         // self-gates on its mutation-count / interval trigger, so a 10s tick is cheap when not due.
-        defer.accept(() -> SharedScheduler.scheduleAtFixedRate(() -> snapshotAllSetups(storageSetups),
+        defer.accept(() -> SharedScheduler.scheduleAtFixedRate(() -> snapshotAllSetups(storageSetups, in.stopping()),
                                                                METADATA_SNAPSHOT_INTERVAL));
         // #250 storage maintenance driver: demote()/collectGarbage() have no other caller — without this
         // tick, tiered storage never shrinks in production regardless of the leader-pinned adapter's
@@ -302,9 +305,14 @@ public sealed interface StorageAssembly {
         return createStreamDirectory(walDir).fold(cause -> walDisabled(walDir, cause), _ -> Option.some(walDir));
     }
 
-    private static void snapshotAllSetups(Map<String, StorageFactory.StorageSetup> storageSetups) {
-        storageSetups.values().forEach(setup -> setup.snapshotManager()
-                                                     .maybeSnapshot());
+    /// A tick already running when the node stops takes no further instance (#4419): the stop writes the final snapshots itself.
+    @Contract
+    static void snapshotAllSetups(Map<String, StorageFactory.StorageSetup> storageSetups, BooleanSupplier stopping) {
+        storageSetups.values()
+                     .stream()
+                     .takeWhile(_ -> !stopping.getAsBoolean())
+                     .forEach(setup -> setup.snapshotManager()
+                                            .maybeSnapshot());
     }
 
     record unused() implements StorageAssembly {}

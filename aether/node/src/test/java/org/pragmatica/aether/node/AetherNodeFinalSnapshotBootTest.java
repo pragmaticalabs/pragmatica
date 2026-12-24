@@ -4,9 +4,17 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -17,15 +25,19 @@ import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.storage.BlockId;
+import org.pragmatica.storage.MountClaim;
+import org.pragmatica.testlogging.LogCapture;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /// #4419, through the REAL boot and stop: an orderly stop writes a final metadata snapshot of every storage instance before it gives that
 /// instance's claim up, so a reference confirmed before the stop began is there after the restart.
 class AetherNodeFinalSnapshotBootTest {
     private static final String NODE = "final-snapshot-boot-test";
+    private static final String NODE_PACKAGE = "org.pragmatica.aether.node";
     private static final String REF = "confirmed-before-the-stop";
     private static final BlockId BLOCK = BlockId.blockId("confirmed".getBytes(UTF_8)).unwrap();
 
@@ -33,9 +45,12 @@ class AetherNodeFinalSnapshotBootTest {
     Path tempDir;
 
     private AetherNode node;
+    /// Holds the final snapshot writes of a test that asks for it; released in tearDown, so no write outlives its test.
+    private final CountDownLatch held = new CountDownLatch(1);
 
     @AfterEach
     void tearDown() {
+        held.countDown();
         Option.option(node).onPresent(booted -> booted.stop().await(AetherNode.STOP_BUDGET));
         ConfigService.clear();
         ResourceProvider.clear();
@@ -54,6 +69,76 @@ class AetherNodeFinalSnapshotBootTest {
 
         assertThat(node.storageSetups()).allSatisfy((name, setup) -> assertThat(setup.metadataStore().resolveRef(REF)).as("the reference in '%s' after the restart", name)
                                                                                                                       .isEqualTo(Option.some(BLOCK)));
+    }
+
+    /// The writes are held past their bound: the stop ends without them, and every volume stays claimed until its own write has ended.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_whileTheFinalSnapshotsStillRun_goesOn_warnsOncePerInstance_andKeepsTheClaimsUntilTheyEnd() {
+        node = boot();
+        node.holdStop(AetherNode.StopStage.FINAL_SNAPSHOT, held);
+
+        try (var logs = LogCapture.capture(NODE_PACKAGE, Level.WARN, false)) {
+            var report = node.stop().await(AetherNode.STOP_BUDGET).unwrap();
+
+            assertThat(report.isClean()).as("the report carries the overrun").isFalse();
+            assertThat(node.storageSetups().keySet()).allSatisfy(name -> assertThat(finalSnapshotLines(logs, name)).as("warnings about '%s'", name)
+                                                                                                                   .hasSize(1));
+        }
+
+        assertThat(claimedVolumes()).as("fixture: volumes of several instances are claimed").hasSizeGreaterThan(1);
+        assertThat(claimedVolumes()).as("no claim is given up while the writes run").allMatch(volume -> !isFree(volume));
+
+        held.countDown();
+
+        await().atMost(Duration.ofSeconds(20))
+               .untilAsserted(() -> assertThat(claimedVolumes()).as("every claim is given up once its write has ended")
+                                                                 .allMatch(AetherNodeFinalSnapshotBootTest::isFree));
+    }
+
+    /// One instance's snapshot directory cannot be written: the stop names it once and the other instances are written.
+    @Test
+    @Timeout(value = 90, unit = SECONDS)
+    void stop_withAFinalSnapshotThatFails_goesOn_andWarnsOnceAboutThatInstance() throws IOException {
+        node = boot();
+        replaceWithAFile(tempDir.resolve("metadata-snapshots"));
+
+        try (var logs = LogCapture.capture(NODE_PACKAGE, Level.WARN, false)) {
+            node.stop().await(AetherNode.STOP_BUDGET).unwrap();
+
+            assertThat(finalSnapshotLines(logs, "artifacts")).hasSize(1);
+            assertThat(finalSnapshotLines(logs, StorageFactory.STREAMS_NAME)).isEmpty();
+        }
+
+        assertThat(claimedVolumes()).as("every claim is given up").isNotEmpty().allMatch(AetherNodeFinalSnapshotBootTest::isFree);
+    }
+
+    private static List<String> finalSnapshotLines(LogCapture logs, String instance) {
+        return logs.messages().stream().filter(line -> line.contains("final metadata snapshot of storage '" + instance + "'")).toList();
+    }
+
+    /// Every directory below the node's storage that a claim was taken on.
+    private List<Path> claimedVolumes() {
+        try (var files = Files.walk(tempDir)) {
+            return files.filter(file -> file.endsWith(MountClaim.CLAIM_FILE)).map(Path::getParent).toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /// Whether another node can take the volume now; it is given back at once.
+    private static boolean isFree(Path volume) {
+        return MountClaim.claim(volume, "another-node").onSuccess(MountClaim::release).isSuccess();
+    }
+
+    private static void replaceWithAFile(Path directory) throws IOException {
+        if (Files.exists(directory)) {
+            try (var entries = Files.walk(directory)) {
+                entries.sorted(Comparator.reverseOrder()).forEach(entry -> entry.toFile().delete());
+            }
+        }
+
+        Files.writeString(directory, "not a directory");
     }
 
     private AetherNode boot() {

@@ -402,7 +402,9 @@ public interface AetherNode extends ManageableNode {
         /// The deployment wiring's close (the FSM2 interpreters' close), which blocks its caller until each interpreter reaches `Close`.
         DEPLOYMENT_WIRING,
         /// The cluster node's stop (consensus engine, topology, QUIC network).
-        CLUSTER_NODE
+        CLUSTER_NODE,
+        /// The write of each storage instance's final metadata snapshot (#4419).
+        FINAL_SNAPSHOT
     }
 
     /// Test-only fault injection (#4232): the stop's `stage` does not do its work until `release` is counted down, which stands in for the
@@ -1338,6 +1340,10 @@ public interface AetherNode extends ManageableNode {
     /// toggling; the bound is for a wedged `LeaderManager` reaction, and the leave runs beside the backup flush, ahead of the
     /// sealer flush ([#STOP_BUDGET]). [guess: 2 s, nothing measured it]
     TimeSpan LEADER_DEACTIVATION_BOUND = TimeSpan.timeSpan(2).seconds();
+    /// #4419: how long a stop waits for the final metadata snapshots of its storage instances, written beside each other, counted from their
+    /// start. Past it the stop goes on and the instance whose write still runs keeps its volume until that write ends ([FinalSnapshots]).
+    /// [guess: 5 s; a snapshot of 100k references took 320-435 ms]
+    TimeSpan FINAL_SNAPSHOT_STOP_BOUND = TimeSpan.timeSpan(5).seconds();
     /// #4232: how long a stop waits for the config change feed to release its subscriptions, i.e. for a watch callback already
     /// running to return. The callback has its own timeout (`config.watch.callback.timeout`, default 30 s), a runtime value that is no
     /// stop-path bound; past this bound the step is reported and the deactivation behind it still runs. [guess: 2 s, nothing measured it]
@@ -1365,7 +1371,8 @@ public interface AetherNode extends ManageableNode {
     /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave (the leader deactivation beside the node's drain, [#DEPLOYMENT_DRAIN_STOP_BOUND], and the consumers' cursor flush, [#CONSUMER_CURSOR_STOP_FLUSH_BOUND]) followed by the deployment wiring's
     /// close and the sealer flush, itself beside the components' teardowns (started one after the other, `stopNodeComponents`): the longer
     /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
-    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. Only the synchronous
+    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. The final storage snapshots
+    /// ([#FINAL_SNAPSHOT_STOP_BOUND]) run beside the first three of these. Only the synchronous
     /// parts of the prologue and of the leave are outside every bound (in-memory but for the drain, which is counted; the margin of each consumer covers the rest): the FSM2 close is NOT in-memory, it waits for
     /// a stalled consumer, for what is left of [#DEPLOYMENT_WIRING_STOP_BOUND] (#4259). What a cut wait was waiting for may
     /// outlive `stop()`, which does not wait for it: a backup git that cannot be killed (reported, #4259), and with it the daemon thread of an
@@ -1379,10 +1386,11 @@ public interface AetherNode extends ManageableNode {
                                                                                                                                     DEPLOYMENT_WIRING_STOP_BOUND,
                                                                                                                                     StopBudget.besideEachOther(List.of(SEALER_STOP_FLUSH_BOUND,
                                                                                                                                                                        COMPONENT_TEARDOWN_STOP_BOUND)))))),
-                                                              CONFIG_FEED_RELEASE_BOUND,
-                                                              StopBudget.besideEachOther(List.of(HTTP_LISTENER_STOP_BOUND,
-                                                                                                 HTTP_LISTENER_STOP_BOUND)),
-                                                              SHARED_SCOPE_CLOSE_BOUND,
+                                                              StopBudget.besideEachOther(List.of(FINAL_SNAPSHOT_STOP_BOUND,
+                                                                                                 StopBudget.oneAfterAnother(List.of(CONFIG_FEED_RELEASE_BOUND,
+                                                                                                                                    StopBudget.besideEachOther(List.of(HTTP_LISTENER_STOP_BOUND,
+                                                                                                                                                                       HTTP_LISTENER_STOP_BOUND)),
+                                                                                                                                    SHARED_SCOPE_CLOSE_BOUND)))),
                                                               CLUSTER_NODE_STOP_BOUND,
                                                               KV_STORE_CLOSE_BOUND));
 
@@ -2379,12 +2387,13 @@ public interface AetherNode extends ManageableNode {
                 log.info("Stopping Aether node {}", self());
                 // Until the prologue has started the flush there is none to wait for, and none when it threw before that.
                 var backupFlushed = new AtomicReference<>(Promise.unitPromise());
+                var finalSnapshots = new AtomicReference<>(FinalSnapshots.notStarted());
 
                 return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> stopPrologue(backupFlushed),
                                                                          this::leaveQuorum,
                                                                          this::stopDeploymentWiring,
                                                                          () -> stopNodeComponents(backupFlushed.get()),
-                                                                         this::stopStreamStorage,
+                                                                         () -> stopStreamStorage(finalSnapshots),
                                                                          this::releaseWatchesThenDeactivate,
                                                                          () -> listenerStopped(components.managementServer()
                                                                                                          .stopped(this::stopManagementServer),
@@ -2393,8 +2402,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                          .stopped(appHttpServer::stop),
                                                                                                "app HTTP server"),
                                                                          sliceInvoker::stop,
-                                                                         this::closeSharedResources,
-                                                                         this::shutdownStorage,
+                                                                         () -> closeSharedResourcesBeside(finalSnapshots.get()),
+                                                                         () -> shutdownStorage(finalSnapshots.get()),
                                                                          this::stopClusterNodeWithinBound))
                                        .withResult(_ -> closeKvStore())
                                        .onSuccess(report -> log.info("Aether node {} stopped{}",
@@ -2589,15 +2598,30 @@ public interface AetherNode extends ManageableNode {
             /// #3923: the stream storage closes as a step of its own, so a component stop that throws does not keep the volume. The sealer is closed
             /// again for a stop whose components threw before its flush (nothing new after a flush), then the partition manager closes the WALs,
             /// then (#932) the replication shutdown runs, after the partition manager, whose close can still be answered by a backfill already in
-            /// flight, and before the cluster node, which the controller's reconcile reads. The volume is given up last, whatever those did:
-            /// no new writer is admitted, and the claim is released when the last one admitted is done, which this step does not wait for.
-            private Promise<Unit> stopStreamStorage() {
+            /// flight, and before the cluster node, which the controller's reconcile reads. The final metadata snapshot of every storage instance
+            /// starts last (#4419), whatever those did, and the stream volume is given up when the streams' own snapshot has ended, which this step
+            /// does not wait for: no new writer is admitted then, and the claim is released when the last one admitted is done.
+            private Promise<Unit> stopStreamStorage(AtomicReference<FinalSnapshots> finalSnapshots) {
                 return NodeStopSequence.closeThenRelease("Stream storage",
                                                          List.of(streamSegmentSealer::close,
                                                                  streamPartitionManager::close,
                                                                  streamReplicationShutdown),
-                                                         () -> storageLock.onPresent(StorageIdentityLock::release))
+                                                         () -> finalSnapshots.set(startFinalSnapshots()))
                                        .async();
+            }
+
+            private FinalSnapshots startFinalSnapshots() {
+                return FinalSnapshots.started(storageSetups,
+                                              FINAL_SNAPSHOT_STOP_BOUND,
+                                              () -> awaitStopHold(StopStage.FINAL_SNAPSHOT),
+                                              this::releaseStreamVolume);
+            }
+
+            /// Only the streams' snapshot is on the volume the storage lock claims; the other instances give theirs up in their own shutdown.
+            @Contract
+            private void releaseStreamVolume(String written) {
+                storageLock.filter(_ -> StorageFactory.STREAMS_NAME.equals(written))
+                           .onPresent(StorageIdentityLock::release);
             }
 
             /// #4232: an HTTP listener's stop, cut at [#HTTP_LISTENER_STOP_BOUND]. The cut is reported as that listener's failure and the stop
@@ -2702,6 +2726,13 @@ public interface AetherNode extends ManageableNode {
             /// #903: the shared (unattributed) resource scope is released by no slice's unload, because a
             /// caller with no slice identity has no "last consumer" (#268 R2). Node shutdown is the only
             /// point at which every consumer is gone, so it is closed here, after the slice invoker stops.
+            /// #4419: the step also joins the final storage snapshots, which run beside the steps since the stream storage closed, before
+            /// `shutdownStorage` gives the volumes up.
+            private Promise<Unit> closeSharedResourcesBeside(FinalSnapshots finalSnapshots) {
+                return NodeStopSequence.allSettled(List.of(NodeStopSequence.called(this::closeSharedResources),
+                                                           finalSnapshots.settled()));
+            }
+
             private Promise<Unit> closeSharedResources() {
                 return spiResourceProvider.map(SpiResourceProvider::closeShared)
                                           .or(Promise.unitPromise())
@@ -2713,11 +2744,13 @@ public interface AetherNode extends ManageableNode {
             /// write-behind queue, and no stop reached it. Placed after the slice invoker (the
             /// writers are stopped) and before the cluster node (a DHT tier can still be reached
             /// while draining). Infallible by design: `shutdown()` is a void contract, and a
-            /// storage failure here must not skip `clusterNode.stop()` behind it.
+            /// storage failure here must not skip `clusterNode.stop()` behind it. #4419: an instance whose final snapshot is still being
+            /// written shuts down when that write ends, because its shutdown gives its volume up; the stop does not wait for it.
             @Contract
-            private Unit shutdownStorage() {
+            private Unit shutdownStorage(FinalSnapshots finalSnapshots) {
                 stopStorageMaintenance(storageSetups);
-                storageSetups.forEach((name, setup) -> shutdownStorage(name, setup));
+                storageSetups.forEach((name, setup) -> finalSnapshots.afterWrite(name,
+                                                                                 () -> shutdownStorage(name, setup)));
 
                 return Unit.unit();
             }
@@ -4223,7 +4256,8 @@ public interface AetherNode extends ManageableNode {
         StorageAssembly.storageTicks(new StorageAssembly.StorageTicksInputs(config,
                                                                             storageSetups,
                                                                             storageMaintenanceDriver,
-                                                                            periodicTasks::defer));
+                                                                            periodicTasks::defer,
+                                                                            periodicTasks::isCancelled));
         DhtAssembly.dhtTicks(new DhtAssembly.DhtTicksInputs(config, dhtAntiEntropy, periodicTasks::defer));
         StreamAssembly.streamTicks(new StreamAssembly.StreamTicksInputs(streamPartitionManager, periodicTasks::defer));
         var streamServingOut = StreamAssembly.streamServing(new StreamAssembly.StreamServingInputs(config,
