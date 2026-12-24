@@ -966,10 +966,14 @@ class RebuildEquivalenceTest {
         var plain = blueprintOf("1.0.0", false, ORDERS);
 
         publish(h,
-                AppBlueprintValue.appBlueprintValue(plain.blueprint(),
-                                                    false,
-                                                    plain.attemptId(),
-                                                    Map.of(ORDERS, List.of(RouteFixtures.LIST, RouteFixtures.GET_ONE))));
+                publishedNow(h,
+                             AppBlueprintValue.appBlueprintValue(plain.blueprint(),
+                                                                 false,
+                                                                 plain.attemptId(),
+                                                                 Map.of(ORDERS,
+                                                                        List.of(RouteFixtures.LIST,
+                                                                                RouteFixtures.GET_ONE)),
+                                                                 plain.publishedAt())));
         play(h, SETTLED);
         RouteFixtures.publishRoutes(h, hostOfOrders(h));
         play(h, 1);
