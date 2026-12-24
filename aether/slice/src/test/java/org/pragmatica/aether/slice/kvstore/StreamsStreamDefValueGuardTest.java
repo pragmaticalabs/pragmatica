@@ -121,6 +121,16 @@ class StreamsStreamDefValueGuardTest {
         return value;
     }
 
+    /// An active definition holding `settings`, committed by its first write on a store of its own, so that a step from it is judged against it.
+    private StreamDefValue activeWith(StreamSettings settings) {
+        kv = new StreamsKvHarness();
+        var value = with(def(4, 3, 2, "streams", StreamLifecycleState.ACTIVE), INCARNATION, settings);
+
+        assertThat(kv.step(Option.none(), value)).as("setup: a definition with these settings commits").isTrue();
+
+        return value;
+    }
+
     private void assertRefused(StreamDefValue from, StreamDefValue to, String why) {
         assertThat(kv.step(Option.some(from), to)).as(why).isFalse();
         assertThat(kv.sidePresent).as("a refused transaction applies none of its mutations").isFalse();
@@ -186,9 +196,11 @@ class StreamsStreamDefValueGuardTest {
         var encrypted = with(plain, INCARNATION, encryptedWith("key-1"));
 
         assertRefused(plain, encrypted, "encryptionKeyId none -> key-1");
-        assertRefused(encrypted, plain, "encryptionKeyId key-1 -> none");
-        assertRefused(encrypted, with(plain, INCARNATION, encryptedWith("key-2")), "encryptionKeyId key-1 -> key-2");
         assertRefusedByName(plain.settings(), encrypted.settings(), "encryption_key_id");
+        var from = activeWith(encryptedWith("key-1"));
+
+        assertRefused(from, with(from, INCARNATION, settings(1_048_576L)), "encryptionKeyId key-1 -> none");
+        assertRefused(from, with(from, INCARNATION, encryptedWith("key-2")), "encryptionKeyId key-1 -> key-2");
     }
 
     @Test
@@ -197,16 +209,16 @@ class StreamsStreamDefValueGuardTest {
         var truncated = with(undeclared, INCARNATION, declaring(Option.some(1_000L), 10L));
 
         assertRefused(undeclared, truncated, "truncation none -> declared");
-        assertRefused(truncated, undeclared, "truncation declared -> none");
-        assertRefused(truncated,
-                      with(undeclared, INCARNATION, declaring(Option.some(2_000L), 10L)),
-                      "truncation 1000 -> 2000");
         assertRefusedByName(undeclared.settings(), truncated.settings(), "[truncation]");
+        var from = activeWith(declaring(Option.some(1_000L), 10L));
+
+        assertRefused(from, with(from, INCARNATION, settings(1_048_576L)), "truncation declared -> none");
+        assertRefused(from, with(from, INCARNATION, declaring(Option.some(2_000L), 10L)), "truncation 1000 -> 2000");
     }
 
     @Test
     void declarationChange_keepingTruncation_isAdmitted() {
-        var from = with(active(), INCARNATION, declaring(Option.some(1_000L), 10L));
+        var from = activeWith(declaring(Option.some(1_000L), 10L));
         var to = with(from, INCARNATION, declaring(Option.some(1_000L), 20L));
 
         assertThat(kv.step(Option.some(from), to)).as("expected ingress 10 -> 20, truncation unchanged").isTrue();
