@@ -121,7 +121,8 @@ public sealed interface StreamResourceValidator {
     /// The guarantee for all four (the factors, #1728, among them) is the KV applier's, which refuses a config that changes
     /// one over a committed stream, whoever writes it. A refused write is never published, so no
     /// `StreamConfigChangeNotApplied` is raised for it: a declared create fails naming the setting, and the management and
-    /// publish paths log a WARN on the writing node only, when their own proposal is the refused one.
+    /// publish paths log a WARN on the writing node only, when their own proposal is the refused one. A slice's publisher or
+    /// consumer binding is not failed over the partition count alone: it routes by the committed count and WARNs (#3263).
     String RULE_PARTITION_COUNT_IMMUTABLE = "partition-count-immutable";
     String RULE_FACTORS_IMMUTABLE = "replication-factors-immutable";
     String RULE_TRUNCATION_POLICY_IMMUTABLE = "truncation-policy-immutable";
