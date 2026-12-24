@@ -74,6 +74,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
+
 
 /// A consumer group has consumed a stream to offset 500 when the stream is deleted and created again under the same name. The delete leaves the
 /// group's cursor and the partition's ownership record in the cluster state, and the new log assigns the offsets from 0 again. Every record of the
@@ -117,7 +119,8 @@ class RecreatedStreamCursorTest {
         startConsumer();
         awaitDelivered(CURSOR);
         awaitCommitted(CURSOR);
-        assertThat(cursor().ownerEpoch()).as("control: the cursor belongs to the first life's epoch").isEqualTo(FIRST_LIFE);
+        assertThat(cursor().ownerEpoch()).as("control: the cursor belongs to the first life's epoch")
+                  .isEqualTo(FIRST_LIFE);
         delivered.clear();
     }
 
@@ -135,7 +138,6 @@ class RecreatedStreamCursorTest {
         startConsumer();
         awaitDelivered(HEAD - CURSOR);
         awaitCommitted(HEAD);
-
         assertThat(delivered).as("delivered from the cursor").containsExactlyElementsOf(records("late-", CURSOR, HEAD));
     }
 
@@ -148,7 +150,6 @@ class RecreatedStreamCursorTest {
         startConsumer();
         awaitDelivered(HEAD);
         awaitCommitted(HEAD);
-
         assertNewLogConsumedOnce();
     }
 
@@ -159,7 +160,6 @@ class RecreatedStreamCursorTest {
         publish("new-", 0L, HEAD);
         awaitDelivered(HEAD);
         awaitCommitted(HEAD);
-
         assertNewLogConsumedOnce();
     }
 
@@ -177,13 +177,14 @@ class RecreatedStreamCursorTest {
         startConsumer();
         awaitDelivered(HEAD);
         awaitCommitted(HEAD);
-
         assertNewLogConsumedOnce();
     }
 
     private void assertNewLogConsumedOnce() {
-        assertThat(delivered).as("every record of the new log, from its start, once").containsExactlyElementsOf(records("new-", 0L, HEAD));
-        assertThat(cursor().ownerEpoch()).as("the cursor belongs to the epoch the new log began under").isEqualTo(ownership().ownerEpoch());
+        assertThat(delivered).as("every record of the new log, from its start, once")
+                  .containsExactlyElementsOf(records("new-", 0L, HEAD));
+        assertThat(cursor().ownerEpoch()).as("the cursor belongs to the epoch the new log began under")
+                  .isEqualTo(ownership().ownerEpoch());
     }
 
     /// The delete removes the config; the cursor, the ownership record and the assignment stay, which is what makes a skip possible.
@@ -195,15 +196,20 @@ class RecreatedStreamCursorTest {
         assertThat(committedConfig().isEmpty()).as("control: the delete is committed").isTrue();
         assertThat(cursor().committedOffset()).as("control: the delete leaves the cursor").isEqualTo(CURSOR);
         assertThat(ownership()).as("control: the delete leaves the ownership record").isEqualTo(ownedBefore);
-        assertThat(kv.getTyped(assignmentKey(), ConsumerAssignmentValue.class).isPresent()).as("control: the delete leaves the assignment").isTrue();
+        assertThat(kv.getTyped(assignmentKey(),
+                               ConsumerAssignmentValue.class).isPresent()).as("control: the delete leaves the assignment")
+                  .isTrue();
         createStream();
-        assertThat(committedConfig().unwrap().incarnation()).as("control: another life of the name").isNotEqualTo(firstLife);
+        assertThat(committedConfig().unwrap().incarnation()).as("control: another life of the name")
+                  .isNotEqualTo(firstLife);
     }
 
     /// The create of the stream, and the owner gate its first action passes.
     private void createStream() {
         owner.createStream(config()).unwrap();
-        await("the owner is activated for the created log", () -> activation.admit(STREAM, PARTITION).isSuccess());
+        await("the owner is activated for the created log",
+              () -> activation.admit(STREAM, PARTITION)
+                              .isSuccess());
     }
 
     private void startNode() {
@@ -241,8 +247,17 @@ class RecreatedStreamCursorTest {
     private void formCluster() {
         apply(List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, LEADER)));
         apply(List.of(new KVCommand.Put<>(ownershipKey(),
-                                          StreamPartitionOwnershipValue.streamPartitionOwnershipValue(SELF, FIRST_LIFE, 1L, HlcTimestamp.ZERO, List.of(SELF), 1L))));
-        apply(List.of(new KVCommand.Put<>(assignmentKey(), ConsumerAssignmentValue.consumerAssignmentValue(SELF, ASSIGNMENT, 1L, HlcTimestamp.ZERO))));
+                                          StreamPartitionOwnershipValue.streamPartitionOwnershipValue(SELF,
+                                                                                                      FIRST_LIFE,
+                                                                                                      1L,
+                                                                                                      HlcTimestamp.ZERO,
+                                                                                                      List.of(SELF),
+                                                                                                      1L))));
+        apply(List.of(new KVCommand.Put<>(assignmentKey(),
+                                          ConsumerAssignmentValue.consumerAssignmentValue(SELF,
+                                                                                          ASSIGNMENT,
+                                                                                          1L,
+                                                                                          HlcTimestamp.ZERO))));
     }
 
     private OwnerActivation activation() {
@@ -258,7 +273,8 @@ class RecreatedStreamCursorTest {
                                                (_, _, _, _, _) -> Promise.success(List.of()),
                                                _ -> Unit.unit(),
                                                TimeSpan.timeSpan(1).hours(),
-                                               (stream, partition) -> owner.ringIncarnation(stream, partition).or(-1L),
+                                               (stream, partition) -> owner.ringIncarnation(stream, partition)
+                                                                           .or(-1L),
                                                StreamAssembly.streamLineageCommit(() -> Option.some(LEADER),
                                                                                   commands -> Promise.success(apply(commands)),
                                                                                   HlcClock.hlcClock(SELF)));
@@ -266,8 +282,12 @@ class RecreatedStreamCursorTest {
 
     /// Records at the offsets `from` (inclusive) to `to` (exclusive), each naming the offset it is written at.
     private void publish(String prefix, long from, long to) {
-        LongStream.range(from, to)
-                  .forEach(offset -> assertThat(owner.publishLocal(STREAM, PARTITION, (prefix + offset).getBytes(UTF_8), System.currentTimeMillis()).unwrap()).as("control: the offset written").isEqualTo(offset));
+        LongStream.range(from, to).forEach(offset -> assertThat(owner.publishLocal(STREAM,
+                                                                                   PARTITION,
+                                                                                   (prefix + offset).getBytes(UTF_8),
+                                                                                   System.currentTimeMillis())
+                                                                     .unwrap()).as("control: the offset written")
+                                                               .isEqualTo(offset));
     }
 
     private void startConsumer() {
@@ -286,7 +306,7 @@ class RecreatedStreamCursorTest {
     }
 
     private static <T> T unvalidatedRead() {
-        throw new AssertionError("a consumer reads through the validated read");
+        return fail("a consumer reads through the validated read");
     }
 
     private Promise<Unit> deliver(long offset, byte[] payload) {
@@ -296,13 +316,18 @@ class RecreatedStreamCursorTest {
     }
 
     private void awaitDelivered(long count) {
-        PollUntil.pollUntil(delivered::size, size -> size >= count, WAIT)
-                 .assertMet("deliveries expected: " + count + ", first and count so far: " + delivered.stream().findFirst() + ", " + delivered.size());
+        PollUntil.pollUntil(delivered::size, size -> size >= count, WAIT).assertMet("deliveries expected: " + count
+                                                                                   + ", first and count so far: " + delivered.stream()
+                                                                                                                             .findFirst()
+                                                                                   + ", " + delivered.size());
     }
 
     private void awaitCommitted(long offset) {
         await("the group's cursor is committed at " + offset,
-              () -> kv.getTyped(cursorKey(), StreamCursorCheckpointValue.class).filter(value -> value.committedOffset() == offset).isPresent());
+              () -> kv.getTyped(cursorKey(),
+                                StreamCursorCheckpointValue.class)
+                      .filter(value -> value.committedOffset() == offset)
+                      .isPresent());
     }
 
     private static void await(String description, BooleanSupplier condition) {
@@ -314,7 +339,8 @@ class RecreatedStreamCursorTest {
         return ClusterCursorStore.clusterCursorStore(CursorStore.cursorStore(cursorStorage),
                                                      SELF,
                                                      key -> kv.getTyped(key, StreamCursorCheckpointValue.class),
-                                                     (_, _, _) -> kv.getTyped(assignmentKey(), ConsumerAssignmentValue.class),
+                                                     (_, _, _) -> kv.getTyped(assignmentKey(),
+                                                                              ConsumerAssignmentValue.class),
                                                      commands -> Promise.success(apply(commands)).mapToUnit(),
                                                      () -> false);
     }
@@ -338,15 +364,21 @@ class RecreatedStreamCursorTest {
     }
 
     private Option<StreamConfig> committedConfig() {
-        return kv.getTyped(StreamConfigKey.streamConfigKey(STREAM), StreamConfigValue.class).map(StreamConfigValue::config);
+        return kv.getTyped(StreamConfigKey.streamConfigKey(STREAM),
+                           StreamConfigValue.class)
+                 .map(StreamConfigValue::config);
     }
 
     private StreamPartitionOwnershipValue ownership() {
-        return kv.getTyped(ownershipKey(), StreamPartitionOwnershipValue.class).unwrap();
+        return kv.getTyped(ownershipKey(),
+                           StreamPartitionOwnershipValue.class)
+                 .unwrap();
     }
 
     private StreamCursorCheckpointValue cursor() {
-        return kv.getTyped(cursorKey(), StreamCursorCheckpointValue.class).unwrap();
+        return kv.getTyped(cursorKey(),
+                           StreamCursorCheckpointValue.class)
+                 .unwrap();
     }
 
     /// One batch at a time, as the applier of a node runs them.
@@ -387,7 +419,10 @@ class RecreatedStreamCursorTest {
     }
 
     private static StreamConfig config() {
-        return StreamConfig.streamConfig(STREAM, 1, RetentionPolicy.retentionPolicy(10_000, 1024 * 1024, 3_600_000), "earliest");
+        return StreamConfig.streamConfig(STREAM,
+                                         1,
+                                         RetentionPolicy.retentionPolicy(10_000, 1024 * 1024, 3_600_000),
+                                         "earliest");
     }
 
     /// Applies each batch to the shared store before it answers, as the consensus applier of this node does.
@@ -399,7 +434,7 @@ class RecreatedStreamCursorTest {
 
         @Override
         public TopologyManager topologyManager() {
-            throw new UnsupportedOperationException();
+            return fail("no part of this test asks for the topology");
         }
 
         @Override
@@ -430,7 +465,7 @@ class RecreatedStreamCursorTest {
         return new Deserializer() {
             @Override
             public <T> T read(ByteBuf buffer) {
-                return null;
+                return fail("no part of this test reads a snapshot");
             }
         };
     }
