@@ -556,9 +556,9 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     // ---- restart
-    /// The durable steps, in order: the anchor says that the log is being emptied to begin at `lowOffset` and carries the mark
-    /// (the commit point), the log is emptied, `lastEpoch` is recorded for the offset before `lowOffset`, the sealed blocks are deleted, the anchor says that the
-    /// restart is over. An open after a crash before the first step finds the old log; after any later one it finishes the rest
+    /// The durable steps, in order: the anchor says that the log is being emptied to begin at `lowOffset` and carries the mark (the
+    /// commit point), the log is emptied, `lastEpoch` is recorded for the offset before `lowOffset`, the sealed blocks are deleted,
+    /// the anchor says that the restart is over and carries the mark on. An open after a crash before the first step finds the old log; after any later one it finishes the rest
     /// ([#recovered]). The new log and its extent are published together, after the last step.
     ///
     /// Appends are refused from this call until the restart is over. A failure once it has begun leaves the partition refusing
@@ -595,10 +595,10 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     private Result<Unit> removable(Option<LogMark> mark) {
-        return mark.fold(Result::unitResult, this::removable);
+        return mark.fold(Result::unitResult, this::knownReason);
     }
 
-    private Result<Unit> removable(LogMark mark) {
+    private Result<Unit> knownReason(LogMark mark) {
         return switch (mark) {
             case CatchUpUnfinished _ -> Result.unitResult();
             case Unrecognized _ -> markUnrecognized(StreamNames.uidText(streamUid), partition).result();
