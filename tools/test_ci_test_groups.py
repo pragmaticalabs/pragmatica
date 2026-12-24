@@ -36,16 +36,6 @@ def pom(*modules, profile=""):
     return f"<project><modules>{listed}<!-- <module>commented</module> --></modules>{profile}</project>"
 
 
-FAILSAFE = "<plugin><artifactId>maven-failsafe-plugin</artifactId></plugin>"
-
-
-def bound(plugin=FAILSAFE, management=False, inside="build"):
-    """A pom whose <build> lists the plugin under <plugins> (or, for the negative cases, under pluginManagement/a profile)."""
-    plugins = f"<plugins>{plugin}</plugins>"
-    build = f"<build><pluginManagement>{plugins}</pluginManagement></build>" if management else f"<build>{plugins}</build>"
-    return f"<project>{f'<profiles><profile>{build}</profile></profiles>' if inside == 'profile' else build}</project>"
-
-
 def report(root, module, kind, name, *cases, tests=None):
     body = "".join(f'<testcase classname="{c}" name="{n}">{"<skipped/>" if s else ""}</testcase>' for c, n, s in cases)
     count = len(cases) if tests is None else tests
@@ -66,7 +56,7 @@ class CiTestGroupsTest(unittest.TestCase):
         write(self.root / "agg/c/src/test/java/TestSerializers.java", "class TestSerializers {}")  # a fixture, no @Test
         # @Test methods in a class surefire's and failsafe's names never select: an abstract contract, not a test
         write(self.root / "agg/c/src/test/java/ContractSpec.java", "abstract class ContractSpec { @Test void t() {} }")
-        write(self.root / "nested-profile-free/pom.xml", bound())
+        write(self.root / "nested-profile-free/pom.xml", pom())
         write(self.root / "nested-profile-free/src/test/java/LoaderIT.java", "class LoaderIT { @Test void t() {} }")
         self.groups = self.root / "groups.txt"
         self.ci = self.root / "ci.yml"
@@ -93,100 +83,10 @@ class CiTestGroupsTest(unittest.TestCase):
         # agg/c has only a fixture; an IT-only module has tests
         self.assertEqual(groups.modules_with_tests(self.root), ["a", "agg/b", "ember", "nested-profile-free"])
 
-    def test_a_module_with_it_classes_and_no_failsafe_binding_fails(self):
-        # #3506: surefire excludes *IT.java and the root only manages failsafe, so an unbound module runs its ITs nowhere
-        owners = "g1 a\ng2 agg/b\ng2 nested-profile-free\njob:ember-shard ember\n"
-        self.assertEqual(self._check(owners), [])
-        write(self.root / "nested-profile-free/pom.xml", pom())
-        problems = self._check(owners)
-        self.assertEqual(len(problems), 1)
-        self.assertEqual(problems, ["nested-profile-free has *IT classes and no maven-failsafe-plugin binding in its <build><plugins> or an "
-                                    "inherited parent's: they run in no build (surefire excludes *IT.java)"])
-
-    def test_only_a_build_plugins_binding_counts_not_plugin_management_or_a_profile(self):
-        for pom_text in (bound(management=True), bound(inside="profile"), bound("<plugin><artifactId>other</artifactId></plugin>")):
-            write(self.root / "nested-profile-free/pom.xml", pom_text)
-            self.assertEqual(groups.modules_with_unbound_its(self.root), ["nested-profile-free"], pom_text)
-
-    def test_a_binding_inherited_from_a_parent_counts_unless_the_parent_is_not_inherited(self):
-        write(self.root / "nested-profile-free/pom.xml", "<project><parent><artifactId>p</artifactId></parent></project>")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), ["nested-profile-free"])  # ../pom.xml (the root) binds nothing
-        write(self.root / "pom.xml", pom("a", "agg", "ember", "nested-profile-free").replace(
-            "</modules>", "</modules><build><plugins>" + FAILSAFE + "</plugins></build>"))
-        self.assertEqual(groups.modules_with_unbound_its(self.root), [])
-        write(self.root / "pom.xml", pom("a", "agg", "ember", "nested-profile-free").replace(
-            "</modules>", "</modules><build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId>"
-                          "<inherited>false</inherited></plugin></plugins></build>"))
-        self.assertEqual(groups.modules_with_unbound_its(self.root), ["nested-profile-free"])
-
-    def _bound_root(self, plugin=FAILSAFE):
-        write(self.root / "pom.xml", pom("a", "agg", "ember", "nested-profile-free").replace(
-            "</modules>", f"</modules><build><plugins>{plugin}</plugins></build>"))
-
-    def _loader_pom(self, body):
-        write(self.root / "nested-profile-free/pom.xml", f"<project>{body}</project>")
-
-    def test_an_own_plugin_marked_not_inherited_still_binds_its_own_module(self):
-        # <inherited>false</inherited> stops the entry reaching children, not the module that declares it
-        self._loader_pom("<build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId>"
-                         "<inherited>false</inherited></plugin></plugins></build>")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), [])
-
-    def test_a_parent_is_found_at_dot_dot_by_default_and_at_the_relative_path_when_given(self):
-        self._bound_root()
-        self._loader_pom("<parent><artifactId>p</artifactId></parent>")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), [])  # default ../pom.xml, the root, binds
-        write(self.root / "agg/pom.xml", bound() .replace("<project>", "<project><modules><module>b</module><module>c</module></modules>"))
-        self._loader_pom("<parent><artifactId>p</artifactId><relativePath>../agg</relativePath></parent>")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), [])  # a directory naming agg, which binds
-        self._loader_pom("<parent><artifactId>p</artifactId><relativePath>../agg/pom.xml</relativePath></parent>")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), [])  # a path naming a pom.xml file
-        write(self.root / "pom.xml", pom("a", "agg", "ember", "nested-profile-free"))  # the root no longer binds: only relativePath reaches agg
-        self.assertEqual(groups.modules_with_unbound_its(self.root), [])
-        self._loader_pom("<parent><artifactId>p</artifactId></parent>")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), ["nested-profile-free"])  # default ".." is the root again
-
-    def test_an_empty_relative_path_means_no_local_parent(self):
-        # Maven resolves the parent from a repository then, so the root's binding does not reach the module
-        self._bound_root()
-        self._loader_pom("<parent><artifactId>p</artifactId><relativePath/></parent>")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), ["nested-profile-free"])
-
-    def test_a_parent_chain_that_ends_at_a_missing_pom_binds_nothing(self):
-        self._loader_pom("<parent><artifactId>p</artifactId><relativePath>../missing</relativePath></parent>")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), ["nested-profile-free"])
-
-    def test_a_binding_in_an_active_by_default_profile_counts_as_bound(self):
-        active = "<profile><activation><activeByDefault>true</activeByDefault></activation>{}</profile>"
-        build = f"<build><plugins>{FAILSAFE}</plugins></build>"
-        self._loader_pom(f"<profiles>{active.format(build)}</profiles>")
-        self.assertEqual(self._check_modules(), [])
-        self._loader_pom(f"<profiles>{active.format(build).replace('true', 'false')}</profiles>")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), ["nested-profile-free"])
-
     def _check_modules(self):
         return [p for p in self._check("g1 a\ng2 agg/b\ng2 nested-profile-free\njob:ember-shard ember\n")]
 
-    def test_a_failsafe_binding_that_skips_or_moves_a_phase_to_none_fails(self):
-        skipped = ("<configuration><skip>true</skip></configuration>", "<configuration><skipITs>true</skipITs></configuration>",
-                   "<configuration><skipTests>true</skipTests></configuration>",
-                   "<executions><execution><phase>none</phase></execution></executions>",
-                   "<executions><execution><goals><goal>verify</goal></goals><configuration><skipITs>true</skipITs></configuration>"
-                   "</execution></executions>")
-        for config in skipped:
-            self._loader_pom(f"<build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId>{config}</plugin></plugins></build>")
-            problems = self._check_modules()
-            self.assertEqual(len(problems), 1, config)
-            self.assertTrue(problems[0].startswith("nested-profile-free has *IT classes and its maven-failsafe-plugin binding is disabled"), config)
-        self._loader_pom(f"<properties><skipITs>true</skipITs></properties><build><plugins>{FAILSAFE}</plugins></build>")
-        self.assertEqual(len(self._check_modules()), 1)  # the property form
-        self._loader_pom(f"<properties><skipITs>false</skipITs></properties><build><plugins>{FAILSAFE}</plugins></build>")
-        self.assertEqual(self._check_modules(), [])
-        self._loader_pom("<build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId>"
-                         "<executions><execution><phase>verify</phase></execution></executions></plugin></plugins></build>")
-        self.assertEqual(self._check_modules(), [])
-
-    def test_a_class_named_it_prefix_or_itcase_runs_nowhere_even_in_a_bound_module(self):
+    def test_a_class_named_it_prefix_or_itcase_runs_nowhere(self):
         # the root failsafe <includes> is **/*IT.java and surefire's defaults do not select these names either
         for name in ("ITLoader", "LoaderITCase"):
             write(self.root / "nested-profile-free/src/test/java/x" / f"{name}.java", f"class {name} {{ @Test void t() {{}} }}")
@@ -195,45 +95,6 @@ class CiTestGroupsTest(unittest.TestCase):
                                         f"includes (**/*IT.java) never select: it runs in no build"])
             (self.root / "nested-profile-free/src/test/java/x" / f"{name}.java").unlink()
         self.assertEqual(self._check_modules(), [])
-
-    def test_a_binding_whose_includes_select_none_of_the_it_classes_fails(self):
-        def includes(*patterns):
-            return ("<build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId><configuration><includes>"
-                    + "".join(f"<include>{p}</include>" for p in patterns) + "</includes></configuration></plugin></plugins></build>")
-        self._loader_pom(includes("**/*Nothing.java"))
-        self.assertEqual(self._check_modules(), ["nested-profile-free has *IT classes and its maven-failsafe-plugin includes "
-                                                 "[**/*Nothing.java] select none of them: they run in no build"])
-        for matching in ("**/*IT.java", "**/Loader*", "LoaderIT.java", "**/LoaderIT"):
-            self._loader_pom(includes("**/*Nothing.java", matching))
-            self.assertEqual(self._check_modules(), [], matching)
-        self._loader_pom(includes("pkg/*IT.java"))  # a single-star pattern does not cross directories: LoaderIT.java is at the top
-        self.assertEqual(len(self._check_modules()), 1)
-
-    def test_include_patterns_follow_ant_globs_and_unevaluable_ones_count_as_matching(self):
-        def includes(pattern):
-            return ("<build><plugins><plugin><artifactId>maven-failsafe-plugin</artifactId><configuration><includes>"
-                    f"<include>{pattern}</include></includes></configuration></plugin></plugins></build>")
-        (self.root / "nested-profile-free/src/test/java/LoaderIT.java").unlink()
-        write(self.root / "nested-profile-free/src/test/java/pkg/sub/DeepIT.java", "class DeepIT { @Test void t() {} }")
-        for pattern, selects in (("pkg/*IT.java", False), ("pkg/*/*IT.java", True), ("pkg/**IT.java", True), ("pkg/**/DeepIT.java", True),
-                                 ("**/pkg/**", True), ("%regex[.*Nothing.*]", True), ("${it.includes}", True)):
-            self._loader_pom(includes(pattern))
-            self.assertEqual(self._check_modules() == [], selects, pattern)
-        self._loader_pom(includes("**/*IT.java").replace("maven-failsafe-plugin", " maven-failsafe-plugin\n  "))
-        self.assertEqual(self._check_modules(), [])  # padded artifactId text is still failsafe
-
-    def test_a_module_whose_it_class_has_no_test_method_still_needs_a_binding(self):
-        # modules_with_tests does not list it, so the guard cannot lean on that list
-        write(self.root / "nested-profile-free/src/test/java/LoaderIT.java", "class LoaderIT {}")
-        write(self.root / "nested-profile-free/pom.xml", pom())
-        self.assertEqual(groups.modules_with_unbound_its(self.root), ["nested-profile-free"])
-
-    def test_unbound_modules_are_reported_in_name_order(self):
-        write(self.root / "agg/pom.xml", pom("c", "b"))  # declared out of name order
-        for module in ("agg/c", "agg/b", "nested-profile-free"):
-            write(self.root / module / "pom.xml", pom())
-            write(self.root / module / "src/test/java/XIT.java", "class XIT {}")
-        self.assertEqual(groups.modules_with_unbound_its(self.root), ["agg/b", "agg/c", "nested-profile-free"])
 
     def test_a_profile_ahead_of_the_default_modules_is_not_read_as_the_reactor(self):
         # the first <modules> in the text is the profile's: only stripping <profiles> leaves the default block first
@@ -285,6 +146,54 @@ class CiTestGroupsTest(unittest.TestCase):
         problems, totals = groups.verify_reports(reports, rows)
         self.assertEqual(problems, ["agg/b (group g2) wrote no TEST-*.xml: its tests did not run"])
         self.assertEqual(totals, {"g1": (1, 3), "g2": (1, 0)})
+
+    def test_every_it_class_of_the_reactor_needs_a_testcase_in_its_modules_failsafe_reports(self):
+        for module, name in (("nested-profile-free", "DeepIT"), ("ember", "ShardIT"), ("e2e", "GatedIT")):
+            # no @Test in the text, tests can be inherited; the declared package x counts, not the directory
+            write(self.root / module / "src/test/java/other" / f"{name}.java", f"package x;\nclass {name} {{}}")
+        reports, rows = self.root / "reports", [("g2", "nested-profile-free"), ("job:ember-shard", "ember")]
+        write(reports / "test-group-g2.txt", "nested-profile-free")
+        report(reports, "nested-profile-free", "failsafe-reports", "LoaderIT", ("LoaderIT", "t", False), ("LoaderIT", "u", True))
+        report(reports, "nested-profile-free", "surefire-reports", "x.DeepIT", ("x.DeepIT", "t", False))  # surefire's, not failsafe's
+        report(reports, "a", "failsafe-reports", "x.ShardIT", ("x.ShardIT", "t", False))  # another module's class of that name
+        report(reports, "ember", "failsafe-reports", "x.ShardIT")  # a report without a testcase ran nothing
+        problems, *rest = groups.verify_its(reports, rows, self.root, {})
+        self.assertEqual([p.split(" has no testcase")[0] for p in problems], ["ember: x.ShardIT", "nested-profile-free: x.DeepIT"])
+        self.assertEqual(rest, [["LoaderIT"], [], []])
+        report(reports, "ember", "failsafe-reports", "x.ShardIT", ("x.ShardIT", "t", False))
+        report(reports, "nested-profile-free", "failsafe-reports", "x.DeepIT$Inner", ("x.DeepIT$Inner", "t", False))  # @Nested only
+        self.assertEqual(groups.verify_its(reports, rows, self.root, {}), ([], ["x.ShardIT", "LoaderIT", "x.DeepIT"], [], []))
+
+    def test_an_it_class_in_a_module_no_group_tests_fails(self):
+        write(self.root / "agg/c/src/test/java/OrphanIT.java", "class OrphanIT {}")
+        reports = self.root / "reports"
+        problems, *rest = groups.verify_its(reports, [("g2", "nested-profile-free")], self.root, {})
+        self.assertEqual([p.split(" has no testcase")[0] for p in problems], ["agg/c: OrphanIT"])
+        self.assertEqual(rest, [[], [], ["LoaderIT (g2)"]])  # g2 left no plan file: it did not run, which is no evidence
+
+    def test_an_it_class_whose_every_testcase_was_skipped_needs_an_exception_that_dies_with_its_reason(self):
+        reports, rows = self.root / "reports", [("g2", "nested-profile-free")]
+        write(reports / "test-group-g2.txt", "nested-profile-free")
+
+        def verify(*exceptions):
+            return groups.verify_its(reports, rows, self.root, dict.fromkeys(exceptions, "why"))
+        self.assertIn("LoaderIT has no testcase", verify("LoaderIT")[0][0])  # failsafe reports a skipped class; no report is another defect
+        report(reports, "nested-profile-free", "failsafe-reports", "LoaderIT", ("LoaderIT", "t", True), ("LoaderIT", "u", True))
+        self.assertEqual(verify(), (["nested-profile-free: LoaderIT skipped every testcase: make it run, or add it to SKIPPED_ITS with "
+                                     "the reason"], [], [], []))
+        self.assertEqual(verify("LoaderIT"), ([], [], ["LoaderIT"], []))
+        self.assertEqual(verify("LoaderIT", "x.GoneIT"), (["x.GoneIT is in SKIPPED_ITS and is no *IT class of the reactor: remove its entry"],
+                                                          [], ["LoaderIT"], []))
+        report(reports, "nested-profile-free", "failsafe-reports", "LoaderIT", ("LoaderIT", "t", False), ("LoaderIT", "u", True))
+        self.assertEqual(verify("LoaderIT"), (["nested-profile-free: LoaderIT is in SKIPPED_ITS and runs: remove its entry"], ["LoaderIT"], [], []))
+
+    def test_only_an_it_class_quarantined_as_a_whole_needs_no_report(self):
+        loader = self.root / "nested-profile-free/src/test/java/LoaderIT.java"
+        write(loader, '// quarantine: #1\n@Tag("quarantine")\nclass LoaderIT { @Test void t() {} }')
+        self.assertEqual(groups.it_classes(self.root), [])
+        for text in ('class LoaderIT {\n    @Tag("quarantine")\n    @Test void t() {}\n}', '@Tag("Slow")\nclass LoaderIT {}'):
+            write(loader, text)  # failsafe excludes only quarantine, and a method-level tag leaves the class's other tests
+            self.assertEqual(groups.it_classes(self.root), [("nested-profile-free", "LoaderIT")], text)
 
     def test_regenerate_balances_by_measured_time_and_keeps_examples_together(self):
         # names sort against their weights, so name order would give [135, 90], not LPT's [125, 100]
@@ -353,9 +262,11 @@ class RepositoryGroupsTest(unittest.TestCase):
 
     def test_the_verify_reports_command_exits_non_zero_on_a_module_without_reports(self):
         with tempfile.TemporaryDirectory() as empty:
+            write(Path(empty) / "test-group-g1.txt", "aether/node")  # g1 ran
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
                 self._cli("verify-reports", empty)
         self.assertIn("aether/node (group g1) wrote no TEST-*.xml: its tests did not run", str(raised.exception))
+        self.assertIn("aether/node: org.pragmatica.aether.endpoint.EndpointRegistryIT has no testcase", str(raised.exception))
 
     def test_exactly_one_group_runs_the_standalone_examples_build(self):
         answers = {g: self._cli("has-examples", "--group", g) for g in ("g1", "g2", "g3", "g4")}

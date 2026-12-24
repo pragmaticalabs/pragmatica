@@ -48,11 +48,11 @@ import static org.pragmatica.lang.Option.some;
 /// meta table tracking the history table's own internal schema version and runs ordered,
 /// version-gated DDL steps to add the B2 columns (`status`, `statements_completed`) portably.
 ///
-/// - [FreshBootstrap] proves a brand-new cluster reaches internal version 2 with both new columns
+/// - [FreshBootstrap] proves a brand-new cluster reaches internal version 3 with both new columns
 ///   defaulted (`SUCCESS`, `0`).
 /// - [ExistingCluster] proves the migration path: a pre-existing 8-column table with NO meta table
-///   gains the new columns, its sample row preserved with the defaulted new values, meta set to 2.
-/// - [Idempotent] proves a re-bootstrap on a cluster already at version 2 runs no further DDL and
+///   gains the new columns, its sample row preserved with the defaulted new values, meta set to 3.
+/// - [Idempotent] proves a re-bootstrap on a cluster already at version 3 runs no further DDL and
 ///   leaves the columns intact.
 /// - [RecordingWorksOnEvolvedTable] proves `recordMigration`/`queryApplied` keep working unchanged
 ///   against the evolved table, the new columns taking their defaults on a normally-recorded row.
@@ -86,19 +86,21 @@ class SchemaHistoryEvolutionPgTest {
     @Nested
     class FreshBootstrap {
 
-        /// A fresh bootstrap reaches internal version 2 and creates the history table with both new
+        /// A fresh bootstrap reaches internal version 3 and creates the history table with both new
         /// columns carrying their B2 defaults.
         @Test
-        void bootstrap_reachesVersion2WithDefaultedColumns_forFreshCluster() {
+        void bootstrap_reachesVersion3WithDefaultedColumns_forFreshCluster() {
             var connector = newConnector();
 
             repository().bootstrap(connector).await().onFailure(cause -> fail("bootstrap failed: " + cause.message()));
 
-            assertThat(connector.metaVersion()).isEqualTo(2);
+            assertThat(connector.metaVersion()).isEqualTo(3);
             assertThat(connector.columnDefault("status")).isEqualTo("'SUCCESS'::character varying");
             assertThat(connector.columnDefault("statements_completed")).isEqualTo("0");
             assertThat(connector.columnNotNull("status")).isTrue();
             assertThat(connector.columnNotNull("statements_completed")).isTrue();
+            assertThat(connector.columnNotNull("script_key")).isTrue();
+            assertThat(connector.primaryKeyColumns()).isEqualTo("version,type,script_key");
         }
     }
 
@@ -107,7 +109,7 @@ class SchemaHistoryEvolutionPgTest {
 
         /// Simulates an EXISTING cluster: the 8-column table and a sample row exist, but NO meta
         /// table. Bootstrap adds the two new columns, preserves the sample row with the defaulted
-        /// new values, and sets the internal version to 2.
+        /// new values, and sets the internal version to 3.
         @Test
         void bootstrap_addsColumnsAndPreservesRow_forExistingCluster() {
             var connector = newConnector();
@@ -125,23 +127,30 @@ class SchemaHistoryEvolutionPgTest {
                 )""");
             connector.execUpdate("INSERT INTO aether_schema_history "
                                  + "(version, type, description, script, checksum, applied_by, applied_at, execution_ms) "
+                                 + "VALUES (0, 'REPEATABLE', 'views', 'R__views.sql', 11, 'old-node', 1000, 5)");
+            connector.execUpdate("INSERT INTO aether_schema_history "
+                                 + "(version, type, description, script, checksum, applied_by, applied_at, execution_ms) "
                                  + "VALUES (7, 'VERSIONED', 'legacy', 'V7__legacy.sql', 99, 'old-node', 1000, 5)");
 
             repository().bootstrap(connector).await().onFailure(cause -> fail("bootstrap failed: " + cause.message()));
 
-            assertThat(connector.metaVersion()).isEqualTo(2);
+            assertThat(connector.metaVersion()).isEqualTo(3);
             assertThat(connector.hasColumn("status")).isTrue();
             assertThat(connector.hasColumn("statements_completed")).isTrue();
             assertThat(connector.scalarLong("SELECT count(*) AS c FROM aether_schema_history WHERE version = 7")).isEqualTo(1);
             assertThat(connector.scalarString("SELECT status AS s FROM aether_schema_history WHERE version = 7")).isEqualTo("SUCCESS");
             assertThat(connector.scalarLong("SELECT statements_completed AS c FROM aether_schema_history WHERE version = 7")).isZero();
+            assertThat(connector.primaryKeyColumns()).isEqualTo("version,type,script_key");
+            assertThat(connector.scalarString("SELECT script_key AS s FROM aether_schema_history WHERE version = 7")).isEqualTo("-");
+            assertThat(connector.scalarString("SELECT script_key AS s FROM aether_schema_history WHERE version = 0"))
+                    .isEqualTo("R__views.sql");
         }
     }
 
     @Nested
     class Idempotent {
 
-        /// Re-bootstrapping a cluster already at version 2 runs no further DDL, raises no error, and
+        /// Re-bootstrapping a cluster already at version 3 runs no further DDL, raises no error, and
         /// leaves the table and its version intact.
         @Test
         void bootstrap_isNoOp_whenAlreadyAtLatestVersion() {
@@ -150,7 +159,7 @@ class SchemaHistoryEvolutionPgTest {
 
             repository().bootstrap(connector).await().onFailure(cause -> fail("second bootstrap failed: " + cause.message()));
 
-            assertThat(connector.metaVersion()).isEqualTo(2);
+            assertThat(connector.metaVersion()).isEqualTo(3);
             assertThat(connector.scalarLong("SELECT count(*) AS c FROM aether_schema_history_meta")).isEqualTo(1);
             assertThat(connector.hasColumn("status")).isTrue();
             assertThat(connector.hasColumn("statements_completed")).isTrue();
@@ -295,6 +304,11 @@ class SchemaHistoryEvolutionPgTest {
         private boolean columnNotNull(String column) {
             return "NO".equals(scalarString("SELECT is_nullable AS s FROM information_schema.columns "
                                             + "WHERE table_name = 'aether_schema_history' AND column_name = '" + column + "'"));
+        }
+
+        private String primaryKeyColumns() {
+            return scalarString("SELECT string_agg(column_name, ',' ORDER BY ordinal_position) AS s "
+                                + "FROM information_schema.key_column_usage WHERE table_name = 'aether_schema_history'");
         }
 
         private long scalarLong(String sql) {
