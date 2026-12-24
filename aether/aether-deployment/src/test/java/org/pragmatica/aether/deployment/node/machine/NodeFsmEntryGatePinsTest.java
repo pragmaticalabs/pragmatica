@@ -62,6 +62,18 @@ class NodeFsmEntryGatePinsTest {
         assertThat(boundTimers(loaded)).as("SINGLE_WRITE is not bounded").isEmpty();
     }
 
+    /// Red when: `Redrive.rebuildForward` starts the chain of an unconfirmed write for a version no target names.
+    @Test
+    @DisplayName("R-3.4.5: a rebuilt write for a version no target names parks and writes no ACTIVE")
+    void redrive_ofAnUnnamedVersion_parksAndWritesNothing() {
+        var h = new NodeHarness().establish();
+        var step = rebuild(h, SliceObservedState.ACTIVE, SliceObservedState.ACTIVATING);
+
+        assertThat(step.instance(ARTIFACT).parked().isPresent()).isTrue();
+        assertThat(step.instance(ARTIFACT).chain().isEmpty()).isTrue();
+        assertThat(step.effects().stream().filter(NodeFsmEffect.Submit.class::isInstance)).isEmpty();
+    }
+
     private static List<NodeFsmEffect.Schedule> boundTimers(Transition step) {
         return step.effects()
                    .stream()

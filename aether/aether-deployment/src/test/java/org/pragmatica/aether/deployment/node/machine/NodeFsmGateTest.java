@@ -111,6 +111,70 @@ class NodeFsmGateTest {
             assertThat(h.effectsOf(NodeFsmEffect.Warn.class)).hasSize(1);
         }
 
+        /// Red when: a warned park that ends without a start stays unannounced: the goal replaced by an unload, or removed.
+        @Test
+        @DisplayName("NT-71 B-158: a warned park ended by an unload goal or a removed goal raises the deferral-ended recovery")
+        void nt71_warnedParkEndedWithoutStart_raisesTheRecovery() {
+            var unloaded = warnedPark();
+
+            unloaded.goal(ARTIFACT, SliceGoal.UNLOADED, G2);
+
+            assertDeferralEnded(unloaded);
+
+            var removed = warnedPark();
+
+            removed.removeGoal(ARTIFACT);
+
+            assertDeferralEnded(removed);
+        }
+
+        /// Red when: a park whose goal is gone at re-entry is kept, so its warning is never recovered.
+        @Test
+        @DisplayName("NT-71 B-158: a warned park whose goal is gone at re-entry raises the deferral-ended recovery")
+        void nt71_warnedParkStaleAtEntry_raisesTheRecovery() {
+            var h = warnedPark();
+
+            h.feed(new NodeFsmInput.QuorumDisappeared());
+            h.desired.remove(ARTIFACT);
+            h.establish();
+
+            assertDeferralEnded(h);
+        }
+
+        private NodeHarness warnedPark() {
+            var h = new NodeHarness();
+
+            h.establish().goal(ARTIFACT, SliceGoal.LOADED, G1);
+            h.advance(h.timings.parkedBoundMs());
+
+            assertThat(h.effectsOf(NodeFsmEffect.Warn.class)).as("precondition: warned").hasSize(1);
+
+            return h;
+        }
+
+        private void assertDeferralEnded(NodeHarness h) {
+            assertThat(h.effectsOf(NodeFsmEffect.WarnResolved.class)).hasSize(1);
+            assertThat(h.effectsOf(NodeFsmEffect.WarnResolved.class).getFirst().code()).isEqualTo(OperatorWarningCode.SLICE_START_DEFERRAL_ENDED.code());
+            assertThat(h.record(ARTIFACT).parked().isEmpty()).isTrue();
+        }
+
+        /// Red when: a routing entry that arrives after the target does not re-drive the start parked for the old version.
+        @Test
+        @DisplayName("NT-71 B-154: a routing entry arriving after the target re-drives the parked old version")
+        void gate_routingAfterTheTarget_redrivesTheParkedOldVersion() {
+            var old = org.pragmatica.aether.artifact.Artifact.artifact("org.example:orders:0.9.0").unwrap();
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).goal(old, SliceGoal.LOADED, G1);
+
+            assertThat(h.record(old).parked().isPresent()).as("precondition: refused").isTrue();
+
+            h.feed(new NodeFsmInput.RoutingPut(old.base(), old.version(), ARTIFACT.version()));
+
+            assertThat(h.state(old).or(SliceObservedState.UNKNOWN)).isEqualTo(SliceObservedState.LOADED);
+            assertThat(h.record(old).parked().isEmpty()).isTrue();
+        }
+
         /// Red when: a version a rolling update names is refused (the routing entry is ignored), or an absent target permits.
         @Test
         @DisplayName("NT-71 B-154: a routing entry that names the version permits it while a target exists")
