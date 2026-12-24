@@ -943,6 +943,30 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
     }
 
+    /// The slice is scaled down while that put is in flight, so the store refuses the put. Red when: the put is forgotten, or it is sent again
+    /// with the count the slice had before.
+    @Test
+    void targetScaled_besideAPutOfTheSameVersion_thePutLandsWithTheNewCount() {
+        nodesFollowTheirGoals();
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        h.clearLog();
+        LcSupport.publish(h, blueprint(SHOP_V2, false, "attempt-v2", slice(ORDERS, 3, 1, Set.of())));
+        var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
+
+        h.seed(new SliceTargetKey(ORDERS.base()), target(ORDERS).unwrap().withInstances(2));
+        h.drain();
+        h.holdKinds = Set.of();
+        var settlement = h.applyHeld(put.correlationId());
+
+        assertThat(settlement).as("control: the store refuses the put").isInstanceOf(Settlement.Refused.class);
+        h.settleHeld(put, settlement);
+        nodesFollowTheirGoals();
+        h.advanceBySeconds(120);
+
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
+        assertThat(target(ORDERS).map(SliceTargetValue::targetInstances)).as("scaled count").isEqualTo(Option.some(2));
+    }
+
     /// Red when: a publish of the content that runs unloads a slice or loads it again.
     @Test
     void runningBlueprint_publishedAgain_restartsNothing() {

@@ -480,41 +480,46 @@ public sealed interface Blueprints {
     /// count and the default placement otherwise. Pure: `updatedAt` is the step's wall clock.
     static SliceTargetValue declaredTarget(ClusterModel m, Ctx ctx, BlueprintId owner, ResolvedSlice slice) {
         var artifact = slice.artifact();
-        var some = Option.some(owner);
 
-        return m.targets.get(artifact.base())
-                        .map(committed -> redeclared(committed, ctx, artifact, slice, some))
-                        .or(() -> new SliceTargetValue(artifact.version(),
-                                                       slice.instances(),
-                                                       slice.minAvailable(),
-                                                       some,
-                                                       PLACEMENT_DEFAULT,
-                                                       ctx.nowMs(),
-                                                       slice.maxInstances(),
-                                                       slice.scaleUpThreshold(),
-                                                       slice.scaleDownThreshold()));
+        return overCommitted(m,
+                             ctx,
+                             artifact.base(),
+                             new SliceTargetValue(artifact.version(),
+                                                  slice.instances(),
+                                                  slice.minAvailable(),
+                                                  Option.some(owner),
+                                                  PLACEMENT_DEFAULT,
+                                                  ctx.nowMs(),
+                                                  slice.maxInstances(),
+                                                  slice.scaleUpThreshold(),
+                                                  slice.scaleDownThreshold()));
+    }
+
+    private static SliceTargetValue overCommitted(ClusterModel m,
+                                                  Ctx ctx,
+                                                  ArtifactBase base,
+                                                  SliceTargetValue declared) {
+        return m.targets.get(base)
+                        .map(committed -> redeclared(committed, ctx, declared))
+                        .or(declared);
     }
 
     /// The carried count is clamped into the new bounds `[minAvailable, maxInstances]`; where they contradict, the minimum wins.
-    private static SliceTargetValue redeclared(SliceTargetValue committed,
-                                               Ctx ctx,
-                                               Artifact artifact,
-                                               ResolvedSlice slice,
-                                               Option<BlueprintId> owner) {
-        var cappedAtMax = slice.maxInstances()
-                               .map(max -> Math.min(committed.targetInstances(),
-                                                    max))
-                               .or(committed.targetInstances());
+    private static SliceTargetValue redeclared(SliceTargetValue committed, Ctx ctx, SliceTargetValue declared) {
+        var cappedAtMax = declared.maxInstances()
+                                  .map(max -> Math.min(committed.targetInstances(),
+                                                       max))
+                                  .or(committed.targetInstances());
 
-        return new SliceTargetValue(artifact.version(),
-                                    Math.max(slice.minAvailable(), cappedAtMax),
-                                    slice.minAvailable(),
-                                    owner,
+        return new SliceTargetValue(declared.currentVersion(),
+                                    Math.max(declared.minInstances(), cappedAtMax),
+                                    declared.minInstances(),
+                                    declared.owningBlueprint(),
                                     committed.placement(),
                                     ctx.nowMs(),
-                                    slice.maxInstances(),
-                                    slice.scaleUpThreshold(),
-                                    slice.scaleDownThreshold());
+                                    declared.maxInstances(),
+                                    declared.scaleUpThreshold(),
+                                    declared.scaleDownThreshold());
     }
 
     // -- C8, C9: AppBlueprintRemove --------------------------------------------------------------------------------
@@ -677,6 +682,7 @@ public sealed interface Blueprints {
         m.pendingTargetPuts.get(base)
                            .filter(pending -> pending.currentVersion()
                                                      .equals(value.currentVersion()))
+                           .filter(pending -> landed(m, base, pending))
                            .onPresent(_ -> m.pendingTargetPuts = m.pendingTargetPuts.remove(base));
         endAwaited(m,
                    ctx,
@@ -804,12 +810,13 @@ public sealed interface Blueprints {
                                       SliceTargetValue pending,
                                       long bound) {
         var artifact = base.withVersion(pending.currentVersion());
+        var landed = landed(m, base, pending);
 
-        if (permits(m, artifact) || !m.blueprintsByArtifact.containsKey(artifact) || !ownerPublished(m, pending)) {
+        if (landed || !m.blueprintsByArtifact.containsKey(artifact) || !ownerPublished(m, pending)) {
             return forgetPending(m,
                                  ctx,
                                  artifact,
-                                 permits(m, artifact)
+                                 landed
                                  ? "the committed target now names it"
                                  : "the blueprint is no longer desired");
         }
@@ -839,10 +846,46 @@ public sealed interface Blueprints {
         }
 
         if (resubmit) {
-            pending.owningBlueprint().onPresent(owner -> submitTargets(m, owner, List.of(targetPut(m, base, pending))));
+            pending.owningBlueprint().onPresent(owner -> resubmit(m, ctx, base, owner, pending));
         }
 
         return m;
+    }
+
+    /// The put goes out over the target the mirror holds now, so it carries the count and the placement of that target, not of the one it
+    /// was built from.
+    private static ClusterModel resubmit(ClusterModel m,
+                                         Ctx ctx,
+                                         ArtifactBase base,
+                                         BlueprintId owner,
+                                         SliceTargetValue pending) {
+        var target = overCommitted(m, ctx, base, pending);
+
+        m.pendingTargetPuts = m.pendingTargetPuts.put(base, target);
+
+        return submitTargets(m, owner, List.of(targetPut(m, base, target)));
+    }
+
+    /// The committed target names the version of the pending put with the owner and the bounds the put declares. Another write of the target
+    /// at the same version makes the store refuse the put, so the version alone does not tell that the put landed. During a rolling
+    /// update it does: the put must not change a target the rollout moves.
+    private static boolean landed(ClusterModel m, ArtifactBase base, SliceTargetValue pending) {
+        var declared = m.targets.get(base).filter(target -> sameDeclaration(target, pending)).isPresent();
+
+        return permits(m,
+                       base.withVersion(pending.currentVersion())) && (declared || m.routings.containsKey(base));
+    }
+
+    private static boolean sameDeclaration(SliceTargetValue target, SliceTargetValue pending) {
+        return target.owningBlueprint()
+                     .equals(pending.owningBlueprint())
+               && target.minInstances() == pending.minInstances()
+               && target.maxInstances()
+                        .equals(pending.maxInstances())
+               && target.scaleUpThreshold()
+                        .equals(pending.scaleUpThreshold())
+               && target.scaleDownThreshold()
+                        .equals(pending.scaleDownThreshold());
     }
 
     /// The blueprint that declared the pending put is still published: a re-send is witnessed on it (CF-5), so a put whose owner is
