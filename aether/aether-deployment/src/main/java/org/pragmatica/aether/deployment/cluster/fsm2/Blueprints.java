@@ -359,8 +359,8 @@ public sealed interface Blueprints {
         return List.copyOf(lastByBase.values());
     }
 
-    /// C4: the target of every declared slice, in one transaction, plus the judgment removes of a republish (NT-27). A re-drive
-    /// (`republish == false`) repeats the targets and leaves the judgments alone: a permanent failure survives it.
+    /// C4: the target of every declared slice, in one transaction, plus the judgment removes of a republish (NT-27, [#supersededJudgment]). A
+    /// re-drive (`republish == false`) repeats the targets and leaves the judgments alone: a permanent failure survives it.
     private static ClusterModel declare(ClusterModel m,
                                         Ctx ctx,
                                         BlueprintId id,
@@ -368,19 +368,35 @@ public sealed interface Blueprints {
                                         boolean republish) {
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
 
-        slices.forEach(slice -> mutations.addAll(declareSlice(m, ctx, id, slice, republish)));
+        slices.forEach(slice -> mutations.addAll(declareSlice(m,
+                                                              ctx,
+                                                              id,
+                                                              slice,
+                                                              supersededJudgment(m, id, slice.artifact(), republish))));
 
         return submitTargets(m, id, mutations);
     }
 
+    /// The removal of the artifact's judgment by a republish of `id`, unless its permanent mark judged the attempt being put (#4049): a late put of a
+    /// failed attempt does not take back that failure, and the rollback is derived from the mark until it commits (`Outcomes.rollbackMarked`).
+    private static Option<KVCommand.Mutation<AetherKey, AetherValue>> supersededJudgment(ClusterModel m,
+                                                                                         BlueprintId id,
+                                                                                         Artifact artifact,
+                                                                                         boolean republish) {
+        return republish && !Outcomes.judgedAttempt(m, artifact, Outcomes.attemptOf(m, id))
+               ? judgmentRemoval(m, artifact)
+               : Option.none();
+    }
+
     /// The slices of a restored blueprint. The rollback put their targets itself ([#rollbackTargets]), so only a slice that still lacks its
-    /// target is declared. The judgments go either way: a mark can commit after the rollback was drafted.
+    /// target is declared. The judgments go either way, also one of the attempt the restored value carries: that is the rolled-back attempt, and
+    /// a mark can commit after the rollback was drafted.
     private static ClusterModel declareRestored(ClusterModel m, Ctx ctx, BlueprintId id, List<ResolvedSlice> slices) {
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
 
         slices.forEach(slice -> mutations.addAll(targetRestored(m, id, slice)
                                                  ? judgmentOnly(m, slice)
-                                                 : declareSlice(m, ctx, id, slice, true)));
+                                                 : declareSlice(m, ctx, id, slice, judgmentRemoval(m, slice.artifact()))));
 
         return submitTargets(m, id, mutations);
     }
@@ -430,24 +446,21 @@ public sealed interface Blueprints {
                                            m.blueprints.get(owner).map(value -> (Object) value));
     }
 
-    /// One declared slice: its target is recorded as in flight and put; a republish drops the artifact's judgment in the same
-    /// transaction (G-R.1: one batch), so a refused batch cannot leave the mark erased without the republish.
+    /// One declared slice: its target is recorded as in flight and put; `judgment`, the removal of the artifact's judgment if the caller drops
+    /// it, goes in the same transaction (G-R.1: one batch), so a refused batch cannot leave the mark erased without the put.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> declareSlice(ClusterModel m,
                                                                                  Ctx ctx,
                                                                                  BlueprintId id,
                                                                                  ResolvedSlice slice,
-                                                                                 boolean republish) {
+                                                                                 Option<KVCommand.Mutation<AetherKey, AetherValue>> judgment) {
         var target = declaredTarget(m, ctx, id, slice);
         var base = slice.artifact().base();
 
         m.pendingTargetPuts = m.pendingTargetPuts.put(base, target);
 
-        return republish
-               ? Stream.concat(Stream.of(targetPut(m, base, target)),
-                               judgmentRemoval(m,
-                                               slice.artifact()).stream())
-                       .toList()
-               : List.of(targetPut(m, base, target));
+        return Stream.concat(Stream.of(targetPut(m, base, target)),
+                             judgment.stream())
+                     .toList();
     }
 
     /// #4049: a removal batch commits only while its blueprint is still absent, as the mirror holds it when the batch is built: a republish

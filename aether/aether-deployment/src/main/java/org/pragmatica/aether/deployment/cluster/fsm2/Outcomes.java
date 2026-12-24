@@ -205,7 +205,8 @@ public sealed interface Outcomes {
                           .or(false);
     }
 
-    private static boolean judgedAttempt(ClusterModel m, Artifact artifact, String attempt) {
+    /// The permanent mark of `artifact`, if any, judged `attempt`.
+    static boolean judgedAttempt(ClusterModel m, Artifact artifact, String attempt) {
         return m.judgments.get(artifact)
                           .filter(ArtifactJudgmentValue::permanentFailure)
                           .map(judgment -> judgment.judgedAttempts()
