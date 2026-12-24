@@ -18,7 +18,6 @@ import static org.pragmatica.aether.config.cluster.ClusterBootstrapConfig.cluste
 import static org.pragmatica.aether.config.cluster.ClusterBootstrapConfigValidator.validate;
 import static org.pragmatica.aether.config.cluster.ClusterBootstrapConfigValidator.warnings;
 import static org.pragmatica.aether.config.cluster.ClusterIdentity.clusterIdentity;
-import static org.pragmatica.aether.config.cluster.CoreTopology.coreTopology;
 import static org.pragmatica.aether.config.cluster.CoreTopology.defaultCoreTopology;
 import static org.pragmatica.aether.config.cluster.FirewallRule.firewallRule;
 import static org.pragmatica.aether.config.cluster.InfrastructureConfig.infrastructureConfig;
@@ -461,22 +460,6 @@ class ClusterBootstrapConfigValidatorTest {
             validate(config)
                 .onSuccess(v -> Assertions.fail("Expected failure"))
                 .onFailure(cause -> assertThat(cause.message()).contains("PF-25").contains("auto-heal disable"));
-        }
-    }
-
-    @Nested
-    class CoreTopologyChecks {
-
-        @Test
-        void validate_maxUnavailableTooHigh_returnsError() {
-            var topology = coreTopology(none(), none(), 3);
-            var config = clusterBootstrapConfig(clusterIdentity("test", "1.0.0").unwrap(),
-                                                topology, validForgeConfig().sources(), Map.of(),
-                                                infrastructureConfig(),
-                                                defaultOperationsConfig(), java.util.Map.of());
-            validate(config)
-                .onSuccess(v -> Assertions.fail("Expected failure"))
-                .onFailure(cause -> assertThat(cause.message()).contains("REQ-3.3.7"));
         }
     }
 

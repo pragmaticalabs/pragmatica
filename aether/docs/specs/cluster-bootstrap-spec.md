@@ -179,7 +179,6 @@ This section carries **policy fields only**. The effective core count is derived
 |-------------------|------|----------|----------------------------------------------------|-----------------|
 | `min`             | int  | No       | Odd, >= 3, <= derived count                        | Derived count   |
 | `max`             | int  | No       | Odd, >= derived count                              | Derived count   |
-| `max_unavailable` | int  | No       | >= 1, upper-bounded by `(derived_count - 1) / 2`  | `1`             |
 
 **REQ-3.3.1**: The derived core count MUST be odd and >= 3. This is required for quorum-based consensus.
 
@@ -191,7 +190,7 @@ This section carries **policy fields only**. The effective core count is derived
 
 **REQ-3.3.6**: **CL-14** — Pre-flight validation WARNS (does not fail) if any single source holds more than half of total capacity (cores + workers, spot excluded). This complements CL-13 for non-quorum capacity planning.
 
-**REQ-3.3.7**: `max_unavailable` bounds how many cores may be drained simultaneously during a runtime-change rolling restart (see §9.3). The default `1` preserves quorum for any healthy cluster. The hard ceiling `(count - 1) / 2` is enforced at parse time — operators cannot request a value that would break quorum.
+**REQ-3.3.7**: Removed (#3925). `[cluster.core] max_unavailable` bounded a rolling restart that no command performs. A submitted configuration carrying it is refused (PF-26); a stored one is still read.
 
 ### 3.4 `[cluster.workers]` -- Worker Topology
 
@@ -970,13 +969,13 @@ The diff operates at `(source, role)` granularity. In this release `apply` actua
 | Remove role sub-table                | `-`    | Drain nodes in that sub-table (LIFO). Destroy.                                         |
 | Count increase in sub-table          | `~`    | Provision additional nodes. Join cluster.                                              |
 | Count decrease in sub-table          | `~`    | Drain excess (LIFO order). Destroy.                                                    |
-| Runtime change in sub-table          | `~`    | Rolling restart with `[cluster.core] max_unavailable` budget for cores; parallel for workers. |
+| Runtime change in sub-table          | `~`    | Rolling restart; parallel for workers. |
 | Source-level field change (DB URL, credentials) | `~` | Roll the whole source's nodes using the same rolling policy as runtime change.       |
 | Cluster-level only                   | `~`    | Update stored config. May trigger rolling restart for version changes.                 |
 
 **Source changes** (anything that changes the parent `[source.X]` table such as credentials, databases, region/zone, firewall rules) and **role-level count increases** are safe operations that use **replace-before-retire**: Aether provisions new nodes first, waits for them to catch up, drains old nodes, then destroys old. The cluster never drops below its original core count during a source change.
 
-**Runtime changes** (rolling the image or jvm args for an existing sub-table) use a rolling restart with `[cluster.core] max_unavailable` (default `1`) limiting concurrent core drains. Worker sub-tables parallelize. The roll reuses the existing `checkDisruptionBudget()` path so auto-heal and budget gates apply.
+**Runtime changes** (rolling the image or jvm args for an existing sub-table) use a rolling restart. Worker sub-tables parallelize. The roll reuses the existing `checkDisruptionBudget()` path so auto-heal and budget gates apply.
 
 **REQ-9.3.1**: The plan MUST be presented to the operator before execution. The `--dry-run` flag shows the plan and exits without executing.
 
@@ -1001,7 +1000,7 @@ Desired: 7 cores, 5 workers, 4 spot (3 sources)
       + core     count=2   instance=cx22   runtime=default
       + worker   count=2   instance=cx32   runtime=default
   ~ hetzner-eu-fsn1-dc14.core            count: 3 -> 5
-  ~ aws-us-east-1a.worker                runtime: ember -> container   (rolling, max_unavailable=1)
+  ~ aws-us-east-1a.worker                runtime: ember -> container   (rolling)
   + aws-us-east-1a.spot                  count=4   instance=t3.medium
   - legacy-office.worker                 (3 nodes will be drained and destroyed)
 ```
@@ -1539,7 +1538,6 @@ version = "1.0.0"
 [cluster.core]
 min = 3
 max = 9
-max_unavailable = 1
 
 [cluster.workers]
 # Workers are derived from [source.X.worker] sub-tables; this block is
