@@ -659,6 +659,11 @@ class EntityCommittedReadTest {
         volatile long sealedBelow;
         volatile Option<EntityCheckpoint> saved = Option.none();
 
+        /// Read element by element: a `subList` view of the copy-on-write list fails when a writer appends while it is read.
+        private List<byte[]> records(int from, int to) {
+            return IntStream.range(from, to).mapToObj(log::get).toList();
+        }
+
         long appendRaw(byte[] record) {
             log.add(record);
 
@@ -741,7 +746,7 @@ class EntityCommittedReadTest {
                 return Promise.success(List.of());
             }
 
-            return Promise.success(List.copyOf(log.subList((int) fromOffset, (int) Math.min(log.size(), fromOffset + maxRecords))));
+            return Promise.success(records((int) fromOffset, (int) Math.min(log.size(), fromOffset + maxRecords)));
         }
 
         @Override
@@ -804,7 +809,7 @@ class EntityCommittedReadTest {
                 return Option.none();
             }
 
-            var window = log.subList((int) Math.max(0, offset - 3), (int) offset + 1);
+            var window = records((int) Math.max(0, offset - 3), (int) offset + 1);
 
             return Option.some(java.nio.ByteBuffer.allocate(Integer.BYTES)
                                                   .putInt(window.stream().mapToInt(java.util.Arrays::hashCode).reduce(17, (h, e) -> 31 * h + e))
