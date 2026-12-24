@@ -392,7 +392,7 @@ wait_for_node_departure() {
                 return 0
             fi
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the departure events
     done
     return 1
 }
@@ -415,7 +415,7 @@ wait_for_replacement_of() {
                 return 0
             fi
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for a NODE_JOINED event
     done
     return 1
 }
@@ -533,7 +533,7 @@ wait_for_self_drain_event() {
         # Post-work deadline check: a single fetch can outlast the whole budget, and
         # sleeping again after that has already overshot compounds it.
         [ $SECONDS -lt $deadline ] || break
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for self-drain
     done
     SELF_DRAIN_WAIT_ELAPSED=$((SECONDS - started))
     return 1
@@ -698,6 +698,6 @@ wait_for_node_removed() {
         if [ $SECONDS -ge $deadline ]; then
             return 1
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the expected state
     done
 }
