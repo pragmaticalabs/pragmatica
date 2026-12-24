@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
@@ -22,6 +23,7 @@ import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.config.StorageConfig;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.StreamConfig;
@@ -48,10 +50,12 @@ import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 /// but its segment refs, so `AetherNode` must hand the sealer a sink that makes each no-WAL seal's ref durable before
 /// the seal resolves (`RefDurability.snapshotted(streams.snapshotManager())`). The stream-module
 /// tests pin the sink given either durability; what they cannot pin is which one `assembleNode` wires. So on a booted
-/// node whose explicit `wal_path` is unwritable while `segments/` is not -- the reachable no-WAL state, degraded with a
-/// WARN because the node is built outside `Main` -- seal with the periodic snapshot tick cancelled, then rebuild the
+/// node that holds its stream volume and knows its storage id, but whose WAL directory is unwritable while `segments/` is not
+/// -- the reachable no-WAL state (#3923: a node without an id has no `segments/` either), degraded with a WARN because the
+/// node is built outside `Main` -- seal with the periodic snapshot tick cancelled, then rebuild the
 /// floor from the snapshot ON DISK, the way the next boot would: it must cover what was sealed.
 class NoWalSealSnapshotBootTest {
+    private static final String NODE = "nowal-seal-snapshot-boot-test";
     private static final String STREAM = "orders";
     private static final int PARTITION = 0;
     private static final int RING_EVENTS = 20;
@@ -83,7 +87,7 @@ class NoWalSealSnapshotBootTest {
     @Test
     @Timeout(value = 90, unit = SECONDS)
     void noWalSeal_isOnDiskBeforeItCompletes_soARebuiltFloorCoversIt() throws IOException {
-        Files.writeString(tempDir.resolve("wal-is-a-file"), "not a directory");
+        seedVolumeWithABlockedWal();
         node = AetherNode.aetherNode(minimalConfig(), () -> {})
                          .onFailure(cause -> fail("boot must succeed (no-WAL degrades outside Main): " + cause.message()))
                          .unwrap();
@@ -99,7 +103,7 @@ class NoWalSealSnapshotBootTest {
         var snapshots = streamsSnapshotManager();
 
         createStream(manager);
-        assertThat(hasWal(manager)).as("fixture: the unwritable wal_path left this partition without a WAL").isFalse();
+        assertThat(hasWal(manager)).as("fixture: the unwritable WAL directory left this partition without a WAL").isFalse();
         IntStream.range(0, EVENTS).forEach(i -> publish(manager, i));
         // Every evicted offset sealed: no seal is left in flight to write into the temp dir after stop, and since a
         // seal's ref is persisted BEFORE it is indexed, every snapshot those seals force is already on disk.
@@ -181,8 +185,18 @@ class NoWalSealSnapshotBootTest {
         assertThat(condition.getAsBoolean()).as("%s within %d ms", what, AWAIT_MS).isTrue();
     }
 
+    /// A volume an earlier boot gave its id, where a regular FILE is in the place of this node's WAL directory: the boot takes the
+    /// volume, the WAL directory cannot be created, and `segments/` beside it can.
+    private void seedVolumeWithABlockedWal() throws IOException {
+        var volume = tempDir.resolve("stream-segments");
+        var streamDir = Files.createDirectories(volume.resolve(NODE));
+
+        Files.writeString(volume.resolve(StorageIdentityLock.ID_FILE), UUID.randomUUID().toString());
+        Files.writeString(streamDir.resolve("wal"), "not a directory");
+    }
+
     private AetherNodeConfig minimalConfig() {
-        var self = NodeId.nodeId("nowal-seal-snapshot-boot-test").unwrap();
+        var self = NodeId.nodeId(NODE).unwrap();
         var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap());
         // Everything on disk lands under tempDir: `content` and the stream data dir derive from this path.
         var artifactsConfig = new StorageConfig(8L * 1024 * 1024,
@@ -194,17 +208,6 @@ class NoWalSealSnapshotBootTest {
                                                 5,
                                                 "",
                                                 false);
-
-        // An explicit wal_path under a regular FILE: the node-id subdirectory cannot be created, while the derived
-        // `segments/` under `artifacts` can -- exactly the reachable no-WAL state.
-        var streamsConfig = StorageConfig.storageConfig(8L * 1024 * 1024,
-                                                        DISK_MAX_BYTES,
-                                                        tempDir.resolve("streams").toString(),
-                                                        tempDir.resolve("streams-snapshots").toString(),
-                                                        1000,
-                                                        "60s",
-                                                        5,
-                                                        tempDir.resolve("wal-is-a-file").toString());
 
         return AetherNodeConfig.builder()
                                 .self(self)
@@ -220,7 +223,7 @@ class NoWalSealSnapshotBootTest {
                                 .configProvider(Option.none())
                                 .environment(Option.none())
                                 .managementHttpProtocol(HttpProtocol.H1)
-                                .storageConfig(Map.of("artifacts", artifactsConfig, "streams", streamsConfig))
+                                .storageConfig(Map.of("artifacts", artifactsConfig))
                                 .build();
     }
 }

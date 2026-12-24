@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.http;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +53,7 @@ import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.lang.Unit.unit;
 
 /// Stage 2 of deadline propagation, receiver side: a forwarded request carries the sender's
@@ -67,11 +69,13 @@ class AppHttpServerForwardBudgetTest {
     private RecordingClusterNetwork network;
     private CountingRouter router;
     private AppHttpServer server;
+    private Serializer serializer;
 
     @BeforeEach
     void setUp() {
         network = new RecordingClusterNetwork();
         router = new CountingRouter();
+        serializer = new StubSerializer();
         server = server(new StubDeserializer(context("/local/thing")));
     }
 
@@ -86,7 +90,7 @@ class AppHttpServerForwardBudgetTest {
                                              HttpRouteRegistry.httpRouteRegistry(),
                                              Option.some(new StubRoutePublisher("GET", "/local/", SELF_NODE, router)),
                                              Option.some(network),
-                                             Option.some(new StubSerializer()),
+                                             Option.some(serializer),
                                              Option.some(deserializer),
                                              Option.none(),
                                              collector,
@@ -143,6 +147,22 @@ class AppHttpServerForwardBudgetTest {
         assertThat(((HttpForwardResponse) network.sentMessages().getFirst()).success()).isFalse();
     }
 
+    /// The response of a served request cannot be encoded: the requester still gets one answer, a failure.
+    @Test
+    void onHttpForwardRequest_responseEncodingFails_answersOneFailure() {
+        serializer = new UnencodableResponseSerializer();
+
+        server(new StubDeserializer(context("/local/thing"))).onHttpForwardRequest(forwardRequest("corr-unencodable",
+                                                                                                 Deadline.NO_BUDGET));
+
+        assertThat(network.sentMessages()).hasSize(1);
+        var response = (HttpForwardResponse) network.sentMessages().getFirst();
+
+        assertThat(response.success()).isFalse();
+        assertThat(response.correlationId()).isEqualTo("corr-unencodable");
+        assertThat(new String(response.payload())).startsWith("Response serialization failed");
+    }
+
     /// #2249 F5: a response over the cluster frame limit is never sent; the ingress gets a small 502 ProblemDetail
     /// as an ordinary answer instead, and the lane is never handed an oversized frame.
     @Test
@@ -158,13 +178,86 @@ class AppHttpServerForwardBudgetTest {
         assertThat(response.payload().length).as("never the oversized payload").isLessThanOrEqualTo(network.rejectPayloadsOver);
         var answered = StubSerializer.lastEncoded;
         assertThat(answered.statusCode()).isEqualTo(502);
-        assertThat(new String(answered.body())).contains(AppHttpServerAdapter.RESPONSE_TOO_LARGE_DETAIL);
+        assertThat(new String(answered.body())).contains(ForwardReplySender.RESPONSE_TOO_LARGE_DETAIL);
         // #2791: the 502 is a problem document.
         assertThat(answered.headers().get("Content-Type")).startsWith("application/problem+json");
         var problem = ProblemDetailJson.CODEC.decode(answered.body()).unwrap();
 
         assertThat(problem.status()).isEqualTo(502);
         assertThat(problem.type()).as("no cause behind it: about:blank").isEqualTo("about:blank");
+    }
+
+    /// #4063: a refused first send lost the only reply, and the ingress answered 503 for a request this node had served.
+    @Test
+    void onHttpForwardRequest_firstReplySendRefused_theCallerStillReceivesTheAnswerOnce() {
+        network.refusalsLeft = 1;
+
+        server.onHttpForwardRequest(forwardRequest("corr-refused-once", 30_000));
+        awaitDelivery();
+
+        assertThat(network.delivered()).as("the refused answer is re-sent, and arrives once").hasSize(1);
+        var response = (HttpForwardResponse) network.delivered().getFirst();
+        assertThat(response.correlationId()).isEqualTo("corr-refused-once");
+        assertThat(response.success()).isTrue();
+        assertThat(router.handleCount()).as("the reply is re-sent, the slice is not re-run").isEqualTo(1);
+    }
+
+    /// #4063: the failure answer and the not-applied answer leave through the same path as the success answer.
+    @Test
+    void onHttpForwardRequest_firstSendOfAFailureAnswerRefused_isResentOnce() {
+        network.refusalsLeft = 1;
+        router.response = org.pragmatica.lang.utils.Causes.cause("slice blew up").promise();
+
+        server.onHttpForwardRequest(forwardRequest("corr-failed-refused", 30_000));
+        awaitDelivery();
+
+        assertThat(network.delivered()).hasSize(1);
+        assertThat(((HttpForwardResponse) network.delivered().getFirst()).success()).isFalse();
+    }
+
+    @Test
+    void onHttpForwardRequest_firstSendOfANotAppliedAnswerRefused_isResentOnce() {
+        network.refusalsLeft = 1;
+
+        server(new StubDeserializer(context("/elsewhere/thing"))).onHttpForwardRequest(forwardRequest("corr-unrouted-refused", 30_000));
+        awaitDelivery();
+
+        assertThat(network.delivered()).hasSize(1);
+        assertThat(((HttpForwardNotApplied) network.delivered().getFirst()).reason()).isEqualTo(NotAppliedReason.ROUTE_NOT_FOUND);
+    }
+
+    /// Control for the refused sends above: a reply written on its first send is never sent again.
+    @Test
+    void onHttpForwardRequest_firstReplySendWritten_isSentExactlyOnce() {
+        server.onHttpForwardRequest(forwardRequest("corr-written", 30_000));
+        awaitDelivery();
+
+        assertThat(network.sentMessages()).hasSize(1);
+        assertThat(network.delivered()).hasSize(1);
+    }
+
+    /// #4063: every send is refused, so a re-send stays armed; after the stop none runs. 1.5 s covers the holds that would
+    /// otherwise follow (at most 300, 600 ms).
+    @Test
+    void stop_withARefusedReplyPending_sendsNothingFurther() {
+        network.refusalsLeft = Integer.MAX_VALUE;
+        server.onHttpForwardRequest(forwardRequest("corr-stopped", 30_000));
+        await().atMost(Duration.ofSeconds(5)).until(() -> !network.sentMessages().isEmpty());
+
+        server.stop().await();
+        var sentAtStop = network.sentMessages().size();
+
+        await().during(Duration.ofMillis(1_500))
+               .atMost(Duration.ofSeconds(5))
+               .until(() -> network.sentMessages().size() == sentAtStop);
+    }
+
+    /// Waits for the first delivery (5 s at most), then past the longest second hold (600 ms), so a duplicate would show.
+    private void awaitDelivery() {
+        await().atMost(Duration.ofSeconds(5)).until(() -> !network.delivered().isEmpty());
+        await().during(Duration.ofMillis(800))
+               .atMost(Duration.ofSeconds(5))
+               .until(() -> network.delivered().size() == 1);
     }
 
     @Test
@@ -370,7 +463,9 @@ class AppHttpServerForwardBudgetTest {
 
     private static final class RecordingClusterNetwork implements ClusterNetwork {
         private final List<ProtocolMessage> sentMessages = new ArrayList<>();
+        private final List<ProtocolMessage> delivered = new ArrayList<>();
         private volatile int rejectPayloadsOver = Integer.MAX_VALUE;
+        private volatile int refusalsLeft;
 
         /// The transport's frame check, scaled down: a forward response whose payload exceeds the bound is refused.
         @Override
@@ -384,6 +479,11 @@ class AppHttpServerForwardBudgetTest {
             return List.copyOf(sentMessages);
         }
 
+        /// What the peer received: every send but the refused ones.
+        synchronized List<ProtocolMessage> delivered() {
+            return List.copyOf(delivered);
+        }
+
         @Override public <M extends ProtocolMessage> Unit broadcast(M message) {return unit();}
 
         @Override public void connect(NetworkServiceMessage.ConnectNode connectNode) {}
@@ -394,6 +494,12 @@ class AppHttpServerForwardBudgetTest {
 
         @Override public synchronized <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
             sentMessages.add(message);
+
+            if (refusalsLeft > 0) {
+                refusalsLeft--;
+                return Promise.success(new WriteOutcome.BackpressureRefused(nodeId));
+            }
+            delivered.add(message);
             return Promise.success(new WriteOutcome.Sent(nodeId));
         }
 
@@ -419,6 +525,17 @@ class AppHttpServerForwardBudgetTest {
             if (value instanceof HttpResponseData data) {
                 lastEncoded = data;
                 return new byte[Math.max(1, Math.min(data.body().length, 64 * 1024))];
+            }
+            return new byte[] {2};
+        }
+    }
+
+    private static final class UnencodableResponseSerializer implements Serializer {
+        @Override public <T> void write(ByteBuf byteBuf, T object) {}
+
+        @Override public <T> byte[] encode(T value) {
+            if (value instanceof HttpResponseData) {
+                throw new IllegalStateException("unencodable response");
             }
             return new byte[] {2};
         }
