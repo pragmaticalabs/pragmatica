@@ -1374,14 +1374,20 @@ public enum OperatorWarningCode {
     STREAM_CATALOG_ENTRY_REFUSED("stream-catalog-entry-refused", "stream-catalog", WarningLevel.WARNING),
     /// The recovery of [#STREAM_CATALOG_ENTRY_REFUSED], same subject (#4470): nothing refuses the configuration any more, because it was changed or
     /// is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery.
-    STREAM_CATALOG_ENTRY_ACCEPTED("stream-catalog-entry-accepted", "stream-catalog", WarningLevel.INFO, STREAM_CATALOG_ENTRY_REFUSED),
+    STREAM_CATALOG_ENTRY_ACCEPTED("stream-catalog-entry-accepted",
+                                  "stream-catalog",
+                                  WarningLevel.INFO,
+                                  STREAM_CATALOG_ENTRY_REFUSED),
     /// The committed configuration of a stream asks for a change an existing stream cannot take (#4470), so its catalog entry keeps the earlier
     /// settings. Raised by the leader, once per leadership while the difference lasts. Subject is the stored configuration name. Closed by
     /// [#STREAM_SETTINGS_CHANGE_SETTLED].
     STREAM_SETTINGS_CHANGE_REFUSED("stream-settings-change-refused", "stream-catalog", WarningLevel.WARNING),
     /// The recovery of [#STREAM_SETTINGS_CHANGE_REFUSED], same subject (#4470): the committed configuration asks for no refused change any more, or
     /// is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery.
-    STREAM_SETTINGS_CHANGE_SETTLED("stream-settings-change-settled", "stream-catalog", WarningLevel.INFO, STREAM_SETTINGS_CHANGE_REFUSED),
+    STREAM_SETTINGS_CHANGE_SETTLED("stream-settings-change-settled",
+                                   "stream-catalog",
+                                   WarningLevel.INFO,
+                                   STREAM_SETTINGS_CHANGE_REFUSED),
     /// The leader retired the catalog entry of a stream whose committed configuration is gone (#4470). INFO: a record of the end of the stream,
     /// it opens no alarm. Subject is the stream address.
     STREAM_DEFINITION_RETIRED("stream-definition-retired", "stream-catalog", WarningLevel.INFO),
