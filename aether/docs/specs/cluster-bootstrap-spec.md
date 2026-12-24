@@ -1024,7 +1024,6 @@ Apply these changes? [y/N]
 | `aether cluster bootstrap --config <file> --resume` | Resume failed bootstrap from last successful phase |
 | `aether cluster apply --config <file>` | Desired-state diff and apply |
 | `aether cluster apply --config <file> --dry-run` | Show diff plan only |
-| `aether cluster apply --config <file> --yes` | Apply without confirmation prompt |
 | `aether cluster destroy [--yes]` | Full cluster teardown |
 
 ### 10.2 Operational Commands
