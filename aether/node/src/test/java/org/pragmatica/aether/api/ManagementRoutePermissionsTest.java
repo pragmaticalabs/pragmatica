@@ -4,9 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api;
 
+import java.util.Set;
+
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.management.route.ManagementRoute;
+import org.pragmatica.http.HttpMethod;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.http.handler.security.RoutePermission.ADMIN_ONLY;
@@ -14,22 +17,31 @@ import static org.pragmatica.aether.http.handler.security.RoutePermission.ALL_AU
 import static org.pragmatica.aether.http.handler.security.RoutePermission.OPERATOR_AND_ABOVE;
 
 /// #299 — per-operation authorization keyed by the exact matched ManagementRoute, replacing coarse
-/// path-prefix matching. Verifies reads are VIEWER, operational mutations OPERATOR, destructive /
+/// path-prefix matching. Verifies reads are VIEWER (ADMIN when they return configuration values), operational mutations OPERATOR, destructive /
 /// identity mutations ADMIN, and that every route resolves to a deterministic per-operation role
 /// (no prefix over-reach, no collapse of all reads into one bucket).
 class ManagementRoutePermissionsTest {
+    private static final Set<ManagementRoute> CONFIGURATION_VALUE_READS = Set.of(ManagementRoute.CLUSTER_CONFIG_TEXT_GET);
 
     @Nested
     class Reads {
         @Test
-        void allGetRoutes_resolveToViewer() {
+        void getRoutes_resolveToViewer_exceptThoseReturningConfigurationValues() {
             for (var route : ManagementRoute.values()) {
-                if (route.method() == org.pragmatica.http.HttpMethod.GET) {
+                if (route.method() == HttpMethod.GET && !CONFIGURATION_VALUE_READS.contains(route)) {
                     assertThat(ManagementRoutePermissions.permissionFor(route))
                         .as("GET route %s must be VIEWER-readable", route)
                         .isEqualTo(ALL_AUTHENTICATED);
                 }
             }
+        }
+    }
+
+    @Nested
+    class ConfigurationValueReads {
+        @Test
+        void readsReturningConfigurationValues_areAdmin() {
+            assertThat(CONFIGURATION_VALUE_READS).allSatisfy(route -> assertThat(ManagementRoutePermissions.permissionFor(route)).isEqualTo(ADMIN_ONLY));
         }
     }
 

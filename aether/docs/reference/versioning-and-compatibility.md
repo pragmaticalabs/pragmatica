@@ -183,6 +183,14 @@ An `OPERATOR` key was enough before; it is now refused with HTTP 403, also with 
 every script or pipeline that applies a cluster configuration an `ADMIN` key. No other route changes its minimum role
 [mechanism: `ManagementRoutePermissions`].
 
+### Upgrade note: the configuration text needs an ADMIN key
+
+`GET /api/v1/cluster/config` no longer returns `tomlContent`. The text is answered by `GET /api/v1/cluster/config/text`,
+which needs a key with `authorization_role = "ADMIN"`, and `aether cluster export` calls that route. Before upgrading,
+give every script that exports the configuration an `ADMIN` key, and use a CLI of the same version as the cluster:
+an older CLI prints an empty text, a newer CLI gets HTTP 404 from an older cluster [mechanism: `ClusterExportCommand`,
+`ManagementRoutePermissions`].
+
 ## Reference material
 
 - [`../contributors/envelope-versioning.md`](../contributors/envelope-versioning.md) — envelope

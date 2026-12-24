@@ -18,6 +18,7 @@ import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.CertificateStatusResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterConfigResponse;
+import org.pragmatica.aether.api.ManagementApiResponses.ClusterConfigTextResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterStatusNodeInfo;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterStatusResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.LoadBalancerStatusInfo;
@@ -119,6 +120,9 @@ public final class ClusterConfigRoutes implements RouteSource {
         return Stream.of(ManagementRoutes.<ClusterConfigResponse> route(ManagementRoute.CLUSTER_CONFIG_GET)
                                          .to(_ -> buildConfigResponse())
                                          .asJson(),
+                         ManagementRoutes.<ClusterConfigTextResponse> route(ManagementRoute.CLUSTER_CONFIG_TEXT_GET)
+                                         .to(_ -> buildConfigTextResponse())
+                                         .asJson(),
                          ManagementRoutes.<ProvisioningDiagnosticsResponse> route(ManagementRoute.CLUSTER_PROVISIONING_GET)
                                          .to(_ -> buildProvisioningResponse())
                                          .asJson(),
@@ -142,11 +146,27 @@ public final class ClusterConfigRoutes implements RouteSource {
         return lookupClusterConfig().map(ClusterConfigRoutes::toConfigResponse);
     }
 
-    private static ClusterConfigResponse toConfigResponse(ClusterConfigValue config) {
+    private Promise<ClusterConfigTextResponse> buildConfigTextResponse() {
+        return lookupClusterConfig().map(ClusterConfigRoutes::toConfigTextResponse);
+    }
+
+    private static ClusterConfigTextResponse toConfigTextResponse(ClusterConfigValue config) {
         // HTTP boundary: the response keeps its `String` field, and the bootstrap seed (no source TOML)
-        // renders as "", which the CLI readers already report as "no stored config".
-        return new ClusterConfigResponse(config.tomlContent().or(""),
-                                         config.clusterName(),
+        // renders as "".
+        return new ClusterConfigTextResponse(config.tomlContent().or(""),
+                                             config.clusterName(),
+                                             config.version(),
+                                             config.coreCount(),
+                                             toTopologyInfo(config),
+                                             config.coreMin(),
+                                             config.coreMax(),
+                                             config.deploymentType(),
+                                             config.configVersion(),
+                                             config.updatedAt());
+    }
+
+    private static ClusterConfigResponse toConfigResponse(ClusterConfigValue config) {
+        return new ClusterConfigResponse(config.clusterName(),
                                          config.version(),
                                          config.coreCount(),
                                          toTopologyInfo(config),
