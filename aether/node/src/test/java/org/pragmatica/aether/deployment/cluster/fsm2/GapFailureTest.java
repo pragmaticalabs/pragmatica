@@ -20,12 +20,14 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.lang.Option;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.consensus.NodeId;
 
 import org.junit.jupiter.api.Test;
@@ -367,8 +369,13 @@ class GapFailureTest {
         }
     }
 
+    private static Option<Version> ordersTarget(FsmHarness h) {
+        return h.store.get(new SliceTargetKey(ORDERS.base())).map(value -> ((SliceTargetValue) value).currentVersion());
+    }
+
     /// Red when: a fatal failure with a prior version recorded under ANOTHER blueprint id restores it by overwriting the failed id
-    /// (the failed blueprint stays) instead of putting the prior id and removing the failed one in the same transaction.
+    /// (the failed blueprint stays) instead of putting the prior id and removing the failed one in the same transaction; or the slice target
+    /// stays at the failed version, because that one is still published when the prior one is put (#4049).
     @Test
     void rollback_toAPriorVersionUnderAnotherId_putsItAndRemovesTheFailedOne() {
         var h = leader(DeploymentAtomicity.ALL_OR_NOTHING);
@@ -384,12 +391,14 @@ class GapFailureTest {
         h.seed(new DeploymentApplyKey(nextId), new DeploymentApplyValue(ATTEMPT, Option.some(prior), h.wallMs));
         h.seed(new AppBlueprintKey(nextId), next);
         h.drain();
+        assertThat(ordersTarget(h)).as("control: the failed version is the target").isEqualTo(Option.some(ORDERS_V2.version()));
         var sim = node(h, CORE_1, 11L);
 
         sim.follows(ORDERS_V2);
         h.drain();
         sim.fails(ORDERS_V2, true);
         h.drain();
+        assertThat(ordersTarget(h)).as("the prior version is the target again").isEqualTo(Option.some(ORDERS.version()));
         assertThat(h.store.get(new AppBlueprintKey(nextId)).isPresent()).as("the failed blueprint is gone").isFalse();
         assertThat(h.store.get(new AppBlueprintKey(prior.blueprint().id()))).as("the prior one is restored under its own id")
                   .isEqualTo(Option.some((AetherValue) prior));
