@@ -335,6 +335,35 @@ class StreamConfigCommitOutcomeTest {
         }
     }
 
+    /// With the committed count only the other setting differs, and that binding is refused by name all the same.
+    @Test
+    void bindingCreate_racingTheRow_withAnotherFixedSettingAndTheCommittedCount_isRefusedNamingTheSetting() {
+        for (var setting : FixedSetting.besidesPartitions()) {
+            manager.createDeclaredStream(config(COMMITTED));
+            var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+            assertRefusedNaming(StreamCreateOutcome.ensureExists(second, setting.changed(config(COMMITTED))),
+                                setting);
+            manager.destroyStream(STREAM);
+            assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
+        }
+    }
+
+    @Test
+    void bindingCreate_racingTheRow_withOtherFactorsAndTheCommittedCount_isRefusedByName() {
+        for (var factors : List.of(LOWER, HIGHER)) {
+            manager.createDeclaredStream(config(COMMITTED));
+            var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+            assertThat(causeOf(StreamCreateOutcome.ensureExists(second, config(factors)))).isEqualTo(new ChangedOnLiveResource("stream '" + STREAM
+                                                                                                                              + "'",
+                                                                                                                               COMMITTED,
+                                                                                                                               factors));
+            manager.destroyStream(STREAM);
+            assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
+        }
+    }
+
     @Test
     void bindingCreate_withOtherFactorsAndCount_isRefusedByName_appliedAndRaced() {
         for (var applied : List.of(true, false)) {
