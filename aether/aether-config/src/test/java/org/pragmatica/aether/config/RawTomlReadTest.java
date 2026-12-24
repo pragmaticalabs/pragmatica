@@ -7,16 +7,20 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Test;
@@ -28,15 +32,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// #4032 — reader -> table gate. A raw `TomlDocument` read of a key missing from the registry reads empty, silently,
 /// because the loader refuses such a key on input. This test counts the raw reads in every `src/main/java` file of the
-/// repository and compares them with `raw-toml-reads.txt`. More reads than listed fails, and so does fewer, so the list
-/// only shrinks. The fix for a new read is a `ConfigKey` obtained from `ConfigLayer.open`, not a new entry.
+/// repository and compares them with `raw-toml-reads.txt`. The count per file must equal the list: more reads fail, and so
+/// do fewer. Raising a number in the list passes the test, so it is a review matter. The fix for a new read is a
+/// `ConfigKey` obtained from `ConfigLayer.open`, not a new or raised entry.
+///
+/// Every public method of `TomlDocument` is either counted or listed here as reading no value, so a new accessor fails
+/// the build until it is put in one of the two.
 ///
 /// A read is a call by name and argument count, on any receiver: `getString`, `getInt`, `getLong`, `getDouble`,
-/// `getBoolean`, `getStringList`, `hasKey`, `getInlineTableArray` with two arguments, `getParsed` with four,
+/// `getBoolean`, `getStringList`, `hasKey`, `getInlineTableArray`, `getInlineTable`, `rawValue` with two arguments, `getParsed` with four,
 /// `getSection` and `getTableArray` with one. In a file that names `TomlDocument` or `TomlParser`, `sections()`,
 /// `tableArrays()` and method references to the names above count too. The parser and registry module is not scanned.
 ///
 /// Not seen (this is a source scan, it resolves no types):
+/// - one read removed and another added in the same file: the count does not change;
+/// - a call whose argument list has a comma inside a generic type argument: its arguments are miscounted;
 /// - a method reference, `sections()` or `tableArrays()` in a file that names neither type (a document held in `var`);
 /// - a read through the maps once taken: `getSection(..)` counts once however many keys are then looked up in it, and a
 ///   section map passed to another method is not followed;
@@ -60,12 +70,34 @@ class RawTomlReadTest {
                                                                     Map.entry("getStringList", 2),
                                                                     Map.entry("hasKey", 2),
                                                                     Map.entry("getInlineTableArray", 2),
+                                                                    Map.entry("getInlineTable", 2),
+                                                                    Map.entry("rawValue", 2),
                                                                     Map.entry("getParsed", 4),
                                                                     Map.entry("getSection", 1),
                                                                     Map.entry("getTableArray", 1));
 
+    /// The accessors that hand out every section or table array at once; counted in a file that names a document type.
+    private static final Set<String> WHOLE_MAPS = Set.of("sections/0", "tableArrays/0");
+
+    /// Public `TomlDocument` methods that read no value the caller chooses by section or table name, as
+    /// `name/parameters`.
+    private static final Set<String> READS_NO_VALUE = Set.of("equals/1",
+                                                             "hashCode/0",
+                                                             "toString/0",
+                                                             "typeMismatchLedger/0",
+                                                             "typeMismatches/0",
+                                                             "requireNoTypeMismatches/0",
+                                                             "recordingReads/0",
+                                                             "unreadNames/0",
+                                                             "keys/1",
+                                                             "sectionNames/0",
+                                                             "hasSection/1",
+                                                             "hasTableArray/1",
+                                                             "tableArrayNames/0",
+                                                             "with/3");
+
     private static final String NAMES = String.join("|", ARITY.keySet());
-    private static final Pattern CALL = Pattern.compile("\\.\\s*(" + NAMES + ")\\s*\\(");
+    private static final Pattern CALL = Pattern.compile("\\.\\s*(?:<[^()]*?>\\s*)?(" + NAMES + ")\\s*\\(");
     private static final Pattern WHOLE_DOCUMENT = Pattern.compile("\\.\\s*(sections|tableArrays)\\s*\\(\\s*\\)");
     private static final Pattern REFERENCE = Pattern.compile("::\\s*(" + NAMES + "|sections|tableArrays)\\b");
     private static final Pattern NAMES_A_DOCUMENT = Pattern.compile("\\bToml(Document|Parser)\\b");
@@ -79,9 +111,27 @@ class RawTomlReadTest {
         var violations = violations(listed(), actual(repositoryRoot()));
 
         assertThat(violations).as("raw TOML reads differ from %s; read through a ConfigKey from ConfigLayer.open, "
-                                 + "and lower or remove the entry of a file that reads less",
+                                 + "and lower or remove the entry of a file that reads less. If the call is not a TOML "
+                                 + "read, list the file (or raise its number) with that reason",
                                   LIST)
                   .isEmpty();
+    }
+
+    @Test
+    void publicMethods_ofTomlDocument_countedOrListedAsReadingNoValue() {
+        var counted = ARITY.entrySet().stream().map(entry -> entry.getKey() + "/" + entry.getValue());
+        var classified = Stream.of(counted,
+                                   WHOLE_MAPS.stream(),
+                                   READS_NO_VALUE.stream())
+                               .flatMap(Function.identity())
+                               .toList();
+        var declared = Arrays.stream(TomlDocument.class.getMethods())
+                             .filter(method -> method.getDeclaringClass() != Object.class)
+                             .map(method -> method.getName() + "/" + method.getParameterCount())
+                             .collect(Collectors.toSet());
+
+        assertThat(declared).as("count a new TomlDocument accessor in ARITY, or list it in READS_NO_VALUE")
+                  .containsExactlyInAnyOrderElementsOf(classified);
     }
 
     @Test
@@ -106,7 +156,7 @@ class RawTomlReadTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"doc.getString(\"node\", \"typo_key\")", "doc.getInt(section, key(a, b))", "load().getLong(\"a\", \"b\")", "doc.getDouble(\"a\",\n \"b\")", "doc\n .getBoolean(\"a\", \"b\")", "doc.getStringList(\"a\", \"b\")", "doc.hasKey(\"a\", \"b\")", "doc.getInlineTableArray(\"a\", \"b\")", "doc.getParsed(\"a\", \"b\", \"duration\", Durations::parse)", "doc.getSection(\"a\")", "doc.getTableArray(\"a\")", "TomlDocument d; d.sections()", "TomlDocument d; d.tableArrays()", "read(TomlDocument::getString)"})
+    @ValueSource(strings = {"doc.getString(\"node\", \"typo_key\")", "doc.getInt(section, key(a, b))", "load().getLong(\"a\", \"b\")", "doc.getDouble(\"a\",\n \"b\")", "doc\n .getBoolean(\"a\", \"b\")", "doc.getStringList(\"a\", \"b\")", "doc.hasKey(\"a\", \"b\")", "doc.getInlineTableArray(\"a\", \"b\")", "doc.getInlineTable(\"a\", \"b\")", "doc.rawValue(\"a\", \"b\")", "doc.<Duration>getParsed(\"a\", \"b\", \"duration\", Durations::parse)", "doc.getParsed(\"a\", \"b\", \"duration\", Durations::parse)", "doc.getSection(\"a\")", "doc.getTableArray(\"a\")", "TomlDocument d; d.sections()", "TomlDocument d; d.tableArrays()", "read(TomlDocument::getString)"})
     void countReads_rawReadForm_countsOne(String source) {
         assertThat(countReads(source)).isOne();
     }
@@ -197,6 +247,8 @@ class RawTomlReadTest {
 
         assertThat(fields).as("entry 'path | reads | reason': %s", line).hasSize(3);
         assertThat(fields[2]).as("reason of %s", fields[0]).isNotBlank();
+        assertThat(Integer.parseInt(fields[1])).as("reads of %s; remove an entry that reads nothing", fields[0])
+                  .isPositive();
 
         return fields;
     }
@@ -220,8 +272,10 @@ class RawTomlReadTest {
 
     private static Map<String, Integer> actual(Path root) {
         var counts = new TreeMap<String, Integer>();
+        var sources = mainSources(root);
 
-        for (var file : mainSources(root)) {
+        assertThat(sources).as("main sources under %s", root).isNotEmpty();
+        for (var file : sources) {
             var path = root.relativize(file).toString().replace('\\', '/');
             var reads = path.startsWith(REGISTRY_AND_PARSER)
                         ? 0
