@@ -84,6 +84,40 @@ class BootstrapPhaseFormationDerivedKeyTest {
         assertThat(first.unwrap()).isNotEqualTo(second.unwrap());
     }
 
+    /// #4517 — a simple `api_keys` entry carries the default role VIEWER on the node
+    /// (`ApiKeyEntry.DEFAULT_ROLE`), which is refused when bootstrap stores the cluster configuration.
+    @Test
+    void resolveManagementKey_onlySimpleKeys_derivesFromTheClusterSecret() {
+        var key = BootstrapPhaseFormation.resolveManagementKey(context(Option.some(simpleKeyToml()), CLUSTER_SECRET));
+
+        assertThat(key.unwrap()).isEqualTo(ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap());
+    }
+
+    @Test
+    void resolveManagementKey_adminEntryBesideSimpleKeys_selectsTheAdminEntry() {
+        var key = BootstrapPhaseFormation.resolveManagementKey(context(Option.some(simpleAndAdminKeyToml()),
+                                                                       CLUSTER_SECRET));
+
+        assertThat(key.unwrap()).isEqualTo("operator-admin-key");
+    }
+
+    @Test
+    void resolveManagementKey_onlySimpleKeysAndNoSecret_staysEmpty() {
+        assertThat(BootstrapPhaseFormation.resolveManagementKey(context(Option.some(simpleKeyToml()), "")).isEmpty())
+            .as("a VIEWER key must not be presented").isTrue();
+    }
+
+    private static TomlDocument simpleKeyToml() {
+        return new TomlDocument(Map.of("app-http", Map.of("api_keys", List.of("simple-viewer-key"))));
+    }
+
+    private static TomlDocument simpleAndAdminKeyToml() {
+        return new TomlDocument(Map.of("app-http",
+                                       Map.of("api_keys", List.of("simple-viewer-key")),
+                                       "app-http.api-keys.operator-admin-key",
+                                       Map.of("authorization_role", "ADMIN")));
+    }
+
     private static TomlDocument adminKeyToml() {
         return new TomlDocument(Map.of("app-http.api-keys.operator-admin-key",
                                        Map.of("authorization_role", "ADMIN")));
