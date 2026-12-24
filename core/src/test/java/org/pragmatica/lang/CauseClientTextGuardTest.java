@@ -858,6 +858,7 @@ class CauseClientTextGuardTest {
         assertThat(result.causeCallCount()).as("Causes.cause(..) calls").isGreaterThan(400);
         assertThat(result.writerFileCount()).as("files in client-response packages").isGreaterThan(150);
         assertThat(result.oneHopSiteCount()).as("Fn field applications and helper calls judged one hop out").isGreaterThan(100);
+        assertThat(result.sinkCallCount()).as("operator-warning sink calls").isGreaterThan(180);
     }
 
     @Test
@@ -895,6 +896,49 @@ class CauseClientTextGuardTest {
         ALLOWED.forEach((name, reason) -> assertThat(reason).as(name)
                                                             .hasSizeGreaterThan(40)
                                                             .matches(REASON_PREFIX));
+    }
+
+    // ---- sink form: a failure's text passed into the operator-warning sink (#4109)
+
+    private static String site(String body) {
+        return "final class Site {\n    private static final Object log = null;\n" + body + "\n}\n";
+    }
+
+    @Test
+    void scanner_flagsACauseMessagePassedIntoTheSink_control() {
+        assertThat(flagged(site("""
+            void warn(Cause cause) {
+                OperatorWarnings.raise(log, sink, CODE, "part", "failed: {}", cause.message());
+            }
+            """))).containsExactly("demo/src/main/java/demo/Source0.java");
+    }
+
+    @Test
+    void scanner_flagsEveryShapeOfFailureTextAtTheSink_control() {
+        List.of("degrade.degraded(CODE, \"{}\", cause.message());",
+                "degrade.degradedFor(CODE, \"p\", \"{}\", failure.getMessage());",
+                "warnings.emit(BackupWarning.backupWarning(CODE, \"x: \" + cause.message()));",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", thrown.toString());",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"x: \" + cause);",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", String.valueOf(cause));",
+                "OperatorWarning.operatorWarning(CODE, \"p\", cause.message());",
+                "var why = \"x: \" + cause.message(); OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", why);",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", SplitText.splitText(\"a\", cause.message()));",
+                "forward(cause.message()); } void forward(String why) { OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", why);")
+            .forEach(statement -> assertThat(flagged(site("void warn(Cause cause) { " + statement + " }"))).as(statement)
+                                                                                                          .isNotEmpty());
+    }
+
+    @Test
+    void scanner_passesTheFailureItselfAtTheSink_control() {
+        List.of("OperatorWarnings.raise(log, sink, CODE, \"p\", \"failed: {}\", cause);",
+                "degrade.degraded(CODE, \"{}\", cause);",
+                "warnings.emit(BackupWarning.backupWarning(CODE, \"x: \", cause, \"\"));",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", OperatorWarnings.recordedText(cause));",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", SplitText.splitText(cause.message(), cause.clientMessage()));",
+                "log.warn(\"failed: {}\", cause.message());")
+            .forEach(statement -> assertThat(flagged(site("void warn(Cause cause) { " + statement + " }"))).as(statement)
+                                                                                                          .isEmpty());
     }
 
     // ---- Throwable text and client writers (throwable text)
@@ -938,7 +982,7 @@ class CauseClientTextGuardTest {
     }
 
     private static boolean isSiteForm(CauseClientTextScanner.Hit hit) {
-        return hit.form().equals("S") || hit.form().equals("W");
+        return Set.of("S", "W", "E").contains(hit.form());
     }
 
     private static boolean isAllowedPath(CauseClientTextScanner.Hit hit) {
@@ -956,7 +1000,7 @@ class CauseClientTextGuardTest {
         var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
         var offending = result.hits()
                               .stream()
-                              .filter(hit -> Set.of("T", "C", "S", "W").contains(hit.form()))
+                              .filter(hit -> Set.of("T", "C", "S", "W", "E").contains(hit.form()))
                               .filter(CauseClientTextGuardTest::isUnexcused)
                               .filter(hit -> !isAllowedPath(hit))
                               .map(hit -> "[" + hit.form() + "] " + hit.qualifiedName() + " " + hit.file() + " " + hit.evidence())
@@ -964,7 +1008,7 @@ class CauseClientTextGuardTest {
                               .sorted()
                               .toList();
 
-        assertThat(offending).as("Throwable text in a Cause's client text, or a Cause message() read by a client writer (throwable text)")
+        assertThat(offending).as("Throwable text in a Cause's client text, a Cause message() read by a client writer, or a failure's text passed into the operator-warning sink (pass the Cause or Throwable)")
                              .isEmpty();
     }
 
