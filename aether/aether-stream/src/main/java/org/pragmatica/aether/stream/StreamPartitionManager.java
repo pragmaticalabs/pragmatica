@@ -2338,7 +2338,8 @@ public final class StreamPartitionManager implements AutoCloseable {
     }
 
     /// The answer of a create that carries no declaration (#3564): the stream exists, under settings this create did not
-    /// ask for. It keeps the duplicate-create sentinel its callers stop on; [#warnChangedSetting] logs the difference.
+    /// ask for. It keeps the duplicate-create sentinel its callers stop on. The difference is logged
+    /// ([#warnChangedSetting]) only here, on a refused proposal: over an applied config none is made.
     private static Cause existingStreamAnswer(Cause cause) {
         return isChangedSetting(cause)
                ? StreamError.General.STREAM_ALREADY_EXISTS
