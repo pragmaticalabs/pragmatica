@@ -181,7 +181,7 @@ dispatches on `format`; `nothingRestored` and `StorageFactory.restoreAndSignalRe
 `POST /api/v1/cluster/config`, and `aether cluster apply` which calls it, need a key with `authorization_role = "ADMIN"`.
 An `OPERATOR` key was enough before; it is now refused with HTTP 403, also with `--dry-run`. Before upgrading, give
 every script or pipeline that applies a cluster configuration an `ADMIN` key. No other route changes its minimum role
-[verified: `ClusterConfigApplyPermissionTest`].
+[mechanism: `ManagementRoutePermissions`].
 
 ## Reference material
 
