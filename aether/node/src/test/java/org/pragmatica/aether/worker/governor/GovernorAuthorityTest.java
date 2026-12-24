@@ -126,7 +126,7 @@ class GovernorAuthorityTest {
     }
 
     private GovernorAnnouncementValue nominateToSuccessor(NodeId worker, long expected, boolean refresh) {
-        return successor.handle(new GovernorAuthorityMessage.Request(worker, "c", 7, expected, "host:9", refresh)).await().unwrap().authority().unwrap();
+        return successor.handle(new GovernorAuthorityMessage.Request(worker, "c", 7, expected, IncarnationTag.NONE, "host:9", refresh)).await().unwrap().authority().unwrap();
     }
 
     /// #4408 (H12, H-T06): a new leader knows nothing about the incumbent yet; a peer's nomination is not evidence against it.
@@ -227,7 +227,7 @@ class GovernorAuthorityTest {
         leader(CORE, 1);
         prove(B, 1);
 
-        assertThat(successor.handle(new GovernorAuthorityMessage.Request(A, "c", 7, 0, "host:9", false)).await().unwrap().authority().isEmpty()).isTrue();
+        assertThat(successor.handle(new GovernorAuthorityMessage.Request(A, "c", 7, 0, IncarnationTag.NONE, "host:9", false)).await().unwrap().authority().isEmpty()).isTrue();
         assertThat(nominateToSuccessor(B, 0, false).governorId()).isEqualTo(B);
     }
 
