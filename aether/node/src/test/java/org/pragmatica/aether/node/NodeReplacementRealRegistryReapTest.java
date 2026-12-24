@@ -2592,8 +2592,11 @@ class NodeReplacementRealRegistryReapTest {
         slow.deactivate();
     }
 
+    /// A confirmed reservation as production leaves it: it records the instance the node was observed on (#2146). The provider's read of `i-77` follows
+    /// [#listing]: not found while nothing there carries that id.
     private void confirmedReservation() {
-        put(new AetherKey.CapacityReservationKey(OLD), new CapacityReservationValue("west", realBinding, "core", CapacityReservationPhase.OBSERVED));
+        put(new AetherKey.CapacityReservationKey(OLD),
+            new CapacityReservationValue("west", realBinding, "core", CapacityReservationPhase.OBSERVED).withInstanceId("i-77"));
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
     }
 
@@ -2625,6 +2628,21 @@ class NodeReplacementRealRegistryReapTest {
 
         within(5, () -> assertThat(reservation(OLD).isEmpty()).as("the reservation is released by the committed clear").isTrue());
         assertThat(allocated()).isEqualTo(2);
+    }
+
+    /// #2146: the clear names no instance, so its own reads show nothing live, but the machine recorded for the node runs under another label. The slot stays: there
+    /// is no proof that the machine is gone. The clear itself completes.
+    @Test
+    void clearUnconfirmed_aCommittedClear_whileTheRecordedInstanceRuns_keepsTheCapacity() {
+        absentMark();
+        confirmedReservation();
+        listing.set(Promise.success(List.of(instance(new NodeId("some-other-node"), "i-77", InstanceStatus.RUNNING))));
+
+        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "unknown", true).await().isSuccess()).isTrue();
+
+        assertThat(persistedMark(OLD).isEmpty()).as("the clear completed").isTrue();
+        assertThat(reservation(OLD).flatMap(CapacityReservationValue::instanceId)).as("the machine runs: its slot is kept").isEqualTo(Option.some("i-77"));
+        assertThat(allocated()).isEqualTo(3);
     }
 
     /// C-CTM4138-1.am5 (2), the success row AFTER THE DELETE (the name is the pre-shape-B one): the node rejoins after the clear's committed mark delete. Under shape B
