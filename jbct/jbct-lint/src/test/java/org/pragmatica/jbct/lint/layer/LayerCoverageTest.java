@@ -65,9 +65,8 @@ class LayerCoverageTest {
             class Helper {}
             """;
 
-    /// Would violate JBCT-ARCH-02 (lift outside the adapter zone) once the file's own package is
-    /// ranked; silent while it is unclassified.
-    private static final String ARCH_LIFT_SOURCE = """
+    /// A second unclassified file of the census.
+    private static final String SECOND_UTIL_SOURCE = """
             package com.example.util;
             class Helper {
                 Object run() { return Result.lift(Err::new, () -> io()); }
@@ -178,7 +177,7 @@ class LayerCoverageTest {
         }
     }
 
-    /// The signal's reason for existing: both layering rules skip a file whose own package has no
+    /// The signal's reason for existing: the layering rules skip a file whose own package has no
     /// rank, and the census is what accounts for that skip.
     @Nested
     class ArchRuleSilence {
@@ -197,25 +196,10 @@ class LayerCoverageTest {
         }
 
         @Test
-        void archLiftZone_staysSilent_forFileTheCensusCountsUnclassified() {
-            assertFalse(hasRule("JBCT-ARCH-02", ARCH_LIFT_SOURCE, context(ADAPTER_ONLY)));
-            assertEquals(Option.some(new LayerCoverage(0, 1, 0)),
-                         LayerCoverage.coverageOfSources(sources(ARCH_LIFT_SOURCE), context(ADAPTER_ONLY)));
-        }
-
-        @Test
-        void archLiftZone_fires_whenConfigClassifiesTheSameFile() {
-            assertTrue(hasRule("JBCT-ARCH-02", ARCH_LIFT_SOURCE, context(WIDENED)));
-            assertEquals(Option.some(new LayerCoverage(1, 0, 0)),
-                         LayerCoverage.coverageOfSources(sources(ARCH_LIFT_SOURCE), context(WIDENED)));
-        }
-
-        @Test
-        void bothArchRules_staySilent_whileTheCensusCountsBothFiles() {
+        void archDirection_staysSilent_whileTheCensusCountsBothFiles() {
             assertFalse(hasRule("JBCT-ARCH-01", ARCH_DIRECTION_SOURCE, context(ADAPTER_ONLY)));
-            assertFalse(hasRule("JBCT-ARCH-02", ARCH_LIFT_SOURCE, context(ADAPTER_ONLY)));
             assertEquals(Option.some(new LayerCoverage(1, 2, 0)),
-                         LayerCoverage.coverageOfSources(sources(CLOUD_SOURCE, ARCH_DIRECTION_SOURCE, ARCH_LIFT_SOURCE),
+                         LayerCoverage.coverageOfSources(sources(CLOUD_SOURCE, ARCH_DIRECTION_SOURCE, SECOND_UTIL_SOURCE),
                                                          context(ADAPTER_ONLY)));
         }
 

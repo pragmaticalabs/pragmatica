@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// came from, what the run examined, formatted and skipped, and which roots fail. Every fixture is a temp directory
 /// with its own `.git` marker, so no repository config leaks in; `user.home` is redirected for the same reason.
 class RootResolverTest {
-    private static final String ARCH_02 = "JBCT-ARCH-02";
+    private static final String IO_02 = "JBCT-IO-02";
     private static final String RET_03 = "JBCT-RET-03";
     private static final String NAM_07 = "JBCT-NAM-07";
     private static final String BOTH = """
@@ -55,6 +55,8 @@ class RootResolverTest {
     private static final String BROKEN = "class {{{ not java";
     private static final String BUSINESS = "[lint]\nmode = \"business\"\n";
     private static final String INFRASTRUCTURE = "[lint]\nmode = \"infrastructure\"\n";
+    /// JBCT-IO-02 judges by the package tree, so its fixtures declare a base package.
+    private static final String ROOTED_BUSINESS = BUSINESS + "[project]\nbasePackage = \"com.example\"\n";
     private static final String FORMAT_ONLY = "[lint]\nmode = \"format-only\"\n";
     private static final String DISABLED = "[lint]\nmode = \"disabled\"\n";
     private static final String RET_03_AS_WARNING = "[lint.rules]\nJBCT-RET-03 = \"warning\"\n";
@@ -138,7 +140,7 @@ class RootResolverTest {
 
     @Test
     void resolve_oneDirectoryHoldingTwoModules_eachRootGetsItsOwnModeAndRules() throws IOException {
-        var business = module("biz", BUSINESS);
+        var business = module("biz", ROOTED_BUSINESS);
         var infrastructure = module("infra", INFRASTRUCTURE);
         var businessFile = source(business, "Pricing.java", BOTH);
         var infrastructureFile = source(infrastructure, "Pricing.java", BOTH);
@@ -148,13 +150,13 @@ class RootResolverTest {
         assertEquals(2, plan.roots().size());
         assertEquals(JbctMode.BUSINESS, rootOf(plan, business.resolve("src/main/java")).mode());
         assertEquals(JbctMode.INFRASTRUCTURE, rootOf(plan, infrastructure.resolve("src/main/java")).mode());
-        assertEquals(Set.of(ARCH_02, RET_03, NAM_07), reported(result, businessFile));
+        assertEquals(Set.of(IO_02, RET_03, NAM_07), reported(result, businessFile));
         assertEquals(Set.of(RET_03), reported(result, infrastructureFile));
     }
 
     @Test
     void perform_aFileHeldByTwoRootsOfAHandBuiltPlan_isActedOnOnceInTheFirstRoot() throws IOException {
-        var business = module("biz", BUSINESS);
+        var business = module("biz", ROOTED_BUSINESS);
         var infrastructure = module("infra", INFRASTRUCTURE);
         var shared = source(business, "Pricing.java", BOTH);
 
@@ -170,7 +172,7 @@ class RootResolverTest {
         var result = performed(handBuilt);
 
         assertEquals(1, result.files().size());
-        assertEquals(Set.of(ARCH_02, RET_03, NAM_07), reported(result, shared));
+        assertEquals(Set.of(IO_02, RET_03, NAM_07), reported(result, shared));
     }
 
     private static ResolvedRoot holding(ResolvedRoot root, Path file) {

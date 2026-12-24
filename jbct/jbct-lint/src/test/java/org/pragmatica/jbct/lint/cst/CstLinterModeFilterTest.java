@@ -86,11 +86,11 @@ class CstLinterModeFilterTest {
     }
 
     @Test
-    void rulesFor_infrastructure_omitsStructureRules_anchoredOnArch02() {
+    void rulesFor_infrastructure_omitsStructureRules_anchoredOnIo02() {
         var infrastructure = ids(CstLinter.rulesFor(JbctMode.INFRASTRUCTURE));
 
-        assertFalse(infrastructure.contains("JBCT-ARCH-02"));
-        assertTrue(ids(CstLinter.rulesFor(JbctMode.BUSINESS)).contains("JBCT-ARCH-02"));
+        assertFalse(infrastructure.contains("JBCT-IO-02"));
+        assertTrue(ids(CstLinter.rulesFor(JbctMode.BUSINESS)).contains("JBCT-IO-02"));
         assertTrue(infrastructure.contains("JBCT-RET-03"));
     }
 

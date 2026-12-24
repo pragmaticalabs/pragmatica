@@ -193,7 +193,9 @@ record PartialConfig(PartialFormatter formatter,
                                                                         "JBCT-SEAL-02",
                                                                         "use JBCT-CAUSE-01, which absorbed it",
                                                                         "JBCT-MIX-01",
-                                                                        "use JBCT-IO-01, which allows I/O references only in I/O code");
+                                                                        "use JBCT-IO-01, which allows I/O references only in I/O code",
+                                                                        "JBCT-ARCH-02",
+                                                                        "use JBCT-IO-02, which allows lift(...) only in I/O code");
 
         private static final String NAMING = "lint.naming";
         private static final Set<String> NAMING_KEYS = Set.of("add", "remove");

@@ -648,16 +648,16 @@ final class RuleFixtures {
                 }
                 """),
 
-        // JBCT-ARCH-02: lift(...) in a business-zone (domain) file; legal only in the adapter zone.
-        fixture("JBCT-ARCH-02", 3,
+        // JBCT-IO-02: lift(...) only in I/O code.
+        fixture("JBCT-IO-02", 3,
                 """
-                package com.example.domain.pricing;
+                package com.example.pricing;
                 class Pricing {
                     Object run() { return Result.lift(Err::new, () -> compute()); }
                 }
                 """,
                 """
-                package com.example.adapter.pricing;
+                package com.example.pricing.io;
                 class PricingRepo {
                     Object run() { return Result.lift(Err::new, () -> compute()); }
                 }
