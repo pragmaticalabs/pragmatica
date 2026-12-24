@@ -499,8 +499,7 @@ class GapDrainTest {
         assertGoal(h, CORE_2, SliceGoal.ACTIVE, "two ACTIVE elsewhere, three held");
         becomesActive(h, CORE_4, 14L);
         steps(h);
-        assertThat(hosts(h, ORDERS)).as("three old instances after both drains")
-                  .containsExactly(CORE_3, CORE_4, CORE_5);
+        assertThat(hosts(h, ORDERS)).as("three old instances after both drains").containsExactly(CORE_3, CORE_4, CORE_5);
     }
 
     /// Red when: an old version still routed is placed by the default (the cores) and not by the target's placement.
@@ -558,10 +557,12 @@ class GapDrainTest {
     }
 
     private static void assertAdoptedOnCore3(FsmHarness h) {
-        assertThat(h.model().desired(SlicePair.slicePair(CORE_3, ORDERS))
+        assertThat(h.model()
+                    .desired(SlicePair.slicePair(CORE_3, ORDERS))
                     .map(value -> value.goal() + "@" + value.generation())).as("adopted at its own generation")
                   .isEqualTo(Option.some(SliceGoal.ACTIVE + "@" + G1));
-        assertThat(hosts(h, ORDERS)).as("nothing is placed or unloaded beside it").containsExactly(CORE_1, CORE_2, CORE_3);
+        assertThat(hosts(h, ORDERS)).as("nothing is placed or unloaded beside it")
+                  .containsExactly(CORE_1, CORE_2, CORE_3);
         assertThat(stateOf(h, CORE_3, ORDERS)).as("it still serves").isEqualTo(SliceObservedState.ACTIVE);
         assertThat(h.model().routings.containsKey(ORDERS.base())).as("control: the rollout is still routed").isTrue();
         assertThat(h.warns("stray-instance")).as("an adopted stray is no warning").isEmpty();
@@ -597,7 +598,8 @@ class GapDrainTest {
 
         h.activate();
         rowAppears(h, CORE_5, ORDERS_V2, 15L);
-        assertThat(goalOf(h, CORE_5, ORDERS_V2)).as("one desired, one placed").isEqualTo(Option.some(SliceGoal.UNLOADED));
+        assertThat(goalOf(h, CORE_5, ORDERS_V2)).as("one desired, one placed")
+                  .isEqualTo(Option.some(SliceGoal.UNLOADED));
         assertThat(h.warns("stray-instance")).hasSize(1);
     }
 
