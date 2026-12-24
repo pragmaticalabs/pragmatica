@@ -2978,6 +2978,19 @@ public sealed interface AetherValue {
                                           updatedAt,
                                           reachedBy);
         }
+
+        /// Whether both records say the same, whenever each was written.
+        public boolean sameButTime(SchemaVersionValue other) {
+            return equals(new SchemaVersionValue(other.datasourceName,
+                                                 other.currentVersion,
+                                                 other.lastMigration,
+                                                 other.status,
+                                                 other.artifactCoords,
+                                                 other.owningBlueprint,
+                                                 other.attemptCount,
+                                                 updatedAt,
+                                                 other.reachedBy));
+        }
     }
 
     /// `lockVersion` is the lost-update fence (RFC-0018, #570) added for #766: the lock claim is a

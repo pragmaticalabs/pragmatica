@@ -38,6 +38,9 @@ import org.pragmatica.aether.slice.SliceLoadingFailure;
 import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite.Decision;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -481,7 +484,6 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                  datasourceName,
                  result.appliedCount(),
                  result.currentVersion());
-        var key = SchemaVersionKey.schemaVersionKey(datasourceName);
         var updated = SchemaVersionValue.schemaVersionValue(datasourceName,
                                                             result.currentVersion(),
                                                             lastMigrationFor(operation, result),
@@ -490,10 +492,8 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                                                             value.owningBlueprint(),
                                                             0,
                                                             reachedBy(operation));
-        KVCommand<AetherKey> command = new Put<>(key, updated);
 
-        return cluster.apply(List.of(command))
-                      .mapToUnit();
+        return writeRecord(value, updated);
     }
 
     /// #834: the outcome of an undo or baseline is the version an operator left behind, and a republish declaring a higher one is
@@ -646,9 +646,34 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     }
 
     private Cause handleMigrationFailure(String datasourceName, SchemaVersionValue value, Cause cause) {
-        return cause instanceof MigrationError.MigrationFencedInDatabase
-               ? rescheduleWhileHeld(datasourceName, value, cause)
-               : handleCountedFailure(datasourceName, value, cause);
+        return switch (cause) {
+            case MigrationError.MigrationFencedInDatabase _ -> rescheduleWhileHeld(datasourceName, value, cause);
+            case SchemaError.RecordSuperseded _ -> leaveNewerRecord(datasourceName, value, cause);
+            case EnsureWrite.NotSettled _ -> rescheduleUnrecorded(datasourceName, value, cause);
+            default -> handleCountedFailure(datasourceName, value, cause);
+        };
+    }
+
+    /// #4334: a status write lost to a newer record. That says nothing about the migration, so it is never FAILED and consumes no attempt.
+    /// The newer record is not written over; if it is PENDING, the dispatch runs it.
+    private Cause leaveNewerRecord(String datasourceName, SchemaVersionValue value, Cause cause) {
+        log.warn("Schema migration attempt for '{}' ended without a record of its own: {}",
+                 datasourceName,
+                 cause.message());
+        scheduleDispatch(datasourceName, calculateBackoff(value.attemptCount() + 1));
+
+        return cause;
+    }
+
+    /// #4334: a status write was refused as older on every submission while the record stayed this attempt's own. The record goes back to
+    /// PENDING with its attempt count unchanged, never to FAILED, and the migration is dispatched again; scripts already applied are in the
+    /// database history and are not run twice.
+    private Cause rescheduleUnrecorded(String datasourceName, SchemaVersionValue value, Cause cause) {
+        updateStatus(datasourceName, value, SchemaStatus.PENDING).onFailure(c -> log.error("Failed to return '{}' to PENDING after an unrecorded status: {}",
+                                                                                           datasourceName,
+                                                                                           c.message()));
+
+        return leaveNewerRecord(datasourceName, value, cause);
     }
 
     /// FDB-2a ruling (A6): another database session holds the fence, so this attempt ran and read nothing. It does NOT
@@ -1163,38 +1188,60 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     }
 
     private Promise<Unit> updateStatus(String datasourceName, SchemaVersionValue current, SchemaStatus newStatus) {
-        var key = SchemaVersionKey.schemaVersionKey(datasourceName);
-        var updated = SchemaVersionValue.schemaVersionValue(datasourceName,
-                                                            current.currentVersion(),
-                                                            current.lastMigration(),
-                                                            newStatus,
-                                                            current.artifactCoords(),
-                                                            current.owningBlueprint(),
-                                                            current.attemptCount(),
-                                                            current.reachedBy());
-        KVCommand<AetherKey> command = new Put<>(key, updated);
-
-        return cluster.apply(List.of(command))
-                      .mapToUnit();
+        return updateStatusWithAttempt(datasourceName, current, newStatus, current.attemptCount());
     }
 
     private Promise<Unit> updateStatusWithAttempt(String datasourceName,
                                                   SchemaVersionValue current,
                                                   SchemaStatus newStatus,
                                                   int attemptCount) {
-        var key = SchemaVersionKey.schemaVersionKey(datasourceName);
-        var updated = SchemaVersionValue.schemaVersionValue(datasourceName,
-                                                            current.currentVersion(),
-                                                            current.lastMigration(),
-                                                            newStatus,
-                                                            current.artifactCoords(),
-                                                            current.owningBlueprint(),
-                                                            attemptCount,
-                                                            current.reachedBy());
-        KVCommand<AetherKey> command = new Put<>(key, updated);
+        return writeRecord(current,
+                           SchemaVersionValue.schemaVersionValue(datasourceName,
+                                                                 current.currentVersion(),
+                                                                 current.lastMigration(),
+                                                                 newStatus,
+                                                                 current.artifactCoords(),
+                                                                 current.owningBlueprint(),
+                                                                 attemptCount,
+                                                                 current.reachedBy()));
+    }
 
-        return cluster.apply(List.of(command))
-                      .mapToUnit();
+    /// Every status and outcome of an attempt that started from `base` (#4334). A write refused as older than a newer one is decided again
+    /// from the committed record: `updated` is there already, or the record is still this attempt's own and `updated` is written again, or
+    /// somebody else changed it (a republish, an operator) and it is kept.
+    private Promise<Unit> writeRecord(SchemaVersionValue base, SchemaVersionValue updated) {
+        var key = SchemaVersionKey.schemaVersionKey(base.datasourceName());
+        var write = new Decision.Write<AetherKey, Unit>(List.of(new Put<>(key, updated)), _ -> unit());
+
+        return DecidedWrite.<AetherKey, SchemaVersionValue, Unit> decidedWrite(cluster::apply,
+                                                                               List.of(key),
+                                                                               SchemaVersionValue.class,
+                                                                               held -> recordOver(base,
+                                                                                                  updated,
+                                                                                                  write,
+                                                                                                  held.getFirst()))
+                           .submit(write);
+    }
+
+    private static Decision<AetherKey, Unit> recordOver(SchemaVersionValue base,
+                                                        SchemaVersionValue updated,
+                                                        Decision.Write<AetherKey, Unit> write,
+                                                        Option<SchemaVersionValue> held) {
+        if (held.filter(updated::sameButTime).isPresent()) {
+            return new Decision.Done<>(unit());
+        }
+
+        return held.filter(record -> isOwnRecord(base, record)).isPresent()
+               ? write
+               : new Decision.GiveUp<>(SchemaError.RecordSuperseded.recordSuperseded(base.datasourceName(),
+                                                                                     updated.status(),
+                                                                                     held.map(SchemaVersionValue::status)
+                                                                                         .or(SchemaStatus.UNKNOWN)));
+    }
+
+    /// The record the attempt read, or the MIGRATING it wrote over a PENDING one.
+    private static boolean isOwnRecord(SchemaVersionValue base, SchemaVersionValue held) {
+        return held.sameButTime(base) || base.status() == SchemaStatus.PENDING && held.sameButTime(base.withStatus(SchemaStatus.MIGRATING));
     }
 
     private Promise<Unit> resolveAndParseMigrations(String datasourceName, SchemaVersionValue value) {
