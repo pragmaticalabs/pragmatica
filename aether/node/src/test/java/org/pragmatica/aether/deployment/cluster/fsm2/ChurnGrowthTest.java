@@ -89,7 +89,7 @@ class ChurnGrowthTest {
                                                       "blueprintsByArtifact", "closeText", "clusterConfig.desiredTopology", "communities", "communityPlacements",
                                                       "declaredByArtifact", "declaredByOwner", "declaredRoutes", "departing", "dependencies",
                                                       "dependents", "desired", "desiredByArtifact", "desiredByNode", "directives",
-                                                      "divergent", "drainLoops", "emptyAudienceWarned", "exclusionEndReasons", "failedPairs",
+                                                      "divergent", "drainLoops", "drainReplacements", "emptyAudienceWarned", "exclusionEndReasons", "failedPairs",
                                                       "goalIntents", "growthBlocked", "heldByArtifact", "holdSignatures", "imbalancedTicks",
                                                       "inherited", "invalidPlacementWarned", "joined", "judgments", "livenessSince",
                                                       "livenessVetoed", "membership.committed", "membership.committedHeartbeat.ballots",
