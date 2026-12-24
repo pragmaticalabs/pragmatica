@@ -1025,6 +1025,7 @@ class NodeFsmInterpreterTest {
                 rig.permit(ORDERS).goal(ORDERS, SliceGoal.ACTIVE).enter();
                 rig.awaitState(ORDERS, SliceObservedState.ACTIVE);
                 rig.settle();
+                rig.loaded = Set.of(ORDERS);
 
                 rig.interpreter.deliver(new NodeFsmInput.QuorumDisappeared());
                 rig.enter();
