@@ -9,6 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,6 +46,7 @@ import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.config.source.TomlConfigSource;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -345,6 +347,21 @@ class SliceLegBuildersTest {
 
         assertThat(builders.legs(ARTIFACT, slice).unwrap()).isEmpty();
         assertThat(builders.streamReferences(ARTIFACT, slice)).isEmpty();
+    }
+
+    /// Red when: an unreadable manifest is silent or fails the legs, or an absent one is warned about.
+    @Test
+    void anUnreadableManifest_isWarnedAndSkipped_whileAnAbsentOneIsSilent() {
+        try (var warnings = LogCapture.capture(SliceLegBuilders.class, Level.WARN, false)) {
+            assertThat(builders.legs(ARTIFACT, new RuntimeFixtures.BareSlice()).unwrap()).isEmpty();
+            assertThat(warnings.messages()).isEmpty();
+
+            assertThat(builders.legs(ARTIFACT, new RuntimeFixtures.BrokenManifestSlice()).unwrap()).isEmpty();
+            assertThat(warnings.messages()).isNotEmpty()
+                                           .allSatisfy(message -> assertThat(message).contains("Could not read manifest",
+                                                                                               ARTIFACT.asString(),
+                                                                                               "Malformed"));
+        }
     }
 
     // -- teardown (PREPARE_TEARDOWN, phase-3 design 4.3 step map; N13, N16) ----------------------------------------------------------
