@@ -1438,6 +1438,8 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The stages of a canary are two lists of equal length, one entry per stage: the share of traffic on the new version in percent, and
+    /// the observation time in minutes. Both are empty for the other strategies.
     record DeploymentValue(String deploymentId,
                            String blueprintId,
                            String oldVersion,
@@ -1445,13 +1447,38 @@ public sealed interface AetherValue {
                            String strategy,
                            String state,
                            String routing,
-                           String strategyConfig,
+                           List<Integer> canaryStagePercents,
+                           List<Integer> canaryStageMinutes,
                            String thresholds,
                            String cleanupPolicy,
                            String artifacts,
                            int newInstances,
                            long createdAt,
                            long updatedAt) implements AetherValue {
+        public DeploymentValue {
+            canaryStagePercents = List.copyOf(canaryStagePercents);
+            canaryStageMinutes = List.copyOf(canaryStageMinutes);
+        }
+
+        /// The same record in another state. Every other field keeps its stored value, readable or not.
+        public DeploymentValue withState(String newState, long newUpdatedAt) {
+            return new DeploymentValue(deploymentId,
+                                       blueprintId,
+                                       oldVersion,
+                                       newVersion,
+                                       strategy,
+                                       newState,
+                                       routing,
+                                       canaryStagePercents,
+                                       canaryStageMinutes,
+                                       thresholds,
+                                       cleanupPolicy,
+                                       artifacts,
+                                       newInstances,
+                                       createdAt,
+                                       newUpdatedAt);
+        }
+
         public static DeploymentValue deploymentValue(String deploymentId,
                                                       String blueprintId,
                                                       String oldVersion,
@@ -1459,7 +1486,8 @@ public sealed interface AetherValue {
                                                       String strategy,
                                                       String state,
                                                       String routing,
-                                                      String strategyConfig,
+                                                      List<Integer> canaryStagePercents,
+                                                      List<Integer> canaryStageMinutes,
                                                       String thresholds,
                                                       String cleanupPolicy,
                                                       String artifacts,
@@ -1473,7 +1501,8 @@ public sealed interface AetherValue {
                                        strategy,
                                        state,
                                        routing,
-                                       strategyConfig,
+                                       canaryStagePercents,
+                                       canaryStageMinutes,
                                        thresholds,
                                        cleanupPolicy,
                                        artifacts,
