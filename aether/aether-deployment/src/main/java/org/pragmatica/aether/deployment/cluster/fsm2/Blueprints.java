@@ -46,6 +46,7 @@ import org.pragmatica.lang.Option;
 public sealed interface Blueprints {
     String PLACEMENT_DEFAULT = "CORE_ONLY";
     String AWAITING_TARGET = "slice-start-awaiting-target";
+    String OWNERLESS_ROLLBACK = "rollback-ownerless-target";
     String DEFERRAL_ENDED = "slice-start-deferral-ended";
 
     /// The order of two publishes: by time, equal times by id.
@@ -172,12 +173,7 @@ public sealed interface Blueprints {
                ? List.of()
                : declared(restored.blueprint()).stream()
                          .filter(slice -> rollbackOvertaker(m, rolledBack, restored, slice).isEmpty())
-                         .map(slice -> targetPut(m,
-                                                 slice.artifact().base(),
-                                                 declaredTarget(m,
-                                                                ctx,
-                                                                restored.blueprint().id(),
-                                                                slice)))
+                         .flatMap(slice -> rollbackTarget(m, ctx, rolledBack, restored, slice).stream())
                          .toList();
     }
 
@@ -200,6 +196,68 @@ public sealed interface Blueprints {
                          restored,
                          slice.artifact().base(),
                          id -> !id.equals(rolledBack.blueprint().id()));
+    }
+
+    /// C-4395-OWNER am6: a committed target without an owner gets no owner here, only its version back, and only while it runs what the
+    /// rolled-back blueprint declares. An absent target is put with the restored blueprint as its owner.
+    private static Option<KVCommand.Mutation<AetherKey, AetherValue>> rollbackTarget(ClusterModel m,
+                                                                                     Ctx ctx,
+                                                                                     AppBlueprintValue rolledBack,
+                                                                                     AppBlueprintValue restored,
+                                                                                     ResolvedSlice slice) {
+        var base = slice.artifact().base();
+
+        return ownerless(m, base).fold(() -> Option.some(targetPut(m,
+                                                                   base,
+                                                                   declaredTarget(m,
+                                                                                  ctx,
+                                                                                  restored.blueprint().id(),
+                                                                                  slice))),
+                                       target -> Option.some(target)
+                                                       .filter(running -> runsRolledBack(running, rolledBack, slice))
+                                                       .map(running -> versionBack(m, ctx, running, slice)));
+    }
+
+    private static Option<SliceTargetValue> ownerless(ClusterModel m, ArtifactBase base) {
+        return m.targets.get(base)
+                        .filter(target -> target.owningBlueprint()
+                                                .isEmpty());
+    }
+
+    private static boolean runsRolledBack(SliceTargetValue target,
+                                          AppBlueprintValue rolledBack,
+                                          ResolvedSlice restored) {
+        var running = restored.artifact().base().withVersion(target.currentVersion());
+
+        return ! running.equals(restored.artifact()) && declared(rolledBack.blueprint()).stream()
+                                                                .anyMatch(slice -> slice.artifact()
+                                                                                        .equals(running));
+    }
+
+    private static KVCommand.Mutation<AetherKey, AetherValue> versionBack(ClusterModel m,
+                                                                          Ctx ctx,
+                                                                          SliceTargetValue target,
+                                                                          ResolvedSlice slice) {
+        var artifact = slice.artifact();
+
+        ctx.warn(OWNERLESS_ROLLBACK,
+                 artifact.base().asString(),
+                 "The rollback sets the SliceTarget of " + artifact.base().asString()
+                + " back from version " + target.currentVersion()
+                + " to " + artifact.version()
+                + "; no blueprint owns this target");
+
+        return targetPut(m,
+                         artifact.base(),
+                         new SliceTargetValue(artifact.version(),
+                                              target.targetInstances(),
+                                              target.minInstances(),
+                                              Option.none(),
+                                              target.placement(),
+                                              ctx.nowMs(),
+                                              target.maxInstances(),
+                                              target.scaleUpThreshold(),
+                                              target.scaleDownThreshold()));
     }
 
     /// C2: another blueprint (of a different base) already owns a slice of this one.
@@ -265,16 +323,16 @@ public sealed interface Blueprints {
         return submitTargets(m, id, mutations);
     }
 
-    /// The committed target runs the slice for `id`.
+    /// The committed target runs the slice for `id`, or has no owner and is not taken over (C-4395-OWNER am6).
     private static boolean targetRestored(ClusterModel m, BlueprintId id, ResolvedSlice slice) {
         var base = slice.artifact().base();
 
-        return m.targets.get(base)
-                        .filter(target -> target.owningBlueprint()
-                                                .equals(Option.some(id)))
-                        .filter(target -> target.currentVersion()
-                                                .equals(slice.artifact().version()))
-                        .isPresent();
+        return ownerless(m, base).isPresent() || m.targets.get(base)
+                                                          .filter(target -> target.owningBlueprint()
+                                                                                  .equals(Option.some(id)))
+                                                          .filter(target -> target.currentVersion()
+                                                                                  .equals(slice.artifact().version()))
+                                                          .isPresent();
     }
 
     /// The put in flight, if any, is the rolled-back version's.
