@@ -98,14 +98,18 @@ class GapCommunityTest {
     /// choice.
     @Test
     void retiredPolicy_takesNoWorker_evenAReservedOne() {
-        var reserved = world(Map.of("p-a", policy("p-a", 0, "s1", Option.none()), "p-b", policy("p-b", 4, "s1", Option.none())),
+        var reserved = world(Map.of("p-a",
+                                    policy("p-a", 0, "s1", Option.none()),
+                                    "p-b",
+                                    policy("p-b", 4, "s1", Option.none())),
                              Map.of(W1, "s1"));
 
         reserved.h.seed(new CommunityPlacementOperationKey("p-a"),
                         operation("p-a", W1, "s1", PlacementOperationPhase.AWAITING_READY));
         join(reserved, W1, 21L);
         assertThat(communityOf(reserved, W1)).isEqualTo("p-b");
-        var onlyRetired = world(Map.of("p-a", policy("p-a", 0, "s1", Option.none())), Map.of(W1, "s1"));
+        var onlyRetired = world(Map.of("p-a", policy("p-a", 0, "s1", Option.none())),
+                                Map.of(W1, "s1"));
 
         join(onlyRetired, W1, 21L);
         assertThat(communityOf(onlyRetired, W1)).isNotEqualTo("p-a");
