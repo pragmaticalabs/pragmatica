@@ -719,7 +719,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// queues its task behind it.
     private Promise<Unit> raiseFloorRecovery(SliceFloor floor, String nodeId, String operation, String how) {
         var next = Promise.<Option<Boolean>> promise();
-        var entry = Remembered.remembered(floor.history().term().getAsLong(), next);
+        var entry = Remembered.remembered(floor.history().term().getAsLong(),
+                                          next);
         var previous = Option.option(floorRefusals.put(nodeId, entry));
 
         return previous.isEmpty() && hasLeft(nodeId)
@@ -742,9 +743,14 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                           String target,
                                           Fn1<Option<Boolean>, Option<Boolean>> transition) {
         var next = Promise.<Option<Boolean>> promise();
-        var entry = Remembered.remembered(floor.history().term().getAsLong(), next);
+        var entry = Remembered.remembered(floor.history().term().getAsLong(),
+                                          next);
 
-        return follow(floor, target, Option.option(floorRefusals.put(target, entry)), entry, transition);
+        return follow(floor,
+                      target,
+                      Option.option(floorRefusals.put(target, entry)),
+                      entry,
+                      transition);
     }
 
     private Promise<Unit> follow(SliceFloor floor,
@@ -929,9 +935,10 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// Settles what was kept for this task, on every node and also when the task raised nothing.
     @Contract
     private void departureHandled(String target) {
-        queuedDepartures.computeIfPresent(target, (_, queued) -> queued == 1
-                                                                 ? null
-                                                                 : queued - 1);
+        queuedDepartures.computeIfPresent(target,
+                                          (_, queued) -> queued == 1
+                                                         ? null
+                                                         : queued - 1);
         Option.option(floorRefusals.get(target)).onPresent(entry -> forgetWhenSettled(target, entry));
     }
 
