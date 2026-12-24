@@ -52,6 +52,12 @@ class ApiKeyValueTest {
         assertThat(revoked(NEVER, now + HOUR, 0L).isValidForAuth()).isFalse();
     }
 
+    /// No writer makes such a record; a restored backup can hold one.
+    @Test
+    void isValidForAuth_revokedWithoutRevocationTime_isFalse() {
+        assertThat(revoked(NEVER, -1L, Long.MAX_VALUE).isValidForAuth()).isFalse();
+    }
+
     @Test
     void withRevoked_activeWithoutExpiry_staysValidForTheGrace() {
         var revoked = active(NEVER).withRevoked(HOUR);
