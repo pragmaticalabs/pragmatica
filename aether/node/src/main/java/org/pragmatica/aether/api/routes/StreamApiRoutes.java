@@ -1256,17 +1256,32 @@ public final class StreamApiRoutes implements RouteSource {
                                                           String engineKey,
                                                           CreateRequest request) {
         return namespacesService.lookup(addr)
-                                .map(entry -> existsOrConflict(addr, entry, request))
+                                .map(entry -> existsOrConflict(addr, engineKey, entry, request))
                                 .or(() -> materializeAndRegister(addr, engineKey, request));
     }
 
-    /// A repeat create answers `"exists"`, unless its body DECLARES a retention that differs from the committed one
-    /// (the registered retention is the enforced one): that is refused with 409 naming both, because an online change
-    /// goes through the declaration path (ST §2.5), never through a repeat create. A repeat with no retention field
-    /// declares nothing and so changes nothing.
+    /// A repeat create answers `"exists"`, unless its body names a partition count or DECLARES a retention that differs
+    /// from the committed one (the registered retention is the enforced one): that is refused with 409 naming both. The
+    /// partition count is fixed ([#requireNamedPartitions]); retention changes online through the declaration path
+    /// (ST §2.5), never through a repeat create. A repeat naming neither declares nothing and so changes nothing.
     private Result<CreateResponse> existsOrConflict(ResourceAddress addr,
+                                                    String engineKey,
                                                     StreamRegistryEntry entry,
                                                     CreateRequest request) {
+        return requireNamedPartitions(engineKey, request).flatMap(_ -> sameRetentionAsEntry(addr, entry, request));
+    }
+
+    /// #3564: a count the body names must be the committed one; a body naming none takes the committed count.
+    private Result<Unit> requireNamedPartitions(String engineKey, CreateRequest request) {
+        return Option.option(request.partitions())
+                     .map(requested -> StreamErrorStatus.typed(streamManager().requireCommittedPartitions(engineKey,
+                                                                                                          requested)))
+                     .or(Result.unitResult());
+    }
+
+    private Result<CreateResponse> sameRetentionAsEntry(ResourceAddress addr,
+                                                        StreamRegistryEntry entry,
+                                                        CreateRequest request) {
         return declaresRetention(request)
                ? declaredRetention(partitionsOf(request), request).flatMap(requested -> sameRetentionOrConflict(addr,
                                                                                                                 entry.retention(),
@@ -1297,12 +1312,8 @@ public final class StreamApiRoutes implements RouteSource {
     private Result<CreateResponse> materializeAndRegister(ResourceAddress addr,
                                                           String engineKey,
                                                           CreateRequest request) {
-        var partitions = partitionsOf(request);
-
-        return declaredRetention(partitions, request).flatMap(retention -> mintAndRegister(addr,
-                                                                                           engineKey,
-                                                                                           partitions,
-                                                                                           retention))
+        return declaredRetention(partitionsOf(request),
+                                 request).flatMap(retention -> mintAndRegister(addr, engineKey, request, retention))
                                 .map(_ -> new CreateResponse(addr.asString(),
                                                              "created"));
     }
@@ -1311,13 +1322,18 @@ public final class StreamApiRoutes implements RouteSource {
         return Option.option(request.partitions()).or(DEFAULT_PARTITIONS);
     }
 
+    /// The named partition count is checked AFTER the mint, which leaves the stream committed whether this create
+    /// minted it or found it (an earlier publish auto-created it), and BEFORE the catalog registration, so a refused
+    /// create registers nothing.
     private Result<StreamRegistryEntry> mintAndRegister(ResourceAddress addr,
                                                         String engineKey,
-                                                        int partitions,
+                                                        CreateRequest request,
                                                         RetentionPolicy retention) {
-        return mintWithRetention(engineKey, partitions, retention).flatMap(_ -> registerCatalogEntry(addr,
-                                                                                                     enforcedRetention(engineKey,
-                                                                                                                       retention)));
+        return mintWithRetention(engineKey,
+                                 partitionsOf(request),
+                                 retention).flatMap(_ -> requireNamedPartitions(engineKey, request))
+                                .flatMap(_ -> registerCatalogEntry(addr,
+                                                                   enforcedRetention(engineKey, retention)));
     }
 
     /// What the engine enforces for the stream: the retention it holds when the stream already existed (an
