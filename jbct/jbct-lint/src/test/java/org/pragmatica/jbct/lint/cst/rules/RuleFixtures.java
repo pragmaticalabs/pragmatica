@@ -663,6 +663,25 @@ final class RuleFixtures {
                 }
                 """),
 
+        // JBCT-IO-03: I/O code is leaves only.
+        fixture("JBCT-IO-03", 3,
+                """
+                package com.example.orders.io;
+                class OrderGateway {
+                    Promise<Order> place(Request request) {
+                        return validate(request).flatMap(this::reserve).flatMap(this::charge);
+                    }
+                }
+                """,
+                """
+                package com.example.orders;
+                class PlaceOrder {
+                    Promise<Order> place(Request request) {
+                        return validate(request).flatMap(this::reserve).flatMap(this::charge);
+                    }
+                }
+                """),
+
         // JBCT-ARCH-03: a use case importing another *UseCase type.
         fixture("JBCT-ARCH-03", 2,
                 """
