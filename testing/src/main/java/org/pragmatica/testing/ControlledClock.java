@@ -3,7 +3,7 @@ package org.pragmatica.testing;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Random;
+import java.util.SplittableRandom;
 import java.util.TreeMap;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.Executor;
@@ -42,7 +42,7 @@ public final class ControlledClock implements Time.Control {
     private static long wallStepMillis;
     private static long quietLimitNanos;
     private static long seed;
-    private static Random random;
+    private static SplittableRandom random;
     private static int sameInstant;
 
     @Override
@@ -144,7 +144,7 @@ public final class ControlledClock implements Time.Control {
             heldNanos = baseNanos;
             quietLimitNanos = limitNanos;
             seed = chosenSeed;
-            random = new Random(chosenSeed);
+            random = new SplittableRandom(chosenSeed);
             sameInstant = 0;
             holder = Thread.currentThread();
         }

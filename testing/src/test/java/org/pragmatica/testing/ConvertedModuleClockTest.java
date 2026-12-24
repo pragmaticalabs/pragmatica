@@ -8,6 +8,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import org.pragmatica.testlogging.SourceWalk;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -54,7 +56,7 @@ class ConvertedModuleClockTest {
                            "var e = new ScheduledThreadPoolExecutor(1);",
                            "new Thread(task).start();",
                            "Thread.ofVirtual().start(task);",
-                           "Thread.sleep(10);",
+                           "Thread." + "sleep(10);",
                            "CompletableFuture.runAsync(task);",
                            "var f = Clock.systemUTC();");
 
@@ -72,7 +74,7 @@ class ConvertedModuleClockTest {
                       /// Instead of System.nanoTime() use Time.
                       class Fine {
                           long a = Time.nanos(); /* Instant.now() */
-                          String b = "new Thread(x)"; // Thread.sleep(1)
+                          String b = "new Thread(x)"; // Thread.yield(), Instant.now()
                           Thread c = Time.start("x", task);
                           Thread d = Thread.currentThread();
                       }
@@ -101,8 +103,10 @@ class ConvertedModuleClockTest {
             return List.of(module + ": no src/main/java");
         }
 
-        try (var files = Files.walk(sources)) {
-            return files.filter(file -> file.toString()
+        try {
+            return SourceWalk.files(sources)
+                             .stream()
+                             .filter(file -> file.toString()
                                             .endsWith(".java"))
                         .flatMap(file -> violationsIn(file).stream())
                         .toList();
