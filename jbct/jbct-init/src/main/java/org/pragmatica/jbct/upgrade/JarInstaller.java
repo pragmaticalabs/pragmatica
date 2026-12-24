@@ -7,11 +7,15 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.HexFormat;
 
 import org.pragmatica.http.HttpOperations;
+import org.pragmatica.http.HttpResult;
 import org.pragmatica.jbct.shared.HttpClients;
 import org.pragmatica.jbct.shared.UrlValidation;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
@@ -26,6 +30,9 @@ public final class JarInstaller {
     private static final String DEFAULT_INSTALL_DIR = ".jbct";
     private static final String LIB_DIR = "lib";
     private static final String JAR_NAME = "jbct.jar";
+    private static final String SUMS_FILE = "SHA256SUMS";
+    private static final Duration SUMS_TIMEOUT = Duration.ofMinutes(1);
+    private static final Duration JAR_TIMEOUT = Duration.ofMinutes(5);
 
     private final HttpOperations http;
 
@@ -93,22 +100,83 @@ public final class JarInstaller {
         return download(downloadUrl).flatMap(tempFile -> installFromTemp(tempFile, targetPath));
     }
 
-    /// Download JAR to a temporary file.
+    /// Download JAR to a temporary file and check it against the release checksums.
+    ///
+    /// The `SHA256SUMS` published next to the JAR must list it with the hash of the downloaded bytes; otherwise
+    /// the download is refused and no file is left behind. The check detects a damaged or substituted JAR, but
+    /// the sums come from the same release, so it does not prove who published it.
     public Result<Path> download(String downloadUrl) {
-        return UrlValidation.validateDownloadUrl(downloadUrl).flatMap(this::downloadFromUri);
+        return UrlValidation.validateDownloadUrl(downloadUrl).flatMap(this::downloadVerified);
+    }
+
+    // The sums are read first: a release without them costs no JAR download.
+    private Result<Path> downloadVerified(URI uri) {
+        var jarName = fileName(uri.getPath());
+
+        return fetchSums(uri.resolve(SUMS_FILE),
+                         jarName).flatMap(sums -> expectedHash(sums, jarName))
+                        .flatMap(expected -> downloadAndCompare(uri, jarName, expected));
+    }
+
+    private Result<String> fetchSums(URI sumsUri, String jarName) {
+        return http.sendString(request(sumsUri, SUMS_TIMEOUT))
+                   .await()
+                   .flatMap(HttpResult::toResult)
+                   .mapError(cause -> ChecksumError.SumsUnavailable.sumsUnavailable(jarName, cause));
+    }
+
+    private static Result<String> expectedHash(String sums, String jarName) {
+        return Option.from(sums.lines()
+                               .map(line -> line.strip()
+                                                .split("\\s+"))
+                               .filter(fields -> isEntryFor(fields, jarName))
+                               .map(fields -> fields[0])
+                               .findFirst()).toResult(ChecksumError.MissingEntry.missingEntry(jarName));
+    }
+
+    // A sums line is "<hash> <name>"; the name may carry a binary-mode '*' or the path it was built at.
+    private static boolean isEntryFor(String[] fields, String jarName) {
+        return fields.length >= 2 && fileName(fields[1].replaceFirst("^\\*", "")).equals(jarName);
+    }
+
+    private static String fileName(String path) {
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+
+    private Result<Path> downloadAndCompare(URI uri, String jarName, String expected) {
+        return downloadFromUri(uri).flatMap(tempFile -> verified(tempFile, jarName, expected));
+    }
+
+    private Result<Path> verified(Path tempFile, String jarName, String expected) {
+        return sha256(tempFile).flatMap(actual -> matching(tempFile, jarName, expected, actual))
+                     .onFailure(_ -> cleanupTempFile(tempFile));
+    }
+
+    private static Result<Path> matching(Path tempFile, String jarName, String expected, String actual) {
+        return actual.equalsIgnoreCase(expected)
+               ? Result.success(tempFile)
+               : ChecksumError.Mismatch.mismatch(jarName, expected, actual).result();
+    }
+
+    private static Result<String> sha256(Path file) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))));
+    }
+
+    private static HttpRequest request(URI uri, Duration timeout) {
+        return HttpRequest.newBuilder()
+                          .uri(uri)
+                          .header("User-Agent", "jbct-cli")
+                          .timeout(timeout)
+                          .GET()
+                          .build();
     }
 
     private Result<Path> downloadFromUri(URI uri) {
         try {
             var tempFile = Files.createTempFile("jbct-download-", ".jar");
-            var request = HttpRequest.newBuilder()
-                                     .uri(uri)
-                                     .header("User-Agent", "jbct-cli")
-                                     .timeout(Duration.ofMinutes(5))
-                                     .GET()
-                                     .build();
 
-            return http.send(request,
+            return http.send(request(uri, JAR_TIMEOUT),
                              HttpResponse.BodyHandlers.ofFile(tempFile))
                        .await()
                        .flatMap(response -> handleDownloadResponse(response, tempFile));
@@ -117,7 +185,7 @@ public final class JarInstaller {
         }
     }
 
-    private Result<Path> handleDownloadResponse(org.pragmatica.http.HttpResult<Path> response, Path tempFile) {
+    private Result<Path> handleDownloadResponse(HttpResult<Path> response, Path tempFile) {
         if (response.isSuccess()) {
             return Result.success(response.body());
         }
@@ -185,6 +253,46 @@ public final class JarInstaller {
             return Option.option(backupPath);
         } catch (IOException e) {
             return Option.none();
+        }
+    }
+
+    /// Why a downloaded JAR was refused.
+    public sealed interface ChecksumError extends Cause {
+        record SumsUnavailable(String jarName, Cause reason) implements ChecksumError {
+            public static SumsUnavailable sumsUnavailable(String jarName, Cause reason) {
+                return new SumsUnavailable(jarName, reason);
+            }
+
+            @Override
+            public String message() {
+                return jarName + " refused: could not download " + SUMS_FILE + " (" + reason.message() + ")";
+            }
+        }
+
+        record MissingEntry(String jarName) implements ChecksumError {
+            public static MissingEntry missingEntry(String jarName) {
+                return new MissingEntry(jarName);
+            }
+
+            @Override
+            public String message() {
+                return jarName + " refused: " + SUMS_FILE + " has no entry for " + jarName;
+            }
+        }
+
+        record Mismatch(String jarName, String expected, String actual) implements ChecksumError {
+            public static Mismatch mismatch(String jarName, String expected, String actual) {
+                return new Mismatch(jarName, expected, actual);
+            }
+
+            @Override
+            public String message() {
+                return jarName
+                     + " refused: checksum mismatch for " + jarName
+                     + " (expected " + expected
+                     + ", got " + actual
+                     + ")";
+            }
         }
     }
 

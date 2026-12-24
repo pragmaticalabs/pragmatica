@@ -17,14 +17,16 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.lang.Promise;
 
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #4344 — no release JAR is installed unless `SHA256SUMS` of the same release has a line for it and the hash matches.
 class JarInstallerTest {
@@ -50,9 +52,7 @@ class JarInstallerTest {
     @Test
     void install_matchingSums_installsJar() {
         serveSums(sha256(JAR) + "  jbct.jar\n");
-
         install().onFailure(cause -> assertThat(cause.message()).isNull());
-
         assertThat(target).hasContent(JAR);
     }
 
@@ -60,9 +60,7 @@ class JarInstallerTest {
     @Test
     void install_sumsListingBuildPath_installsJar() {
         serveSums(sha256(JAR) + " *jbct/jbct-cli/target/jbct.jar\n");
-
         install().onFailure(cause -> assertThat(cause.message()).isNull());
-
         assertThat(target).hasContent(JAR);
     }
 
@@ -74,14 +72,12 @@ class JarInstallerTest {
     @Test
     void install_noLineForTheJar_isRefused() {
         serveSums(sha256(JAR) + "  old-jbct.jar\n" + sha256(JAR) + "  jbct.jar.asc\n");
-
         assertRefused("SHA256SUMS has no entry for jbct.jar");
     }
 
     @Test
     void install_wrongHash_isRefused() {
         serveSums(sha256("another build") + "  jbct.jar\n");
-
         assertRefused("checksum mismatch for jbct.jar");
     }
 
@@ -117,8 +113,14 @@ class JarInstallerTest {
         @Override
         public <T> Promise<HttpResult<T>> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
             var content = served.get(request.uri().toString());
-            var status = content == null ? 404 : 200;
-            var body = deliver(handler, status, content == null ? "Not Found" : content);
+            var status = content == null
+                         ? 404
+                         : 200;
+            var body = deliver(handler,
+                               status,
+                               content == null
+                               ? "Not Found"
+                               : content);
 
             if (body instanceof Path file) {
                 downloadedFiles.add(file);
@@ -140,7 +142,9 @@ class JarInstallerTest {
             subscriber.onNext(List.of(ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8))));
             subscriber.onComplete();
 
-            return subscriber.getBody().toCompletableFuture().join();
+            return subscriber.getBody()
+                             .toCompletableFuture()
+                             .join();
         }
 
         private HttpResponse.ResponseInfo responseInfo(int status) {

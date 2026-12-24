@@ -16,14 +16,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import org.pragmatica.config.toml.TomlDocument;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.pragmatica.config.toml.TomlDocument;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.environment.ClusterName.clusterName;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #4344 — no release JAR is installed unless `SHA256SUMS` of the same release has a line for it and the hash matches.
 ///
@@ -32,8 +34,9 @@ import static org.pragmatica.aether.environment.ClusterName.clusterName;
 class ReleaseJarChecksumTest {
     private static final String SNAPSHOT_SCRIPT = "tools/build-aether-vm-snapshot.sh";
     private static final String VERSION = "1.0.0";
-    private static final String RELEASE_URL =
-        "https://github.com/pragmaticalabs/pragmatica/releases/download/v1.0.0/aether-node.jar";
+
+    private static final String RELEASE_URL = "https://github.com/pragmaticalabs/pragmatica/releases/download/v1.0.0/aether-node.jar";
+
     private static final String MIRROR_URL = "https://mirror.example/builds/aether-node.jar";
     private static final String JAR = "release jar bytes";
 
@@ -110,7 +113,6 @@ class ReleaseJarChecksumTest {
     @EnumSource(Place.class)
     void releaseJar_matchingSums_isInstalled(Place place) {
         serveSums(sha256(JAR) + "  aether-node.jar\n");
-
         var run = install(place, RELEASE_URL, "");
 
         assertThat(run.exitCode()).as(run.output()).isZero();
@@ -122,7 +124,6 @@ class ReleaseJarChecksumTest {
     @EnumSource(Place.class)
     void releaseJar_sumsListingBuildPath_isInstalled(Place place) {
         serveSums(sha256(JAR) + " *aether/node/target/aether-node.jar\n");
-
         var run = install(place, RELEASE_URL, "");
 
         assertThat(run.exitCode()).as(run.output()).isZero();
@@ -141,7 +142,6 @@ class ReleaseJarChecksumTest {
     @EnumSource(Place.class)
     void releaseJar_noLineForTheJar_isRefused(Place place) {
         serveSums(sha256(JAR) + "  old-aether-node.jar\n" + sha256(JAR) + "  aether-node.jar.asc\n");
-
         var run = install(place, RELEASE_URL, "");
 
         assertRefused(run, "SHA256SUMS has no entry for aether-node.jar");
@@ -151,7 +151,6 @@ class ReleaseJarChecksumTest {
     @EnumSource(Place.class)
     void releaseJar_wrongHash_isRefused(Place place) {
         serveSums(sha256("another build") + "  aether-node.jar\n");
-
         var run = install(place, RELEASE_URL, "");
 
         assertRefused(run, "checksum mismatch for aether-node.jar");
@@ -162,7 +161,6 @@ class ReleaseJarChecksumTest {
     @EnumSource(Place.class)
     void configuredReleaseUrl_wrongHash_isRefused(Place place) {
         serveSums(sha256("another build") + "  aether-node.jar\n");
-
         var run = install(place,
                           "https://github.com/PragmaticaLabs/pragmatica/releases/latest/download/aether-node.jar",
                           "");
@@ -223,6 +221,7 @@ class ReleaseJarChecksumTest {
         if (!jarUrl.equals(RELEASE_URL)) {
             pins.add("jar_url = \"" + jarUrl + "\"");
         }
+
         if (!givenSha256.isEmpty()) {
             pins.add("jar_sha256 = \"" + givenSha256 + "\"");
         }
@@ -241,9 +240,15 @@ class ReleaseJarChecksumTest {
     /// directory on are joined the same way, so a refusal must stop the script before the marker is written.
     private Run runSnapshot(String jarUrl, String givenSha256) {
         var command = "eval \"$(sed -n '/^jar_install_fragment()/,/^}/p;/^build_cloud_init_jvm()/,/^}/p' \"$1\")\"; "
-                      + "AETHER_VERSION_RESOLVED=\"$2\"; JAR_SHA256_OVERRIDE=\"$4\"; build_cloud_init_jvm \"$3\"";
-        var generated = exec(List.of("bash", "-c", command, "bash",
-                                     RepoPaths.repoFile(SNAPSHOT_SCRIPT).toString(), VERSION, jarUrl, givenSha256));
+                    + "AETHER_VERSION_RESOLVED=\"$2\"; JAR_SHA256_OVERRIDE=\"$4\"; build_cloud_init_jvm \"$3\"";
+        var generated = exec(List.of("bash",
+                                     "-c",
+                                     command,
+                                     "bash",
+                                     RepoPaths.repoFile(SNAPSHOT_SCRIPT).toString(),
+                                     VERSION,
+                                     jarUrl,
+                                     givenSha256));
 
         assertThat(generated.exitCode()).as(generated.output()).isZero();
 
@@ -256,7 +261,6 @@ class ReleaseJarChecksumTest {
         var from = lines.indexOf("  - mkdir -p /opt/aether");
 
         assertThat(from).as("runcmd creates the install directory:\n%s", cloudConfig).isNotNegative();
-
         for (var line : lines.subList(from, lines.size())) {
             script.append(runcmdLine(line)).append('\n');
         }
@@ -268,8 +272,11 @@ class ReleaseJarChecksumTest {
         if (line.equals("  - |")) {
             return "";
         }
+
         if (line.startsWith("  - '")) {
-            return line.substring(5, line.length() - 1).replace("''", "'");
+            return line.substring(5,
+                                  line.length() - 1)
+                       .replace("''", "'");
         }
 
         return line.startsWith("  - ")
@@ -280,7 +287,8 @@ class ReleaseJarChecksumTest {
     private Run run(String shell, String script) {
         var file = workDir.resolve("fragment.sh");
 
-        write(file, script.replace("/opt/aether", installDir.toString()));
+        write(file,
+              script.replace("/opt/aether", installDir.toString()));
 
         return exec(List.of(shell, file.toString()));
     }
@@ -288,19 +296,26 @@ class ReleaseJarChecksumTest {
     private Run exec(List<String> command) {
         var builder = new ProcessBuilder(command).redirectErrorStream(true);
 
-        builder.environment().putAll(Map.of("PATH", stubBin + ":" + System.getenv("PATH"),
-                                            "STUB_SERVE", serve.toString(),
-                                            "STUB_LOG", workDir.resolve("curl.log").toString()));
+        builder.environment()
+               .putAll(Map.of("PATH",
+                              stubBin + ":" + System.getenv("PATH"),
+                              "STUB_SERVE",
+                              serve.toString(),
+                              "STUB_LOG",
+                              workDir.resolve("curl.log").toString()));
         try {
             var process = builder.start();
-            var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            var output = new String(process.getInputStream().readAllBytes(),
+                                    StandardCharsets.UTF_8);
 
             assertThat(process.waitFor(30, TimeUnit.SECONDS)).as("shell finished").isTrue();
+
             return new Run(process.exitValue(), output);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+
             throw new IllegalStateException("interrupted running " + command, e);
         }
     }
