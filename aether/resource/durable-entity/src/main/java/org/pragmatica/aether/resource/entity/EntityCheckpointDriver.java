@@ -451,7 +451,8 @@ public final class EntityCheckpointDriver {
                                     partition,
                                     candidate.throughOffset(),
                                     candidate.snapshot(),
-                                    candidate.lineage())
+                                    candidate.lineage(),
+                                    candidate.generation())
                     .withResult(result -> recordOutcome(registration, partition, candidate, tick, result));
     }
 

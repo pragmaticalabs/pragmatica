@@ -698,22 +698,22 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
     /// further restart or a handover before the next advance loses, leaking the block. A new owner holds no such copy, so it still writes a
     /// durable block of its own; a shared or cache copy does not count ([StorageInstance#holdsPrivateDurableCopy]).
     ///
-    /// A save belongs to the life of the log it started in (#1657): the life is read here and again before the pointer is published
-    /// ([#publishInLife]).
+    /// A save belongs to the life and cut of the log its state was read under (#1657): `generation` is compared before the pointer is
+    /// published ([#publishInLife]).
     @Override
     public Promise<Unit> saveCheckpoint(String keyspace,
                                         int partition,
                                         long throughOffset,
                                         byte[] snapshot,
-                                        Option<byte[]> lineage) {
+                                        Option<byte[]> lineage,
+                                        long generation) {
         var key = EntityCheckpointKey.entityCheckpointKey(keyspace, partition);
-        var life = lifeOf(keyspace);
         var replaced = committedPointer(key);
         var frame = CheckpointFrame.frame(keyspace, partition, throughOffset, snapshot, lineage);
 
         return alreadyHeldAt(replaced, throughOffset, frame).flatMap(held -> writeUnlessHeld(held,
                                                                                              key,
-                                                                                             life,
+                                                                                             generation,
                                                                                              replaced,
                                                                                              frame,
                                                                                              throughOffset));
@@ -745,53 +745,45 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
 
     private Promise<Unit> writeUnlessHeld(boolean held,
                                           EntityCheckpointKey key,
-                                          Option<Long> life,
+                                          long generation,
                                           Option<ClaimedBlock> replaced,
                                           byte[] frame,
                                           long throughOffset) {
         return held
                ? Promise.unitPromise()
-               : writeThenPublish(key, life, replaced, frame, throughOffset);
+               : writeThenPublish(key, generation, replaced, frame, throughOffset);
     }
 
     private Promise<Unit> writeThenPublish(EntityCheckpointKey key,
-                                           Option<Long> life,
+                                           long generation,
                                            Option<ClaimedBlock> replaced,
                                            byte[] frame,
                                            long throughOffset) {
         return storage.put(frame)
                       .withFailure(_ -> recordUnconfirmed(key, frame))
                       .flatMap(blockId -> publishInLife(key,
-                                                        life,
+                                                        generation,
                                                         replaced,
                                                         ClaimedBlock.claimedBlock(blockId, throughOffset)));
     }
 
-    /// The life of the log this node holds: the incarnation of its entry, none while it holds none. Not only a committed one: an entry
-    /// created here counts as committed once its config is applied here, which can be after a save has started, and its incarnation is
-    /// the same before and after.
-    private Option<Long> lifeOf(String keyspace) {
-        return partitionManager.enforcedConfig(EntityPartitionArc.arcName(keyspace))
-                               .map(StreamConfig::incarnation);
-    }
-
-    /// #1657: a log destroyed while the block was being written took its pointers with it, and publishing now would put one back, in
-    /// front of the next life of the name. The check reads this node's view: a destroy this node has not applied yet is not seen, and a
-    /// put submitted before the destroy but ordered after it still lands.
+    /// #1657: a log destroyed, created again or cut since the state was read makes the block stale, and publishing now would put a
+    /// pointer of it in front of the log as it is. A destroy removes the pointers in its own batch. The check reads this node's view: a
+    /// destroy this node has not applied yet is not seen, and a put submitted before the destroy but ordered after it still lands.
     private Promise<Unit> publishInLife(EntityCheckpointKey key,
-                                        Option<Long> life,
+                                        long generation,
                                         Option<ClaimedBlock> replaced,
                                         ClaimedBlock written) {
-        return lifeOf(key.keyspace()).equals(life)
+        return cutGeneration(key.keyspace(), key.partition()) == generation
                ? publishThenReclaim(key, replaced, written)
                : abandonSave(key, written);
     }
 
     /// BER: the block just written is deleted, since no pointer will name it (a delete the store keeps refusing leaks it, logged at WARN).
-    /// The save answers success: the state it carried belongs to a life that ended, and a failure would have the caller save it again,
-    /// into the next life.
+    /// The save answers success: the state it carried belongs to a log that is gone or cut, so there is nothing to retry. The driver
+    /// records the offset as written and saves the partition again once a claim passes it.
     private Promise<Unit> abandonSave(EntityCheckpointKey key, ClaimedBlock written) {
-        LOG.info("Checkpoint of '{}' partition {} through {} is not published: the log was destroyed or created again while it was written",
+        LOG.info("Checkpoint of '{}' partition {} through {} is not published: the log was destroyed, created again or cut since its state was read",
                  key.keyspace(),
                  key.partition(),
                  written.through());
@@ -1072,7 +1064,12 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
     }
 
     public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot) {
-        return saveCheckpoint(keyspace, partition, throughOffset, snapshot, Option.none());
+        return saveCheckpoint(keyspace,
+                              partition,
+                              throughOffset,
+                              snapshot,
+                              Option.none(),
+                              cutGeneration(keyspace, partition));
     }
 
     /// **This pointer is what the retention floor trusts** when reclaiming entity-log segments

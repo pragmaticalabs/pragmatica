@@ -75,8 +75,10 @@ class EntityCheckpointNewLifeTest {
     private EntityLogSubstrate substrate;
     /// Whether the store's notifications reach the manager.
     private volatile boolean delivering = true;
+
     /// Run when the driver asks for a save, before the substrate is entered.
     private Runnable beforeSave = () -> {};
+
     private Promise<?> lastSave;
 
     @BeforeEach
@@ -144,7 +146,7 @@ class EntityCheckpointNewLifeTest {
         var release = Promise.<Unit> promise();
 
         tier.hold = Option.some(release);
-        var straddling = substrate.saveCheckpoint(KEYSPACE, 0, 100L, snapshot("old life"), Option.none());
+        var straddling = substrate.saveCheckpoint(KEYSPACE, 0, 100L, snapshot("old life"));
 
         eventually("control: the block write is under way", () -> tier.puts.size() == 1);
         assertThat(straddling.isResolved()).as("control: the save waits for its block write").isFalse();
@@ -164,7 +166,7 @@ class EntityCheckpointNewLifeTest {
         var release = Promise.<Unit> promise();
 
         tier.hold = Option.some(release);
-        var slow = substrate.saveCheckpoint(KEYSPACE, 0, 100L, snapshot("one life"), Option.none());
+        var slow = substrate.saveCheckpoint(KEYSPACE, 0, 100L, snapshot("one life"));
 
         release.succeed(Unit.unit());
         assertThat(slow.await().isSuccess()).isTrue();
@@ -218,15 +220,19 @@ class EntityCheckpointNewLifeTest {
     /// The destroy lands after the driver has taken its candidate and before the substrate is asked to save it.
     @Test
     void aCandidateTakenBeforeADestroy_publishesNoPointer() {
-        savesAfter(() -> manager.destroyStream(STREAM).unwrap());
+        savesAfter(() -> manager.destroyStream(STREAM)
+                                .unwrap());
     }
 
     @Test
     void aCandidateTakenBeforeADestroyAndCreate_publishesNoPointer() {
-        savesAfter(() -> {
-            manager.destroyStream(STREAM).unwrap();
-            createLog();
-        });
+        savesAfter(this::destroyAndCreate);
+    }
+
+    private void destroyAndCreate() {
+        manager.destroyStream(STREAM)
+               .unwrap();
+        createLog();
     }
 
     private void savesAfter(Runnable change) {
@@ -238,7 +244,8 @@ class EntityCheckpointNewLifeTest {
                   .containsExactly(OLD_CHECKPOINT, OLD_APPLIED);
         assertThat(lastSave.await().isSuccess()).as("control: the save settled").isTrue();
         assertThat(claim()).as("no pointer of the ended life").isEqualTo(Option.none());
-        eventually("the block no pointer names is deleted", () -> tier.deletes.contains(tier.puts.getLast()));
+        eventually("the block no pointer names is deleted",
+                   () -> tier.deletes.contains(tier.puts.getLast()));
     }
 
     /// An entity whose checkpoint covers [#OLD_CHECKPOINT] and whose fold has applied through [#OLD_APPLIED].
@@ -321,7 +328,7 @@ class EntityCheckpointNewLifeTest {
     }
 
     private void save(long through, String state) {
-        substrate.saveCheckpoint(KEYSPACE, 0, through, snapshot(state), Option.none()).await().unwrap();
+        substrate.saveCheckpoint(KEYSPACE, 0, through, snapshot(state)).await().unwrap();
     }
 
     private Option<Long> claim() {

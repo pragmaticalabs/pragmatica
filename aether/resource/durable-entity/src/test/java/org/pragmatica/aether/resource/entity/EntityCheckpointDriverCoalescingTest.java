@@ -277,7 +277,7 @@ class EntityCheckpointDriverCoalescingTest {
         }
 
         @Override
-        public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot, Option<byte[]> lineage) {
+        public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot, Option<byte[]> lineage, long generation) {
             savedLineage = lineage;
 
             return saveCheckpoint(keyspace, partition, throughOffset, snapshot);

@@ -110,7 +110,7 @@ class EntityCheckpointCutTest {
 
         assertThat(candidate.throughOffset()).as("control: the claim covers both committed records").isEqualTo(1L);
         assertThat(candidate.lineage().isPresent()).as("control: the lineage of the record at the claim was recorded").isTrue();
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await().isSuccess())
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage(), candidate.generation()).await().isSuccess())
             .as("control: saved through the real block store and the real KV pointer").isTrue();
         assertThat(substrate.loadCheckpoint(KEYSPACE, PARTITION).await().unwrap().unwrap().lineage().isPresent()).as("control: the lineage survives the block").isTrue();
 
@@ -170,7 +170,7 @@ class EntityCheckpointCutTest {
         fold.ready(PARTITION).await();
         var candidate = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
-        substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await();
+        substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage(), candidate.generation()).await();
 
         assertThat(manager.appendRecovered(arc, PARTITION, 0L, record("a2", 5), 5L, E2).isFailure()).as("control: a divergence at offset 0").isTrue();
         assertThat(manager.repairDivergence(arc, PARTITION, _ -> true).isSuccess()).as("control: the whole tail is cut").isTrue();
@@ -202,7 +202,7 @@ class EntityCheckpointCutTest {
         var lineage = substrate.lineageAt(KEYSPACE, PARTITION, 1L);
 
         assertThat(lineage.isPresent() && lineage.unwrap().length > 0).as("control: a copy with an epoch history vouches for the record").isTrue();
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, 1L, withoutJ.snapshot(), lineage).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, 1L, withoutJ.snapshot(), lineage, substrate.cutGeneration(KEYSPACE, PARTITION)).await().isSuccess()).isTrue();
         assertThat(EntityFold.entityFold(KEYSPACE, substrate).get(PARTITION, "j").isPresent())
             .as("control: while the lineage is untouched the doctored checkpoint IS what seeds a fold (j is missing)").isFalse();
 
@@ -236,7 +236,7 @@ class EntityCheckpointCutTest {
         var candidate = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
         assertThat(candidate.throughOffset()).as("control: the claim is offset 8, its window offsets 1..8").isEqualTo(8L);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, 8L, candidate.snapshot(), candidate.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, 8L, candidate.snapshot(), candidate.lineage(), candidate.generation()).await().isSuccess()).isTrue();
 
         assertThat(manager.appendRecovered(arc, PARTITION, 0L, record("a2", 5), 5L, E2).isFailure()).as("control: a divergence at offset 0").isTrue();
         assertThat(manager.repairDivergence(arc, PARTITION, _ -> true).isSuccess()).as("control: the whole tail is cut").isTrue();
@@ -269,7 +269,7 @@ class EntityCheckpointCutTest {
         var candidate = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
         assertThat(candidate.throughOffset()).as("control: the claim is offset 7").isEqualTo(7L);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, 7L, candidate.snapshot(), candidate.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, 7L, candidate.snapshot(), candidate.lineage(), candidate.generation()).await().isSuccess()).isTrue();
 
         return fold;
     }
@@ -318,7 +318,7 @@ class EntityCheckpointCutTest {
         fold.ready(PARTITION).await();
         var candidate = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
-        substrate.saveCheckpoint(KEYSPACE, PARTITION, 7L, candidate.snapshot(), candidate.lineage()).await();
+        substrate.saveCheckpoint(KEYSPACE, PARTITION, 7L, candidate.snapshot(), candidate.lineage(), candidate.generation()).await();
         evictOld();
         assertThat(manager.earliestRetainedOffset(arc, PARTITION)).as("control: every record is gone").isEqualTo(8L);
         assertThat(EntityFold.entityFold(KEYSPACE, substrate).ready(PARTITION).await().isFailure())
@@ -328,7 +328,7 @@ class EntityCheckpointCutTest {
         var sealedFold = EntityFold.entityFold(KEYSPACE, substrate);
 
         sealedFold.ready(PARTITION).await();
-        substrate.saveCheckpoint(KEYSPACE, PARTITION, 7L, candidate.snapshot(), substrate.lineageAt(KEYSPACE, PARTITION, 7L)).await();
+        substrate.saveCheckpoint(KEYSPACE, PARTITION, 7L, candidate.snapshot(), substrate.lineageAt(KEYSPACE, PARTITION, 7L), substrate.cutGeneration(KEYSPACE, PARTITION)).await();
 
         assertThat(EntityFold.entityFold(KEYSPACE, substrate).ready(PARTITION).await().isSuccess())
             .as("written at the sealed floor: the checkpoint is what makes the unreadable prefix a non-event").isTrue();
@@ -367,7 +367,7 @@ class EntityCheckpointCutTest {
         var candidate = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
         assertThat(candidate.throughOffset()).as("control: the claim is the committed position").isEqualTo(0L);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, candidate.throughOffset(), candidate.snapshot(), candidate.lineage(), candidate.generation()).await().isSuccess()).isTrue();
         var seeded = substrate.loadCheckpoint(KEYSPACE, PARTITION).await().unwrap().unwrap();
 
         assertThat(EntityFoldSnapshot.decode(seeded.snapshot()).isSuccess()).isTrue();
