@@ -845,6 +845,15 @@ class CauseClientTextGuardTest {
             """)).isEmpty();
     }
 
+    @Test
+    void scanner_flagsACauseMessageHandedToAContextWarn_control() {
+        assertThat(formsOf("""
+            final class Relay {
+                void on(Context ctx, Cause cause) { ctx.warn("code", "subject", "failed: " + cause.message()); }
+            }
+            """)).containsExactly("E");
+    }
+
     // ---- the real scan
 
     @Test
