@@ -290,14 +290,6 @@ public interface ClusterTopologyManager extends TopologyManager {
         return org.pragmatica.lang.Unit.unit();
     }
 
-    /// #2062: the manager owns the unconfirmed-termination lifecycle. Marks `node` as retired with an instance whose termination is NOT confirmed and
-    /// raises `instance-termination-unconfirmed` (once per node). While this manager is the active leader it re-checks every marked node at a low
-    /// bounded rate and raises `instance-termination-confirmed` on a real confirmation. Every raiser goes through here; nothing raises the pair
-    /// directly. Default: nothing (a manager that cannot confirm).
-    default org.pragmatica.lang.Unit markUnconfirmed(NodeId node, String cause) {
-        return org.pragmatica.lang.Unit.unit();
-    }
-
     /// #2062 (owner ruling 28992d91b): an OPERATOR clears ONE mark, by node id, after verifying at the provider and terminating the instance by hand.
     /// `attestedInstance` is the provider instance id the operator terminated (or `unknown`). Before it clears, the manager asks the node's source provider
     /// twice: for the node's LABELLED instances (so a wrong or `unknown` id does not hide a listed instance) and, when an id is given, for that INSTANCE by

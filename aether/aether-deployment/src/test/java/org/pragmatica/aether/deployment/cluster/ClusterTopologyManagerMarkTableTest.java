@@ -56,6 +56,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.testlogging.LogCapture;
@@ -556,7 +557,7 @@ class ClusterTopologyManagerMarkTableTest {
     }
 
     private void raise() {
-        ctm.markUnconfirmed(LOST, "raised by the test");
+        ctm.attemptFailed(LOST, epoch(), ask(), 0, Causes.cause("raised by the test"));
     }
 
     private Attempt raised(Attempt attempt) {

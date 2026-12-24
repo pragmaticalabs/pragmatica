@@ -3701,7 +3701,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// Every retirement reap is a CONFIRMED reap ([#confirmedReap]): a failed or refused attempt is retried, bounded, and the bound being spent ends in
-    /// the operator event ([#markUnconfirmed]) rather than a log line. The activation replay stays the backstop for a leader that dies mid-chain.
+    /// the operator event ([#raiseMark]) rather than a log line. The activation replay stays the backstop for a leader that dies mid-chain.
     /// Guarantee earned: the failure is visible and the VM is terminated only once a listing shows it gone, not that every reap succeeds.
     ///
     /// The verdict that led here was asked for `carried`: if that attempt was ended meanwhile (the node joined again), nothing is reaped.
@@ -3946,17 +3946,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                : "reap of a departed or surplus node";
     }
 
-    /// The bound is spent and the instance is still not confirmed terminated: an operator event naming the node and the last cause, once, and the
-    /// mark persisted in the replicated store so that the next leader inherits it (without raising the event again: the warning stays open until a
-    /// confirmation closes it, by whichever leader makes it).
-    @Override
-    public Unit markUnconfirmed(NodeId nodeId, String cause) {
-        raiseMark(nodeId, asked(nodeId, tenure.current()), cause);
-
-        return unit();
-    }
-
-    /// The raise of the reap chain of `carried`. Returns the record as it was, nothing if the attempt was ended meanwhile.
+    /// The bound of the reap chain of `carried` is spent and the instance is still not confirmed terminated: an operator event naming the node and the last
+    /// cause, once, and the mark persisted in the replicated store so that the next leader inherits it (without raising the event again: the warning stays
+    /// open until a confirmation closes it, by whichever leader makes it). Returns the record as it was, nothing if the attempt was ended meanwhile.
     private Option<MarkRecord> raiseMark(NodeId nodeId, Attempt carried, String cause) {
         var before = marks.answered(nodeId, carried, MarkRecord::raised);
 
@@ -4584,7 +4576,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// answer was lost does not get here: its entry stays, skipped by the re-check
     /// (#4363), until the operator's retry, a rejoin, a confirmation or the next adoption. It is not reported as unconfirmed: [#unconfirmedMarks] answers from
     /// the store, and no metric or status route reads the records. Its other readers are [#clearUnconfirmed], which needs the entry to let the retry
-    /// finish and close the warning (without it the retry would answer NotMarked and the warning would stay open), [#isUnmarked], [#markUnconfirmed], and
+    /// finish and close the warning (without it the retry would answer NotMarked and the warning would stay open), [#isUnmarked], [#raiseMark], and
     /// [#reapClosed] and [#forgetIncarnation], which close that warning too.
     Promise<Unit> forgotten(long epoch, NodeId nodeId, Attempt carried, long delete) {
         var next = marks.next(epoch);

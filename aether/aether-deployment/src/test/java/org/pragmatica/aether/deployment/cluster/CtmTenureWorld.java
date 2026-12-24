@@ -1209,7 +1209,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var adoptedBefore = ctm.marks().read(adopted).adopted();
 
         scriptPendingCommit();
-        ctm.markUnconfirmed(raised, "listing failed");
+        reapGivenUp(raised);
         // The store removes a mark before it publishes the delete, and a delete delivered while the store holds a mark drops nothing (#4363).
         ctm.setUnconfirmedMarks(Map::of);
         ctm.onUnconfirmedMarkRemove(committedDeleteOf(adopted));
@@ -1423,6 +1423,13 @@ final class CtmTenureWorld implements AutoCloseable {
                            .count();
     }
 
+    /// The last retry of the node's reap failed: what the reap chain does then.
+    private void reapGivenUp(NodeId node) {
+        var epoch = ctm.tenure().current();
+
+        ctm.attemptFailed(node, epoch, ctm.marks().asked(node, epoch, held -> held).attempt(), 0, Causes.cause("listing failed"));
+    }
+
     /// #4363: an entry this tenure RAISED whose mark was never stored, while the store refuses every write (no authority): the writes refused and the
     /// operator-only warnings, once the re-check's own write was refused too and two more re-check intervals have passed.
     record RaisedWhileRefused(long refusedWrites, long operatorOnly) {}
@@ -1437,7 +1444,7 @@ final class CtmTenureWorld implements AutoCloseable {
                                                                               this::applyCommands));
         ctm.setUnconfirmedMarks(() -> storedMarkOf(node));
         reactivate();
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         await("the re-check's write was refused").atMost(Duration.ofSeconds(10)).until(() -> refusals.get() >= 2);
         Pause.pause(Duration.ofMillis(1600));
 
@@ -1458,7 +1465,7 @@ final class CtmTenureWorld implements AutoCloseable {
         cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         reactivate();
         await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         providerShowsNoInstance(node);
         var delete = scriptPendingCommit();
         var write = lateAnswer ? scriptPendingCommit() : Promise.<Unit> promise();
@@ -1492,7 +1499,7 @@ final class CtmTenureWorld implements AutoCloseable {
         reactivate();
         var write = scriptPendingCommit();
 
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         await("the re-check issued its listing").atMost(Duration.ofSeconds(10)).until(() -> countOf(listings, node) >= 1);
         applied.set(true);
         write.succeed(Unit.unit());
@@ -1522,13 +1529,13 @@ final class CtmTenureWorld implements AutoCloseable {
         await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
         var firstAnswer = scriptPendingCommit();
 
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(node, List.of(SELF, node)));
         await("the rejoin removed the mark").atMost(Duration.ofSeconds(10)).until(() -> storedMarkOf(node).isEmpty());
         ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> noAuthority(refusals),
                                                                               key -> Option.option(committedValues.get(key)),
                                                                               this::applyCommands));
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         await("the second raise's write was refused").atMost(Duration.ofSeconds(10)).until(() -> refusals.get() > 0);
         var markAtTheAnswer = !storedMarkOf(node).isEmpty();
 
@@ -1551,7 +1558,7 @@ final class CtmTenureWorld implements AutoCloseable {
         reactivate();
         var firstAnswer = scriptPendingCommit();
 
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         await("the first tenure's mark committed").atMost(Duration.ofSeconds(10)).until(() -> !storedMarkOf(node).isEmpty());
         committedValues.remove(new AetherKey.UnconfirmedTerminationKey(node));
         parkTheNextRecheck();
@@ -1563,7 +1570,7 @@ final class CtmTenureWorld implements AutoCloseable {
     RaisedRefusedAfterAnEarlierMark storedThenRejoinedThenRaisedRefused(NodeId node) {
         serveTheStoreWithoutAMark(node);
         parkTheNextRecheck();
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         await("the first mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.marks().read(node).stored());
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(node, List.of(SELF, node)));
         await("the rejoin removed the mark").atMost(Duration.ofSeconds(10)).until(() -> storedMarkOf(node).isEmpty());
@@ -1579,7 +1586,7 @@ final class CtmTenureWorld implements AutoCloseable {
         providerShowsNoInstance(node);
         var firstAnswer = scriptPendingCommit();
 
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         await("the first mark committed").atMost(Duration.ofSeconds(10)).until(() -> !storedMarkOf(node).isEmpty());
         awaitAnswered(ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true));
 
@@ -1604,7 +1611,7 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> noAuthority(refusals),
                                                                               key -> Option.option(committedValues.get(key)),
                                                                               this::applyCommands));
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         Pause.pause(Duration.ofMillis(300));
         var markInTheStore = !storedMarkOf(node).isEmpty();
         var refusedWrites = refusals.get();
@@ -1635,11 +1642,11 @@ final class CtmTenureWorld implements AutoCloseable {
         cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         reactivate();
         await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         await("the first mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.marks().read(node).stored());
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(node, List.of(SELF, node)));
         await("the rejoin deleted the first mark").atMost(Duration.ofSeconds(10)).until(() -> storedMarkOf(node).isEmpty());
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         await("the second mark was stored").atMost(Duration.ofSeconds(10)).until(() -> ctm.marks().read(node).stored());
         var secondStored = !storedMarkOf(node).isEmpty() && !ctm.marks().read(node).adopted();
 
@@ -1671,7 +1678,7 @@ final class CtmTenureWorld implements AutoCloseable {
         cell.hold(this::parkTheRecheck, RECHECK_ENTRY);
         reactivate();
         await("the re-check parked").atMost(Duration.ofSeconds(10)).until(recheckParked::get);
-        ctm.markUnconfirmed(node, "listing failed");
+        reapGivenUp(node);
         await("the raise's write was answered").atMost(Duration.ofSeconds(10)).until(() -> ctm.marks().read(node).stored());
         providerShowsNoInstance(node);
         var delete = scriptPendingCommit();
