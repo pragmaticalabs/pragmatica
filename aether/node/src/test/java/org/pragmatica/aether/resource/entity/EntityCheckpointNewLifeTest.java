@@ -29,6 +29,8 @@ import org.pragmatica.aether.stream.segment.SegmentIndex;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
@@ -64,10 +66,16 @@ class EntityCheckpointNewLifeTest {
     private HoldingTier tier;
     private StorageInstance storage;
     private EntityLogSubstrate substrate;
+    /// Whether the store's notifications reach the manager.
+    private volatile boolean delivering = true;
 
     @BeforeEach
     void setUp() {
-        kv = new KVStore<>(MessageRouter.mutable(), noopSerializer(), noopDeserializer());
+        var router = MessageRouter.mutable();
+
+        router.addRoute(ValuePut.class, this::deliverPut);
+        router.addRoute(ValueRemove.class, this::deliverRemove);
+        kv = new KVStore<>(router, noopSerializer(), noopDeserializer());
         manager = streamPartitionManager(Long.MAX_VALUE, new ApplyingClusterNode());
         manager.committedConfigSource(name -> kv.getTyped(StreamConfigKey.streamConfigKey(name), StreamConfigValue.class)
                                                 .map(StreamConfigValue::config));
@@ -111,6 +119,18 @@ class EntityCheckpointNewLifeTest {
     /// life, so it is not published, and the block nothing names is deleted.
     @Test
     void aCheckpointWhoseBlockWriteStraddlesADestroy_publishesNoPointer_andDeletesItsBlock() {
+        straddleADestroy();
+    }
+
+    /// As above, before the committed configs have been applied to the stream manager of this node: a created log is held here from the
+    /// create on, and its life is known from then.
+    @Test
+    void aCheckpointStraddlingADestroy_publishesNoPointer_beforeTheConfigIsAppliedHere() {
+        delivering = false;
+        straddleADestroy();
+    }
+
+    private void straddleADestroy() {
         createLog();
 
         var release = Promise.<Unit> promise();
@@ -146,6 +166,21 @@ class EntityCheckpointNewLifeTest {
         assertThat(slow.await().isSuccess()).isTrue();
         assertThat(claim()).isEqualTo(Option.some(100L));
         assertThat(tier.deletes).isEmpty();
+    }
+
+    /// The store tells the manager of an applied config, as the router of a node does.
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void deliverPut(ValuePut put) {
+        if (delivering && put.cause().key() instanceof StreamConfigKey) {
+            manager.onStreamConfigPut((ValuePut<StreamConfigKey, StreamConfigValue>) put);
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void deliverRemove(ValueRemove remove) {
+        if (delivering && remove.cause().key() instanceof StreamConfigKey) {
+            manager.onStreamConfigRemove((ValueRemove<StreamConfigKey, StreamConfigValue>) remove);
+        }
     }
 
     private void createLog() {
