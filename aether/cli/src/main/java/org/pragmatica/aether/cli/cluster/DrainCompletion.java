@@ -26,9 +26,10 @@ import org.pragmatica.lang.Result;
 /// the soft readiness view (transient QUIC evict, three missed pongs, a new leader's empty map) answers 503
 /// "readiness unknown", so a 404 here carries a committed fact. Everything else is not departure.
 ///
-/// An absence proves nothing unless a drain actually started. That is structural: every caller reaches these
-/// predicates only after the drain command was ACCEPTED (admission requires the node to be READY, see
-/// `NodeLifecycleRoutes.checkDrainReadiness`).
+/// An absence does not by itself prove a drain. A departure wait normally follows a drain command that was ACCEPTED
+/// (admission requires the node to be READY, see `NodeLifecycleRoutes.checkDrainReadiness`). `destroy` also asks
+/// [#isDeparted] after a drain or shutdown that was sent without an answer and then refused (#1876), where acceptance is
+/// unknown: there a node that has gone is reported as departed, never as drained.
 public sealed interface DrainCompletion {
     record unused() implements DrainCompletion {}
 
