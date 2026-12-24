@@ -273,7 +273,9 @@ public final class ControlledClock implements Time.Control {
     /// visible to the second look. A waiter that wakes after the first look counts itself before anybody can clear its
     /// flag, so the third look sees it unless it has ended.
     private static boolean quiet(int own) {
-        return TaskCount.running() <= own && noneInterrupted() && TaskCount.running() <= own;
+        return TaskCount.running() <= own
+               && noneInterrupted()
+               && TaskCount.running() <= own;
     }
 
     private static boolean noneInterrupted() {
