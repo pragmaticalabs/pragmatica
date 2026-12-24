@@ -16,6 +16,9 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
@@ -115,6 +118,9 @@ class BootstrapAdminKeyLegFallbackWarnTest {
 
     private static void runLeg(Option<String> clusterSecret) {
         var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
+
+        seedLeader(store);
+
         var result = BootstrapAdminKeyLeg.bootstrapAdminKeyLeg(() -> store,
                                                                 () -> true,
                                                                 commands -> applyTo(store, commands),
@@ -127,11 +133,16 @@ class BootstrapAdminKeyLegFallbackWarnTest {
             .isTrue();
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void seedLeader(KVStore<AetherKey, AetherValue> store) {
+        var leader = LeaderValue.leaderValue(NodeId.nodeId("fallback-warn-leader").unwrap(), 1L);
+
+        store.process(store.createBatch(List.of((KVCommand<AetherKey>) new KVCommand.Put(LeaderKey.INSTANCE, leader))));
+    }
+
     private static Promise<List<Object>> applyTo(KVStore<AetherKey, AetherValue> store,
                                                  List<KVCommand<AetherKey>> commands) {
-        store.process(store.createBatch(commands));
-
-        return Promise.success(List.of());
+        return Promise.success(store.process(store.createBatch(commands)));
     }
 
     /// Emits [#APPENDER_SENTINEL] on the exact logger [#LOGGER_NAME] the appender is bound to, so the
