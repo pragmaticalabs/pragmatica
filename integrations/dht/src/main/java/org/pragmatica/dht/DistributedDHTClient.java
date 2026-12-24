@@ -210,11 +210,7 @@ public final class DistributedDHTClient implements DHTClient {
 
         Promise<Option<DHTMessage.KeyValue>> promise = Promise.promise();
         var collector = QuorumCollector.newestEntryCollector(quorum, targets.size(), promise);
-        var read = InFlightRead.inFlightRead(key,
-                                             collector,
-                                             deadlineNanos,
-                                             callerDeadline,
-                                             DEFAULT_READ_REISSUE_LIMIT);
+        var read = InFlightRead.inFlightRead(key, collector, deadlineNanos, callerDeadline, DEFAULT_READ_REISSUE_LIMIT);
         var unsubscribe = node.ring().onNodeRemoved(departed -> reissueAfterDeparture(read, departed));
         // every original target is addressed before the first dispatch, so a departure landing mid-loop can
         // never pick a not-yet-dispatched target as its replacement (one replica must never fill two slots)
@@ -227,7 +223,8 @@ public final class DistributedDHTClient implements DHTClient {
                                                                  quorumResult,
                                                                  collector,
                                                                  targets.size(),
-                                                                 () -> frameTtl(callerDeadline, probeWait.get())));
+                                                                 () -> frameTtl(callerDeadline,
+                                                                                probeWait.get())));
     }
 
     /// Verified single-replica read (A6, spec A3b), hedged (D2) and gated by freshness (D4).
