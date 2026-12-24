@@ -146,32 +146,69 @@ class TerraManagementLaunchTest {
         } finally { close(shared); }
     }
 
-    /// Environment names carry no dash: `_` reads as `-` in a management key, and one setting given in both forms with
-    /// different values is refused (equal values agree).
-    @Test void managementKeys_environmentUnderscoreForm_readsAsTheDashedKey_andConflictingFormsAreRefused() throws Exception {
+    /// Environment names carry no dash: `_` reads as `-` in a management key, and the environment overrides `terra.toml`
+    /// whichever form each used (#3867).
+    @Test
+    void managementKeys_environmentUnderscoreForm_overridesTheDashedKeyOfTerraToml() throws Exception {
         Files.writeString(directory.resolve("terra.toml"), "[management.endpoints.web]\nbase-path = \"/toml\"\n");
-        var environment = TerraConfiguration.environment(Map.of("TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH", "/env",
-                                                                "TERRA_MANAGEMENT__ENDPOINT__HEALTH__SHOW_DETAILS", "always",
-                                                                "TERRA_INFO__APP__BUILD_ID", "7")).unwrap();
-        var deployment = new TerraConfiguration.Deployment(ConfigurationProvider.builder().withSource(environment).build(),
-                                                           ConfigurationProvider.builder().build());
-        var conflict = TerraLaunchPlan.managementKeys(TerraConfiguration.host(directory, deployment).unwrap());
+        var keys = TerraLaunchPlan.managementKeys(host(Map.of("TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH",
+                                                              "/env",
+                                                              "TERRA_MANAGEMENT__ENDPOINT__HEALTH__SHOW_DETAILS",
+                                                              "always",
+                                                              "TERRA_INFO__APP__BUILD_ID",
+                                                              "7"))).unwrap();
 
-        assertThat(conflict.isFailure()).isTrue();
-        assertThat(conflict.<String>fold(cause -> cause.message(), _ -> "accepted")).contains("management.endpoints.web.base-path");
+        assertThat(keys).containsEntry("management.endpoints.web.base-path", "/env")
+                  .containsEntry("management.endpoint.health.show-details", "always")
+                  .as("only management.* keys read _ as -; an info.* key keeps its name")
+                  .containsEntry("info.app.build_id", "7");
+        assertThat(basePathOf(keys)).isEqualTo("/env");
 
-        Files.writeString(directory.resolve("terra.toml"), "[management.endpoints.web]\nbase-path = \"/env\"\n");
-        var agreed = TerraLaunchPlan.managementKeys(TerraConfiguration.host(directory, deployment).unwrap()).unwrap();
-
-        assertThat(agreed).containsEntry("management.endpoints.web.base-path", "/env")
-                          .containsEntry("management.endpoint.health.show-details", "always")
-                          .as("only management.* keys read _ as -; an info.* key keeps its name")
-                          .containsEntry("info.app.build_id", "7");
-        assertThat(basePathOf(agreed)).isEqualTo("/env");
-
-        var envOnly = new TerraConfiguration.Deployment(ConfigurationProvider.builder().withSource(environment).build(), ConfigurationProvider.builder().build());
         Files.delete(directory.resolve("terra.toml"));
-        assertThat(basePathOf(TerraLaunchPlan.managementKeys(TerraConfiguration.host(directory, envOnly).unwrap()).unwrap())).isEqualTo("/env");
+        var environmentOnly = host(Map.of("TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH", "/env"));
+
+        assertThat(basePathOf(TerraLaunchPlan.managementKeys(environmentOnly).unwrap())).isEqualTo("/env");
+    }
+
+    @Test
+    void managementKeys_twoFormsInOneSource_refusedWhenTheirValuesDiffer() throws Exception {
+        Files.writeString(directory.resolve("terra.toml"),
+                          "[management.endpoints.web]\nbase-path = \"/a\"\nbase_path = \"/b\"\n");
+        var conflict = TerraLaunchPlan.managementKeys(host(Map.of()));
+
+        assertThat(conflict.<String> fold(cause -> cause.message(), _ -> "accepted")).contains("management.endpoints.web.base-path");
+    }
+
+    /// Under `resource-attributes` the rest of the key is the attribute's name, so `_` stays `_` there.
+    @Test
+    void managementKeys_resourceAttributeNames_keepTheirUnderscores() throws Exception {
+        Files.writeString(directory.resolve("terra.toml"),
+                          "[management.opentelemetry.resource-attributes]\na_b = \"1\"\na-b = \"2\"\n");
+        var keys = TerraLaunchPlan.managementKeys(host(Map.of("TERRA_MANAGEMENT__OPENTELEMETRY__RESOURCE_ATTRIBUTES__HOST_ID",
+                                                              "h"))).unwrap();
+
+        assertThat(keys).containsEntry("management.opentelemetry.resource-attributes.a_b", "1")
+                  .containsEntry("management.opentelemetry.resource-attributes.a-b", "2")
+                  .containsEntry("management.opentelemetry.resource-attributes.host_id", "h");
+    }
+
+    @Test
+    void metricSettings_environmentResourceAttribute_reachesTheMetricSettings() throws Exception {
+        var settings = TerraLaunchPlan.metricSettings(host(Map.of("TERRA_MANAGEMENT__OTLP__METRICS__EXPORT__URL",
+                                                                  "http://127.0.0.1:4318/v1/metrics",
+                                                                  "TERRA_MANAGEMENT__OPENTELEMETRY__RESOURCE_ATTRIBUTES__REGION",
+                                                                  "eu"))).unwrap();
+
+        assertThat(settings.otlp().unwrap().resourceAttributes()).containsEntry("region", "eu");
+    }
+
+    private ConfigurationProvider host(Map<String, String> environment) {
+        var deployment = new TerraConfiguration.Deployment(ConfigurationProvider.builder()
+                                                                                .withSource(TerraConfiguration.environment(environment).unwrap())
+                                                                                .build(),
+                                                           ConfigurationProvider.builder().build());
+
+        return TerraConfiguration.host(directory, deployment).unwrap();
     }
 
     private static String basePathOf(Map<String, String> keys) {
