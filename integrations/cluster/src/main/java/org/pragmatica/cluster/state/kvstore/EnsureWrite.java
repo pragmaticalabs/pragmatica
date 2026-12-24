@@ -64,14 +64,17 @@ public record EnsureWrite<K extends StructuredKey, V>(Fn1<Promise<List<Object>>,
         return DecidedWrite.<K, V, Outcome<V>> decidedWrite(cluster,
                                                             List.of(key),
                                                             valueClass,
-                                                            held -> decision(held.getFirst()),
-                                                            Outcome.Applied::new)
-                           .submit(List.of(write.get()));
+                                                            held -> decision(held.getFirst()))
+                           .submit(submission());
+    }
+
+    private DecidedWrite.Decision.Write<K, Outcome<V>> submission() {
+        return new DecidedWrite.Decision.Write<>(List.of(write.get()),
+                                                 Outcome.Applied::new);
     }
 
     private DecidedWrite.Decision<K, Outcome<V>> decision(Option<V> held) {
-        return held.fold(() -> new DecidedWrite.Decision.Write<>(List.of(write.get())),
-                         value -> new DecidedWrite.Decision.Done<>(judged(value)));
+        return held.fold(this::submission, value -> new DecidedWrite.Decision.Done<>(judged(value)));
     }
 
     private Outcome<V> judged(V value) {

@@ -43,7 +43,7 @@ class DecidedWriteTest {
     void submit_decidesFromTheCommittedValueOfEveryKey_andWritesTheNewCommands() {
         store.put("b", 5);
 
-        assertThat(submit(held -> new Decision.Write<>(List.of(put(A, 10 + held.get(1).or(0)))))).isEqualTo(Result.success("applied"));
+        assertThat(submit(held -> write(List.of(put(A, 10 + held.get(1).or(0)))))).isEqualTo(Result.success("applied"));
         assertThat(writes).containsExactly(first(), List.of(put(A, 15)));
     }
 
@@ -63,7 +63,7 @@ class DecidedWriteTest {
     void submit_failsAsNotSettled_whenEverySubmissionIsRefused() {
         refusalsLeft = REFUSALS_BEFORE_GIVING_IN;
 
-        submit(_ -> new Decision.Write<>(first())).onSuccess(result -> assertThat(result).as("a write that was never applied").isNull())
+        submit(_ -> write(first())).onSuccess(result -> assertThat(result).as("a write that was never applied").isNull())
                                                   .onFailure(cause -> assertThat(cause).isInstanceOf(EnsureWrite.NotSettled.class));
         assertThat(writes).hasSize(DecidedWrite.MAX_SUBMISSIONS);
     }
@@ -77,8 +77,8 @@ class DecidedWriteTest {
     }
 
     private Result<String> submit(Fn1<Decision<Key, String>, List<Option<Integer>>> decide) {
-        return DecidedWrite.<Key, Integer, String> decidedWrite(this::apply, List.of(A, B), Integer.class, decide, _ -> "applied")
-                           .submit(first())
+        return DecidedWrite.<Key, Integer, String> decidedWrite(this::apply, List.of(A, B), Integer.class, decide)
+                           .submit(write(first()))
                            .await();
     }
 
@@ -94,6 +94,10 @@ class DecidedWriteTest {
         return refusalsLeft-- > 0
                ? refusal.promise()
                : Promise.success(List.of("applied"));
+    }
+
+    private static Decision.Write<Key, String> write(List<KVCommand<Key>> commands) {
+        return new Decision.Write<>(commands, _ -> "applied");
     }
 
     private static List<KVCommand<Key>> first() {

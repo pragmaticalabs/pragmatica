@@ -22,21 +22,19 @@ import org.pragmatica.lang.utils.Causes;
 /// write that refused it, also on a worker whose mirror is behind.
 ///
 /// At most [#MAX_SUBMISSIONS] submissions, then the failure is [EnsureWrite.NotSettled]. Never sleeps. Any other failure, of a submission or of
-/// the read, is returned as it is. A submission that is applied ends the write with `applied`, whose results can still report a refusal by a fence.
+/// the read, is returned as it is. A submission that is applied ends the write with its own `applied`, whose results can still report a refusal by a fence.
 public record DecidedWrite<K extends StructuredKey, V, R>(Fn1<Promise<List<Object>>, List<KVCommand<K>>> cluster,
                                                           List<K> keys,
                                                           Class<V> valueClass,
-                                                          Fn1<Decision<K, R>, List<Option<V>>> decide,
-                                                          Fn1<R, List<Object>> applied) {
+                                                          Fn1<Decision<K, R>, List<Option<V>>> decide) {
     /// A submission after a refusal is minted above the refusing stamp, so each further one is needed only when one more newer write won.
     public static final int MAX_SUBMISSIONS = 3;
 
     public static <K extends StructuredKey, V, R> DecidedWrite<K, V, R> decidedWrite(Fn1<Promise<List<Object>>, List<KVCommand<K>>> cluster,
                                                                                      List<K> keys,
                                                                                      Class<V> valueClass,
-                                                                                     Fn1<Decision<K, R>, List<Option<V>>> decide,
-                                                                                     Fn1<R, List<Object>> applied) {
-        return new DecidedWrite<>(cluster, List.copyOf(keys), valueClass, decide, applied);
+                                                                                     Fn1<Decision<K, R>, List<Option<V>>> decide) {
+        return new DecidedWrite<>(cluster, List.copyOf(keys), valueClass, decide);
     }
 
     /// What follows from the committed values after a refusal.
@@ -44,21 +42,21 @@ public record DecidedWrite<K extends StructuredKey, V, R>(Fn1<Promise<List<Objec
         /// Nothing is left to write.
         record Done<K extends StructuredKey, R>(R result) implements Decision<K, R> {}
 
-        /// Submit these commands as a new submission.
-        record Write<K extends StructuredKey, R>(List<KVCommand<K>> commands) implements Decision<K, R> {}
+        /// Submit these commands as a new submission; `applied` makes the result of it from the applier's answers.
+        record Write<K extends StructuredKey, R>(List<KVCommand<K>> commands, Fn1<R, List<Object>> applied) implements Decision<K, R> {}
 
         /// The newer write makes this one wrong.
         record GiveUp<K extends StructuredKey, R>(Cause cause) implements Decision<K, R> {}
     }
 
-    public Promise<R> submit(List<KVCommand<K>> commands) {
-        return submission(commands, 1);
+    public Promise<R> submit(Decision.Write<K, R> write) {
+        return submission(write, 1);
     }
 
-    private Promise<R> submission(List<KVCommand<K>> commands, int number) {
-        return cluster.apply(commands)
+    private Promise<R> submission(Decision.Write<K, R> write, int number) {
+        return cluster.apply(write.commands())
                       .fold(result -> result.fold(cause -> afterFailure(cause, number),
-                                                  results -> Promise.success(applied.apply(results))));
+                                                  results -> Promise.success(write.applied().apply(results))));
     }
 
     private Promise<R> afterFailure(Cause cause, int number) {
@@ -71,13 +69,13 @@ public record DecidedWrite<K extends StructuredKey, V, R>(Fn1<Promise<List<Objec
         return switch (decision) {
             case Decision.Done<K, R> done -> Promise.success(done.result());
             case Decision.GiveUp<K, R> giveUp -> giveUp.cause().promise();
-            case Decision.Write<K, R> write -> submissionAfter(write.commands(), number);
+            case Decision.Write<K, R> write -> submissionAfter(write, number);
         };
     }
 
-    private Promise<R> submissionAfter(List<KVCommand<K>> commands, int number) {
+    private Promise<R> submissionAfter(Decision.Write<K, R> write, int number) {
         return number < MAX_SUBMISSIONS
-               ? submission(commands, number + 1)
+               ? submission(write, number + 1)
                : EnsureWrite.NotSettled.notSettled(keyNames(), number).promise();
     }
 
