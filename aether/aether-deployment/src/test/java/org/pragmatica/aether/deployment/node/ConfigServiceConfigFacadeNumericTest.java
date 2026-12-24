@@ -39,6 +39,17 @@ class ConfigServiceConfigFacadeNumericTest {
                                                                                                               "pool.load",
                                                                                                               "0.75")));
 
+    /// #3429: the string read goes to the key `section.key` and returns its value.
+    @Test
+    void getString_presentKey_returnsTheValueUnderSectionDotKey() {
+        assertThat(FACADE.getString("pool", "size")).isEqualTo(Option.some("twelve"));
+    }
+
+    @Test
+    void getString_absentKey_returnsNone() {
+        assertThat(FACADE.getString("pool", "missing")).isEqualTo(Option.none());
+    }
+
     @Test
     void requireLong_malformedValue_failsTheResult_doesNotThrow() {
         var result = callWithoutThrowing(() -> FACADE.requireLong("pool", "size"));
