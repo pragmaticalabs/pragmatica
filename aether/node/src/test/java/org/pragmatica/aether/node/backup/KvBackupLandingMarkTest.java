@@ -5,7 +5,9 @@
 package org.pragmatica.aether.node.backup;
 
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +42,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
@@ -142,6 +145,24 @@ class KvBackupLandingMarkTest {
         bareRemote(late);
         scheduler.advance(60_000);
         assertThat(mark(0)).isEqualTo(marked(TERM, 7));
+    }
+
+    /// The remote answers reads and refuses the push, so the attempt gets as far as the push and fails there.
+    @Test
+    void aRefusedPush_marksOnlyAfterThePushThatLands() {
+        commitMeta(0, started(TERM, 7));
+        var attempted = temp.resolve("push.attempted");
+        var hook = Path.of(remote).resolve("hooks").resolve("pre-receive");
+
+        install(hook, "#!/bin/sh\ntouch '" + attempted + "'\nexit 1\n");
+        leader(Option.some(remote), this::applyToStore);
+        assertThat(attempted).as("the remote was asked to take the push").exists();
+        assertThat(batches).isEmpty();
+        assertThat(mark(0)).isEqualTo(Option.none());
+        remove(hook);
+        scheduler.advance(60_000);
+        assertThat(mark(0)).isEqualTo(marked(TERM, 7));
+        assertThat(remoteCommits()).isEqualTo(1);
     }
 
     @Test
@@ -310,6 +331,15 @@ class KvBackupLandingMarkTest {
         assertThat(remoteCommits()).as("the head stayed").isEqualTo(1);
         assertThat(batches).isEmpty();
         assertThat(mark(0)).isEqualTo(Option.none());
+    }
+
+    private static void install(Path hook, String script) {
+        Result.lift(() -> Files.writeString(hook, script)).unwrap();
+        Result.lift(() -> Files.setPosixFilePermissions(hook, PosixFilePermissions.fromString("rwxr-xr-x"))).unwrap();
+    }
+
+    private static void remove(Path hook) {
+        Result.lift(() -> Files.delete(hook)).unwrap();
     }
 
     private void seedRemote(ClusterIncarnationValue incarnation, long revision) {
