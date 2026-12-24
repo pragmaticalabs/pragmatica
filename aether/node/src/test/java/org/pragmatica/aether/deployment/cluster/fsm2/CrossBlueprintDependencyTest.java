@@ -1091,6 +1091,20 @@ class CrossBlueprintDependencyTest {
         assertThat(ownerOf(STOCK)).as("the slice without a target").isEqualTo(Option.some(blueprintId(SHOP)));
     }
 
+    /// The apply of the replaced version is still open when the rollout completes. Red when: its batch puts the replaced version of ORDERS back
+    /// over the version the rollout deployed.
+    @Test
+    void rolloutCompleted_theOpenApplyOfTheReplacedVersion_leavesTheTargetOfTheNewVersion() throws IOException {
+        var rollout = startOfTheNextShopWhileStockIsNotDeployed();
+
+        finish(rollout);
+        h.advanceBySeconds(300);
+
+        assertThat(rolloutActive(rollout)).as("control: the rollout ended").isFalse();
+        assertThat(targetOf(ORDERS)).as("the version the rollout deployed").isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(ownerOf(ORDERS)).as("its owner").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
     /// No node reports STOCK, so the apply of the shop stays open when the rollout of ORDERS starts.
     private Deployment startOfTheNextShopWhileStockIsNotDeployed() throws IOException {
         emptyCluster();
