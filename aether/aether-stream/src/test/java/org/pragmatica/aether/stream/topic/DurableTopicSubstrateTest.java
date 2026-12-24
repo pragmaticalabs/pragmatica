@@ -8,6 +8,7 @@ import org.pragmatica.aether.resource.DurableTopicSpec;
 import org.pragmatica.aether.slice.RetentionDimensions;
 import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.stream.DeclarationDefaults;
+import org.pragmatica.aether.stream.StreamError;
 import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.lang.parse.TimeSpan;
 
@@ -44,7 +45,9 @@ class DurableTopicSubstrateTest {
 
     private static DurableTopicSpec spec(int partitions, int replicas, String retention) {
         return DurableTopicSpec.durableTopicSpec(partitions,
-                                                 new org.pragmatica.aether.slice.ReplicationDeclaration.Resolved(new org.pragmatica.aether.slice.ReplicationFactors(replicas, replicas), java.util.List.of()),
+                                                 new org.pragmatica.aether.slice.ReplicationDeclaration.Resolved(new org.pragmatica.aether.slice.ReplicationFactors(replicas,
+                                                                                                                                                                    replicas),
+                                                                                                                 java.util.List.of()),
                                                  TimeSpan.timeSpan(retention).unwrap())
                                .unwrap();
     }
@@ -71,10 +74,22 @@ class DurableTopicSubstrateTest {
     @Test
     void activateTopic_redeclaredWithDifferentFactors_isRefused() {
         substrate.activateTopic(ADDRESS, spec(1, 3, "7d")).onFailure(cause -> fail(cause.message()));
-
-        substrate.activateTopic(ADDRESS, specWith(1, 3, 2, "7d"))
+        substrate.activateTopic(ADDRESS,
+                                specWith(1, 3, 2, "7d"))
                  .onSuccess(_ -> fail("a changed replication policy must be refused, not silently kept"))
                  .onFailure(cause -> assertThat(cause).isInstanceOf(org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource.class));
+    }
+
+    /// A topic is a declared create: a redeclaration with another partition count is refused, where a slice's binding
+    /// would route by the committed count.
+    @Test
+    void activateTopic_redeclaredWithAnotherPartitionCount_isRefused() {
+        substrate.activateTopic(ADDRESS, spec(1, 3, "7d")).onFailure(cause -> fail(cause.message()));
+        substrate.activateTopic(ADDRESS,
+                                spec(2, 3, "7d"))
+                 .onSuccess(_ -> fail("a changed partition count must be refused, not silently kept"))
+                 .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(StreamError.ImmutableKeyChanged.class,
+                                                                              refusal -> assertThat(refusal.key()).isEqualTo("partitions")));
     }
 
     /// #1564 R8 pin for the DEAD-LETTER stream on its own (v1680 V2): the topic stream is fresh, so its check passes;
@@ -82,10 +97,11 @@ class DurableTopicSubstrateTest {
     /// not tolerated as already-existing.
     @Test
     void activateTopic_deadLetterStreamCommittedWithDifferentFactors_isRefused() {
-        manager.createStream(DurableTopicSubstrate.dlqStreamConfig(ADDRESS, specWith(1, 3, 3, "7d")))
+        manager.createStream(DurableTopicSubstrate.dlqStreamConfig(ADDRESS,
+                                                                   specWith(1, 3, 3, "7d")))
                .onFailure(cause -> fail(cause.message()));
-
-        substrate.activateTopic(ADDRESS, specWith(1, 3, 2, "7d"))
+        substrate.activateTopic(ADDRESS,
+                                specWith(1, 3, 2, "7d"))
                  .onSuccess(_ -> fail("a changed dead-letter replication policy must be refused"))
                  .onFailure(cause -> assertThat(cause).isInstanceOf(org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource.class))
                  .onFailure(cause -> assertThat(cause.message()).contains(".dlq"));
@@ -95,18 +111,19 @@ class DurableTopicSubstrateTest {
     @Test
     void activateTopic_redeclaredWithHigherFactors_isRefused() {
         substrate.activateTopic(ADDRESS, specWith(1, 3, 2, "7d")).onFailure(cause -> fail(cause.message()));
-
-        substrate.activateTopic(ADDRESS, specWith(1, 3, 3, "7d"))
+        substrate.activateTopic(ADDRESS,
+                                specWith(1, 3, 3, "7d"))
                  .onSuccess(_ -> fail("a raised replication policy must be refused"))
                  .onFailure(cause -> assertThat(cause).isInstanceOf(org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource.class));
     }
 
     @Test
     void activateTopic_deadLetterStreamCommittedWithLowerFactors_isRefused() {
-        manager.createStream(DurableTopicSubstrate.dlqStreamConfig(ADDRESS, specWith(1, 3, 2, "7d")))
+        manager.createStream(DurableTopicSubstrate.dlqStreamConfig(ADDRESS,
+                                                                   specWith(1, 3, 2, "7d")))
                .onFailure(cause -> fail(cause.message()));
-
-        substrate.activateTopic(ADDRESS, specWith(1, 3, 3, "7d"))
+        substrate.activateTopic(ADDRESS,
+                                specWith(1, 3, 3, "7d"))
                  .onSuccess(_ -> fail("a raised dead-letter replication policy must be refused"))
                  .onFailure(cause -> assertThat(cause.message()).contains(".dlq", "is not changed in place"));
     }
@@ -114,8 +131,8 @@ class DurableTopicSubstrateTest {
     private static DurableTopicSpec specWith(int partitions, int factor, int confirmation, String retention) {
         return DurableTopicSpec.durableTopicSpec(partitions,
                                                  new org.pragmatica.aether.slice.ReplicationDeclaration.Resolved(new org.pragmatica.aether.slice.ReplicationFactors(factor,
-                                                                                                                                                                  confirmation),
-                                                                                                                  java.util.List.of()),
+                                                                                                                                                                    confirmation),
+                                                                                                                 java.util.List.of()),
                                                  TimeSpan.timeSpan(retention).unwrap())
                                .unwrap();
     }
