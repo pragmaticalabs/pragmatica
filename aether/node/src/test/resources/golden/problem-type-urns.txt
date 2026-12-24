@@ -97,6 +97,7 @@ org.pragmatica.aether.deployment.schema.SchemaError$MigrationFailed=urn:pragmati
 org.pragmatica.aether.deployment.schema.SchemaError$MigrationSetUnavailable=urn:pragmatica:problem:schema-error.migration-set-unavailable
 org.pragmatica.aether.deployment.schema.SchemaError$OrchestratorStopped=urn:pragmatica:problem:schema-error.orchestrator-stopped
 org.pragmatica.aether.deployment.schema.SchemaError$PhysicalDatasourceOwnershipConflict=urn:pragmatica:problem:schema-error.physical-datasource-ownership-conflict
+org.pragmatica.aether.deployment.schema.SchemaError$RecordSuperseded=urn:pragmatica:problem:schema-error.record-superseded
 org.pragmatica.aether.deployment.schema.SchemaError$RepublishWouldReapply=urn:pragmatica:problem:schema-error.republish-would-reapply
 org.pragmatica.aether.deployment.schema.SchemaError$UndoNotAvailable=urn:pragmatica:problem:schema-error.undo-not-available
 org.pragmatica.aether.deployment.schema.SchemaError$UndoTimedOut=urn:pragmatica:problem:schema-error.undo-timed-out
