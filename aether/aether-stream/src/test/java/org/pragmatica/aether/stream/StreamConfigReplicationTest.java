@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.ReplicationFactorsError;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
 import org.pragmatica.cluster.node.ClusterNode;
@@ -109,6 +110,81 @@ class StreamConfigReplicationTest {
             } finally {
                 manager.close();
             }
+        }
+
+        /// #1657: the checkpoint pointers of a keyspace log go with its config, in one batch, so no node sees the name free for a new
+        /// life while a pointer of the ended one is still committed.
+        @Test
+        void destroyStream_ofAnEntityLog_removesEveryCheckpointPointer_inTheBatchOfTheConfigRemoval() {
+            var manager = streamPartitionManager(Long.MAX_VALUE, clusterNode);
+            try {
+                manager.createStream(threePartitions("entity:orders"));
+
+                manager.destroyStream("entity:orders")
+                       .onFailure(_ -> org.junit.jupiter.api.Assertions.fail("Expected success"));
+
+                assertThat(clusterNode.lastBatchRemoves())
+                    .containsExactlyInAnyOrder(StreamConfigKey.streamConfigKey("entity:orders"),
+                                               EntityCheckpointKey.entityCheckpointKey("orders", 0),
+                                               EntityCheckpointKey.entityCheckpointKey("orders", 1),
+                                               EntityCheckpointKey.entityCheckpointKey("orders", 2));
+            } finally {
+                manager.close();
+            }
+        }
+
+        /// #1657: a node without a ring takes the partition count from the committed config.
+        @Test
+        void destroyUnmaterialized_ofAnEntityLog_removesEveryCheckpointPointer_inTheBatchOfTheConfigRemoval() {
+            var manager = streamPartitionManager(Long.MAX_VALUE, clusterNode);
+            try {
+                manager.committedConfigSource(name -> Option.some(threePartitions(name)));
+
+                manager.destroyUnmaterialized("entity:orders")
+                       .onFailure(_ -> org.junit.jupiter.api.Assertions.fail("Expected success"));
+
+                assertThat(clusterNode.lastBatchRemoves())
+                    .containsExactlyInAnyOrder(StreamConfigKey.streamConfigKey("entity:orders"),
+                                               EntityCheckpointKey.entityCheckpointKey("orders", 0),
+                                               EntityCheckpointKey.entityCheckpointKey("orders", 1),
+                                               EntityCheckpointKey.entityCheckpointKey("orders", 2));
+            } finally {
+                manager.close();
+            }
+        }
+
+        /// #1657: with no committed config and no local entry the partition count is unknown; the config removal still goes out.
+        @Test
+        void destroyUnmaterialized_ofAnEntityLogWithNoKnownConfig_stillRemovesTheConfig() {
+            var manager = streamPartitionManager(Long.MAX_VALUE, clusterNode);
+            try {
+                manager.destroyUnmaterialized("entity:orders")
+                       .onFailure(_ -> org.junit.jupiter.api.Assertions.fail("Expected success"));
+
+                assertThat(clusterNode.lastBatchRemoves()).containsExactly(StreamConfigKey.streamConfigKey("entity:orders"));
+            } finally {
+                manager.close();
+            }
+        }
+
+        /// #1657: only entity logs have checkpoint pointers.
+        @Test
+        void destroyStream_ofAnOrdinaryStream_removesOnlyItsConfig() {
+            var manager = streamPartitionManager(Long.MAX_VALUE, clusterNode);
+            try {
+                manager.createStream(threePartitions("orders"));
+
+                manager.destroyStream("orders")
+                       .onFailure(_ -> org.junit.jupiter.api.Assertions.fail("Expected success"));
+
+                assertThat(clusterNode.lastBatchRemoves()).containsExactly(StreamConfigKey.streamConfigKey("orders"));
+            } finally {
+                manager.close();
+            }
+        }
+
+        private static StreamConfig threePartitions(String name) {
+            return StreamConfig.streamConfig(name, 3, RetentionPolicy.retentionPolicy(1000, 1024 * 1024, 60_000), "latest");
         }
 
         @Test
@@ -554,6 +630,15 @@ class StreamConfigReplicationTest {
     /// Captures every cluster-node apply() so the test can inspect issued KV commands.
     private static final class RecordingClusterNode implements ClusterNode<KVCommand<AetherKey>> {
         private final List<KVCommand<AetherKey>> applied = Collections.synchronizedList(new ArrayList<>());
+        private volatile List<KVCommand<AetherKey>> lastBatch = List.of();
+
+        /// The keys the last submitted batch removes.
+        List<AetherKey> lastBatchRemoves() {
+            return lastBatch.stream()
+                            .filter(KVCommand.Remove.class::isInstance)
+                            .map(KVCommand::key)
+                            .toList();
+        }
 
         @SuppressWarnings({"unchecked", "rawtypes"})
         List<KVCommand.Put<StreamConfigKey, StreamConfigValue>> streamConfigPuts() {
@@ -590,6 +675,7 @@ class StreamConfigReplicationTest {
         @SuppressWarnings("unchecked")
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
             applied.addAll(commands);
+            lastBatch = List.copyOf(commands);
             return (Promise<List<R>>) (Promise<?>) Promise.success(List.of());
         }
     }
