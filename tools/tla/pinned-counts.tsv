@@ -72,3 +72,8 @@ StreamPartition	code_own_history	small	230312	a pass row covers only the actions
 StreamPartition	code_own_history_three	small	1467392	a pass row covers only the actions its switches leave on; an edit that narrows an action removes states and no verdict shows it (measured with TLC on the same model text)
 StreamPartition	live_abandon	small	6082	a pass row covers only the actions its switches leave on; an edit that narrows an action removes states and no verdict shows it (measured with TLC on the same model text)
 StreamPartition	live_complete_copy_joins	small	6791	a pass row covers only the actions its switches leave on; an edit that narrows an action removes states and no verdict shows it (measured with TLC on the same model text)
+DHTDepartureDrain	livecodrain	small	165062	the model with the closed store (#3256); one run so far (CI run 51532106278 at 34126eebf4), not confirmed by a second
+DHTDepartureDrain	removed	small	165062	the model with the closed store (#3256); one run so far (CI run 51532106278 at 34126eebf4), not confirmed by a second
+DHTDepartureDrain	allnamed	small	438056	the model with the closed store (#3256); one run so far (CI run 51532106278 at 34126eebf4), not confirmed by a second
+DHTDepartureDrain	closed	small	9166500	the model with the closed store (#3256); one run so far (CI run 51532106278 at 34126eebf4), not confirmed by a second
+DHTDepartureDrain	closewaves	small	1339304	the model with the closed store (#3256); one run so far (CI run 51532106278 at 34126eebf4), not confirmed by a second
