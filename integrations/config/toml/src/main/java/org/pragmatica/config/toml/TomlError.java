@@ -88,7 +88,8 @@ public sealed interface TomlError extends Cause {
             return describing(TomlDocument.TypeMismatch::describeExpectation);
         }
 
-        private String describing(Fn1<String, TomlDocument.TypeMismatch> description) {
+        /// The refusal with each mismatch rendered by `description`, for a caller that knows which of its section names are not secrets.
+        public String describing(Fn1<String, TomlDocument.TypeMismatch> description) {
             return "Config value(s) present but not of the expected type: " + mismatches.stream()
                                                                                         .map(description::apply)
                                                                                         .collect(Collectors.joining("; "));

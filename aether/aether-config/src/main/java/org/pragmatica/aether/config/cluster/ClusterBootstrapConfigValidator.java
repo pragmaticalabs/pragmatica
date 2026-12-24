@@ -18,6 +18,8 @@ import org.pragmatica.aether.config.JwksUrl;
 import org.pragmatica.aether.config.SecurityMode;
 import org.pragmatica.aether.environment.OperationId;
 import org.pragmatica.config.toml.TomlDocument;
+import org.pragmatica.config.toml.TomlError;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -625,8 +627,26 @@ public final class ClusterBootstrapConfigValidator {
     }
 
     private static Option<String> nodeLoadFailure(TomlDocument composed) {
-        return ConfigLoader.checkNodeDocument(composed).fold(cause -> Option.some(cause.clientMessage()),
+        return ConfigLoader.checkNodeDocument(composed).fold(cause -> Option.some(nodeLoadProblem(cause)),
                                                              _ -> Option.<String> none());
+    }
+
+    /// The operator needs `section.key` to find a wrong-typed value, so PF-35 keeps the section, never the value. The one
+    /// section whose name is itself a secret, `app-http.api-keys.<key>`, is redacted.
+    private static String nodeLoadProblem(Cause cause) {
+        return cause instanceof TomlError.TypeMismatches refused
+               ? refused.describing(ClusterBootstrapConfigValidator::expectationInSection)
+               : cause.clientMessage();
+    }
+
+    private static String expectationInSection(TomlDocument.TypeMismatch mismatch) {
+        var section = mismatch.section().startsWith(ConfigLoader.API_KEY_SECTION_PREFIX)
+                      ? ConfigLoader.API_KEY_SECTION_PREFIX + "<redacted>"
+                      : mismatch.section();
+
+        return section.isEmpty()
+               ? mismatch.describeExpectation()
+               : section + "." + mismatch.describeExpectation();
     }
 
     private static Option<TomlDocument> composedAppHttp(SourceProfile source) {
