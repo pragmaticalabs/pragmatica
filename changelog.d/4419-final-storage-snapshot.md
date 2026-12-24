@@ -4,6 +4,7 @@
   snapshot was written; one confirmed during the stop may be lost. The snapshots are written beside each other after the node's components
   have stopped, and an instance's volume claim is given up only when its own write has ended. `[verified: AetherNodeFinalSnapshotBootTest]`
 - **A final snapshot that fails or takes too long does not hold the stop.** The stop waits for at most `FINAL_SNAPSHOT_STOP_BOUND` (5 s),
-  beside the config feed release, the HTTP listeners and the shared resources, so `STOP_BUDGET` stays 28 s. Past it, or when the write
-  fails, the stop report and one warning per instance name the instance and the age of the changes that may be lost.
-  `[verified: AetherNodeFinalSnapshotBootTest, StopBudgetTest]`
+  beside the config feed release, the HTTP listeners and the shared resources, so `STOP_BUDGET` stays 28 s. When a write fails, the stop
+  report and one warning per instance name the instance and the age of the changes that may be lost. When a write outlasts the bound they
+  say it was not confirmed: the snapshot may still have been written. An instance that keeps nothing on disk writes none and is not named.
+  `[verified: AetherNodeFinalSnapshotBootTest, FinalSnapshotsTest, StopBudgetTest]`
