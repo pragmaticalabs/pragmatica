@@ -614,8 +614,8 @@ class MigrationFenceInJvmTest {
                                .await();
     }
 
-    private static final String REPEATABLE_ROW = "INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed)"
-                                                 + " VALUES (0, 'REPEATABLE', 'marks', 'R__marks.sql', %d, 'other', 0, 0, 'SUCCESS', 1)";
+    private static final String REPEATABLE_ROW = "INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key)"
+                                                 + " VALUES (0, 'REPEATABLE', 'marks', 'R__marks.sql', %d, 'other', 0, 0, 'SUCCESS', 1, 'R__marks.sql')";
 
     /// S17: a FIRST-run repeatable (no stored checksum) applies under the tier-3 lock; it is not mistaken for applied.
     @Test
@@ -659,6 +659,32 @@ class MigrationFenceInJvmTest {
         assertThat(raced.get()).as("positive control: the competitor's row was written").isTrue();
         assertThat(cause).isInstanceOf(MigrationError.HistoryRowCollision.class);
         assertThat(scalar("jdbc:sqlite:" + file, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'applied_marks'")).isZero();
+    }
+
+    /// #2636: a changed repeatable replaces only the row it read. A row another runner rewrote after that read stays,
+    /// and this runner ends [MigrationError.HistoryRowCollision].
+    @Test
+    void t8d_sqliteRepeatableRowRewrittenAfterTheRead_isCollisionNotOverwrite() {
+        var file = dir.resolve("rep4.db");
+        var url = "jdbc:sqlite:" + file;
+        var raced = new AtomicBoolean();
+
+        assertThat(migrateRepeatable(sqlite(file), 5L).await().isSuccess()).isTrue();
+        execute(file, "DROP TABLE applied_marks");
+        var probe = Probe.over(sqlite(file), DatabaseType.SQLITE, new CopyOnWriteArrayList<>())
+                         .afterRepeatableRead(() -> rewriteRepeatableOnce(file, raced, 999L));
+
+        var cause = causeOf(migrateRepeatable(probe, 1L).await());
+
+        assertThat(raced.get()).as("positive control: the competitor rewrote the row").isTrue();
+        assertThat(cause).isInstanceOf(MigrationError.HistoryRowCollision.class);
+        assertThat(scalar(url, "SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE'")).isEqualTo(999);
+    }
+
+    private static void rewriteRepeatableOnce(Path file, AtomicBoolean raced, long checksum) {
+        if (raced.compareAndSet(false, true)) {
+            execute(file, "UPDATE aether_schema_history SET checksum = %d WHERE type = 'REPEATABLE'".formatted(checksum));
+        }
     }
 
     private static void insertRepeatableOnce(Path file, AtomicBoolean raced, long checksum) {
