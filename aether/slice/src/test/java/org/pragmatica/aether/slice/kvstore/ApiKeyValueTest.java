@@ -10,8 +10,8 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// The end of an API key is final: a revoked or expired key does not become valid again, and a later revocation can
-/// only bring the end closer.
+/// The end of a key record: it is computed from `expiresAt`, `revokedAt` and the grace period, and a revocation takes
+/// the earlier of the record's end and the requested one.
 class ApiKeyValueTest {
     private static final long HOUR = 3_600_000L;
     private static final long NEVER = -1L;
@@ -42,8 +42,19 @@ class ApiKeyValueTest {
     }
 
     @Test
-    void isValidForAuth_unboundedGrace_isTrue() {
-        assertThat(revoked(NEVER, now - HOUR, Long.MAX_VALUE).isValidForAuth()).isTrue();
+    void isValidForAuth_graceEndingAtTheLargestTime_isTrue() {
+        assertThat(revoked(NEVER, now - HOUR, Long.MAX_VALUE - (now - HOUR)).isValidForAuth()).isTrue();
+    }
+
+    @Test
+    void isValidForAuth_graceOverflowingTheEnd_isFalse() {
+        assertThat(revoked(NEVER, now - HOUR, Long.MAX_VALUE - (now - HOUR) + 1).isValidForAuth()).isFalse();
+        assertThat(revoked(NEVER, now - HOUR, Long.MAX_VALUE).isValidForAuth()).isFalse();
+    }
+
+    @Test
+    void isValidForAuth_largeGracePastExpiry_isFalse() {
+        assertThat(revoked(now - HOUR, now - 2 * HOUR, Long.MAX_VALUE - now).isValidForAuth()).isFalse();
     }
 
     /// The record may come from a node whose clock runs ahead of this one.
