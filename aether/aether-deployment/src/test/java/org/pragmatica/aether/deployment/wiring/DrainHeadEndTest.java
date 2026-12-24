@@ -6,7 +6,6 @@ package org.pragmatica.aether.deployment.wiring;
 
 import java.util.Set;
 
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
@@ -24,8 +23,8 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.RingId;
 import org.pragmatica.lang.Option;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.GLOBAL_RING_STATE;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.active;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.commit;
@@ -33,6 +32,8 @@ import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.SELF;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 
 /// How a ring's drain head leaves `DRAINING` without its own report, through the production cluster FSM and its timers: a
@@ -57,16 +58,12 @@ class DrainHeadEndTest {
     void confirmedFailure_ofTheDrainHead_departsItAtRiskHeadCrashed() {
         try (var rig = drainingRig()) {
             rig.activate();
-
             assertThat(rig.drainCommands()).as("control: the leader projects the node as the commanded head")
-                                           .isNotEmpty();
-
+                      .isNotEmpty();
             reportFailed(rig, B);
             reportFailed(rig, C);
             reportFailed(rig, SELF);
-
-            assertThat(rig.countOf("SuspicionReported")).as("control: the leader stepped every report")
-                                                        .isEqualTo(3);
+            assertThat(rig.countOf("SuspicionReported")).as("control: the leader stepped every report").isEqualTo(3);
             awaitHeadEnded(rig, HEAD_CRASHED, "the confirmed failure of the head ends its drain");
         }
     }
@@ -78,7 +75,6 @@ class DrainHeadEndTest {
         try (var rig = drainingRig()) {
             rig.activate();
             advanceWallTo(rig, DEADLINE + 1);
-
             awaitHeadEnded(rig, DRAIN_TIMEOUT, "the passed deadline ends the head's drain");
         }
     }
@@ -92,16 +88,15 @@ class DrainHeadEndTest {
             commitDrain(rig);
             rig.settle();
             advanceWallTo(rig, DEADLINE - 1);
-
             assertThat(phaseOf(rig)).as("not ended 1 ms before the committed deadline")
-                                    .isEqualTo(some(NodePhase.DRAINING));
-
+                      .isEqualTo(some(NodePhase.DRAINING));
             advanceWallTo(rig, DEADLINE + 1);
-
             await().untilAsserted(() -> assertThat(phaseOf(rig)).as("the leader's own timer fired at the committed deadline")
-                                                                .isEqualTo(some(NodePhase.DEPARTED)));
+                                                  .isEqualTo(some(NodePhase.DEPARTED)));
             assertThat(fenceOf(rig)).as("the ring is fenced on the deposed head")
-                                    .isEqualTo(some(RingFence.ringFence(HEAD, BootToken.bootToken(HEAD_BOOT), HEAD_SEQ)));
+                      .isEqualTo(some(RingFence.ringFence(HEAD,
+                                                          BootToken.bootToken(HEAD_BOOT),
+                                                          HEAD_SEQ)));
         }
     }
 
@@ -114,14 +109,9 @@ class DrainHeadEndTest {
             rig.interpreter.deactivate();
             rig.settle();
             rig.activate();
-
-            assertThat(rig.countOf("Rebuild")).as("control: the second activation rebuilt the model")
-                                              .isEqualTo(2);
-            assertThat(phaseOf(rig)).as("the leader change alone ends no drain")
-                                    .isEqualTo(some(NodePhase.DRAINING));
-
+            assertThat(rig.countOf("Rebuild")).as("control: the second activation rebuilt the model").isEqualTo(2);
+            assertThat(phaseOf(rig)).as("the leader change alone ends no drain").isEqualTo(some(NodePhase.DRAINING));
             advanceWallTo(rig, DEADLINE + 1);
-
             awaitHeadEnded(rig, DRAIN_TIMEOUT, "the new activation timed the drain from the committed deadline");
         }
     }
@@ -134,7 +124,6 @@ class DrainHeadEndTest {
             rig.clock.advance(TO_DEADLINE + 1);
             rig.activate();
             advanceWallTo(rig, DEADLINE + 1 + Timing.DEFAULT.tick());
-
             awaitHeadEnded(rig, DRAIN_TIMEOUT, "a deadline already past at activation still ends the drain");
         }
     }
@@ -146,8 +135,7 @@ class DrainHeadEndTest {
 
         commitVoters(rig);
         commitDrain(rig);
-        assertThat(phaseOf(rig)).as("control: the drain is committed")
-                                .isEqualTo(some(NodePhase.DRAINING));
+        assertThat(phaseOf(rig)).as("control: the drain is committed").isEqualTo(some(NodePhase.DRAINING));
 
         return rig;
     }
@@ -159,7 +147,9 @@ class DrainHeadEndTest {
     }
 
     private static void commitDrain(ClusterRig rig) {
-        commitRing(rig, none(), RingStateValue.ringStateValue(RingId.Global.global(), none(), HEAD_SEQ, none()).unwrap());
+        commitRing(rig,
+                   none(),
+                   RingStateValue.ringStateValue(RingId.Global.global(), none(), HEAD_SEQ, none()).unwrap());
         commit(rig, HEAD, none(), some(draining()));
     }
 
@@ -197,7 +187,7 @@ class DrainHeadEndTest {
 
     private static void awaitHeadEnded(ClusterRig rig, DrainOutcome outcome, String description) {
         await().untilAsserted(() -> assertThat(headRecord(rig).flatMap(NodeRecordValue::drainOutcome)).as(description)
-                                                                                                      .isEqualTo(some(outcome)));
+                                              .isEqualTo(some(outcome)));
         assertThat(phaseOf(rig)).isEqualTo(some(NodePhase.DEPARTED));
     }
 
